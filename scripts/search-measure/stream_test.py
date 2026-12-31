@@ -27,6 +27,7 @@ import tempfile  # noqa: E402
 import unittest  # noqa: E402
 import uuid  # noqa: E402
 from unittest import mock  # noqa: E402
+from urllib.parse import parse_qs  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import dispatch_read  # noqa: E402
@@ -41,16 +42,25 @@ PROGRESS = re.compile(r"  [a-z ]+: \d+/\d+$")
 
 class StandInDispatch:
 
-    def __init__(self, routes):
+    def __init__(self, routes, page=200):
         self.routes = routes
+        self.page = page
         self.asked = []
 
     def get(self, path, tries=5):
         self.asked.append(path)
-        if path not in self.routes:
+        base, _, query = path.partition("?")
+        if path in self.routes:
+            answer = self.routes[path]
+        elif base.startswith("/api/v2/") and base in self.routes and query:
+            asked = {key: int(value) for key, [value] in parse_qs(query).items()}
+            rows, limit = self.routes[base], min(asked["limit"], self.page)
+            answer = {"items": rows[asked["offset"]:asked["offset"] + limit], "total": len(rows),
+                      "limit": limit, "offset": asked["offset"]}
+        else:
             raise dispatch_read.DispatchRefused(404, "not found")
 
-        return json.loads(json.dumps(self.routes[path]))
+        return json.loads(json.dumps(answer))
 
 
 def issue(key, parent=None, primary=None, labels=("search",)):
@@ -62,9 +72,12 @@ def issue(key, parent=None, primary=None, labels=("search",)):
 def artifact(artifact_id, project, slug, issue_key=None, kind="doc", primary=False, versions=2):
     return {"id": artifact_id, "kind": kind, "project": project, "slug": slug, "name": f"The {slug}",
             "issue_key": issue_key, "primary": primary, "created_at": "2026-11-01T09:00:00Z",
-            "versions": [{"number": number, "created_at": f"2026-11-0{number + 1}T09:00:00Z",
-                          "named": number == 2, "summary": "named" if number == 2 else None}
-                         for number in range(1, versions + 1)]}
+            "latest_version": versions or None, "version_count": versions}
+
+
+def version(number, markdown):
+    return {"number": number, "created_at": f"2026-11-0{number + 1}T09:00:00Z", "named": number == 2,
+            "summary": "named" if number == 2 else None, "markdown": markdown}
 
 
 def comment(comment_id, **extra):
@@ -98,22 +111,22 @@ def harvest_routes():
     for key, rows in issues.items():
         routes[f"/api/v1/issues?project={key}"] = rows
     routes.update({
-        "/api/v1/projects/ALPHA/artifacts": [
+        "/api/v2/projects/ALPHA/artifacts": [
             artifact("plan", "ALPHA", "plan"), notes, artifact("stray", "ALPHA", "stray", issue_key="ALPHA-9"),
             artifact("diagram", "ALPHA", "diagram", kind="image"), artifact("draft", "ALPHA", "draft", versions=0),
             artifact("broken", "ALPHA", "broken"), artifact("design", "ALPHA", "design"),
         ],
-        "/api/v1/projects/BETA/artifacts": [artifact("review", "BETA", "review", issue_key="BETA-1")],
-        "/api/v1/issues/ALPHA-1/artifacts": [artifact("spec-a1", "ALPHA", "spec", issue_key="ALPHA-1", primary=True),
+        "/api/v2/projects/BETA/artifacts": [artifact("review", "BETA", "review", issue_key="BETA-1")],
+        "/api/v2/issues/ALPHA-1/artifacts": [artifact("spec-a1", "ALPHA", "spec", issue_key="ALPHA-1", primary=True),
                                              artifact("sketch", "ALPHA", "sketch", issue_key="ALPHA-1")],
-        "/api/v1/issues/BETA-1/artifacts": [artifact("spec-b1", "BETA", "spec", issue_key="BETA-1", primary=True, versions=1),
+        "/api/v2/issues/BETA-1/artifacts": [artifact("spec-b1", "BETA", "spec", issue_key="BETA-1", primary=True, versions=1),
                                             artifact("review", "BETA", "review", issue_key="BETA-1")],
-        "/api/v1/projects/ALPHA/artifacts/plan/text": {"version": 1, "markdown": MARKDOWN},
-        "/api/v1/issues/ALPHA-2/artifacts/notes/text": {"markdown": "The notes of ALPHA-2."},
-        "/api/v1/projects/ALPHA/artifacts/design/text": {"version": 2, "markdown": None},
-        "/api/v1/issues/BETA-1/artifacts/review/text": {"version": 2, "markdown": "A review."},
-        "/api/v1/issues/ALPHA-1/artifacts/spec/text": {"version": 2, "markdown": "The spec of ALPHA-1."},
-        "/api/v1/issues/BETA-1/artifacts/spec/text": {"version": 1, "markdown": "The spec of BETA-1."},
+        "/api/v2/artifacts/plan/versions/2": version(2, MARKDOWN),
+        "/api/v2/artifacts/notes/versions/1": version(1, "The notes of ALPHA-2."),
+        "/api/v2/artifacts/design/versions/2": version(2, ""),
+        "/api/v2/artifacts/review/versions/2": version(2, "A review."),
+        "/api/v2/artifacts/spec-a1/versions/2": version(2, "The spec of ALPHA-1."),
+        "/api/v2/artifacts/spec-b1/versions/1": version(1, "The spec of BETA-1."),
         "/api/v1/issues/ALPHA-1/comments": [comment("c-a1-1"), comment("c-a1-2", reply_to="c-a1-1", resolved=True)],
         "/api/v1/issues/ALPHA-1/asks": [ask("ask-a1")],
         "/api/v1/issues/ALPHA-1/messages": [
@@ -126,8 +139,8 @@ def harvest_routes():
         "/api/v1/issues/BETA-1/comments": [comment("c-b1")],
         "/api/v1/issues/BETA-1/asks": [ask("ask-b1", options=["yes", "no"], answer={"choice": "yes"}, state="answered")],
         "/api/v1/issues/BETA-1/messages": [{"message": message("m-5", replies=[message("m-6", "m-5")])}],
-        "/api/v1/artifacts/plan/comments": [comment("c-plan")],
-        "/api/v1/artifacts/plan/asks": [ask("ask-plan")],
+        "/api/v2/artifacts/plan/comments": [comment("c-plan")],
+        "/api/v2/artifacts/plan/asks": [ask("ask-plan")],
         "/api/v1/search/coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
                                     "kinds": {"issue": {"items": 4, "with_search": 4},
                                               "document": {"items": 6, "with_search": 6}}},
@@ -181,9 +194,9 @@ class HarvestTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def harvest(self, chunk):
-        out = self.root / f"chunk-{chunk}"
-        dispatch = StandInDispatch(harvest_routes())
+    def harvest(self, chunk, page=200):
+        out = self.root / f"chunk-{chunk}-page-{page}"
+        dispatch = StandInDispatch(harvest_routes(), page)
         mapped = []
 
         def recorded_pmap(function, items, *rest, **options):
@@ -202,7 +215,7 @@ class HarvestTest(unittest.TestCase):
 
     def test_a_chunked_harvest_writes_the_bytes_a_harvest_holding_every_answer_wrote(self):
         whole, whole_said, whole_asked, whole_mapped = self.harvest(WHOLE)
-        self.assertEqual(set(harvest_routes()) - set(whole_asked), set())
+        self.assertEqual(set(harvest_routes()) - {*whole_asked, *(path.partition("?")[0] for path in whole_asked)}, set())
         self.assertEqual(sorted(whole), ["asks.jsonl", "comments.jsonl", "coverage.json", "documents.jsonl",
                                          "issues.jsonl", "messages.jsonl", "projects.json"])
         self.assertEqual(ids(whole["issues.jsonl"], "key"), ["ALPHA-1", "ALPHA-2", "ALPHA-3", "BETA-1"])
@@ -235,6 +248,14 @@ class HarvestTest(unittest.TestCase):
                                  [f"  document text: {min(done, 7)}/7" for done in range(chunk, 7 + chunk, chunk)])
                 self.assertEqual([line for line in said if line.startswith("  issue items: ")],
                                  [f"  issue items: {min(done, 4)}/4" for done in range(chunk, 4 + chunk, chunk)])
+
+
+    def test_a_harvest_reads_every_page_of_a_list(self):
+        whole, _, whole_asked, _ = self.harvest(WHOLE)
+        paged, _, asked, _ = self.harvest(WHOLE, page=2)
+        self.assertEqual(paged, whole)
+        self.assertEqual([path for path in asked if path not in whole_asked],
+                         [f"/api/v2/projects/ALPHA/artifacts?limit=200&offset={offset}" for offset in (2, 4, 6)])
 
 
 DSN = "postgres://tester@127.0.0.1:5999/postgres"

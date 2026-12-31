@@ -56,7 +56,7 @@ lens_write() {
     '{on: $on, kind: "pre-mortem", visibility: $v} + (if $a == "" then {} else {actor: ($a | fromjson)} end)'
 }
 
-lenses_on() { request "$1" GET "/api/v1/lenses?on=$(q "$2")"; }
+lenses_on() { request "$1" GET "/api/v2/lenses?on=$(q "$2")"; }
 
 spec_lenses() {
   lenses_on "$3" "$spec"
@@ -122,7 +122,7 @@ expect B1 "$bearer_lens reads back at project, written by the session $session i
 
 
 spec_lenses B2 "the shared bearer reads the spec's lenses before it asks for author" agent "$work/before.json"
-request agent POST "/api/v1/issues/$key/lenses" "$(lens_write author "$(actor)")"
+request agent POST "/api/v2/issues/$key/lenses" "$(lens_write author "$(actor)")"
 [[ "$status" == 403 ]] ||
   fail B2 "the shared bearer's lens write asking for author is refused 403 AUTHOR_NAMES_NOBODY" \
     "it was answered HTTP $status and stored the lens $(jq -r '.address // "(none named)"' "$work/body" 2>/dev/null): $(body)"

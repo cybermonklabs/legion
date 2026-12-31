@@ -56,14 +56,14 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/artifacts/" + fixtureID:
+		case "/api/v2/artifacts/" + fixtureID + "/versions":
 			_, _ = w.Write(artFixture)
-		case "/api/v1/artifacts/doc-big":
-			_, _ = w.Write([]byte(`{"id":"doc-big","versions":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":300000}]}`))
-		case "/api/v1/artifacts/doc-zero":
-			_, _ = w.Write([]byte(`{"id":"doc-zero","versions":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":0}]}`))
-		case "/api/v1/artifacts/doc-future":
-			_, _ = w.Write([]byte(`{"id":"doc-future","versions":[{"number":1,"created_at":"2026-12-01T00:00:00Z","size":100}]}`))
+		case "/api/v2/artifacts/doc-big/versions":
+			_, _ = w.Write([]byte(`{"items":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":300000}],"total":1}`))
+		case "/api/v2/artifacts/doc-zero/versions":
+			_, _ = w.Write([]byte(`{"items":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":0}],"total":1}`))
+		case "/api/v2/artifacts/doc-future/versions":
+			_, _ = w.Write([]byte(`{"items":[{"number":1,"created_at":"2026-12-01T00:00:00Z","size":100}],"total":1}`))
 		default:
 			http.Error(w, "not found", http.StatusNotFound)
 		}

@@ -160,7 +160,7 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 	fixture.at = at.Format(standaloneTime)
 	standaloneAfter(t, ctx, database, at)
 	for _, spec := range fixture.specs {
-		fixture.call(t, "edit-"+spec.project, http.MethodPost, "/api/v1/artifacts/"+spec.id+"/edits", encodeJSON(t, map[string]any{
+		fixture.call(t, "edit-"+spec.project, http.MethodPost, "/api/v2/artifacts/"+spec.id+"/edits", encodeJSON(t, map[string]any{
 			"ops":   []any{map[string]any{"op": "insert", "after": "end", "markdown": standaloneSecond}},
 			"actor": standaloneJSON[any](t, []byte(standaloneActor)),
 		}), http.StatusOK)
@@ -309,7 +309,7 @@ func (fixture *standaloneReaderFixture) uploadData(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/issues/" + fixture.specs[3].issue + "/artifacts"
+	path := "/api/v2/issues/" + fixture.specs[3].issue + "/artifacts"
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, fixture.process.url(path), &body)
 	if err != nil {
 		t.Fatal(err)

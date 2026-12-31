@@ -18,7 +18,7 @@ func seedReferenceMarkdown(refs []string) string {
 
 func (s askSeedWriter) writeBlocks(ctx context.Context, projects []string, name string, refs []string) error {
 	return parallelSeedWrites(ctx, blockRequests(len(refs)), func(ctx context.Context, i int) error {
-		path := "/api/v1/projects/" + projects[i%len(projects)] + "/artifacts"
+		path := "/api/v2/projects/" + projects[i%len(projects)] + "/artifacts"
 		_, err := s.upload(ctx, path, fmt.Sprintf("%s-%05d", name, i), seedReferenceMarkdown(refs[i*seedLinkBlocks:min(len(refs), (i+1)*seedLinkBlocks)]))
 		return err
 	})
@@ -29,7 +29,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 	if err := parallelSeedWrites(ctx, len(ordinary), func(ctx context.Context, i int) error {
 		project := sf.Projects[i%len(sf.Projects)]
 		name := fmt.Sprintf("ask-seed-ref-ordinary-%04d", i)
-		doc, err := s.upload(ctx, "/api/v1/projects/"+project+"/artifacts", name, "# A seeded references target\n")
+		doc, err := s.upload(ctx, "/api/v2/projects/"+project+"/artifacts", name, "# A seeded references target\n")
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 	for i, check := range ordinary {
 		ids.RefTargets = append(ids.RefTargets, check.Member)
 		if count := p.ordinaryRefs[i].count; count > 0 {
-			docs := "/api/v1/projects/" + sf.Projects[i%len(sf.Projects)] + "/artifacts"
+			docs := "/api/v2/projects/" + sf.Projects[i%len(sf.Projects)] + "/artifacts"
 			prefix := fmt.Sprintf("ask-seed-ref-ordinary-%04d-sources", i)
 			batches = append(batches, repeatedReferenceBlocks(check.Member, count, func(ctx context.Context, j int, body string) error {
 				_, err := s.upload(ctx, docs, fmt.Sprintf("%s-%05d", prefix, j), body)
@@ -158,7 +158,7 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 	baseIssue := sf.Issues[i%len(sf.Issues)].Key
 	t := largestReferenceTarget{
 		name: fmt.Sprintf("ask-seed-ref-largest-%02d", i+1), project: project,
-		docs: "/api/v1/projects/" + project + "/artifacts", comments: "/api/v1/issues/" + baseIssue + "/comments",
+		docs: "/api/v2/projects/" + project + "/artifacts", comments: "/api/v1/issues/" + baseIssue + "/comments",
 		messages: "/api/v1/issues/" + baseIssue + "/messages",
 	}
 	kind, err := largestRefTargetKind(node)
@@ -168,11 +168,11 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 	switch kind {
 	case "issue":
 		t.id, err = s.referenceSeedIssue(ctx, project, t.name, "")
-		t.ref, t.owner = "dispatch://"+t.id, "/api/v1/issues/"+t.id
+		t.ref, t.owner = "dispatch://"+t.id, "/api/v2/issues/"+t.id
 	case "artifact":
 		var doc seedUpload
 		doc, err = s.upload(ctx, t.docs, t.name, "# Largest reference target\n")
-		t.id, t.ref, t.owner = doc.ID, "dispatch://"+project+"/artifact/"+doc.Slug, "/api/v1/artifacts/"+doc.ID
+		t.id, t.ref, t.owner = doc.ID, "dispatch://"+project+"/artifact/"+doc.Slug, "/api/v2/artifacts/"+doc.ID
 	case "message":
 		var root struct {
 			ID string `json:"id"`
@@ -192,7 +192,7 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 			if err != nil {
 				return t, err
 			}
-			t.askBlockOwner = "/api/v1/artifacts/" + doc.ID
+			t.askBlockOwner = "/api/v2/artifacts/" + doc.ID
 		}
 	}
 	return t, nil

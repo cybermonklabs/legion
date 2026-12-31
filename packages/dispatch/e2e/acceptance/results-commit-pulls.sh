@@ -309,7 +309,7 @@ checked() {
     '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
   want_status 201 setup "create an issue in $1"
   checked="$(jq -er '.key' "$work/body")" || fail setup "create an issue in $1" "no key: $(body)"
-  on a POST "/api/v1/issues/$checked/artifacts" "$(jq -cn --arg k "$checked" --argjson a "$(actor)" \
+  on a POST "/api/v2/issues/$checked/artifacts" "$(jq -cn --arg k "$checked" --argjson a "$(actor)" \
     '{name: "verification.md", content: "How \($k) is proved.\n\n:::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe one check of \($k).\n:::\n", actor: $a}')"
   want_status 201 setup "write the verification document of $checked"
   pass setup "created $checked in $1, whose verification.md holds the check k1"

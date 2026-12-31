@@ -737,7 +737,7 @@ make_spec_fixture() {
   if [[ "$doc_key" == "verification" ]]; then
     spec_doc_name="verification.md"
     local ver_body="Initial body of verification for tree ${tree_seq}. Alpha marker sentence."
-    person_send POST "/api/v1/issues/${tree_child}/artifacts" "$(jq -cn --arg n "$spec_doc_name" --arg c "$ver_body" \
+    person_send POST "/api/v2/issues/${tree_child}/artifacts" "$(jq -cn --arg n "$spec_doc_name" --arg c "$ver_body" \
       '{name: $n, content: $c}')"
     fixture_want_status 201 "upload initial verification.md on ${tree_child}"
     spec_doc_id="$(jq -er '.artifact.id' "$work/body")" || fixture_fail "read verification.md id" "$(body)"
@@ -745,7 +745,7 @@ make_spec_fixture() {
   else
     spec_doc_name="spec.md"
     spec_doc_id="$tree_child_spec_id"
-    get "/api/v1/artifacts/${spec_doc_id}"
+    get "/api/v2/artifacts/${spec_doc_id}"
     fixture_want_status 200 "read spec.md metadata on ${tree_child}"
     spec_doc_slug="$(jq -er '.slug' "$work/body")" || fixture_fail "read spec.md slug" "$(body)"
   fi
@@ -755,7 +755,7 @@ make_spec_fixture() {
     local ask_md
     ask_md="$(printf ':::ask{#%s urgency="med" multiple="false"}\nInitial question for %s tree %s?\n\n- Option A: First choice.\n- Option B: Second choice.\n:::\n' \
       "$block_id" "$doc_key" "$tree_seq")"
-    send POST "/api/v1/artifacts/${spec_doc_id}/edits" "$(jq -cn \
+    send POST "/api/v2/artifacts/${spec_doc_id}/edits" "$(jq -cn \
       --arg m "$ask_md" --argjson a "$(actor_json)" \
       '{ops: [{op: "insert", after: "end", markdown: $m}], actor: $a}')"
     fixture_want_status 200 "ses-other inserts block ask into ${spec_doc_name} before mark"
@@ -771,10 +771,10 @@ make_spec_fixture() {
   fi
 
   if [[ "$doc_key" == "verification" ]] || ((with_ask == 1 || with_suggestion == 1)); then
-    get "/api/v1/artifacts/${spec_doc_id}"
+    get "/api/v2/artifacts/${spec_doc_id}"
     fixture_want_status 200 "read version count before mark for ${spec_doc_id}"
   fi
-  spec_version_before="$(jq -er '(.versions // []) | (if length == 0 then 0 else .[-1].number end)' "$work/body")" ||
+  spec_version_before="$(jq -er '.latest_version // 0' "$work/body")" ||
     fixture_fail "read version_before" "$(body)"
 
   if ((mark == 1)); then
@@ -792,7 +792,7 @@ read_spec_token() {
 
 check_doc_version_and_text() {
   local row="$1" doc_id="$2" want_sub="$3" want_summary="${4:-}" want_author="${5:-session/${session}}"
-  get "/api/v1/artifacts/${doc_id}/text"
+  get "/api/v2/artifacts/${doc_id}?include=text"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -806,26 +806,26 @@ check_doc_version_and_text() {
     fi
   fi
 
-  get "/api/v1/artifacts/${doc_id}"
+  get "/api/v2/artifacts/${doc_id}/versions?sort=-number&limit=1"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
   local ver_after has_author named_flag got_summary
-  ver_after="$(jq -r '(.versions // []) | (if length == 0 then 0 else .[-1].number end)' "$work/body")"
+  ver_after="$(jq -r '.items[0].number // 0' "$work/body")"
   if ((ver_after <= spec_version_before)); then
     row_fail "$row" "$status" "ASSERT_VERSION" "version=${ver_after}, want > ${spec_version_before}"
     return 1
   fi
   has_author="$(jq -r --arg k "${want_author%%/*}" --arg i "${want_author#*/}" \
-    '(.versions[-1].authors // []) | any(.kind == $k and .id == $i)' "$work/body")"
+    '(.items[0].authors // []) | any(.kind == $k and .id == $i)' "$work/body")"
   if [[ "$has_author" != "true" ]]; then
-    row_fail "$row" "$status" "ASSERT_ACTOR" "latest version authors=$(jq -c '.versions[-1].authors // []' "$work/body"), want ${want_author}"
+    row_fail "$row" "$status" "ASSERT_ACTOR" "latest version authors=$(jq -c '.items[0].authors // []' "$work/body"), want ${want_author}"
     return 1
   fi
   if [[ -n "$want_summary" ]]; then
-    named_flag="$(jq -r '.versions[-1].named // false' "$work/body")"
-    got_summary="$(jq -r '.versions[-1].summary // ""' "$work/body")"
+    named_flag="$(jq -r '.items[0].named // false' "$work/body")"
+    got_summary="$(jq -r '.items[0].summary // ""' "$work/body")"
     if [[ "$named_flag" != "true" || "$got_summary" != "$want_summary" ]]; then
       row_fail "$row" "$status" "ASSERT_NAMED" "named=${named_flag} summary=${got_summary}, want true/${want_summary}"
       return 1
@@ -848,7 +848,7 @@ check_ask_reworded() {
     row_fail "$row" "$status" "ASSERT_ASK" "question=${got_q} state=${got_state}"
     return 1
   fi
-  get "/api/v1/artifacts/${doc_id}/text"
+  get "/api/v2/artifacts/${doc_id}?include=text"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -892,7 +892,7 @@ check_ask_closed() {
     row_fail "$row" "$status" "ASSERT_ACTOR" "resolution actor=${got_actor}, want session/${session}"
     return 1
   fi
-  get "/api/v1/artifacts/${doc_id}/text"
+  get "/api/v2/artifacts/${doc_id}?include=text"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -928,7 +928,7 @@ check_suggestion_decided() {
   if [[ "$want_accepted" == "true" ]]; then
     check_doc_version_and_text "$row" "$doc_id" "Beta accepted sentence." "" "$want_actor" || return 1
   else
-    get "/api/v1/artifacts/${doc_id}/text"
+    get "/api/v2/artifacts/${doc_id}?include=text"
     if [[ "$status" != "200" ]]; then
       row_fail_http "$row"
       return 1
@@ -1314,7 +1314,7 @@ rename_doc_slug=""
 
 make_rename_fixture() {
   make_unmarked_tree 1
-  person_send POST "/api/v1/issues/${tree_child}/artifacts" "$(jq -cn --arg c "Notes of tree ${tree_seq}." \
+  person_send POST "/api/v2/issues/${tree_child}/artifacts" "$(jq -cn --arg c "Notes of tree ${tree_seq}." \
     '{name: "notes.md", content: $c}')"
   fixture_want_status 201 "upload notes.md on ${tree_child}"
   rename_doc_id="$(jq -er '.artifact.id' "$work/body")" || fixture_fail "read notes.md id" "$(body)"
@@ -1333,7 +1333,7 @@ make_resolved_thread_fixture() {
 
 check_renamed() {
   local row="$1" want_name="$2" want_actor="$3" got
-  get "/api/v1/artifacts/${rename_doc_id}"
+  get "/api/v2/artifacts/${rename_doc_id}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -1694,7 +1694,7 @@ unsubscribed() {
 
 make_project_document() {
   tree_seq=$((tree_seq + 1))
-  person_send POST "/api/v1/projects/$1/artifacts" "$(jq -cn --arg n "brief-${tree_seq}.md" \
+  person_send POST "/api/v2/projects/$1/artifacts" "$(jq -cn --arg n "brief-${tree_seq}.md" \
     --arg c "Brief ${tree_seq} of $1." '{name: $n, content: $c}')"
   fixture_want_status 201 "upload a document to project $1"
   reads_doc_id="$(jq -er '.artifact.id' "$work/body")" || fixture_fail "read the document's id" "$(body)"
@@ -1771,8 +1771,8 @@ unsubscribe_refused() {
     row_fail "$row" "$status" "ASSERT_KEPT" "the refused removal of ${target} reached the fake Envoy's unsubscribe endpoint"
     return 0
   fi
-  kept_holds "$row" "/api/v1${reads_path}/events?limit=200" \
-    'length > 0 and all(.[]; .type | startswith("subscription.") | not)' || return 0
+  kept_holds "$row" "/api/v2${reads_path}/events?limit=200" \
+    '.items | length > 0 and all(.[]; .type | startswith("subscription.") | not)' || return 0
   row_pass "$row"
 }
 
@@ -2183,7 +2183,7 @@ kept_proven_sessions_off() {
 kept_rebuild() {
   local row="rebuild" doc
   make_issue
-  person_send POST "/api/v1/issues/${plain_issue}/artifacts" "$(jq -cn --arg c "Notes of ${plain_issue}." \
+  person_send POST "/api/v2/issues/${plain_issue}/artifacts" "$(jq -cn --arg c "Notes of ${plain_issue}." \
     '{name: "notes.md", content: $c}')"
   fixture_want_status 201 "upload notes.md on ${plain_issue}"
   doc="$(jq -er '.artifact.id' "$work/body")" || fixture_fail "read notes.md id" "$(body)"
@@ -2192,15 +2192,15 @@ kept_rebuild() {
   psql_fixture "make notes.md of ${plain_issue} unloadable" \
     "delete from doc_settlements_pending where artifact_id = '${doc}';
      update doc_updates set update = '\\xff'::bytea where artifact_id = '${doc}'"
-  send POST "/api/v1/artifacts/${doc}/rebuild" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  send POST "/api/v2/artifacts/${doc}/rebuilds" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
-  person_send POST "/api/v1/artifacts/${doc}/rebuild" '{}'
+  person_send POST "/api/v2/artifacts/${doc}/rebuilds" '{}'
   kept_admitted "$row" 200 || return 0
   if ! jq -e '.removed_updates > 0 and (.validation_error // "") != ""' "$work/body" >/dev/null 2>&1; then
     row_fail "$row" "$status" "ASSERT_REBUILT" "the rebuild replaced no history that failed to load: $(body)"
     return 0
   fi
-  kept_holds "$row" "/api/v1/artifacts/${doc}/text" '.markdown | startswith($m)' \
+  kept_holds "$row" "/api/v2/artifacts/${doc}?include=text" '.markdown | startswith($m)' \
     --arg m "Notes of ${plain_issue}." || return 0
   row_pass "$row"
 }
