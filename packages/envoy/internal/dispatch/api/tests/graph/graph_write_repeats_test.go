@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -44,6 +45,13 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	own := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 	under := "/api/v1/issues/" + own.Issue
 	spec := "dispatch://" + own.Issue + "/spec"
+	var withheldMu sync.Mutex
+	withheldKeys := map[string]int{}
+	(*api.ServerKeptSuccessWithheldForTest(rig.Served)) = func(r *http.Request) {
+		withheldMu.Lock()
+		defer withheldMu.Unlock()
+		withheldKeys[r.Header.Get(contracts.IdempotencyKeyHeader)]++
+	}
 
 	type sending func(t *testing.T, method, path, key string, body any) *http.Request
 	type caller func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder
@@ -122,8 +130,15 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		if strings.Contains(repeat.Body.String(), secret) {
 			t.Fatalf("%s names %q: %s", what, secret, repeat.Body.String())
 		}
-		if strings.Contains(repeat.Body.String(), "read what the request wrote") {
-			t.Errorf("%s sends its caller to read what the request wrote, which a fresh read refuses it: %s", what, repeat.Body.String())
+		withheldMu.Lock()
+		key := repeat.Header().Get(contracts.IdempotencyKeyHeader)
+		withheld := withheldKeys[key]
+		if withheld > 0 {
+			withheldKeys[key]--
+		}
+		withheldMu.Unlock()
+		if withheld == 0 {
+			t.Fatalf("%s under %q is ANSWER_NOT_KEPT, but the node check did not withhold its kept success: %s", what, key, repeat.Body.String())
 		}
 	}
 	requireKept := func(t *testing.T, what string, first, repeat *httptest.ResponseRecorder, written func(*testing.T, *httptest.ResponseRecorder) string) {
@@ -204,125 +219,140 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		return document, path, body, first
 	}
 
+	bothVersions, v1Only := []string{"v1", "v2"}, []string{"v1"}
 	for _, row := range []struct {
 		name, key string
 		status    int
-		write     func(t *testing.T) (path string, body map[string]any)
+		versions  []string
+		write     func(t *testing.T, routes apitest.NodeRoutes) (method, path string, body map[string]any)
 		written   func(t *testing.T, response *httptest.ResponseRecorder) string
 	}{
-		{"lens of /api/v1", "repeat-lens-v1", http.StatusCreated, func(*testing.T) (string, map[string]any) {
-			return under + "/lenses", map[string]any{"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor}
+		{"lens", "repeat-lens", http.StatusCreated, bothVersions, func(_ *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, routes.Under(own.Issue, "/lenses"), map[string]any{"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor}
 		}, lensAddress},
-		{"lens of /api/v2", "repeat-lens-v2", http.StatusCreated, func(*testing.T) (string, map[string]any) {
-			return "/api/v2/issues/" + own.Issue + "/lenses", map[string]any{"on": spec, "kind": "inversion", "visibility": graphstore.VisibilityAuthor}
-		}, lensAddress},
-		{"lens on a recorded result", "repeat-lens-on-result", http.StatusCreated, func(t *testing.T) (string, map[string]any) {
+		{"lens on a recorded result", "repeat-lens-on-result", http.StatusCreated, v1Only, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
 			result := refs.StoreRef(refs.ResultNodeKind, testserver.SeedCheckResult(t, rig, own).Result)
-			return under + "/lenses", map[string]any{"on": result, "kind": "botec", "visibility": graphstore.VisibilityAuthor}
+			return http.MethodPost, routes.Under(own.Issue, "/lenses"), map[string]any{"on": result, "kind": "botec", "visibility": graphstore.VisibilityAuthor}
 		}, lensAddress},
-		{"finding", "repeat-finding", http.StatusCreated, func(t *testing.T) (string, map[string]any) {
-			return under + apitest.NodePath(graphstore.KindLens+"/"+lens(t, "botec", graphstore.VisibilityProject).ID, "findings"),
+		{"finding", "repeat-finding", http.StatusCreated, bothVersions, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, routes.Under(own.Issue, apitest.NodePath(graphstore.KindLens+"/"+lens(t, "botec", graphstore.VisibilityProject).ID, "findings")),
 				map[string]any{"text": "The quillwort index is rebuilt by hand.", "visibility": graphstore.VisibilityAuthor}
 		}, func(t *testing.T, response *httptest.ResponseRecorder) string {
 			return apitest.DecodeBody[issues.LensFindingForTest](t, response).Address
 		}},
-		{"risk", "repeat-risk", http.StatusCreated, func(t *testing.T) (string, map[string]any) {
-			return under + "/risks", map[string]any{
+		{"risk", "repeat-risk", http.StatusCreated, bothVersions, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, routes.Under(own.Issue, "/risks"), map[string]any{
 				"lens": lens(t, graphstore.LensKindPreMortem, graphstore.VisibilityProject).Address, "heading": "The brackenridge cache fills the disk.",
 				"early_warning": "The disk alarm fires.", "prevention": "Cap the cache.", "visibility": graphstore.VisibilityAuthor,
 			}
 		}, riskAddress},
-		{"constraint", "repeat-constraint", http.StatusCreated, func(*testing.T) (string, map[string]any) {
-			return under + "/constraints", map[string]any{"standard": "The lowmoor standard", "reference": "Its notes", "visibility": graphstore.VisibilityAuthor}
+		{"constraint", "repeat-constraint", http.StatusCreated, bothVersions, func(_ *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, routes.Constraints(own.Issue), map[string]any{"standard": "The lowmoor standard", "reference": "Its notes", "visibility": graphstore.VisibilityAuthor}
 		}, func(t *testing.T, response *httptest.ResponseRecorder) string {
 			return apitest.DecodeBody[issues.ConstraintReadForTest](t, response).Address
 		}},
-		{"pointer", "repeat-pointer", http.StatusOK, func(t *testing.T) (string, map[string]any) {
+		{"pointer", "repeat-pointer", http.StatusOK, bothVersions, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
 			trigger := lens(t, "trade-off", graphstore.VisibilityAuthor)
 			triggered := lens(t, "conway", graphstore.VisibilityProject)
-			return under + apitest.NodePath(graphstore.KindLens+"/"+triggered.ID, "pointers"),
+			return http.MethodPost, routes.Under(own.Issue, apitest.NodePath(graphstore.KindLens+"/"+triggered.ID, "pointers")),
 				map[string]any{"kind": graphstore.TupleTriggeredBy, "action": "append", "to": trigger.Address}
 		}, pointerTo},
-		{"node state", "repeat-state", http.StatusOK, func(t *testing.T) (string, map[string]any) {
-			return under + apitest.NodePath(graphstore.KindLens+"/"+lens(t, "botec", graphstore.VisibilityAuthor).ID, "state"),
-				map[string]any{"state": graphstore.StateProposed}
+		{"node state", "repeat-state", http.StatusOK, bothVersions, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return routes.State(own.Issue, graphstore.KindLens+"/"+lens(t, "botec", graphstore.VisibilityAuthor).ID, graphstore.StateProposed)
 		}, stateAddress},
-		{"settle", "repeat-settle", http.StatusOK, func(t *testing.T) (string, map[string]any) {
+		{"settle", "repeat-settle", http.StatusOK, bothVersions, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
 			proposed := graphstore.KindLens + "/" + lens(t, "conway", graphstore.VisibilityAuthor).ID
 			apitest.RequireTaken(t, "the writing session proposes its lens",
 				writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
-			return under + apitest.NodePath(proposed, "settle"), map[string]any{}
+			return routes.Settle(own.Issue, proposed)
 		}, stateAddress},
 	} {
-		t.Run("the other session's repeat of the writer's own "+row.name, func(t *testing.T) {
-			path, body := row.write(t)
-			before := reasoningRows(t)
-			first := writer(t, http.MethodPost, path, row.key, body)
-			apitest.RequireTaken(t, "the writing session's "+row.name, first, row.status)
-			written := reasoningRows(t)
-			if written == before {
-				t.Fatalf("the writing session's %s left %d rows of reasoning nodes and tuples, as many as before it, so the count could not see a repeat that writes", row.name, written)
-			}
-			address := row.written(t, first)
-			apitest.RequireTaken(t, "the writing session's read of "+address, read(t, writer, address), http.StatusOK)
-			apitest.RequireTaken(t, "the other session's read of "+address, read(t, other, address), http.StatusNotFound)
-			requireWithheld(t, "the other session's repeat", first, other(t, http.MethodPost, path, row.key, body), address)
-			requireKept(t, "the writer's repeat", first, writer(t, http.MethodPost, path, row.key, body), row.written)
-			if after := reasoningRows(t); after != written {
-				t.Fatalf("the repeats left %d rows of reasoning nodes and tuples, want the %d before them", after, written)
-			}
-		})
+		for _, version := range row.versions {
+			t.Run("the other session's repeat of the writer's own "+row.name+" on /api/"+version, func(t *testing.T) {
+				method, path, body := row.write(t, apitest.NodeRoutes{Version: version})
+				key := row.key + "-" + version
+				before := reasoningRows(t)
+				first := writer(t, method, path, key, body)
+				apitest.RequireTaken(t, "the writing session's "+row.name, first, row.status)
+				written := reasoningRows(t)
+				if written == before {
+					t.Fatalf("the writing session's %s left %d rows of reasoning nodes and tuples, as many as before it, so the count could not see a repeat that writes", row.name, written)
+				}
+				address := row.written(t, first)
+				apitest.RequireTaken(t, "the writing session's read of "+address, read(t, writer, address), http.StatusOK)
+				apitest.RequireTaken(t, "the other session's read of "+address, read(t, other, address), http.StatusNotFound)
+				requireWithheld(t, "the other session's repeat", first, other(t, method, path, key, body), address)
+				requireKept(t, "the writer's repeat", first, writer(t, method, path, key, body), row.written)
+				if after := reasoningRows(t); after != written {
+					t.Fatalf("the repeats left %d rows of reasoning nodes and tuples, want the %d before them", after, written)
+				}
+			})
+		}
 	}
 
 	t.Run("the other session's repeat of the writer's refused finding", func(t *testing.T) {
-		const key = "repeat-refused-finding"
-		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
-		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
-		body := map[string]any{"text": "Every reader of the project would see this.", "visibility": graphstore.VisibilityProject}
-		first := writer(t, http.MethodPost, path, key, body)
-		refusedWider(t, "the writing session's project finding under its own lens", first)
-		requireNamesKey(t, "the writing session's refused finding", first, key)
-		fresh := other(t, http.MethodPost, path, "", body)
-		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
-		repeat := other(t, http.MethodPost, path, key, body)
-		requireRunAgain(t, "the other session's repeat", fresh, repeat)
-		requireNamesKey(t, "the other session's repeat", repeat, key)
-		_, freshText := testserver.RefusalOf(t, fresh)
-		if _, text := testserver.RefusalOf(t, repeat); text != freshText {
-			t.Fatalf("the other session's repeat answers %s, want its fresh request's %s", repeat.Body.String(), fresh.Body.String())
-		}
-		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
-			t.Fatalf("the other session's repeat names the refused finding under %s: %s", reserved.Address, repeat.Body.String())
-		}
-		again := writer(t, http.MethodPost, path, key, body)
-		requireRunAgain(t, "the writer's repeat", first, again)
-		requireNamesKey(t, "the writer's repeat", again, key)
+		apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+			key := "repeat-refused-finding-" + routes.Version
+			reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
+			path := routes.Under(own.Issue, apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings"))
+			body := map[string]any{"text": "Every reader of the project would see this.", "visibility": graphstore.VisibilityProject}
+			first := writer(t, http.MethodPost, path, key, body)
+			refusedWider(t, "the writing session's project finding under its own lens", first)
+			requireNamesKey(t, "the writing session's refused finding", first, key)
+			fresh := other(t, http.MethodPost, path, "", body)
+			apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
+			repeat := other(t, http.MethodPost, path, key, body)
+			requireRunAgain(t, "the other session's repeat", fresh, repeat)
+			requireNamesKey(t, "the other session's repeat", repeat, key)
+			_, freshText := testserver.RefusalOf(t, fresh)
+			if _, text := testserver.RefusalOf(t, repeat); text != freshText {
+				t.Fatalf("the other session's repeat answers %s, want its fresh request's %s", repeat.Body.String(), fresh.Body.String())
+			}
+			if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
+				t.Fatalf("the other session's repeat names the refused finding under %s: %s", reserved.Address, repeat.Body.String())
+			}
+			again := writer(t, http.MethodPost, path, key, body)
+			requireRunAgain(t, "the writer's repeat", first, again)
+			requireNamesKey(t, "the writer's repeat", again, key)
+			before := reasoningRows(t)
+			changed := writer(t, http.MethodPost, path, key, map[string]any{"text": "Only the writer would see this.", "visibility": graphstore.VisibilityAuthor})
+			if changed.Code != http.StatusCreated || apitest.Replayed(changed) {
+				t.Fatalf("the writer's request with another body under the refused request's key: status=%d replayed=%t body=%s, want 201, not replayed, since the key holds nothing",
+					changed.Code, apitest.Replayed(changed), changed.Body.String())
+			}
+			requireNamesKey(t, "the writer's request with another body", changed, key)
+			if written := reasoningRows(t); written == before {
+				t.Fatalf("the writer's request with another body left the %d rows of reasoning nodes and tuples as they were, want its finding", written)
+			}
+		})
 	})
 
 	t.Run("a refused settle repeated once its lens is proposed", func(t *testing.T) {
-		const key = "repeat-refused-settle"
-		proposed := graphstore.KindLens + "/" + lens(t, "botec", graphstore.VisibilityProject).ID
-		path := under + apitest.NodePath(proposed, "settle")
-		first := writer(t, http.MethodPost, path, key, map[string]any{})
-		if code, _ := testserver.RefusalOf(t, first); first.Code != http.StatusConflict || code != apicode.NodeNotProposed.V1Name() {
-			t.Fatalf("the writing session's settle of a live lens: status=%d body=%s, want 409 %s", first.Code, first.Body.String(), apicode.NodeNotProposed.V1Name())
-		}
-		apitest.RequireTaken(t, "the writing session proposes its lens",
-			writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
-		before := reasoningRows(t)
-		again := writer(t, http.MethodPost, path, key, map[string]any{})
-		if again.Code != http.StatusOK || apitest.Replayed(again) {
-			t.Fatalf("the writing session's repeat of the settle once its lens is proposed: status=%d replayed=%t body=%s, want 200, not replayed",
-				again.Code, apitest.Replayed(again), again.Body.String())
-		}
-		if state := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again).Node.State; state != graphstore.StateSettled {
-			t.Fatalf("the repeat of the settle leaves the lens %s, want %s", state, graphstore.StateSettled)
-		}
-		if settled := reasoningRows(t); settled == before {
-			t.Fatalf("the repeat of the settle left the %d rows of reasoning nodes and tuples as they were, want its write", settled)
-		}
-		kept := writer(t, http.MethodPost, path, key, map[string]any{})
-		requireKept(t, "the writing session's next repeat of the settle", again, kept, stateAddress)
+		apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+			key := "repeat-refused-settle-" + routes.Version
+			proposed := graphstore.KindLens + "/" + lens(t, "botec", graphstore.VisibilityProject).ID
+			method, path, body := routes.Settle(own.Issue, proposed)
+			first := writer(t, method, path, key, body)
+			if code, _ := testserver.RefusalOf(t, first); first.Code != http.StatusConflict || code != apicode.NodeNotProposed.V1Name() {
+				t.Fatalf("the writing session's settle of a live lens: status=%d body=%s, want 409 %s", first.Code, first.Body.String(), apicode.NodeNotProposed.V1Name())
+			}
+			apitest.RequireTaken(t, "the writing session proposes its lens",
+				writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
+			before := reasoningRows(t)
+			again := writer(t, method, path, key, body)
+			if again.Code != http.StatusOK || apitest.Replayed(again) {
+				t.Fatalf("the writing session's repeat of the settle once its lens is proposed: status=%d replayed=%t body=%s, want 200, not replayed",
+					again.Code, apitest.Replayed(again), again.Body.String())
+			}
+			if state := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again).Node.State; state != graphstore.StateSettled {
+				t.Fatalf("the repeat of the settle leaves the lens %s, want %s", state, graphstore.StateSettled)
+			}
+			if settled := reasoningRows(t); settled == before {
+				t.Fatalf("the repeat of the settle left the %d rows of reasoning nodes and tuples as they were, want its write", settled)
+			}
+			kept := writer(t, method, path, key, body)
+			requireKept(t, "the writing session's next repeat of the settle", again, kept, stateAddress)
+		})
 	})
 
 	jobKeyLogin := func(t *testing.T, probe string) string {
@@ -679,6 +709,75 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		first := hers(t, http.MethodPost, under+"/lenses", key, body)
 		apitest.RequireTaken(t, "the person's session's lens", first, http.StatusCreated)
 		requireKept(t, "the person's sign-in's repeat", first, person(t, http.MethodPost, under+"/lenses", key, body), lensAddress)
+	})
+}
+
+// TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes: while a document's block index is
+// owed, a repeat of a keyed lens on one of its blocks reads that block as a fresh read of it does,
+// before and after the reconciliation indexes the owed version. It gives the kept lens on a decision
+// the owed version states, which the index does not hold yet, and withholds the kept lens on a check
+// the owed version drops, which the index of the version before still holds.
+func TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes(t *testing.T) {
+	t.Parallel()
+	lensOn := func(t *testing.T, handler http.Handler, issue, key, on string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice", key)
+	}
+	freshRead := func(t *testing.T, handler http.Handler, on string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "alice")
+	}
+	addressOf := func(t *testing.T, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, response).Address
+	}
+	requireKept := func(t *testing.T, what string, first, repeat *httptest.ResponseRecorder) {
+		t.Helper()
+		if repeat.Code != first.Code || !apitest.Replayed(repeat) || addressOf(t, repeat) != addressOf(t, first) {
+			t.Fatalf("%s: status=%d replayed=%t body=%s, want the kept %d %s, replayed", what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Code, first.Body.String())
+		}
+	}
+	requireWithheld := func(t *testing.T, what string, first, repeat *httptest.ResponseRecorder) {
+		t.Helper()
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != first.Code || !apitest.Replayed(repeat) || code != contracts.IdempotencyAnswerNotKept {
+			t.Fatalf("%s: status=%d replayed=%t body=%s, want %d %s, replayed", what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Code, contracts.IdempotencyAnswerNotKept)
+		}
+	}
+
+	t.Run("a lens on a decision the owed version states", func(t *testing.T) {
+		t.Parallel()
+		rig := testserver.NewOwedSpecRig(t)
+		decision := rig.Address("d1")
+		first := lensOn(t, rig.Handler, rig.Issue, "owed-decision", decision)
+		apitest.RequireTaken(t, "a lens on the owed version's decision", first, http.StatusCreated)
+		apitest.RequireTaken(t, "a fresh read of the owed version's decision", freshRead(t, rig.Handler, decision), http.StatusOK)
+		requireKept(t, "the repeat of the lens while the index is owed", first, lensOn(t, rig.Handler, rig.Issue, "owed-decision", decision))
+		rig.Reconcile()
+		apitest.RequireTaken(t, "a fresh read of the decision once indexed", freshRead(t, rig.Handler, decision), http.StatusOK)
+		requireKept(t, "the repeat of the lens once indexed", first, lensOn(t, rig.Handler, rig.Issue, "owed-decision", decision))
+	})
+
+	t.Run("a lens on a check the owed version drops", func(t *testing.T) {
+		t.Parallel()
+		rig := testserver.NewOwedSpecRig(t)
+		rig.Reconcile()
+		check := rig.Address("k2")
+		first := lensOn(t, rig.Handler, rig.Issue, "indexed-check", check)
+		apitest.RequireTaken(t, "a lens on the indexed check", first, http.StatusCreated)
+		dropped := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", rig.SecondVersion("k2"))
+		rig.Owed = dropped.Version.Number
+		if indexed := apitest.BlockIndexVersion(t, rig.Database, rig.SpecID); indexed != nil {
+			t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", rig.Owed, *indexed)
+		}
+		if fresh := freshRead(t, rig.Handler, check); fresh.Code == http.StatusOK {
+			t.Fatalf("a fresh read of the check the owed version drops answers %d %s, want a refusal", fresh.Code, fresh.Body.String())
+		}
+		requireWithheld(t, "the repeat of the lens while the index is owed", first, lensOn(t, rig.Handler, rig.Issue, "indexed-check", check))
+		rig.Reconcile()
+		if fresh := freshRead(t, rig.Handler, check); fresh.Code == http.StatusOK {
+			t.Fatalf("a fresh read of the dropped check once indexed answers %d %s, want a refusal", fresh.Code, fresh.Body.String())
+		}
+		requireWithheld(t, "the repeat of the lens once indexed", first, lensOn(t, rig.Handler, rig.Issue, "indexed-check", check))
 	})
 }
 
