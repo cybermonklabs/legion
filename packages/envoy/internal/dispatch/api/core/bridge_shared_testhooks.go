@@ -789,8 +789,6 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-type MyReviewsReadForTest = MyReviewsRead
-
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm

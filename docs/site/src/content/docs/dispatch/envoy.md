@@ -1382,9 +1382,7 @@ of the original message, and `reason` says why that message ended:
 What the daemon does depends on the original message:
 
 - **A notice of its outbox to an architect.** The daemon queues no copy and ends that notice with one
-  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue. It
-  keeps the key it published each such notice under for 7 days, so it still matches a notice that
-  comes after 72 hours.
+  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue.
   Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
   the daemon owes the architect that decision again, unless a later message has told it since. After
   `expired` it queues one new catch-up that names it. After `recipient_refused`, and for a tree
@@ -1399,7 +1397,9 @@ What the daemon does depends on the original message:
   not registered at the admission comes back, since the admission did not decide on it.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
-  architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
+  architect's notice that the daemon no longer knows. It knows the key of such a notice for 7 days
+  where the key names a creation time, and without an end where it names none. For each of these,
+  the daemon ends nothing and writes one warning,
   `stored notice of this daemon's own send that it does not settle: nothing is queued again and
   nothing ends`, with the key, the reason and the lane, and the issue and kind where the summary
   names them.
@@ -1484,18 +1484,11 @@ The listener's publish route refuses every wake subject, the shared one and each
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps these consumer names and the
-hand-off consumer's `legion-go-<token>-answers` as logical names, but for the two readers of its
-project's own wakes, `-wake-project` and `-private-wake`, which keep these names in both modes.
-Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
-carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
-own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
-connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
-` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
-covers the fixed ones. The daemon deletes none of those names: a name it retired is the
-operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
-(null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
-daemon at its start.
+The daemon uses these fixed consumer names and the hand-off consumer's `legion-go-<token>-answers`.
+In `legion.yaml`, `consumer_names` accepts only `fixed`; an absent key or one with no value (null) uses that default.
+The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+Write `consumer_names: fixed`, or remove the key.
+An empty string or any other value is refused.
 
 For those consumers, the NATS user the daemon connects as needs the permissions of the table below.
 
