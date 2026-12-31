@@ -1,0 +1,15 @@
+# nats-loss-look-without-names-is-done: a look that did not get the names counts as done, so no alarm tells that connections stay.
+# package: ./cmd/cipherd/
+# must fail: TestALookGoesOnWithoutTheNames
+--- a/packages/envoy/cmd/cipherd/connection_cut.go
++++ b/packages/envoy/cmd/cipherd/connection_cut.go
+@@ -125,9 +125,6 @@
+ 		}
+ 	}
+ 	l.logLists(listsErr)
+-	if lostErr != nil {
+-		return nil
+-	}
+ 	return l.ends.Looked(ctx, hubPart)
+ }
+ 
