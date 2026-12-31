@@ -3374,6 +3374,105 @@ async function unsavedOnItsLine(
 }
 
 /**
+ * A person's message starts a turn in an idle session. The plugin's server dies while the message's line waits for its record, and the person
+ * starts the server again. The message was taken more than a minute ago, so the new server hands it over again as a card, unless the plugin in
+ * Claude Code still names it as not read. Then the line is refused. The agent reads the message once, and it counts as handled.
+ */
+async function savedByNoServerWhenIdle(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  if (!holdsAt(scenarios.rig.plugin, "unknown-line") || !holdsAt(scenarios.rig.plugin, "a-card"))
+    throw new Refusal("This build does not say in which form a message is handed over");
+  const host = scenarios.host(join(dir, "an-idle-session"), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const words = tag("of-a-person");
+  const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
+  try {
+    await orRefuse("The session does not become idle", async () => !(await isBusy(host)));
+    const asked = model.requests.length;
+    const copies = (): number => relay.deliveries.filter(({ data }) => data.includes(words)).length;
+    const { rows } = shows(scenarios, host, words, asked);
+    const isRead = (): boolean => {
+      const { itself, quotes } = whatTheAgentHad(scenarios, words, asked);
+      return itself + quotes > 0;
+    };
+    // The server has taken the message, and hands it to Claude Code only once the message is old enough for a card.
+    steer("hand-over", "hold");
+    const sent = await send(scenarios, host, "person", words);
+    const handOvers = async (): Promise<Json[]> => (await events("hand-over")).filter(({ identity }) => identity?.person?.id === sent.messageId);
+    await orRefuse("The server does not hand the message over", async () => (await handOvers()).length > 0);
+    await Bun.sleep(CARD_AFTER_MS);
+    if (isRead() || linesOf(scenarios, words, 0).length > 0) throw new Refusal("Claude Code had the message before it was handed over");
+    steer("mod-before-next", "hold");
+    await orRefuse("The plugin did not ask for the record of the prompt's line", async () =>
+      (await events("mod-before-next")).some(({ dispatchMessageId }) => dispatchMessageId === sent.messageId)
+    );
+    const killedAt = Date.now();
+    await killServers(host);
+    const before = await handOvers();
+    steer("unknown-line", "hold");
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
+    await orRefuse("Claude Code started no new server while the line waited", () => serversOf(host).length > 0);
+    const awayMs = Date.now() - killedAt;
+    await orRefuse("The new server was not asked to save the line", async () => (await events("unknown-line")).length > 0);
+    await orRefuse("The new server did not hand the message over again", async () => (await handOvers()).length > before.length);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("the-line-waits");
+    const [first] = before;
+    const again = (await handOvers()).at(-1)!;
+    const whileItWaited = {
+      copies: copies(),
+      wasRead: isRead(),
+      forms: (await handOvers()).map(({ recordIds }) => String(recordIds)),
+      handedOverAgainAfterMs: again.at - first!.at,
+      isByTheNewServer: again.pid !== first!.pid,
+    };
+    const letGoAt = Date.now();
+    letGo();
+    await soon(isRead, COMES_AGAIN_MS);
+    await Bun.sleep(QUIET_MS * 2);
+    const isReadByItself = isRead();
+    await soon(() => doneAt(scenarios, host, words) !== undefined, COMES_AGAIN_MS);
+    const isDoneByItself = doneAt(scenarios, host, words) !== undefined;
+    await host.capture("after-it");
+    const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await Bun.sleep(QUIET_MS);
+    const seen = {
+      awayMs,
+      whileItWaited,
+      formsAtTheEnd: (await handOvers()).map(({ recordIds }) => String(recordIds)),
+      copies: copies(),
+      isReadByItself,
+      isDoneByItself,
+      isRead: isRead(),
+      mostInOneRequest: whatTheAgentHad(scenarios, words, asked),
+      requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
+      lines: linesOf(scenarios, words, letGoAt),
+      rows: await rows(),
+      ...(await toldAtTheEnd(scenarios, sent.messageId!)),
+      next,
+      doneAfterMs: (doneAt(scenarios, host, words) ?? Number.NaN) - letGoAt,
+    };
+    record(join(host.dir, "unsaved-line.jsonl"), { at: Date.now(), how: "a-new-server", then: "comes-again-in-an-idle-session", words, ...seen });
+    await host.capture("final");
+    const said = JSON.stringify(seen);
+    if (whileItWaited.wasRead || !whileItWaited.isByTheNewServer || whileItWaited.copies < 2 || whileItWaited.handedOverAgainAfterMs < CARD_AFTER_MS)
+      throw new Refusal(`The message did not come again while its line waited: ${said}`);
+    if (next.didThePromptCarryIt || next.wasInComposer) throw new Refusal(`The composer or the driver's prompt held the message: ${said}`);
+    assert(seen.mostInOneRequest.itself <= 1 && seen.mostInOneRequest.quotes <= 1, `The agent reads the person's message twice: ${said}`);
+    assert(isReadByItself, `The agent does not get the person's message by itself: ${said}`);
+    assert(isDoneByItself, `The agent read the message, and it does not count as done: ${said}`);
+  } finally {
+    letGo();
+    model.release(words);
+  }
+}
+
+/**
  * A person's message waits in Claude Code's queue while the agent's tool runs. The turn takes it, and a Stop ends that turn while the
  * plugin still waits for the record of its line. The person hears that the message did not run only where the agent never reads it.
  * The save is only slow, or the store is down for a part of the Stop, or it stays down until the Stop has its answer.
@@ -4369,9 +4468,14 @@ export async function claudeUnsavedLine(
     await comesAgain();
     return;
   }
+  if (process.env.HOST_RECORDS_UNSAVED_LINE === "idle") {
+    await savedByNoServerWhenIdle(scenarios, dir);
+    return;
+  }
   await sideBySide(
     [
       comesAgain,
+      () => savedByNoServerWhenIdle(scenarios, dir),
       () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on"),
       () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on-with-its-request-open"),
       () => unsavedOnItsLine(scenarios, dir, "a-new-server", "a-stop"),
