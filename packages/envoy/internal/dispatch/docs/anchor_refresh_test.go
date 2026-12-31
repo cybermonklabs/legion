@@ -400,8 +400,8 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 			}
 			orphan := anchoredMark{id: "00000000-0000-4000-8000-0000000000a1", markType: ref.Type,
 				anchor: model.Anchor{MarkID: ref.ID, BlockID: &held, Orphaned: true}}
-			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, map[pmdoc.MarkRef]int{}, stands,
-				blocksHoldingIDs(live, map[string]struct{}{held: {}}))
+			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, false, stands,
+				pmdoc.BlockIDSpans(live, map[string]struct{}{held: {}}))
 
 			for _, path := range []struct {
 				name   string
@@ -851,6 +851,7 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 		name, table, insert string
 		kind                MarkKind
 		besideMarkID        string
+		before, after       string
 	}{
 		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
 		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
@@ -858,6 +859,10 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 			name: "a resolved comment beside a mark whose id no row can hold", table: "comments",
 			kind: MarkComment, insert: resolvedCommentInsert, besideMarkID: "c-\x00",
 		},
+		{name: "a resolved comment whose words changed before the clear", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, before: "gamma"},
+		{name: "an answered ask whose words changed before the clear", table: "asks", kind: MarkAsk, insert: answeredAskInsert, before: "gamma"},
+		{name: "a resolved comment whose words changed after the clear", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, after: "gamma"},
+		{name: "an answered ask whose words changed after the clear", table: "asks", kind: MarkAsk, insert: answeredAskInsert, after: "gamma"},
 	} {
 		t.Run(closed.name, func(t *testing.T) {
 			t.Parallel()
@@ -880,7 +885,21 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 				"quote": "beta", "orphaned": false, "block_id": held,
 			})
 
-			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+			change := func(block int, with string) {
+				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					for _, run := range tree.Children[block].Children {
+						run.Text = strings.Replace(run.Text, "beta", with, 1)
+					}
+					return tree
+				})
+			}
+			words := "beta"
+			if closed.before != "" {
+				words = closed.before
+				change(0, words)
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, words))
 			if closed.besideMarkID != "" {
 				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 					outro := tree.Children[len(tree.Children)-1].Children[0]
@@ -897,13 +916,18 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 					closed.name, block, cleared, held)
 			}
 
-			tx, ledger := joinProbe(t, service)
-			if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
-				t.Errorf("prepare the close before the settlement: %v", err)
+			if closed.before == "" && closed.after == "" {
+				tx, ledger := joinProbe(t, service)
+				if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+					t.Errorf("prepare the close before the settlement: %v", err)
+				}
+				ledger.Discard()
+				if err := tx.Rollback(context.Background()); err != nil {
+					t.Fatalf("roll the prepared close back: %v", err)
+				}
 			}
-			ledger.Discard()
-			if err := tx.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll the prepared close back: %v", err)
+			if closed.after != "" {
+				change(1, closed.after)
 			}
 
 			settleCurrentGeneration(t, service, artifactID)
