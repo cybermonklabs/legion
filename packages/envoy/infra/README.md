@@ -24,6 +24,7 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
+- [`envoy-infra waiting-items-metrics`](docs/nats-hub.md#waiting-items-monitoring): serve the count, bytes and oldest age of the hub's waiting items beside a NATS server.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
   The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
   Every command outcome exits zero, including a refused read and a failed stdout write.
@@ -267,7 +268,7 @@ it names; a live hold's done record deleted; an ended hold's `released` entry de
 back under any hold's entries while that hold's journal stays; or an entry from another history
 put back above a live hold. Every `released` restore is then refused, and a `held` one too unless
 the log's latest entry is that hold's own and its done record is there; with
-`BROKER_NATS_HOLD_READ=true` every client but the operator is refused meanwhile. No route can tell
+`BROKER_NATS_HOLD_READ=true` every client but the operator and the `connection-cut` login is refused meanwhile. No route can tell
 such a record from a live hold's journal a writer broke, and skipping it would free every client
 mid-hold. The refusal names the rows: 409 `below_floor` naming the hold whose done record does not
 verify, is older than one the broker saw, or holds an entry whose hold row the log does not hold
@@ -368,7 +369,7 @@ takes any write a listed key signs. So a rotation goes in this order:
    ```
 
    When the read listed the hold row, deleting it leaves the auth service's view unknown, so with
-   `BROKER_NATS_HOLD_READ=true` every client but the operator is refused from that delete until the
+   `BROKER_NATS_HOLD_READ=true` every client but the operator and the `connection-cut` login is refused from that delete until the
    restore; the hold step 2 runs under the new key re-signs the row, and then the read lists no
    hold row to delete. The read lists a cutover row only when step 2's re-signing was skipped, or
    for a leaked key, whose cutover rows are deleted, not re-signed. A deleted family has no cutover

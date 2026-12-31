@@ -1,0 +1,14 @@
+# nats-path-pool-login-as-paths: the login's own pool is told as the pool of the paths.
+# package: ./cmd/cipherd/
+# must fail: TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -99,7 +99,7 @@
+ func watchPathPool(registry *metrics.Registry, pool, login *pgxpool.Pool) {
+ 	name := "paths"
+ 	if pool == login {
+-		name = "login"
++		name = "paths"
+ 	}
+ 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+ 		{Name: "broker_nats_path_pool_connections", Help: "Database connections of the pool that reads the sessions' mail paths, by pool (paths, login) and state (busy, idle, opening)."},

@@ -1,0 +1,14 @@
+# nats-people-unstored-answers-have-no-limit: any number of answers wait to be stored.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAnswersHandedOutFirstAreWrittenTwoAtATimeAndWaitInABoundedNumber
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -73,7 +73,7 @@
+ 	}
+ 	kept := &keeping{
+ 		keeper:         keeper,
+-		unstored:       semaphore.NewWeighted(maxCached),
++		unstored:       semaphore.NewWeighted(1 << 40),
+ 		turns:          semaphore.NewWeighted(writesAtOnce),
+ 		log:            log,
+ 		unkept:         map[string]unkeptKind{},
