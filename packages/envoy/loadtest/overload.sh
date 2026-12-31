@@ -9,6 +9,8 @@
 #                                  one run of STEPS at RATE times the mix's hour, and its verdict
 #   overload.sh search|four|burst|overload|stalls|live [base|head]
 #                                  one part of the check
+#   overload.sh burst base|head SEED
+#                                  the burst with other arrivals than the check's own, kept beside it
 #   overload.sh all                every part, in the check's order
 #   overload.sh listener           what the loss of the listener costs GitHub's deliveries
 #   overload.sh report             one page of every verdict so far
@@ -486,11 +488,16 @@ cmd_four() {
   note "at the reference load $rate the head held in $heads of 2 runs"
 }
 
-mean_rate() { times "$(state .reference)" "$(awk -v b="${OVERLOAD_BURST:-4.6}" 'BEGIN { print 1 / b }')"; }
+mean_rate() {
+  state .reference >/dev/null || die "search first"
+  times "$(state .reference)" "$(awk -v b="${OVERLOAD_BURST:-4.6}" 'BEGIN { print 1 / b }')"
+}
 
 cmd_burst() {
+  local rate
+  rate=$(mean_rate)
   cmd_install "$1"
-  held "burst-$1" "$(mean_rate)" "before=$(minutes 2)@1,burst=$(minutes 10)@${OVERLOAD_BURST:-4.6},after=$(minutes 5)@1" || true
+  held "burst-$1${2:+-seed-$2}" "$rate" "before=$(minutes 2)@1,burst=$(minutes 10)@${OVERLOAD_BURST:-4.6},after=$(minutes 5)@1" -rng-seed "${2:-1}" || true
 }
 
 # cmd_overload: twice the highest load, raised until 5 % of the answers are refusals.
@@ -665,7 +672,8 @@ case $1 in
   run) [ $# -ge 4 ] || usage; shift; cmd_run "$@" ;;
   search) cmd_search ;;
   four) cmd_four ;;
-  burst | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
+  burst) cmd_burst "$(build_of "${2:-}")" "${3:-}" ;;
+  overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
   all)
     cmd_prepare
     cmd_search

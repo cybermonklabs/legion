@@ -24,7 +24,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
 | `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
 | `four` | Runs base, head, head and base at 90 % of that load. If the base misses in one, the load drops a step and the four run again. |
-| `burst` | Holds the burst's multiple of the mean rate for ten minutes. The rate is chosen so that the burst is the reference load. |
+| `burst` | Holds the burst's multiple of the mean rate for ten minutes. The rate is chosen so that the burst is the reference load. With a seed after the build, the arrivals are others, for a second reading of one build. |
 | `overload` | Sends twice the highest load for three minutes between two steps at the reference load, and more until 5 % of the answers are refusals. |
 | `stalls` | Stalls the commits for 60 s, then freezes the way to Postgres for 90 s, without live pages. |
 | `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
