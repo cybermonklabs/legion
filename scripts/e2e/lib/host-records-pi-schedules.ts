@@ -57,6 +57,7 @@ import { piAgentKeyAtSecondTakeover, piExternalSourceTakeover } from "./host-rec
 import { piOwnPictureReturnedCard, piOwnPictureStop } from "./host-records-pi-own-picture-stop";
 import { piLateCommandKilledAfterRefusal, piLateCommandKilledAfterHandOver } from "./host-records-pi-late-card-cut";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
+import { piRoleClaimCut } from "./host-records-pi-role-cut";
 import {
   piRefusedStopAnswer,
   piRetryAfterAnUnsavedCard,
@@ -274,6 +275,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: listenerOnlyTopic,
   },
   { case: "follows", name: "role-kept", placement: ["local", "pod"], run: roleKept },
+  { case: "follows", name: "role-claim-cut", placement: ["local"], run: piRoleClaimCut },
   {
     case: "follows",
     name: "role-message",
