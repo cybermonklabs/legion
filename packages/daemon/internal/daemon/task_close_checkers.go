@@ -43,7 +43,7 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 }
 
 // closedTaskCheckers answers, for an issue Dispatch shows done, the worker of an open production check
-// that holds an own task of the issue, by task key. The done issue's task reconcile keeps each such task,
+// that holds an own task of the issue, by task key: the worker ran a launch of the slot's current attempt. The done issue's task reconcile keeps each such task,
 // and the process its launch runs, until the check closes (taskgraph.Slot.Checking): the checking session
 // stays live and reachable between looks after its issue closes ("The production check" in
 // docs/site/src/content/docs/legion/concepts.md). The workers are the claims the linger and the grant route
@@ -85,7 +85,7 @@ func (w *workflowRuntime) closedTaskCheckers(ctx context.Context, snapshot dispa
 			return nil, err
 		}
 		for _, launch := range launches {
-			if slices.Contains(workers, launch.Claim) {
+			if launch.Attempt == slot.Attempt && slices.Contains(workers, launch.Claim) {
 				checking[slot.Key] = launch.Claim
 				break
 			}
