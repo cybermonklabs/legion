@@ -37,7 +37,7 @@ func controllerRuleRefusal(scope, needer string) string {
 }
 
 func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (controllerAdmission, bool, error) {
-	resolve, addressed := s.resolverOf(route.ProjectOf)
+	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed || !provesControllerSession(caller) {
 		return controllerAdmission{}, false, nil
 	}
