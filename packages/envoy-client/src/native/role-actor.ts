@@ -67,7 +67,9 @@ export class RoleActor extends Actor<Role, RoleEvent, RoleAct> {
         const answer = (word: HostWord) => this.on({ kind: "word", call, word });
         const failed = (error: unknown) => this.on({ kind: "failure", call, error });
         try {
-          const going = host.give({ role: name, ...item, answer });
+          const given =
+            item.kind === "unreadable" ? { kind: item.kind, copy: item.mail.copy } : item;
+          const going = host.give({ role: name, ...given, answer });
           if (going === undefined) break;
           going.catch(failed);
           this.awaitStart();

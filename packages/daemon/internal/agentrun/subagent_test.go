@@ -27,9 +27,8 @@ func TestThereIsAJobOrATurnFromAJobsStartToTheEndOfTheTurnWithItsResult(t *testi
 	t.Parallel()
 	const stopped, completed = launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted
 	for name, tc := range map[string]struct {
-		job  string
-		stop bool
-		// play is the rest of the turn that starts the job.
+		job   string
+		stop  bool
 		play  func(*agentruntest.Turn) agentruntest.Outcome
 		empty bool
 		ends  []launcherwire.EndReason
@@ -82,7 +81,7 @@ func TestThereIsAJobOrATurnFromAJobsStartToTheEndOfTheTurnWithItsResult(t *testi
 				}
 				var watching atomic.Bool
 				var reads, gaps atomic.Int32
-				r.watch = func() { // before each change of the journal
+				r.watch = func() {
 					if !watching.Load() {
 						return
 					}

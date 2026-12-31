@@ -20,16 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-// A recorded line is one that passed between a launcher, the adapter and Claude Code around a person's stop, or around a
-// compaction in which a job ended. The files are in testdata/claude-code-stops. The first line of each names the programs
-// and the day. Files in its directory not-seen are written by hand, in the same form: no run has shown these orders.
 type recorded struct {
 	At       float64        `json:"ms"`
-	Launcher string         `json:"launcher"` // prompt, steer or cancel
-	Adapter  string         `json:"adapter"`  // answers
+	Launcher string         `json:"launcher"`
+	Adapter  string         `json:"adapter"`
 	Claude   map[string]any `json:"claude"`
 	Update   map[string]any `json:"update"`
-	Text     string         `json:"text"` // of a prompt that is a command
+	Text     string         `json:"text"`
 	ID       string         `json:"id"`
 	Result   string         `json:"result"`
 }
@@ -54,14 +51,12 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 	return lines
 }
 
-// play lets the launcher send and stop where the recorded one did, and gives it each line of the adapter and of Claude
-// Code at its time, with this launcher's IDs. It returns the launcher with the viewer that sent the messages.
 func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string), after ...func(r *rig, line int)) (*rig, *viewer) {
 	t.Helper()
 	r := newRig(t)
 	r.agent.Steering, r.agent.Commands = true, []string{"compact"}
 	r.launch()
-	r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
+	r.turn("m-0", "Hello.").next()
 	pass(time.Second)
 	var asked string
 	ids, answers := make(map[string]string), make(map[string]func(string))
@@ -128,7 +123,6 @@ func byTheController(r *rig, turn string) {
 	go func() { _, _ = r.daemon.orders().CancelTurn(r.t.Context(), r.opened, turn) }()
 }
 
-// worksOn shows that the launcher could have started a turn: it does so for the next message.
 func (r *rig) worksOn() {
 	r.t.Helper()
 	before := len(r.prompts())
@@ -139,7 +133,6 @@ func (r *rig) worksOn() {
 	}
 }
 
-// left is what a launcher that dies leaves: its journal, the conversation, and the ends that the daemon has.
 type left struct {
 	line       int
 	dir, files string
@@ -177,7 +170,6 @@ func (r *rig) comesBack(from left) {
 	r.launch()
 }
 
-// running gives the background jobs that the last list in these lines names.
 func running(lines []recorded) (tasks []any) {
 	for _, line := range lines {
 		if listed, found := line.Claude["tasks"].([]any); found {
@@ -304,7 +296,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 				for _, death := range deaths {
 					sent := len(r.prompts())
 					r.comesBack(death)
-					pass(time.Minute) // A new try comes at once after a restart, and 5 seconds after an error.
+					pass(time.Minute)
 					if got := r.prompts()[sent:]; len(got) != 0 {
 						t.Fatalf("the launcher died after line %d, and after its restart it sent %q", death.line, got)
 					}

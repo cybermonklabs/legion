@@ -1,0 +1,27 @@
+# nats-hub-file-in-one-configmap: each text goes into one ConfigMap that can change, so the pod template stays and the servers reload a changed file.
+# package: ./infra/gcp/
+# must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -472,9 +472,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings,
+ 	}
+ 	holder := hubfile.SharedConfigMapName(s.name)
+ 	if auth.Layout != natslayout.StepNone {
+-		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
+-			return clusteredHubSettings{}, err
+-		}
++		s.fileConfigMap = s.name + "-config-accounts"
+ 		holder = s.fileConfigMap
+ 	}
+ 	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -76,7 +76,7 @@ func newClusteredHubFile(ctx *pulumi.Context, comp *ClusteredNatsHub, kubeconfig
+ 	}
+ 	return corev1.NewConfigMap(ctx, s.name+"-file", &corev1.ConfigMapArgs{
+ 		Metadata:  objectMeta(s.fileConfigMap, s.namespace),
+-		Immutable: pulumi.Bool(true),
++		Immutable: pulumi.Bool(false),
+ 		Data:      pulumi.StringMap{clusteredHubAuthConf: pulumi.String(s.authConf)},
+ 	}, pulumi.Parent(comp), pulumi.Provider(provider), pulumi.RetainOnDelete(true))
+ }

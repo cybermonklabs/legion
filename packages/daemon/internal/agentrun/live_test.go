@@ -31,23 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 )
 
-// The live tests run a real agent program behind its real ACP adapter, with a real model. Each one
-// skips without the variables that name them:
-//
-//	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp that
-//	                               docker/change-acp-adapter.sh changed
-//	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
-//	LEGION_TEST_CLAUDE_ACP         such a directory of @agentclientprotocol/claude-agent-acp
-//	LEGION_TEST_CLAUDE             the program of Claude Code, the one of that install when it is empty
-//	LEGION_TEST_MODEL_URL          the model gateway, which speaks the APIs of OpenAI and Anthropic under /v1
-//	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
-//	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model of OpenAI, openai when it is empty
-//
-// scripts/e2e/agent-view.sh runs them.
-//
-// A case says "the model did not" when the model did other things than it was asked. Such a run says
-// nothing about the launcher.
-
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
 // most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, of a
 // command while the model writes its last answer, and of a command after a person stopped the turn that started
@@ -81,9 +64,8 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	commands := []liveCase{{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}, {command, afterLateStop}}
 	for model, cases := range map[string][]liveCase{
 		"gpt-5.4-nano": commands,
-		// It calls its tools from a script.
 		"gpt-6-luna":   slices.Concat(commands, []liveCase{{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}, {subagent, afterLateStop}}),
-		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
+		"gpt-5.6-luna": {{subagent, whileIdle}},
 	} {
 		t.Run(model, func(t *testing.T) {
 			r := liveCodex(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
@@ -136,10 +118,6 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	t.Run("the launcher dies after a stop", func(t *testing.T) { r.diesAfterAStop(t, program, command) })
 }
 
-// subagentLeavesACommand lets a subagent end its turn while a command of its own runs. Claude Code tells the agent of
-// that in one turn, wakes the subagent when the command ends, and gives the agent its result in a turn after that. The
-// subagent's first answer is the ID of the command, which it has only from its tool: asked for a word, Haiku once said the word
-// and called no tool.
 func (r *liveRun) subagentLeavesACommand(t *testing.T) {
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
@@ -165,8 +143,6 @@ func (r *liveRun) subagentLeavesACommand(t *testing.T) {
 	wantHeld(t, r.rig)
 }
 
-// stopTakesWhatCameIn needs the change that the image makes in the adapter. Without it, Claude Code carries the message out
-// after the stop, and no client sees a word of that.
 func (r *liveRun) stopTakesWhatCameIn(t *testing.T) {
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", func() bool { return r.daemon.last().Turn == "" })
 	file := filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
@@ -190,8 +166,6 @@ func (r *liveRun) stopTakesWhatCameIn(t *testing.T) {
 	}
 }
 
-// stopReachesALateMessage sends a message into the last answer of a turn. Claude Code begins it after the result of that
-// turn, and the adapter has not answered the turn yet when the stop comes.
 func (r *liveRun) stopReachesALateMessage(t *testing.T) {
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", func() bool { return r.daemon.last().Turn == "" })
 	v, before, command := r.join(t), len(r.daemon.ends()), fmt.Sprintf("sleep 90.%d", time.Now().UnixNano())
@@ -216,8 +190,6 @@ func (r *liveRun) stopReachesALateMessage(t *testing.T) {
 	}
 }
 
-// stopsBeforeTheFirstWord sends a message, a second one into its turn, and the stop. It says whether that was all before
-// the first word. In before it puts how many turns had ended until then.
 func (r *liveRun) stopsBeforeTheFirstWord(t *testing.T, file string, before *int) bool {
 	eventually(t, 2*time.Minute, "the turn before did not end", func() bool { return r.daemon.last().Turn == "" })
 	v := r.join(t)
@@ -256,7 +228,7 @@ func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command live
 	}
 	earlier := len(told())
 	r.dies(t)
-	time.Sleep(20 * time.Second) // Claude Code writes a note of its own then, in a turn without a request to the model.
+	time.Sleep(20 * time.Second)
 	if turn := r.daemon.last().Turn; len(told()) != earlier || turn != "" {
 		t.Errorf("a person stopped the work, and after the restart the agent was told %q, and the turn %q runs", told()[earlier:], turn)
 	}
@@ -289,7 +261,6 @@ func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
 	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours had ended before", "subagent ", "command `"+held+"`")
 }
 
-// tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
 func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, parts ...string) {
 	t.Helper()
 	told := func() []string {
@@ -308,8 +279,6 @@ func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, p
 	wantHeld(t, r.rig)
 }
 
-// liveProgram is what the cases need of a program: the words that ask for a command which the turn waits
-// for, how often the conversation on the disk brings the model the result of a job, and the prompts in it.
 type liveProgram struct {
 	waits   string
 	writes  string
@@ -338,9 +307,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", free)
 	before := len(r.daemon.ends())
 	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
-	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	// The subagent can wait 30 seconds with one call, and answers with nothing when its command takes longer.
 	seconds, then := "25", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
 		seconds, then = "6", "After that one call, call no other tool in this turn: answer this message at once with a text, all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command. This holds for this turn only: when the output reaches you later, write it into the file as I asked."
@@ -368,7 +335,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 		}
 		eventually(t, 3*time.Minute, "the turn did not end", over)
 	}
-	turns, copies, quiet := 1, 0, 40*time.Second // The job would have ended by then.
+	turns, copies, quiet := 1, 0, 40*time.Second
 	if tc.ends != byStop {
 		turns, copies, quiet = 2, 1, 15*time.Second
 		if tc.ends != inLastAnswer {
@@ -387,7 +354,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 			}
 		}
 		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
-			if tc.ends == afterStop { // The stop also ended the request to write it.
+			if tc.ends == afterStop {
 				return len(r.daemon.ends()) > before+1
 			}
 			got, _ := os.ReadFile(file)
@@ -402,7 +369,6 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
-		// A slow disk can hold the save of a turn's start for longer than the agent needs for the whole turn.
 		if !slices.ContainsFunc(r.daemon.all(), func(state agentrun.State) bool { return state.Turn == end.Turn }) {
 			t.Errorf("the daemon did not see that the turn %s ran", end.Turn)
 		}
@@ -437,7 +403,6 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 }
 
-// runs says whether a process of this machine has this text in its command.
 func runs(text string) bool {
 	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	return slices.ContainsFunc(commands, func(path string) bool {
@@ -456,7 +421,6 @@ func claudeRows(t *testing.T, r *rig) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A row without an ID is no part of the conversation: the queue, and the record of each request.
 	return slices.DeleteFunc(strings.Split(string(raw), "\n"), func(line string) bool {
 		var row struct {
 			ID string `json:"uuid"`
@@ -465,7 +429,6 @@ func claudeRows(t *testing.T, r *rig) []string {
 	})
 }
 
-// notifications counts what Claude Code told the model about the end of the job with this command.
 func notifications(t *testing.T, r *rig, command, _ string) int {
 	t.Helper()
 	told, calls := 0, make(map[string]bool)
@@ -500,7 +463,6 @@ func notifications(t *testing.T, r *rig, command, _ string) int {
 	return told
 }
 
-// codexRow is a row of a conversation, as Codex keeps it.
 type codexRow struct {
 	Type    string `json:"type"`
 	Payload struct {
@@ -537,9 +499,6 @@ func rowsOf(t *testing.T, r *rig, thread string) []codexRow {
 	return rows
 }
 
-// given are the rows that brought this output of a job to the model: a message of the launcher or of Codex,
-// and what the tools gave back with which the model can wait for a job. Other calls hold what the model
-// wrote itself.
 func given(t *testing.T, rows []codexRow, output string) []codexRow {
 	t.Helper()
 	if output == "" {
@@ -561,9 +520,6 @@ func given(t *testing.T, rows []codexRow, output string) []codexRow {
 	return got
 }
 
-// longestGap reads the journal's file every few milliseconds until the case is over. It gives the longest time from
-// one read with an open turn or a job to the next one, where a read between the two had neither, the number of all
-// reads that had one, and the error of the last read that failed.
 func longestGap(t *testing.T, file string) func() (time.Duration, int, error) {
 	t.Helper()
 	over, ended := make(chan struct{}), make(chan struct{})
@@ -624,7 +580,6 @@ func liveSettings(t *testing.T, adapter string) (install, gateway, token string)
 	return install, gateway, strings.TrimSpace(string(text))
 }
 
-// liveAdapter is the command of the adapter with this name in an install.
 func liveAdapter(t *testing.T, install, name string) []string {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -643,7 +598,6 @@ func eventually(t *testing.T, wait time.Duration, not string, holds func() bool)
 	}
 }
 
-// liveRun is a runner with a real agent program, which can die and start again.
 type liveRun struct {
 	*rig
 	prepare func() (agentrun.Program, error)
@@ -706,7 +660,6 @@ func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
 }
 
-// liveRig makes the directory of a run with these files, and the settings of the runner in it.
 func liveRig(t *testing.T, files map[string]string, environment ...string) *rig {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "own-turns-")
@@ -737,7 +690,6 @@ func liveRig(t *testing.T, files map[string]string, environment ...string) *rig 
 	}}
 }
 
-// live runs the program until the test ends, and waits for its conversation.
 func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error)) *liveRun {
 	t.Helper()
 	run := &liveRun{rig: r, prepare: prepare}
@@ -751,7 +703,6 @@ func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error)) *live
 	return run
 }
 
-// open starts the runner, in the conversation of the run before.
 func (r *liveRun) open(t *testing.T) {
 	t.Helper()
 	program, err := r.prepare()
@@ -795,7 +746,6 @@ func (r *liveRun) close(t *testing.T) {
 	}
 }
 
-// dies ends the launcher and the program at once, and starts them again on the journal as it stood then.
 func (r *liveRun) dies(t *testing.T) {
 	t.Helper()
 	died := r.settings.Journal + ".died"
@@ -811,8 +761,6 @@ func (r *liveRun) dies(t *testing.T) {
 	r.open(t)
 }
 
-// clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's
-// text. Codex adds 140 MB to them in each run.
 func clearRun(dir string) error {
 	stays := []string{"claude", "claude/projects", "codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
 	var failed []error
@@ -827,7 +775,6 @@ func clearRun(dir string) error {
 	return errors.Join(failed...)
 }
 
-// liveTurn starts a turn and returns its ID.
 func (r *rig) liveTurn(t *testing.T, text string) string {
 	t.Helper()
 	answer := send(r, launcherwire.TurnRequest{ID: uuid.NewString(), Conversation: r.opened, Message: uuid.NewString(),
@@ -850,8 +797,6 @@ func wantNoGap(t *testing.T, gap func() (time.Duration, int, error)) {
 	}
 }
 
-// recorder writes each update of the program into the run's directory, with the job's end that the
-// launcher read in it, and each list of Claude Code's jobs, and knows which subagents run.
 type recorder struct {
 	agentrun.Program
 	updates *os.File
@@ -897,14 +842,12 @@ func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Sig
 	return p.Program.Extension(method, params)
 }
 
-// subagent says whether any subagent of the agent runs.
 func (p *recorder) subagent() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Contains(slices.Collect(maps.Values(p.subagents)), true)
 }
 
-// threads are the threads of Codex in which the agent's subagents ran.
 func (p *recorder) threads() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -915,7 +858,6 @@ func (p *recorder) threads() []string {
 	return all
 }
 
-// liveHost starts each command as a process of this machine, in a process group of its own.
 type liveHost struct {
 	errors    *slog.Logger
 	processes []*liveProcess

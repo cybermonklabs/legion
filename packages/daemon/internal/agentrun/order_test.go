@@ -36,8 +36,6 @@ func (p *slowEnd) Ending(response acp.PromptResponse, failure error) journal.End
 	return p.Program.Ending(response, failure)
 }
 
-// savesTheEnd says whether the saver of a turn's end asks. The watch for the prompt asks the same with the
-// same words, so only the stack tells them apart.
 func savesTheEnd() bool {
 	callers := make([]uintptr, 32)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
@@ -144,7 +142,7 @@ func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
 		"the launcher dies in it": {func(r *rig) { holds(r); r.dies() }, launcherwire.EndReasonInterrupted},
 		"a message comes in, and the launcher dies": {func(r *rig) {
 			holds(r)
-			r.view("write").asks("m-2", "And this.") // The adapter refuses it: no prompt runs.
+			r.view("write").asks("m-2", "And this.")
 			pass(time.Second)
 			r.dies()
 		}, launcherwire.EndReasonInterrupted},
@@ -169,7 +167,7 @@ func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
 				pass(time.Hour)
 				wantReasons(t, r, launcherwire.EndReasonStopped, test.reason)
 				wantPrompts(t, r, "Do it.")
-				r.view("write").prompt("m-2", "And this.") // Where the adapter refused it, its client sends it again.
+				r.view("write").prompt("m-2", "And this.")
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", "And this.")
 			})
@@ -346,6 +344,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

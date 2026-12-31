@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type call struct {
@@ -79,8 +80,6 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 
 const anew = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
 
-// goOn also speaks of stopped requests. The conversation still has each of them, and a model that is only told to go on can
-// take one up, also when the turn that broke off was for something else.
 func goOn(taskAgain bool) string {
 	const over = " A request that a person stopped is over: do not go on with it."
 	if taskAgain {
@@ -145,6 +144,12 @@ func missingBlock(block acp.ContentBlock) acp.ContentBlock {
 }
 
 func refusedPrompt(request savedRequest) []acp.ContentBlock {
+	if shimwire.LostToACorrection(request.answer.Status, request.answer.Body) {
+		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a report that you saved, because it already holds another report of the same launch with other facts. The answer has the status %d: %s\n\n"+
+			"The refused report is in the file `%s`. Do not do the work again, and do not send this report again: Dispatch keeps the report that it holds. "+
+			"If that report has the facts that you meant, for example because it is your correction, run `dispatch start-task` and go on. "+
+			"If it does not, tell your architect which facts are right and end your turn.", request.answer.Status, request.answer.Body, request.path))}
+	}
 	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
 		"The report is still in the file `%s`, and your architect hears of the refusal too. Do not do the work again. "+
 		"Run `dispatch start-task`. When you may start, correct what the answer names, or write the report anew, and report again. "+

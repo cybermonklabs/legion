@@ -53,7 +53,7 @@ func mergeBotRefusedKindSentence() string {
 	if len(kinds) > 1 {
 		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
 	}
-	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none."
+	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none, and a fixed sentence where the viewer cannot see a layer's pull request."
 }
 
 func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +71,16 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	sight, err := readMergeBotJournalSight(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, merges)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer := mergeBotJournalV2{Entries: make([]mergeBotJournalEntryV2, len(merges))}
 	for i, a := range merges {
 		staging := ""
@@ -82,7 +92,7 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
-			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
+			RefusedKind: a.RefusedKind, RefusedReason: sight.refusal(a), IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
 			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
 		if query.DrainIDs && a.Action == mergebot.MergeDrained {
 			answer.Entries[i].DrainID = a.DrainID

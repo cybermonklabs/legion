@@ -19,8 +19,6 @@ type part struct {
 	Block   int    `json:"block,omitempty"`
 }
 
-// written is a line of the file of writers: who wrote the Blocks blocks from this one on, or all of them to the
-// end of the row when Blocks is 0. A line without a Message says only that this one is saved.
 type written struct {
 	part
 	Blocks   int       `json:"blocks,omitempty"`
