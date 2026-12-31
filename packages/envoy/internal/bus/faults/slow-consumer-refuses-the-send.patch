@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -194,7 +194,7 @@
+ 	switch {
+ 	case !changed && !shared:
+ 		return nil
+-	case changed && refuses(last):
++	case changed && (shared || refuses(last)):
+ 		return last
+ 	case changed && (shared || errors.Is(last, nats.ErrPermissionViolation)):
+ 		if err := w.await(ctx, conn, last); err != nil {
