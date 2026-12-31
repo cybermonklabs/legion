@@ -239,6 +239,16 @@ func TestAStopThroughTheParentHoldsAFailedChildArchitectUntilTheChildsOwnTodo(t 
 
 func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopens(t *testing.T) {
 	t.Parallel()
+	t.Run("the suspension settles before reopening", func(t *testing.T) {
+		testHistoricalChildArchitectRetry(t, true)
+	})
+	t.Run("the suspension settles after reopening", func(t *testing.T) {
+		testHistoricalChildArchitectRetry(t, false)
+	})
+}
+
+func testHistoricalChildArchitectRetry(t *testing.T, settleBeforeReopen bool) {
+	t.Helper()
 	rig, clock := newChildArchitectRetryRig(t)
 	machine := admitChildForArchitectRetry(rig)
 	child := readIssue(t, rig.pool, doorChild)
@@ -253,11 +263,13 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
 		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
 	}
-	if drained, _ := rig.runner.drain(rig.ctx, doorChild, record.LaneKinds(record.LaneLifecycle)); !drained {
-		t.Fatal("the child's lifecycle outbox did not settle the linger's end")
-	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation {
-		t.Fatalf("the child after settling the linger's end = %+v, want its architect still failed at launch %d", got, failed.Generation)
+	if settleBeforeReopen {
+		if drained, _ := rig.runner.drain(rig.ctx, doorChild, record.LaneKinds(record.LaneLifecycle)); !drained {
+			t.Fatal("the child's lifecycle outbox did not settle the linger's end")
+		}
+		if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation {
+			t.Fatalf("the child after settling the linger's end = %+v, want its architect still failed at launch %d", got, failed.Generation)
+		}
 	}
 
 	fillSlotsWithOtherTrees(rig)
@@ -278,6 +290,34 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 	if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != failed.Generation {
 		t.Fatalf("the reopened tree queued %+v, want one retry of launch %d", starts, failed.Generation)
 	}
+	if settleBeforeReopen {
+		return
+	}
+
+	var endPending bool
+	if err := rig.pool.QueryRow(rig.ctx, `select exists (
+		select 1 from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'end_session' and payload->>'role' = 'architect')`, doorChild).Scan(&endPending); err != nil || !endPending {
+		t.Fatalf("the reopened tree has an architect suspension still queued = %t (%v), want it outstanding", endPending, err)
+	}
+	retries := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(retries) != 1 {
+		t.Fatalf("the reopened tree queued %+v, want only the architect's retry", retries)
+	}
+	called := len(rig.rt.Calls())
+	clock.advance(2 * time.Hour)
+	rig.runner.now = clock.Now
+	if err := rig.runner.runRow(rig.ctx, retries[0].row); err != nil {
+		t.Fatalf("deliver the due retry ahead of the suspension: %v", err)
+	}
+	if attempts := architectStartAttempts(rig); attempts != 1 {
+		t.Fatalf("the retry has %d attempts, want one attempt held by the pending suspension", attempts)
+	}
+	if launches := launchesSince(rig.rt, failed.Token, called); len(launches) != 0 {
+		t.Fatalf("the retry launched %+v while the suspension was still queued, want no launch", launches)
+	}
+	drainChildArchitectRetry(rig, clock, clock.Now().Add(time.Minute))
+	wantChildArchitectResume(rig, failed, called)
 }
 
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {

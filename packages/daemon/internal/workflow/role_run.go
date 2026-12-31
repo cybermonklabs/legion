@@ -28,6 +28,21 @@ func ActingStop(run record.RoleRun, root record.Issue) int64 {
 	return stop
 }
 
+// ChildArchitectRetryStops distinguishes a pending suspension from a stop that ends the retry.
+func ChildArchitectRetryStops(run record.RoleRun, root record.Issue) (ending, stopped bool) {
+	lastStart := lastStartRow(run)
+	for _, queued := range run.Queued {
+		if !StopActs(queued.ID, queued.Request, lastStart, &root) {
+			continue
+		}
+		if queued.Request.Op != "end_session" || queued.Request.Release {
+			return false, true
+		}
+		ending = true
+	}
+	return ending, false
+}
+
 func lastStartRow(run record.RoleRun) int64 {
 	if run.Claim == nil {
 		return 0
