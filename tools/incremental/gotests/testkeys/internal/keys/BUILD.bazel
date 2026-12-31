@@ -32,6 +32,7 @@ go_test(
         "stored_test.go",
         "subtests_test.go",
     ],
+    data = glob(["*.go"]),  # keep
     embed = [":keys"],
     shards = 13,  # keep
     tools = ["go_sdk"],  # keep

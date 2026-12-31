@@ -82,6 +82,7 @@ go_test(
     ] + glob(["testdata/**"]),  # keep
     embed = [":gotests_lib"],
     env = {"GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)"},  # keep
+    shards = 8,  # keep
     tools = ["go_sdk"],  # keep
     deps = [
         "//packages/envoy/testwait",
