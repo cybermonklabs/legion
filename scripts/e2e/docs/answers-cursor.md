@@ -19,7 +19,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
-It proves the answers read by cursor (`listSessionAnswers` and `listSessionAnswerChanges` in `packages/envoy/internal/dispatch/api/session_answers.go`, and `sessionanswers.Changes`) on the wire:
+It proves the answers read by cursor (`ListSessionAnswers` and `listSessionAnswerChanges` in `packages/envoy/internal/dispatch/api/conversations/session_answers.go`, and `sessionanswers.Changes`) on the wire:
 `GET /api/v1/agents/{session_id}/answers` with no `max_chars` answers `{session_id, since, total, items, cursor}`, and with `?after=<cursor>` answers `{session_id, cursor, changed, removed}`, where `changed` holds each item a write since the cursor touched, exactly as a full read renders it then, `removed` names by kind and id each touched item the session reached that the full read no longer renders, and `cursor` is the next read's.
 
 Each item below names an input and its default, then what it means.
@@ -92,9 +92,9 @@ Each item below names a step and how it is driven, then what must hold for it to
   The reader takes the request's own members from structured JSON and legacy slog text, so quoted user-agent text cannot supply timing fields.
 
 The retraction is the one write that goes through no route.
-No route of this build takes an answer back: a resolve, retraction or decline of an answered ask answers 409 `ASK_ANSWERED` (`transitionAskTx` in `api/ask_transitions.go`), a document's settlement retracts only an open ask (`docs/ask_blocks.go`), and `asks_answer_state_check` holds a row answered exactly when it carries an answer.
+No route of this build takes an answer back: a resolve, retraction or decline of an answered ask answers 409 `ASK_ANSWERED` (`Asks.close` in `usecases/asking/endings.go`), a document's settlement retracts only an open ask (`docs/ask_blocks.go`), and `asks_answer_state_check` holds a row answered exactly when it carries an answer.
 A retracted answer exists only as the rows a release before those rules left, which the driver writes as such a settlement wrote them, in one transaction under `ANS-1`'s owner lock (`store.QueueLockOwner`, then the issue's row `for no key update`, taking the transaction's id before the event's insert as `events.lockEventOwner` does):
-the ask's row resolved with no answer and the resolution `retracted` in the name of the system actor `document-settlement`, with the reason `removed from the document in version <n>`, its graph node (`node_kind`, `node_address`) cleared so the row is read as such a row is (`asks.NodeAnswerJSONOf`);
+the ask's row resolved with no answer and the resolution `retracted` in the name of the system actor `document-settlement`, with the reason `removed from the document in version <n>`, its graph node (`node_kind`, `node_address`) cleared so the row is read as such a row is (`rows.NodeAnswerJSONOf` in `asks/rows`);
 and that resolution's `ask.resolved` event appended on `ANS-1` at the issue's next seq, its payload the ask's `ask.answered` payload with no answer, the state `resolved` and that resolution, moving the issue's `last_seq` as the event broker does.
 
 Every step prints `== <step>`, what it read, and `ok <step> (<n>s)` or `FAIL <step>: <why>`; the first FAIL ends the run, exit 1, and a failed setup exits 2 naming what failed.

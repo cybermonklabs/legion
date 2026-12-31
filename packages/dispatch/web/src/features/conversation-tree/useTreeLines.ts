@@ -1,0 +1,142 @@
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+
+import type { AssembledTree } from "./assemble";
+import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
+import {
+  type Line,
+  type LineKind,
+  newLineKey,
+  type StoredNode,
+  saysMore,
+  unsaved,
+} from "./tree-lines";
+
+export {
+  type LiftPlace,
+  type LinePlace,
+  NEW_POST_PAUSE_MS,
+  POST_PAUSE_MS,
+} from "./tree-line-store";
+
+export interface TreeLines {
+  readonly lines: readonly Line[];
+  readonly live: string | null;
+  readonly sending: ReadonlySet<string>;
+  open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
+  reopen(key: string): void;
+  type(key: string, text: string): void;
+  setNegative(key: string, text: string): void;
+  setKind(key: string, kind: LineKind, text: string, place?: LiftPlace): void;
+  move(key: string, place: LinePlace): void;
+  leave(key: string): void;
+  remove(key: string): void;
+  drop(keys: readonly string[]): void;
+}
+
+export function useTreeLines({
+  issueKey,
+  login,
+  treeNow,
+  readAt,
+  readAgain,
+  onCreated,
+}: {
+  readonly issueKey: string;
+  readonly login: string;
+  readonly treeNow: RefObject<AssembledTree>;
+  readonly readAt: number;
+  readonly readAgain: () => void;
+  readonly onCreated?: (key: string, stored: StoredNode) => void;
+}): TreeLines {
+  const client = useQueryClient();
+  const store = treeLineStore(login, issueKey);
+  const shown = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const [live, setLive] = useState<string | null>(() => {
+    const waiting = store
+      .snapshot()
+      .lines.filter((line) =>
+        line.stored === undefined
+          ? line.create === undefined || saysMore(line, line.create)
+          : line.edit === undefined && line.failed === undefined && unsaved(line)
+      );
+    const neverSent = waiting.filter(
+      (line) => line.stored === undefined && line.create === undefined && line.failed === undefined
+    );
+    return (neverSent.at(-1) ?? waiting.at(-1))?.key ?? null;
+  });
+  const now: LinesPage = { client, live, onCreated, readAgain, readAt, treeNow };
+  const page = useRef(now);
+  page.current = now;
+
+  useEffect(() => store.attach(page), [store]);
+
+  useEffect(() => {
+    store.treeRead(readAt);
+  }, [readAt, store]);
+
+  const showLive = useCallback((change: (now: string | null) => string | null) => {
+    page.current = { ...page.current, live: change(page.current.live) };
+    setLive(change);
+  }, []);
+
+  const open = useCallback(
+    (place: LinePlace, kind: LineKind = "post", respondsTo?: string): string => {
+      const key = newLineKey();
+      store.open({
+        ...place,
+        key,
+        kind,
+        text: "",
+        ...(respondsTo === undefined ? {} : { respondsTo }),
+      });
+      showLive(() => key);
+      return key;
+    },
+    [showLive, store]
+  );
+
+  const reopen = useCallback((key: string) => showLive(() => key), [showLive]);
+
+  const leave = useCallback(
+    (key: string) => {
+      showLive((now) => (now === key ? null : now));
+      store.leave(key);
+    },
+    [showLive, store]
+  );
+
+  const remove = useCallback(
+    (key: string) => {
+      store.remove(key);
+      showLive((now) => (now === key ? null : now));
+    },
+    [showLive, store]
+  );
+
+  return useMemo(
+    () => ({
+      drop: store.drop,
+      leave,
+      live,
+      lines: shown.lines,
+      move: store.move,
+      open,
+      remove,
+      reopen,
+      sending: shown.sending,
+      setKind: store.setKind,
+      setNegative: store.setNegative,
+      type: store.type,
+    }),
+    [leave, live, open, remove, reopen, shown, store]
+  );
+}

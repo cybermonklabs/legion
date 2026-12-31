@@ -116,7 +116,9 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	listener, daemon := "listener/dev-stack/*="+listenerAccount, "daemon/-/-="+daemonAccount
 	measure, dispatch := "measure/-/*=google:"+measureAccount, "dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch"
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook, noIssuers)
+	broker := "broker-wake/-/*=system:serviceaccount:example-ns:broker"
+	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -124,6 +126,8 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 		{Kind: NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true, Text: measure},
 		{Kind: NATSDispatch, MachineID: "example-dispatch", Account: inCluster("system:serviceaccount:dispatch:dispatch"), AllProjects: true, Text: dispatch},
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
+		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: broker},
+		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:other-broker"), AllProjects: true, Text: otherBroker},
 	}, services)
 	none, err := ParseNATSServices("  ", noIssuers)
 	require.NoError(t, err)
@@ -188,6 +192,13 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a machine id whose durable name is too long": "listener/" + strings.Repeat("a", 250) + "/*=" + listenerAccount,
 		"an edge machine id holding the escape":       "edge-listener/a%2Eb/PRIV=" + edgeAccount,
 		"a scope that is neither":                     "daemon/-/PROJ=" + daemonAccount,
+		"a broker wake with a machine id":             "broker-wake/host-a/*=" + daemonAccount,
+		"a broker wake with an empty machine id":      "broker-wake//*=" + daemonAccount,
+		"a broker wake with exchange scope":           "broker-wake/-/-=" + daemonAccount,
+		"a broker wake with project scope":            "broker-wake/-/PROJ=" + daemonAccount,
+		"a broker wake with empty scope":              "broker-wake/-/=" + daemonAccount,
+		"a broker wake with too few parts":            "broker-wake/-=" + daemonAccount,
+		"a broker wake with too many parts":           "broker-wake/-/*/extra=" + daemonAccount,
 		"no account":                                  "daemon/-/-",
 		"too few parts":                               "daemon/-=" + daemonAccount,
 		"an account of neither form":                  "daemon/-/-=example-daemon",
@@ -267,6 +278,36 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-read-service"
+	const store, answer = "catchup-store/-/*=" + account, "catchup-answer/-/*=" + account
+	services, err := ParseNATSServices(store+" "+answer, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSCatchupStore, Account: inCluster(account), AllProjects: true, Text: store},
+		{Kind: NATSCatchupAnswer, Account: inCluster(account), AllProjects: true, Text: answer},
+	}, services)
+	for i, user := range []string{"catchup-store", "catchup-answer"} {
+		require.Equal(t, user+"/"+account, services[i].Name())
+		require.Equal(t, user, services[i].User())
+		for _, asked := range []string{"catchup-store", "catchup-answer", "service"} {
+			require.Equal(t, asked == user, services[i].HasUser(asked), "%s asked for as %s", user, asked)
+		}
+		for entry, why := range map[string]string{
+			user + "/host-a/*=" + account:                             "names a machine id, which a " + user + "'s grant does not take",
+			user + "/-/-=" + account:                                  "scopes the read service to exchange projects",
+			user + "/-/PRIV=" + account:                               "must be <kind>/<machine id or ->/<scope>=<account>",
+			user + "/-/*=google:" + measureAccount:                    "must name a Kubernetes ServiceAccount",
+			user + "/-/*=" + account + " " + user + "/-/*=" + account: "both entries are asked for by the user \"" + user + "\"",
+		} {
+			_, err := ParseNATSServices(entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
+		}
+	}
+	_, err = ParseNATSServices("catchup-census/-/*="+account, noIssuers)
+	require.ErrorContains(t, err, "the kind one of")
+}
+
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
 	for raw, why := range map[string]string{
@@ -276,6 +317,29 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+func TestParseNATSServicesReadsTheRoleServiceKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-role-service"
+	const raw = "role-service/-/*=" + account
+	services, err := ParseNATSServices(raw+" daemon/-/*="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 2)
+	require.Equal(t, NATSService{Kind: NATSRoleService, Account: inCluster(account), AllProjects: true, Text: raw}, services[0])
+	require.Equal(t, "role-service/"+account, services[0].Name())
+	require.Equal(t, natscred.RoleServiceUser, services[0].User())
+	require.True(t, services[0].HasUser("role-service"))
+	require.False(t, services[0].HasUser(natscred.ServiceUser))
+	require.False(t, services[1].HasUser("role-service"))
+	for entry, why := range map[string]string{
+		"role-service/host-a/*=" + account: "names a machine id, which a role-service's grant does not take",
+		"role-service/-/-=" + account:      "scopes the role service to exchange projects",
+		"role-service/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
+		raw + " " + raw:                    `both entries are asked for by the user "role-service"`,
+	} {
+		_, err := ParseNATSServices(entry, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
 	}
 }
 
@@ -379,6 +443,25 @@ func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
 			_, err := ParseNATSServices(tc.raw, noIssuers)
 			require.ErrorContains(t, err, tc.why)
 		})
+	}
+}
+
+func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-roles"
+	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account
+	services, err := ParseNATSServices(storage+" "+other, noIssuers)
+	require.NoError(t, err, "one account holds the storage entry beside an entry for the user service")
+	require.Equal(t, NATSService{Kind: NATSRoleStorage, Account: inCluster(account), AllProjects: true, Text: storage}, services[0])
+	require.Equal(t, "role-storage/"+account, services[0].Name())
+	require.Equal(t, []string{natscred.RoleStorageUser}, services[0].Users())
+	for raw, why := range map[string]string{
+		"role-storage/host-a/*=" + account: "names a machine id, which a role-storage's grant does not take",
+		"role-storage/-/-=" + account:      "holds the role service's storage to its exchange projects",
+		"role-storage/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
+		storage + " " + storage:            `both entries are asked for by the user "role-storage"`,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 }
 
@@ -615,6 +698,19 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 			require.ErrorContains(t, err, fmt.Sprintf("names the account %s in both %s and %s", account, strconv.Quote(row.first), strconv.Quote(row.second)))
 			require.ErrorContains(t, err, "one account connects as one service for each CONNECT user, and both entries are asked for by the user "+strconv.Quote(row.user))
 		})
+	}
+}
+
+func TestTwoEdgeEntriesShareNoMachineID(t *testing.T) {
+	t.Parallel()
+	const first = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:edge-one"
+	const second = "edge-listener/edge-a/OTHER=system:serviceaccount:example-ns:edge-two"
+	_, err := ParseNATSServices(first+" "+second, noIssuers)
+	require.ErrorContains(t, err, fmt.Sprintf("gives the machine id edge-a to both %q and %q", first, second))
+	for _, other := range []string{strings.Replace(second, "edge-a", "edge-b", 1), strings.Replace(second, "edge-listener/edge-a/OTHER", "listener/edge-a/*", 1)} {
+		services, err := ParseNATSServices(first+" "+other, noIssuers)
+		require.NoError(t, err)
+		require.Len(t, services, 2)
 	}
 }
 

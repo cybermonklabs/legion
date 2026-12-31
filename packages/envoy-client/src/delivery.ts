@@ -19,6 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
+  dispatchRecordSubjectParts,
   ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
@@ -30,7 +31,10 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
+  PRIVATE_PREFIX,
   perSessionForm,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -57,9 +61,14 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
+import { nodeChangeLines } from "./node-change";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
+const PUBLISHER_NAME = new RegExp(
+  `^[\\s\\u0085]*(?:${ENVELOPE_SOURCES.join("|")})[\\s\\u0085]*$`,
+  "iu"
+);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
 const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
   z.object({
@@ -145,6 +154,7 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
+  readonly key?: string;
 };
 
 export async function postDeliveryReply(
@@ -155,7 +165,7 @@ export async function postDeliveryReply(
   userAgent?: string,
   options: DispatchClientOptions = {}
 ): Promise<void> {
-  const { followUp, ...reply } = result;
+  const { followUp, key, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
@@ -172,6 +182,7 @@ export async function postDeliveryReply(
     },
     {
       ...(followUp === undefined ? {} : { followUp }),
+      ...(key === undefined ? {} : { key }),
       ...(delivery.direct === true ? { direct: true } : {}),
     }
   );
@@ -230,12 +241,14 @@ export async function* readArrivals<Message>(
   }
 }
 
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
@@ -482,8 +495,12 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
+export function senderName(envelope: Pick<InboundEnvelope, "source" | "source_session">): string {
+  return envelope.source_session ?? (envelope.source || "agent");
+}
+
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender = envelope.source_session ?? envelope.source ?? "unknown";
+  const sender = senderName(envelope);
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
@@ -544,6 +561,7 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "message.edited": MessagePayloadSchema,
   "message.deleted": MessagePayloadSchema,
   "child.status": ChildStatusPayloadSchema,
+  "node.changed": NodeChangedPayloadSchema,
 };
 function topicDocument(
   topic: string | undefined
@@ -752,12 +770,14 @@ function dispatchCompact(
         "previous" in ask.data && ask.data.previous !== undefined
           ? textHead(ask.data.previous.question)
           : undefined;
+      const under = event.type === "ask.opened" ? ask.data.under : undefined;
       record = {
         ...record,
         ...(options.length === 0 ? {} : { options }),
         ...(quote === undefined || quote === "" ? {} : { quote: textHead(quote) }),
         ...(document === undefined ? {} : { document }),
         ...(previous === undefined ? {} : { previous }),
+        ...(under === undefined || under === "" ? {} : { under }),
       };
       break;
     }
@@ -1035,6 +1055,64 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): D
   }
 }
 
+function privateRecordMatches(
+  subject: string,
+  envelope: Pick<InboundEnvelope, "source" | "topic">,
+  frame: DispatchFrame
+): boolean {
+  const record = dispatchRecordSubjectParts(subject);
+  return (
+    record !== undefined &&
+    envelope.source === "dispatch" &&
+    (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
+    "event" in frame &&
+    frame.delivery === undefined &&
+    frame.event.project === record.project &&
+    frame.event.issue_key === record.issueKey &&
+    frame.event.type === record.eventType
+  );
+}
+
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    dispatchRecordSubjectParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.dedupe_key?.startsWith("envoy.too_large.") !== true
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
+}
+
+export function inboundInterestSubject(raw: string, subject: string): string | undefined {
+  if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
+  try {
+    const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
+    if (!envelope.success || envelope.data.payload === undefined) return undefined;
+    return tooLargeRecordNoticeMatches(subject, envelope.data) ||
+      privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
+      ? publicForm(subject)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function privateRecordRefused(envelope: InboundEnvelope, subject: string | undefined): boolean {
+  const topic = subject ?? envelope.topic;
+  return (
+    envelope.source === "dispatch" &&
+    topic?.startsWith(PRIVATE_PREFIX) === true &&
+    (envelope.payload === undefined ||
+      !privateRecordMatches(topic, envelope, parseDispatchFrame(envelope.payload)))
+  );
+}
+
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
 
 function encodeWithin(value: unknown, maxBytes: number): string | undefined {
@@ -1108,6 +1186,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
+  readonly late?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1117,6 +1196,12 @@ export type InboundEnvelopeReading =
       readonly parseIssues: readonly string[];
     }
   | { readonly kind: "unrecognised"; readonly content: string };
+
+function withoutPublisherAsSession(envelope: Partial<InboundEnvelope>): InboundEnvelope {
+  return PUBLISHER_NAME.test(envelope.source_session ?? "")
+    ? { ...envelope, source: envelope.source ?? "", source_session: undefined }
+    : { ...envelope, source: envelope.source ?? "unknown" };
+}
 
 export function readInboundEnvelope(
   raw: string,
@@ -1139,7 +1224,9 @@ export function readInboundEnvelope(
     };
   }
   const parsed = InboundEnvelopeSchema.safeParse(value);
-  if (parsed.success) return { kind: "envelope", envelope: parsed.data, parseIssues: [] };
+  if (parsed.success) {
+    return { kind: "envelope", envelope: withoutPublisherAsSession(parsed.data), parseIssues: [] };
+  }
   const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
   const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
   if (!tolerant.success) {
@@ -1153,8 +1240,11 @@ export function readInboundEnvelope(
       }),
     };
   }
-  const data = tolerant.data as Partial<InboundEnvelope>;
-  return { kind: "envelope", envelope: { ...data, source: data.source ?? "unknown" }, parseIssues };
+  return {
+    kind: "envelope",
+    envelope: withoutPublisherAsSession(tolerant.data as Partial<InboundEnvelope>),
+    parseIssues,
+  };
 }
 
 export function topicNamesReader(topic: string | undefined, sessionID: string): boolean {
@@ -1222,6 +1312,20 @@ export function dispatchNotice(
           ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
           : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
     };
+  }
+  if (event.type === "node.changed") {
+    const changed = NodeChangedPayloadSchema.safeParse(event.payload);
+    const nodes = changed.success ? (changed.data.nodes ?? []) : [];
+    if (nodes.length > 0) {
+      const issue = event.issue_key ?? dispatchOwner(event, topic);
+      const actor = event.actor.id ?? "someone";
+      return {
+        kind: "notice",
+        content: nodes
+          .map((node) => nodeChangeLines(issue, actor, node, sessionID).join("\n"))
+          .join("\n\n"),
+      };
+    }
   }
   return undefined;
 }
@@ -1396,20 +1500,23 @@ export type DispatchCardContext = {
   readonly topic: string | undefined;
   readonly toReader: boolean;
   readonly skipNothing: boolean;
+  readonly late: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
+  const topic = subject ?? envelope.topic;
   return {
     envelope,
     sessionID,
-    topic: subject ?? envelope.topic,
+    topic: topic === undefined ? undefined : publicForm(topic),
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
+    late,
   };
 }
 
@@ -1608,7 +1715,8 @@ export function inboundCardRecord(
   const role = isLegionDaemonSession(envelope.source_session ?? "")
     ? undefined
     : envelope.sender?.roles?.[0];
-  const wantsNoReply = envelope.expects_reply === false;
+  const isLateSideQuestion = context.late && event?.delivery?.mode === "btw";
+  const wantsNoReply = isLateSideQuestion || envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
     parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
@@ -1628,7 +1736,9 @@ export function inboundCardRecord(
     ...(envelope.kept_at === undefined ? {} : { kept_at: inboundTimestamp(envelope.kept_at) }),
     ...(envelope.expires_at === undefined ? {} : { by: inboundTimestamp(envelope.expires_at) }),
     ...(envelope.urgency === undefined ? {} : { urgency: envelope.urgency }),
-    ...(envelope.expects_reply === undefined ? {} : { expects_reply: envelope.expects_reply }),
+    ...(envelope.expects_reply === undefined || isLateSideQuestion
+      ? {}
+      : { expects_reply: envelope.expects_reply }),
     ...(inReplyTo === undefined ? {} : { re: inReplyTo }),
     ...(envelope.supersedes === undefined ? {} : { supersedes: envelope.supersedes }),
     ...(reply === undefined ? {} : { reply_with: reply }),
@@ -1655,7 +1765,7 @@ export function inboundCardRecord(
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? "unknown"}`,
+          note: `body names session ${foreignSession}; the sender is ${senderName(envelope)}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };
@@ -1705,12 +1815,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
   const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing });
+  if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

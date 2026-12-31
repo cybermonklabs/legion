@@ -208,11 +208,10 @@ function RepositoryList({
         <MultiSelect
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
-          emptyMessage={
-            projects.isPending ? "Loading repositories…" : "No repository matches that."
-          }
+          emptyMessage="No repository matches that."
           error={refused ? NOT_OWNER_NAME : failure}
           label={repoControlName(issueKey)}
+          loadingMessage={projects.isPending ? "Loading repositories…" : undefined}
           mode="single"
           onCreate={give}
           onOpenChange={(next) => {
@@ -248,7 +247,7 @@ function RepositoryList({
       {failure === null ? null : (
         <QueryError
           message={failure}
-          onRetry={() => void projects.refetch()}
+          onRetry={() => projects.refetch()}
           retrying={projects.isFetching}
         />
       )}

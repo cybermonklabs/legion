@@ -9,6 +9,7 @@ go_library(
         "plan_transition.go",
         "run.go",
         "terminal.go",
+        "turns.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingrun",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -17,6 +18,7 @@ go_library(
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -25,7 +27,10 @@ go_test(
     name = "goingrun_test",
     srcs = [
         "goingrun_test.go",
+        "grant_owner_rule_test.go",
+        "limits_owner_rule_test.go",
         "lock_waits_test.go",
+        "shape_sources_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/goingrun/goingrun_test.tsv",
     embed = [":goingrun"],

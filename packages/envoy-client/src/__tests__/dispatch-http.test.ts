@@ -2189,19 +2189,24 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(summary, 201),
     jsonResponse([summary]),
-    jsonResponse({ ...summary, body }),
+    jsonResponse({ items: [{ ...summary, body }], total: 2, limit: 1, offset: 0 }),
+    jsonResponse({ items: [], total: 0, limit: 1, offset: 0 }),
     jsonResponse({ ...summary, body }),
   ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
   expect(await client.writeHandoff("DSP-1", "implement", { actor, body })).toEqual(summary);
   expect(await client.listHandoffs("DSP-1")).toEqual([summary]);
-  expect((await client.latestHandoff("DSP-1", "implement")).body).toBe(body);
+  expect(await client.latestHandoff("DSP-1", "implement")).toEqual({ ...summary, body });
+  expect(await client.latestHandoff("DSP-1", "plan")).toBeUndefined();
   expect((await client.handoff(summary.id)).body).toBe(body);
-  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+  expect(
+    requests.map(({ init, url }) => [init.method, url.slice("http://dispatch.test".length)])
+  ).toEqual([
     ["POST", "/api/v1/issues/DSP-1/handoffs/implement"],
     ["GET", "/api/v1/issues/DSP-1/handoffs"],
-    ["GET", "/api/v1/issues/DSP-1/handoffs/implement/latest"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=implement&sort=-version&limit=1&include=body"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=plan&sort=-version&limit=1&include=body"],
     ["GET", `/api/v1/handoffs/${summary.id}`],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body });
@@ -3198,28 +3203,42 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(
-        {
-          code: "NO_ROUTE",
-          error: "no route for GET /api/v2/projects",
-          hint: "GET /api/v2 lists every route",
-        },
-        404
-      ),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
+  test.each(["application/json", "application/problem+json"])(
+    "is sent again when its answer is an /api/v2 path's 404 NO_ROUTE under %s",
+    async (contentType) => {
+      const refusal = {
+        code: "NO_ROUTE",
+        error: "no route for GET /api/v2/projects",
+        hint: "GET /api/v2 lists every route",
+      };
+      const body =
+        contentType === "application/problem+json"
+          ? {
+              type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
+              title: "Not Found",
+              status: 404,
+              detail: refusal.error,
+              ...refusal,
+            }
+          : refusal;
+      const { fetchImpl, requests } = fakeFetch([
+        new Response(`${JSON.stringify(body)}\n`, {
+          status: 404,
+          headers: { "Content-Type": contentType },
+        }),
+        jsonResponse([{ key: "CORE", name: "Core" }]),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        { sleep: noWait }
+      );
 
-    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
-    expect(requests).toHaveLength(2);
-  });
+      expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+      expect(requests).toHaveLength(2);
+    }
+  );
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
@@ -3287,6 +3306,51 @@ describe("a request a Dispatch process answers with no route", () => {
 
     await expect(client.listProjects()).rejects.toBe(reason);
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe("an /api/v2 refusal typed application/problem+json", () => {
+  const route = "/api/v2/merge-bot/shadow";
+  const problemOf = (
+    members: { readonly code: string; readonly error: string },
+    status: number,
+    title: string
+  ) => ({
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${members.code.toLowerCase()}`,
+    title,
+    status,
+    detail: members.error,
+    ...members,
+  });
+  const answer = (type: string, body: unknown, status: number) =>
+    new Response(`${JSON.stringify(body)}\n`, { status, headers: { "Content-Type": type } });
+  const invalidDay = {
+    code: "INVALID_QUERY",
+    error: 'day must be a UTC date, YYYY-MM-DD (got "20-12-2026")',
+  };
+
+  test.each([
+    ["application/problem+json", problemOf(invalidDay, 400, "Bad Request")],
+    ["application/json", invalidDay],
+  ])("is Dispatch's refusal under %s, with its code and error", async (type, body) => {
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 400)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    const error = await client
+      .mergeBotShadow("acme/web", "20-12-2026")
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      fromDispatch: true,
+      status: 400,
+      code: invalidDay.code,
+      message: invalidDay.error,
+    });
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
   });
 });
 

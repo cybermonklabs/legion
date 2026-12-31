@@ -86,16 +86,31 @@ var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnav
 
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
+	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
+	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
+	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
+	// wrapping ErrWindowStopped. Each fast batch the window started hands off nothing more and
+	// ends; once it has ended, each of its items without an answer before the call answers
+	// ErrWindowStopped where the batch handed it off, and ErrUnsent wrapping ErrWindowStopped where
+	// it never did, whatever the batch read after the call: its outcome keeps that, for counting.
+	// Then every other answer not given before the call is ErrWindowStopped, wrapped in ErrUnsent
+	// for a send refused before its write. Stop returns once each batch has given its answers and
+	// each send already past its stop check has made its write, however long those take. Probe still
+	// answers as the connection does. Stop may be called more than once: a call after the first has
+	// returned returns at once.
+	Stop()
 }
 
-// RequestOptions shapes one Request.
+// RequestOptions shapes one Request. LaterCopy says that the message is a copy of one the stream holds
+// already, which left the room that this copy may use (native.OriginHeaderRoomBytes).
 type RequestOptions struct {
-	MsgID   string
-	Timeout time.Duration
+	MsgID     string
+	Timeout   time.Duration
+	LaterCopy bool
 }
 
 // WindowUntil returns a Sender whose sends all go out on one connection, or not at all. Its first
@@ -157,9 +172,12 @@ type RequestOptions struct {
 // bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
 // headers included: the client's limit until the window pins its connection, then the limit the
-// window read on that connection, to which it holds each later send (window.checkSend). A message
-// refused there once the pinned connection has ended answers that loss instead: the limit read may
-// be the next connection's.
+// window read on that connection, to which it holds the send that pinned it and each later one
+// (window.pinFitting). A copy for
+// one session or for a role's kept lane, in a fast batch too, must leave
+// native.OriginHeaderRoomBytes of that limit free, unless it is a later copy
+// (RequestOptions.LaterCopy). A message refused there once the pinned connection has ended answers
+// that loss instead: the limit read may be the next connection's.
 // Its first send waits for a connection no later than the deadline, and every send checks it again
 // once pinned, the last act before the write; a send that finds it passed at any of these answers
 // ErrWindowDeadline, in the channel when the send returns, and sends nothing. A nil deadline is
@@ -292,7 +310,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg); err != nil {
+	if err := w.pinFitting(msg, false); err != nil {
 		return nil, err
 	}
 	return w.writeMessage(msg)
@@ -326,9 +344,6 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 }
 
 func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
-	if err := w.pinToSend(); err != nil {
-		return nil, unsentBy(err)
-	}
 	written, err := w.admit()
 	if err != nil {
 		return nil, unsentBy(err)
@@ -561,11 +576,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := w.client.lineFits(msg, inboxReply); err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg); err != nil {
+	if err := w.pinFitting(msg, opts.LaterCopy); err != nil {
 		return nil, err
-	}
-	if err := w.pinToSend(); err != nil {
-		return nil, unsentBy(err)
 	}
 	ended := w.lifeEnded()
 	msg.Reply = w.conn.NewInbox()
@@ -611,9 +623,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		}
 		flushed := make(chan error, 1)
 		go func() {
-			if tick := w.client.beforeRequestFlush; tick != nil {
-				tick()
-			}
+			w.client.beforeRequestFlushForTest()
 			ctx := context.Background()
 			if w.client.windowClock != nil {
 				var cancel context.CancelFunc
@@ -656,18 +666,15 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			(*begins)(replies)
 		}
 		var expired <-chan time.Time
-		var flushSettled func()
-		if expiry := w.client.requestExpiry; expiry != nil {
-			expired, flushSettled = expiry(deadline)
-		}
 		var acknowledgementDue <-chan struct{}
 		if ackWait != nil {
 			acknowledgementDue = ackWait.Done()
-		} else if expired == nil {
+		} else {
 			timer := time.NewTimer(time.Until(deadline))
 			defer timer.Stop()
 			expired = timer.C
 		}
+		expired, flushHook := w.client.requestExpiryForTest(deadline, expired)
 		timedOut := func() error {
 			if settled, err := drained(); settled {
 				return err
@@ -689,9 +696,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			return fmt.Errorf("bus: request to %q: %w", subject, ErrNotAcknowledged)
 		}
 		for {
-			if sleeping := w.client.beforeRequestWait; sleeping != nil {
-				sleeping(ended)
-			}
+			w.client.beforeRequestWaitForTest(ended)
 			select {
 			case <-signal:
 				signal = w.client.refusalSignal()
@@ -702,9 +707,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				if settled := settleFlush(err); settled != nil {
 					return settled
 				}
-				if flushSettled != nil {
-					flushSettled()
-				}
+				flushHook.settledForTest()
 			case reply := <-replies:
 				if settled, err := requestOutcome(subject, reply); settled {
 					replied = true

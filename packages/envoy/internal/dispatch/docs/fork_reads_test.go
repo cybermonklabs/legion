@@ -61,7 +61,7 @@ func (c *renderingChecks) requireNoRenderingFailures(t *testing.T) {
 }
 
 func renderingProblem(write *liveWrite) string {
-	if write.tree == nil {
+	if write.rendered == nil {
 		return ""
 	}
 	if write.fork == nil {
@@ -71,10 +71,10 @@ func renderingProblem(write *liveWrite) string {
 	if err != nil {
 		return fmt.Sprintf("read the fork: %v", err)
 	}
-	if !write.tree.EqualWithBlockIDs(fresh) {
+	if !write.rendered.Tree.EqualWithBlockIDs(fresh) {
 		return "the write's tree is not the fork's"
 	}
-	held, err := json.Marshal(write.tree)
+	held, err := json.Marshal(write.rendered.Tree)
 	if err != nil {
 		return fmt.Sprintf("encode the write's tree: %v", err)
 	}
@@ -89,11 +89,11 @@ func renderingProblem(write *liveWrite) string {
 	if err != nil {
 		return fmt.Sprintf("render the fork: %v", err)
 	}
-	if write.markdown != markdown {
-		return fmt.Sprintf("the write's markdown (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(markdown))
+	if write.rendered.Markdown != markdown {
+		return fmt.Sprintf("the write's markdown (%d bytes) is not the fork's (%d bytes)", len(write.rendered.Markdown), len(markdown))
 	}
-	if !slices.EqualFunc(write.offsets, offsets, sameBlockOffset) {
-		return fmt.Sprintf("the write's %d block offsets are not the fork's %d", len(write.offsets), len(offsets))
+	if !slices.EqualFunc(write.rendered.Offsets, offsets, sameBlockOffset) {
+		return fmt.Sprintf("the write's %d block offsets are not the fork's %d", len(write.rendered.Offsets), len(offsets))
 	}
 	return ""
 }
@@ -149,38 +149,7 @@ func newForkReadsRoom(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
-type forkReadsMode struct {
-	name string
-	cold bool
-}
-
 var forkReadsModes = []forkReadsMode{{name: "warm"}, {name: "cold", cold: true}}
-
-func (m forkReadsMode) prepare(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	if !m.cold {
-		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-			t.Fatalf("load the document's room: %v", err)
-		}
-		return
-	}
-	closeDocumentRoom(t, service, artifactID)
-	if service.srv.GetDoc(artifactID) != nil {
-		t.Fatal("a room still holds the document")
-	}
-}
-
-func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifactID string) *liveWrite {
-	t.Helper()
-	write := joinedLiveWrite(ctx, artifactID)
-	if write == nil {
-		t.Fatal("the transaction holds no write")
-	}
-	if write.cold != m.cold && write.fork != nil {
-		t.Fatalf("the write forked cold = %t, want %t", write.cold, m.cold)
-	}
-	return write
-}
 
 func committedAnchor(t *testing.T, tree *pmdoc.Node, kind MarkKind, id string) Anchored {
 	t.Helper()
@@ -339,7 +308,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						return fmt.Errorf("the first mark: %w", err)
 					}
 					write := mode.requireForkedAs(t, ctx, artifactID)
-					if write.tree == nil {
+					if !write.renderingStored {
 						t.Fatal("the first mark left the write no rendering")
 					}
 					base := readForkReads(service)
@@ -355,8 +324,8 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					if problem := renderingProblem(write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if refusal.abandoned != (write.fork == nil) || refusal.abandoned != (write.tree == nil) {
-						t.Errorf("after the refusal the write holds a fork = %t and a rendering = %t, want both %t", write.fork != nil, write.tree != nil, !refusal.abandoned)
+					if refusal.abandoned != (write.fork == nil) || refusal.abandoned != (write.rendered == nil) {
+						t.Errorf("after the refusal the write holds a fork = %t and a rendering = %t, want both %t", write.fork != nil, write.rendered != nil, !refusal.abandoned)
 					}
 					base = readForkReads(service)
 					snapshot, err := service.SnapshotVersion(ctx, artifactID, reuseAlice)
@@ -424,8 +393,8 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					if problem := renderingProblem(write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if write.tree != nil || outside.abandoned != (write.fork == nil) {
-						t.Errorf("after the refusal the write holds a rendering = %t and a fork = %t, want no rendering and a fork = %t", write.tree != nil, write.fork != nil, !outside.abandoned)
+					if write.rendered != nil || outside.abandoned != (write.fork == nil) {
+						t.Errorf("after the refusal the write holds a rendering = %t and a fork = %t, want no rendering and a fork = %t", write.rendered != nil, write.fork != nil, !outside.abandoned)
 					}
 					return err
 				})
@@ -610,7 +579,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			forkStep{
 				name: "AcceptSuggestion",
 				run: func(ctx context.Context) error {
-					return service.AcceptSuggestion(ctx, artifactID, id, "Step 43 two is taken last", reuseAlice)
+					return service.AcceptSuggestion(ctx, artifactID, "", id, "Step 43 two is taken last", reuseAlice)
 				},
 				reads: forkReads{read: 2},
 				sites: map[string]int{"fork": 1},

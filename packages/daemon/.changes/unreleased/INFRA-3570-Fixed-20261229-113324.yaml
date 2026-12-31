@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  When Dispatch refuses a close, or a status write of an open tree, and the issue's own
+  architect is retired or being retired, the refusal now reaches the nearest running architect
+  above it, or the project's controller as an escalation when none runs. Before, it went to the
+  architect the same close was retiring, or to nobody.
+time: 2026-12-29T11:33:24Z
+custom:
+    Issue: INFRA-3570

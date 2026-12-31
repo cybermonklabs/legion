@@ -1,9 +1,17 @@
 # Which tests a CI job ran
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
-When a build or test fails, the required check stops instead of waiting for the remaining tests.
-Only the tests that finished before it stopped have results.
+When the workflow receives the `build-service` environment's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test` on every pull request that is not a draft, as `.github/workflows/ci.yaml` lists them, since their inputs reach most of the repository.
+Without the secret, as on a pull request from a fork or from Dependabot, the job has no cache for those inputs and the workflow adds none of them; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them, and the docs workflow on `main` runs the build after the merge.
+The merge bot's staging pushes do not add them.
+A build or test failure stops that job's remaining tests.
+On a split pull request, the other groups continue.
+Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
+For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
+Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
+Changing a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
@@ -11,15 +19,27 @@ The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change.
+The check reports removed or renamed tests without blocking the change, except the two broker checks that `BROKER_LABELS` in the comparison base's `.github/scripts/ci-required.py` lists.
+The selector runs those two for changes in other packages, so removing or renaming one fails the check as a demotion does; first merge a selector that no longer names it, or get a `DEMOTION_EXCEPTIONS` entry.
+When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing or is not a small, non-manual test.
+An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
+To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
-The separate `Full CI` workflow has one job, not required for merging.
+The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
+Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
+On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
+The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
+Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
+It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
+Its first job, `Find an earlier Full CI run`, removes that label (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
+It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-On a pull request, download `bazel-bep` from `CI` and `bazel-bep-larger` from `Full CI`.
+On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.
 On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -46,7 +66,12 @@ If that job ran `//bazel/go:check_go_work_sum` separately, `go-work-sum-bep.json
 The combined `ci-failed-targets.json` can name a failure in the `guard` phase even when its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
-The `ci` job publishes it for pull requests and merge-bot staging pushes.
+On a staging push or an unsplit pull request, `ci` publishes the record.
+On a split pull request, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+Its `part.json` lists the assigned tests, even when the list is empty.
+For a nonempty list, use `bep.json` to check what actually ran.
+The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
+To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
 The failed inventory check keeps the run red, so the next run still compares against the last successful run.
@@ -56,7 +81,9 @@ A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
 Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
-For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`; the parts of a push to `main` share it, and the artifact's name tells them apart.
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job><suffix>`.
+The suffix is everything after `bazel-bep` in the artifact name, or empty for `bazel-bep` itself.
+For example, on a push to `main`, the record in `bazel-bep-layout` has a `run_id` that ends in `/main-cache-layout`.
 Readers must match the producer, run and revision and reject versions they do not know.
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null if that command did not start.

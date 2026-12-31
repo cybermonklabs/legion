@@ -11,9 +11,9 @@ import {
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
-import { pageChrome } from "./page-structure";
+import { pageFailedText } from "../../theme/classes";
+import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
+import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
 export interface DetailsErrorLineProps {
@@ -21,7 +21,7 @@ export interface DetailsErrorLineProps {
   readonly failure?: number;
   readonly message: string;
   readonly onRetry?: () => void;
-  readonly refused?: boolean;
+  readonly refused?: string | undefined;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
   readonly retrying?: boolean;
@@ -32,7 +32,7 @@ export function DetailsErrorLine({
   failure,
   message,
   onRetry,
-  refused = false,
+  refused,
   retryRef,
   retried,
   retrying = false,
@@ -42,7 +42,7 @@ export function DetailsErrorLine({
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm">
+    <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
       {isAgentListRefilling(error) ? (
         <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
           {AGENT_LIST_REFILLING}
@@ -53,20 +53,17 @@ export function DetailsErrorLine({
         </p>
       )}
       {onRetry === undefined ? null : (
-        <button
-          aria-busy={retrying || undefined}
-          aria-disabled={refused || undefined}
-          className={`${pageHeaderControl} aria-busy:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
+        <PageButton
           onClick={() => {
             if (retried !== undefined) retried.current = true;
             onRetry();
           }}
+          pending={retrying}
           ref={retryRef}
-          type="button"
-          {...pageChrome}
+          {...(refused === undefined ? {} : { refused })}
         >
           {CONTROL_LABELS.retry}
-        </button>
+        </PageButton>
       )}
     </div>
   );

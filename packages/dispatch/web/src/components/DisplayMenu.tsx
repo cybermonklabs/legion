@@ -1,17 +1,13 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import type { ReactNode } from "react";
 
-import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
-import {
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
+import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
+import type { DisplayChoicesProps } from "./DisplayChoices";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: ReactNode;
+  readonly detail?: CountSignalLine;
   readonly label: string;
   readonly value: string;
 }
@@ -27,148 +23,67 @@ export interface DisplayMenuSection {
 
 export interface DisplayMenuProps {
   readonly appearance?: PanelTriggerAppearance;
+  readonly children?: ReactNode;
   readonly closeOnChoice?: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
-  readonly optionClassName?: string;
   readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
-  readonly trigger?: ReactNode;
   readonly triggerClassName?: string;
 }
 
-function Choice({
-  chosen,
-  close,
-  detail,
-  group,
-  height,
-  label,
-  onChoose,
-  onChosenPress,
-  value,
-}: {
-  chosen: boolean;
-  close: (() => void) | undefined;
-  detail: ReactNode;
-  group: string;
-  height: string;
-  label: string;
-  onChoose: (value: string) => void;
-  onChosenPress: ((value: string) => void) | undefined;
-  value: string;
-}): ReactNode {
-  const radio = useRef<HTMLInputElement>(null);
-  const opensHere = close !== undefined && chosen;
-  useEffect(() => {
-    if (opensHere) radio.current?.focus();
-  }, [opensHere]);
-  const pressChosen = () => {
-    onChosenPress?.(value);
-    close?.();
-  };
-  const choose = () => {
-    onChoose(value);
-    close?.();
-  };
-  return (
-    <label
-      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
-        chosen ? `font-semibold ${selectedCardBg} ${textSecondaryOnSurface}` : textSecondaryOnCanvas
-      }`}
-    >
-      <input
-        checked={chosen}
-        className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
-        name={group}
-        onChange={choose}
-        onClick={chosen ? pressChosen : undefined}
-        onKeyDown={
-          close === undefined
-            ? undefined
-            : (event) => {
-                if (inputMethodKey(event)) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  if (chosen) pressChosen();
-                  else choose();
-                } else if (event.key === " " && chosen) {
-                  event.preventDefault();
-                  pressChosen();
-                }
-              }
-        }
-        ref={radio}
-        type="radio"
-        value={value}
-      />
-      {label}
-      {detail === undefined ? null : <> {detail}</>}
-    </label>
-  );
+function LoadedChoices(props: DisplayChoicesProps): ReactNode {
+  const parts = usePanelParts();
+  return parts === undefined ? null : <parts.DisplayChoices {...props} />;
 }
 
 export function DisplayMenu({
   appearance,
+  children,
   closeOnChoice = false,
   label,
   onOpenChange,
   open,
   openOnArrow,
-  optionClassName = "min-h-11",
   role,
   sections,
   size,
-  trigger,
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
-  const id = useId();
-  const triggerAppearance: PanelTriggerAppearance | undefined =
-    appearance ??
-    (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
+  const face =
+    appearance?.kind === "bar"
+      ? { appearance, label }
+      : {
+          appearance:
+            appearance ??
+            (triggerClassName === undefined
+              ? undefined
+              : ({ className: triggerClassName, kind: "class" } as const)),
+          label: children ?? label,
+        };
   return (
     <PanelTrigger
       align={role === undefined ? "left" : "right"}
-      appearance={triggerAppearance}
+      {...face}
       control={CONTROL.displayMenu}
       handOffOnPress={!closeOnChoice}
-      label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}
       openOnArrow={openOnArrow}
       panelLabel={label}
-      pressClosesToTrigger={closeOnChoice}
       role={role}
       size={size}
     >
-      {(close) =>
-        sections.map((section) => (
-          <fieldset className="py-1" key={section.id}>
-            {section.label === undefined ? null : (
-              <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
-                {section.label}
-              </legend>
-            )}
-            {section.options.map((option) => (
-              <Choice
-                chosen={option.value === section.value}
-                close={closeOnChoice ? close : undefined}
-                detail={option.detail}
-                group={`${id}-${section.id}`}
-                height={optionClassName}
-                key={option.value}
-                label={option.label}
-                onChoose={section.onChange}
-                onChosenPress={section.onChosenPress}
-                value={option.value}
-              />
-            ))}
-          </fieldset>
-        ))
-      }
+      {(close) => (
+        <LoadedChoices
+          close={closeOnChoice ? close : undefined}
+          label={label}
+          sections={sections}
+        />
+      )}
     </PanelTrigger>
   );
 }

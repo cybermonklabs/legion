@@ -196,6 +196,18 @@ export default defineConfig({
       "TooltipPopup",
       "importTooltipPopup"
     ),
+    nativeImport(
+      "./src/components/panel-parts-loader.ts",
+      "./src/components/panel-parts.ts",
+      "panel-parts",
+      "importPanelParts"
+    ),
+    nativeImport(
+      "./src/features/shell/dialog-parts-loader.ts",
+      "./src/features/shell/dialog-parts.ts",
+      "dialog-parts",
+      "importDialogParts"
+    ),
   ],
   worker: {
     format: "es",

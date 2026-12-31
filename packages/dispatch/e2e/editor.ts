@@ -22,7 +22,7 @@ import {
   updateClocks,
 } from "./document-frames";
 import { untilRoutesSeeRequests } from "./held-press";
-import { clickWithRendererDiagnosis, settledState } from "./settled";
+import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
@@ -107,8 +107,13 @@ export function connectedDot(scope: Page | Locator): Locator {
   return scope.getByRole("status", { name: "connected" });
 }
 
-export async function openSpec(page: Page, issueKey: string, text: string): Promise<void> {
-  await page.goto(`/issues/${issueKey}/spec`);
+export async function openSpec(
+  page: Page,
+  issueKey: string,
+  text: string,
+  options?: Parameters<Page["goto"]>[1]
+): Promise<void> {
+  await page.goto(`/issues/${issueKey}/spec`, options);
   await expect(documentEditor(page)).toContainText(text);
   await expect(connectedDot(page)).toHaveText("connected");
 }
@@ -298,6 +303,17 @@ export async function typeAtEnd(page: Page, text: string): Promise<void> {
 
 export function marginCard(page: Page, id: string): Locator {
   return page.locator(`[data-margin-item="${id}"]`);
+}
+
+export async function openMarginCard(page: Page, id: string): Promise<Locator> {
+  await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  const card = marginCard(page, id);
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
+  return card;
 }
 
 export function openedThreadCard(page: Page, project: string, rootId: string): Locator {
@@ -520,26 +536,8 @@ export interface DocumentTransport {
 
 export async function documentTransport(
   page: Page,
-  { holding = false, deleteCountZeroFor }: { holding?: boolean; deleteCountZeroFor?: string } = {}
+  { holding = false }: { holding?: boolean } = {}
 ): Promise<DocumentTransport> {
-  if (deleteCountZeroFor !== undefined) {
-    await page.addInitScript((documentId) => {
-      window.WebSocket = new Proxy(window.WebSocket, {
-        construct(target, args, newTarget) {
-          const url = new URL(String(args[0]), window.location.href);
-          if (
-            url.host !== window.location.host ||
-            url.pathname !== `/ws/doc/${documentId}` ||
-            url.searchParams.has("delete_count")
-          ) {
-            return Reflect.construct(target, args, newTarget);
-          }
-          url.searchParams.set("delete_count", "0");
-          return Reflect.construct(target, [url.toString(), ...args.slice(1)], newTarget);
-        },
-      });
-    }, deleteCountZeroFor);
-  }
   interface Socket {
     readonly id: number;
     readonly route: WebSocketRoute;

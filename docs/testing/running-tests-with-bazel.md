@@ -16,9 +16,14 @@ Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a 
 For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
 
 The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
-It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
+On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
+On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
+On a pull request that is not a draft, when the workflow receives the `build-service` environment's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
+`processwrapper-sandbox` does not isolate the network.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A target's `gotags` reach a third-party package only if the tag selects files of the standard library, as `netgo` does, or if `_THIRD_PARTY_TAGS` in [`rules_go-control-patch-config.patch`](../../bazel/patches/rules_go-control-patch-config.patch) lists it, as it lists `pgquery_cgo`.
@@ -26,6 +31,11 @@ For every other tag in `gotags`, all targets share one build of each third-party
 `race` always reaches third-party packages.
 A package is third-party if its import path starts with none of that patch's `_MAIN_IMPORTPATHS`.
 Gazelle also leaves out a module's files that need a tag such as `pgquery_cgo`, unless a `go_deps.gazelle_override` in `MODULE.bazel` gives that module the directive `gazelle:build_tags <tag>`; no module has one today.
+
+The cipher and broker time-unit test binaries set a link-time string with `x_defs` instead of propagating a Go tag to their dependencies.
+Host Go builds select the same hook with `cipher_test_time_unit`, and the Bazel vet matrix keeps checking those tagged sources.
+The backoff test binary still uses `cipher_test_backoff` because it selects hooks in its Go dependencies.
+
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
@@ -42,8 +52,8 @@ In a developer run, the launcher removes directories of mise shims because the s
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
 `//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
-The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
+The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:go_vet_darwin`, fail on findings from the package builds for their platform and build tags.
+`//packages/envoy:go_vet_linux_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
@@ -81,7 +91,9 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
-For an uncached full-suite run on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
+The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
+That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
+To run the suite without cached results by hand on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
 The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
 It stops if the limits are missing or unlimited.
 Give it an explicit Bazel label to test the invocation without running the whole suite.
@@ -108,7 +120,8 @@ The check names the public target, case, measured seconds, cap and its source.
 A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
 The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
-A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone.
+A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the workflow receives the `BUILD_SERVICE` secret.
+The exception is the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): `main-cache` runs them, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
@@ -138,7 +151,7 @@ If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
 The exception's `from` field records where its cap came from, not where the case runs now.
-For a target configured with `shards`, ask its checker for the case's exact name using the same Bazel configuration as the test:
+If a suite has a `<target>_shards_test` checker, ask it for the case's exact name using the same Bazel configuration as the test:
 
 ```sh
 bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
@@ -150,10 +163,13 @@ Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispa
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists every test target of `cmd/dispatch`: the shards and the other targets, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
-To compare a slow or failing case at two commits, ask the checker at each commit and compare the two shards that it names.
+For a suite without a checker, such as `daemon_test`, find the case's one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+To compare a slow or failing case at two commits, find its shard at each commit and compare the two unfiltered runs.
 
 Remove stale rows when deleting statically enumerated cases.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.

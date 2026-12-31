@@ -1,7 +1,9 @@
+import { createButton } from "@legion/design/dom";
 import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import { canFold, outlineFoldsKey, toggleFold, visibleSiblings } from "./outliner-folds";
 import { moveDirection } from "./outliner-keys";
@@ -16,6 +18,7 @@ import {
   selectedOutlineNodes,
 } from "./outliner-structure";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { handleDrop, withTransfer } from "./transfers";
 
 interface DragRange {
   from: number;
@@ -132,8 +135,7 @@ export const outlinerControlsPlugin = $prose(
         wrapper.className = "proof-outline-controls";
         wrapper.contentEditable = "false";
         wrapper.hidden = true;
-        const control = document.createElement("button");
-        control.type = "button";
+        const control = createButton(document, { look: "outline-handle" });
         wrapper.append(control);
         (view.dom.parentElement ?? document.body).append(wrapper);
         const line = document.createElement("div");
@@ -213,8 +215,8 @@ export const outlinerControlsPlugin = $prose(
           const lineChanged =
             active?.node.type !== target.node.type ||
             active?.node.attrs.level !== target.node.attrs.level;
-          if (active?.node.attrs.blockId !== target.node.attrs.blockId)
-            wrapper.dataset.outlineBlockId = target.node.attrs.blockId ?? "";
+          if (active === undefined || blockIdOf(active.node) !== blockIdOf(target.node))
+            wrapper.dataset.outlineBlockId = blockIdOf(target.node) ?? "";
           active = target;
           const accessChanged = control.draggable !== view.editable;
           if (accessChanged) {
@@ -444,6 +446,7 @@ export const outlinerControlsPlugin = $prose(
           if (!source) return;
           event.preventDefault();
           event.stopPropagation();
+          const arrival = handleDrop(view);
           const at = destination(event);
           hideLine();
           view.dragging = null;
@@ -459,7 +462,7 @@ export const outlinerControlsPlugin = $prose(
             moveOutlineRange(tr, source.from, source.to, at)
           ) {
             // ProseMirror scrolls the moved selection; this is not the page's saved reading place.
-            dispatchAsOwnUndoStep(view, tr.scrollIntoView());
+            dispatchAsOwnUndoStep(view, withTransfer(tr.scrollIntoView(), arrival));
             view.focus();
           }
         };

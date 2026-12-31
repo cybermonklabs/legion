@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { Button, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -25,7 +26,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
@@ -38,11 +38,13 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
+import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -60,10 +62,6 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -194,27 +192,6 @@ function AgentExchangeReply({
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
-      }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
@@ -253,7 +230,27 @@ function AgentExchangeReply({
       }
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            taskComments={WHOLE_TEXT}
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
+            surface="agents-row-reply"
+            tree={reply.body_tree}
+            wholeText
+          />
+        </div>
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -473,37 +470,39 @@ function AgentMessageList({
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {clearedBefore === undefined || unread.length === all.length ? null : (
-          <p className={`flex flex-wrap items-center gap-x-1 text-sm ${textMutedOnCanvas}`}>
+          <p
+            className={`flex flex-wrap items-center gap-x-1 text-sm xl:any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+          >
             <span>
               Cleared <Timestamp at={clearedBefore} />
             </span>
             <span aria-hidden>·</span>
-            <button
+            <Button
               aria-pressed={showCleared}
-              className={`inline-flex min-h-11 items-center underline-offset-2 hover:underline md:min-h-8 ${textMutedHoverToSecondary}`}
               onClick={() => setShowCleared((open) => !open)}
-              type="button"
+              variant="link"
             >
               {showCleared ? "Hide again" : "Show anyway"}
-            </button>
+            </Button>
           </p>
         )}
-        {/* Held while its write is out (`heldPress`), not disabled: the button keeps the focus
-            the reader's press left on it, and a press of it then sends nothing. */}
         {visible.length === 0 ? null : (
-          <button
-            className={`ml-auto inline-flex min-h-11 items-center text-sm md:min-h-8 ${textMutedHoverToSecondary}`}
-            {...heldPress(clear.isPending, () =>
-              clear.mutate(
-                visible
-                  .map(exchangeActivityAt)
-                  .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
-              )
-            )}
-            type="button"
-          >
-            Clear conversation
-          </button>
+          <div className="ml-auto flex items-center xl:any-pointer-coarse:min-h-11">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                clear.mutate(
+                  visible
+                    .map(exchangeActivityAt)
+                    .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
+                );
+              }}
+              pending={clear.isPending}
+              variant="ghost"
+            >
+              Clear conversation
+            </Button>
+          </div>
         )}
       </div>
     </div>
@@ -673,11 +672,11 @@ function AgentRow({
       tabIndex={-1}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <input
             aria-label={`Select ${label} for broadcast`}
             checked={selected}
-            className={`size-4 shrink-0 ${checkboxAccent}`}
+            className={`size-4 shrink-0 max-md:any-pointer-coarse:me-2 ${checkboxAccent}`}
             data-agent-select=""
             onChange={(event) => onSelect(event.target.checked)}
             type="checkbox"
@@ -688,7 +687,7 @@ function AgentRow({
               The name takes what it needs up to a ceiling, so a long one shortens rather than
               squeezing the directory beside it to nothing. */}
           <AgentName
-            className="contents"
+            className="contents max-md:any-pointer-coarse:*:ml-0"
             control={(name) => (
               <h2
                 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
@@ -713,14 +712,18 @@ function AgentRow({
             sessionId={agent.session_id}
             storedTitle={agent.title}
           />
-          <span className="flex items-center gap-x-2">
-            <CopyButton value={agent.session_id} what="session ID">
-              ID
-            </CopyButton>
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
+            <CopyWordsButton
+              label={`Copy session ID ${agent.session_id}`}
+              text={agent.session_id}
+              words="ID"
+            />
             {agent.title.trim() === "" ? null : (
-              <CopyButton value={agent.title} what="session title">
-                title
-              </CopyButton>
+              <CopyWordsButton
+                label={`Copy session title ${agent.title}`}
+                text={agent.title}
+                words="title"
+              />
             )}
           </span>
         </span>
@@ -1036,6 +1039,7 @@ function AgentFilterBar({
     <ControlRow
       chips={chosen}
       className="mb-3"
+      keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",
@@ -1154,13 +1158,9 @@ function SelectionHeader({
         {selectionSummary(selection)}
       </span>
       {selected.size === 0 ? null : (
-        <button
-          className={`min-h-11 shrink-0 rounded-lg border px-2 text-xs font-medium md:min-h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-          onClick={onClear}
-          type="button"
-        >
+        <Button onClick={onClear} variant="secondary-compact">
           Clear selection
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -1848,10 +1848,7 @@ export function AgentsPage(): ReactNode {
       }
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Agents
-        </h1>
+      <PageHeader title="Agents">
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
@@ -1861,7 +1858,7 @@ export function AgentsPage(): ReactNode {
             Machines
           </Link>
         </p>
-      </header>
+      </PageHeader>
       {refilling ? (
         <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
       ) : isError ? (
@@ -1911,7 +1908,9 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          <KeptSelection within="[data-agents-list]">
+            <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          </KeptSelection>
         </>
       )}
       {/* The sends sit outside the composer and outside the list, so a send's row outlives both:

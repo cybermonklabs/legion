@@ -77,6 +77,7 @@ import {
   commentDeliveries,
   type MessageConversation,
 } from "./conversation-model";
+import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
   deliveryMode,
   duplicateText,
@@ -214,28 +215,9 @@ function ConversationReply({
   const parent = [root.root, ...root.replies].find((node) => node.id === reply.in_reply_to);
   return (
     <ReplyTurn
-      actions={<CopyRefButton route={{ id: reply.id, key: issueKey, kind: "message" }} />}
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
-          }
-        >
-          <PostBody
-            taskComments={WHOLE_TEXT}
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
-            surface="conversation-reply"
-            tree={reply.body_tree}
-            wholeText
-          />
-        </QuotableText>
-      }
+      copyRoute={{ id: reply.id, key: issueKey, kind: "message" }}
       current={reply.id === currentReplyId}
       deleted={postDeletion(reply)}
       edited={reply.edited_at}
@@ -266,7 +248,25 @@ function ConversationReply({
       }}
       replyDisabled={replyDisabled}
       turnID={conversationItemId("message", reply.id)}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
+        }
+      >
+        <PostBody
+          taskComments={WHOLE_TEXT}
+          deleted={postDeletion(reply)}
+          markdown={reply.body}
+          source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
+          surface="conversation-reply"
+          tree={reply.body_tree}
+          wholeText
+        />
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -587,7 +587,7 @@ function CommentDeliveryList({
             key={`${delivery.target}:${delivery.attempt}`}
           >
             <span>
-              <AgentParts parts={[recipient]} /> ·{" "}
+              <DeliveryRecipient reached={delivery.session_id} recipient={recipient} /> ·{" "}
               {delivery.state === "queued" ? (
                 <AgentParts
                   parts={queuedAttemptParts(
@@ -730,7 +730,7 @@ export function CommentTurn({
     key: item.root.id,
     lastReplyAt: item.replies.at(-1)?.created_at,
     replies: [...item.replies],
-    resolved: item.closed,
+    resolved: item.root.resolved,
     root: { comment: item.root, kind: "comment" },
   };
   const deliveriesFor = (commentId: string): readonly CommentDeliveryAttempt[] =>

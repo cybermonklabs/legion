@@ -1,5 +1,5 @@
 /** @stack real the Spec view reads the server's stored decisions, ties and results */
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
@@ -41,6 +41,8 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
@@ -73,6 +75,7 @@ import {
   presetMenuItem,
   presetRow,
   presetToggle,
+  viewportAt,
 } from "./issue-page";
 import {
   DESKTOP,
@@ -135,6 +138,7 @@ import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
+import { holdReads } from "./single-reads";
 import { expect, test } from "./test";
 import {
   type ApiRequests,
@@ -605,12 +609,12 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
       };
     };
     await focusBranch.click();
-    await expect(focusBranch).toHaveAttribute("aria-pressed", "true");
+    await expect(focusBranch).toHaveAttribute("aria-checked", "true");
     await expect
       .poll(branch, { message: "Focus branch did not draw the entry's branch alone" })
       .toEqual({ first: question, outside: [] });
     await focusBranch.click();
-    await expect(focusBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(focusBranch).toHaveAttribute("aria-checked", "false");
     await expect
       .poll(async () => (await drawnRows(page)).find((row) => row.visible)?.id, {
         message: "Focus branch turned off did not draw the whole outline again",
@@ -662,9 +666,9 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
     const crumbs = issuePage(page).locator("[data-crumb]");
     const parentDepth = await settledValue("the outline the choice left", () => crumbs.count());
     const sheetBranch = focusBranchControl(outlineSheet(page));
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "false");
     await sheetBranch.click();
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "true");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "true");
     await expect
       .poll(branch, {
         message:
@@ -675,7 +679,7 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
       parentDepth + 1
     );
     await sheetBranch.click();
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "false");
     await expect(crumbs, "Focus branch turned off did not return to the parent").toHaveCount(
       parentDepth
     );
@@ -728,9 +732,9 @@ test("the Outline sheet opened again marks the entry the focus was last in rathe
       "the reopened Outline sheet marked its last choice, which the focus had left"
     ).toHaveAttribute("aria-selected", "false");
     const sheetBranch = focusBranchControl(outlineSheet(page));
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "false");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "false");
     await sheetBranch.click();
-    await expect(sheetBranch).toHaveAttribute("aria-pressed", "true");
+    await expect(sheetBranch).toHaveAttribute("aria-checked", "true");
     await expect
       .poll(async () => (await drawnRows(page)).find((row) => row.visible)?.id, {
         message: "Focus branch in the reopened Outline sheet did not draw the thread's branch",
@@ -1169,6 +1173,80 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       seventh.locator("[data-spec-changed-since]"),
       "statement 7's line does not say Changed since in the page's words"
     ).toHaveText(SPEC_WORDS.changed_since);
+  });
+});
+
+// SLOW(>=2s): a seeded issue and three loads of the Spec view, one at each width.
+// If this test fails because it is brittle, delete it.
+test("a group of statements stands under its heading, at the same left edge, beside the cells and under them", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page, seeded) => {
+    const question = `:::ask{#${OPEN_QUESTION_BLOCK_ID} urgency="med"}\nWhere do two of the statements come from?\n:::`;
+    await editArtifact(
+      seeded.specArtifactId,
+      { ops: [{ after: "end", markdown: question, op: "insert" }] },
+      asPlanner
+    );
+    const { slug } = await getArtifact(seeded.specArtifactId);
+    const from = blockNodeId(slug, OPEN_QUESTION_BLOCK_ID);
+    const grouped = seeded.requirements.slice(0, 2);
+    await page.route(`**/api/v1/artifacts/${seeded.specArtifactId}/blocks`, async (route) => {
+      const answer = await route.fetch();
+      const blocks: { attributes?: object[]; id: string }[] = await answer.json();
+      for (const block of blocks) {
+        if (!grouped.includes(block.id)) continue;
+        const value = specBlockRef(seeded.key, OPEN_QUESTION_BLOCK_ID);
+        block.attributes = [{ kind: "block[]", name: "from", value }];
+      }
+      await route.fulfill({ json: blocks, response: answer });
+    });
+    for (const width of [1280, 901, 900]) {
+      await page.setViewportSize(viewportAt(width));
+      await openPreset(page, seeded.key, "spec");
+      const group = issuePage(page).locator(`[data-spec-group][data-parent-id="${from}"]`);
+      await expect(
+        group.locator("[data-spec-statement]"),
+        `the question's two statements do not stand in a group of their own at ${width} px`
+      ).toHaveCount(grouped.length);
+      const edges = await group.evaluate((section) => {
+        const left = (part: Element | null | undefined) =>
+          Math.round(part?.getBoundingClientRect().left ?? Number.NaN);
+        const words = (part: Element | null | undefined) => {
+          if (part === null || part === undefined) return Number.NaN;
+          const range = document.createRange();
+          range.selectNodeContents(part);
+          return Math.round(range.getClientRects()[0]?.left ?? Number.NaN);
+        };
+        const heading = section.querySelector("[data-spec-group-heading]");
+        const statements = [...section.querySelectorAll("[data-spec-statement]")];
+        return {
+          boxes: {
+            heading: left(heading),
+            legend: left(document.querySelector("[data-spec-legend]")),
+            statements: statements.map(left),
+          },
+          words: {
+            heading: words(heading?.lastElementChild),
+            statements: statements.map((one) => words(one.querySelector("[data-node-words]"))),
+          },
+        };
+      });
+      expect
+        .soft(edges.boxes, `the heading, the statements and the legend stand apart at ${width} px`)
+        .toEqual({
+          heading: edges.boxes.heading,
+          legend: edges.boxes.heading,
+          statements: grouped.map(() => edges.boxes.heading),
+        });
+      if (width === 900) continue;
+      expect
+        .soft(
+          edges.words.statements,
+          `the words of the statements stand off the heading's at ${width} px`
+        )
+        .toEqual(grouped.map(() => edges.words.heading));
+    }
   });
 });
 
@@ -1723,6 +1801,19 @@ test("a statement that cites a gone post keeps the page inside its viewport at 3
       await expectIssuePageDrawn(page);
       await assertPageFits(page);
     }
+    await setDefaultFont(page, 32);
+    const leading = await issuePage(page)
+      .locator(
+        `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, LONG_BLOCK_ID)}"] [data-node-words]`
+      )
+      .evaluate((words) => {
+        const { fontSize, lineHeight } = getComputedStyle(words);
+        return Number.parseFloat(lineHeight) / Number.parseFloat(fontSize);
+      });
+    expect(
+      leading,
+      "with a default font of 32 px the lines of the statement stand on each other"
+    ).toBeGreaterThan(1.5);
   });
 });
 
@@ -1754,6 +1845,50 @@ test("the Spec view opened at its address with its statements' reads refused put
       line.getByRole("button", { name: CONTROL_LABELS.retry }),
       "the statements' Retry does not hold the focus after the page's load"
     ).toBeFocused();
+  });
+});
+
+test("a failed read's Retry says it is unavailable while its read is out, keeps the focus and asks nothing more", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page, seeded) => {
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    const blocks = (url: URL) =>
+      url.pathname === `/api/v1/artifacts/${seeded.specArtifactId}/blocks`;
+    const refuse = (route: Route) =>
+      route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 });
+    await page.route(blocks, refuse);
+    await gotoIssue(page, presetPath(seeded.key, "spec"));
+    const line = issuePage(page)
+      .locator("[data-failed-read]")
+      .filter({ hasText: STATE_LINES.statements_unreadable });
+    const retry = line.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    await expect(retry, "the refused read draws no Retry, or it is still out").toBeEnabled();
+    await expect(retry).not.toHaveAttribute("aria-busy");
+
+    let asked = 0;
+    const answer = Promise.withResolvers<void>();
+    await page.unroute(blocks, refuse);
+    await page.route(blocks, async (route) => {
+      asked += 1;
+      await answer.promise;
+      await route.continue();
+    });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => asked, { message: "Retry does not ask the read again" }).toBe(1);
+    await expect(retry, "a Retry whose read is out does not say it is busy").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    await expect(retry, "a Retry whose read is out does not say it is unavailable").toBeDisabled();
+    await expect(retry, "a Retry whose read is out lost the focus").toBeFocused();
+    await page.keyboard.press("Enter");
+    await nextFrames(page);
+    expect(asked, "a second press of a held Retry asked the read again").toBe(1);
+
+    answer.resolve();
+    await expect(line, "the failed read's line stays once the read answered").toHaveCount(0);
   });
 });
 
@@ -2128,7 +2263,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
       (preset) => preset !== "conversation" && preset !== "dashboard" && preset !== "threads"
     );
     const counts = presetRow(page).locator(
-      filters.map((preset) => `[data-preset-count="${preset}"]`).join(", ")
+      filters.map((preset) => `[data-signal-count="${preset}"]`).join(", ")
     );
     type ControlBox = { readonly width: number; readonly x: number };
     const boxesOf = async (
@@ -2232,7 +2367,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     letGoPhone();
     for (const preset of filters) {
       await expect(
-        openMenu(page).locator(`[data-preset-count="${preset}"]`),
+        openMenu(page).locator(`[data-signal-count="${preset}"]`),
         `the menu's ${PRESET_NAMES[preset]} draws no count once the reads answer at 390 px`
       ).toHaveText(/^\d+$/);
     }
@@ -2240,6 +2375,58 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     await expectUnmoved(phone, phoneBefore, PHONE.width);
     await page.unroute(countRead);
   });
+});
+
+// SLOW(>=2s): the whole issue and four loads of the page, two of them with three reads held.
+// If this test fails because it is brittle, delete it.
+test("by touch at 1280 px a tap under the words of How it gets done opens Plan, before the counts arrive and after", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seeded = await seedWholeIssue();
+  const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const countPaths = new Set(
+      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
+    );
+    for (const preset of ["spec", "conversation"] as const) {
+      for (const arrived of [false, true]) {
+        const where = `on ${PRESET_NAMES[preset]} ${arrived ? "after the counts arrive" : "before the counts arrive"}`;
+        const held = arrived
+          ? undefined
+          : await holdReads(page, (read) => countPaths.has(read.pathname));
+        await gotoIssue(page, presetPath(seeded.key, preset));
+        const rows = threeThings(page).locator("[data-brief-row]");
+        await expect(rows, `the two rows are not drawn ${where}`).toHaveCount(2);
+        await expect(
+          threeThings(page).locator("[data-brief-counts]"),
+          `the rows' counts are not as the case needs them ${where}`
+        ).toHaveCount(arrived ? 2 : 0);
+        const faults: string[] = [];
+        for (const filter of ["plan", "verification"] as const) {
+          faults.push(
+            ...(await pressFaults(briefRow(threeThings(page), filter), "[data-brief-row]"))
+          );
+        }
+        const words = await briefRow(threeThings(page), "plan")
+          .getByText(CONTROL_LABELS.in_short_how)
+          .boundingBox();
+        if (words === null) throw new Error(`the first row's words draw no box ${where}`);
+        await page.touchscreen.tap(words.x + words.width / 2, words.y + words.height / 2 + 20);
+        await expect(
+          page,
+          `a tap 20 px under the middle of "${CONTROL_LABELS.in_short_how}" did not open Plan ${where}`
+        ).toHaveURL(presetPath(seeded.key, "plan"));
+        expect(faults, `the two rows' press areas ${where}`).toEqual([]);
+        held?.release();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue with an approval request, a load of Settings and one of the link.

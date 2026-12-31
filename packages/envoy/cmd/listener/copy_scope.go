@@ -1,13 +1,14 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 type copyScope struct {
@@ -19,12 +20,17 @@ type copyScope struct {
 	form   contracts.PerSessionForm
 	isForm bool
 
-	text   frameprojects.Text
-	direct bool
+	text    frameprojects.Text
+	direct  bool
+	refusal string
 }
 
-func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
-	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, text: frameprojects.Read(data)}
+func checkedCopyScope(reader, origin string, frame copyrules.StoredFrame) copyScope {
+	if refusal := frame.Refusal(); refusal != "" {
+		return copyScope{reader: reader, origin: origin, refusal: refusal}
+	}
+	subject := frame.Subject()
+	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, text: frameprojects.Read(frame.Data())}
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
 	if scope.text.Delivery != nil && errors.Is(scope.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		var err error
@@ -35,13 +41,12 @@ func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 	return scope
 }
 
-func messageScope(reader string, msg bus.SessionMessage) copyScope {
-	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
-}
-
 func scopeDecides(stored bus.SessionMessage, scope string) bool {
-	var item contracts.Envelope
-	return scope == stored.Subject || json.Unmarshal(stored.Data, &item) != nil || bus.OriginNamesMore(scope, item)
+	if scope == stored.Subject {
+		return true
+	}
+	item, err := roleframe.DecodeEnvelope(stored.Data)
+	return err != nil || bus.OriginNamesMore(scope, item)
 }
 
 func (s copyScope) ownDirectMessage() (bool, error) {
@@ -102,4 +107,9 @@ func (s copyScope) ownTopicProject() (project string, own bool) {
 		return "", true
 	}
 	return project, true
+}
+
+func (s copyScope) topicIsFormersOwn() bool {
+	form, ok := contracts.PerSessionFormOf(s.origin)
+	return ok && s.text.Topic == contracts.AgentSubject(contracts.NoProject, form.Session)
 }

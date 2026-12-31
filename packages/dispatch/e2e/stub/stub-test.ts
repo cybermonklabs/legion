@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page } from "@playwright/test";
+import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
-import { isLiveSocketUrl } from "../live-socket-watch";
+import { keepTodaysConversation } from "../conversation-option";
+import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
+import { holdsInTheReplay } from "./held-writes";
 import {
   type KnownMisses,
   knownMisses,
@@ -10,56 +12,21 @@ import {
   type SentRequest,
   unknownMisses,
 } from "./known-misses";
-import { answerTo, type LiveClientFrame } from "./live-frames";
-import {
-  captureReads,
-  type Har,
-  normalise,
-  READS_ROUTE,
-  REPLAYED_ROUTES,
-  readsBatchedAnotherWay,
-  recordable,
-  retargeted,
-  written,
-} from "./recording";
+import { captureReads, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
+import { type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";
 
-async function answerTheBuildPoll(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", async (route) => {
-    const entry = await page.evaluate(() => {
-      const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
-      return script === null ? "" : new URL(script.src).pathname;
-    });
-    await route.fulfill({
-      contentType: "application/json",
-      body: JSON.stringify({ live: [entry], serving: entry }),
-    });
-  });
-}
-
-async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
-    socket.onMessage((sent) => {
-      if (typeof sent !== "string") return;
-      let frame: LiveClientFrame;
-      try {
-        frame = JSON.parse(sent) as LiveClientFrame;
-      } catch {
-        return;
-      }
-      const answer = answerTo(frame);
-      if (answer !== undefined) socket.send(JSON.stringify(answer));
-    });
-  });
-}
+export { answerTheBuildPoll };
 
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
+  const answerers = new WeakMap<BrowserContext, (page: Page) => Promise<void>>();
   return base.extend<{
     abortsUnanswered: KnownMisses;
     scene: Scene;
     deadRecordingGuard: undefined;
+    stubPage: () => Promise<Page>;
   }>({
     abortsUnanswered: [knownMisses(), { option: true }],
     deadRecordingGuard: [
@@ -77,14 +44,12 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               : "";
         if (why === "") return;
         throw new Error(
-          `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
-            "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+          `${har} is committed and ${why}. Delete it and the matching \`.scene.json\`.`
         );
       },
       { auto: true },
     ],
-    scene: async ({ page, context, baseURL, abortsUnanswered }, use, test) => {
+    scene: async ({ page, context, baseURL, abortsUnanswered, browserName }, use, test) => {
       scened.add(test.testId);
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
@@ -99,46 +64,48 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
           return;
         }
-        const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(
-          retargetedHar,
-          retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
-        );
-        await answerTheLiveSocket(page);
+        const origin = new URL(baseURL ?? "").origin;
+        await keepTodaysConversation(context, "alice");
         const unanswered: SentRequest[] = [];
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          if (!recordable(request.method(), request.url())) return route.continue();
-          unanswered.push({
-            body: request.postDataBuffer(),
-            method: request.method(),
-            url: request.url(),
+        const replay: Replay = {
+          har: retargeted(readFileSync(har, "utf8"), origin),
+          origin,
+          refuse: (sent) => unanswered.push(sent),
+        };
+        const moves = new Set<() => Promise<void>>();
+        let routed = browserName !== "chromium";
+        if (!routed) {
+          const contextRoute = context.route.bind(context);
+          context.route = (async (...args: Parameters<BrowserContext["route"]>) => {
+            routed = true;
+            for (const move of moves) await move();
+            return contextRoute(...args);
+          }) as BrowserContext["route"];
+        }
+        const replayOn = async (target: Page) => {
+          await answerTheLiveSocket(target);
+          let held = false;
+          const holding = () => held;
+          holdsInTheReplay(target, () => {
+            held = true;
           });
-          return route.abort();
-        });
-        await page.routeFromHAR(retargetedHar, {
-          notFound: "fallback",
-          update: false,
-          url: REPLAYED_ROUTES,
-        });
-        await answerTheBuildPoll(page);
-        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
-        await page.route(
-          (url) => url.pathname === READS_ROUTE,
-          (route) => {
-            const answer = readsBatchedAnotherWay(
-              replayed,
-              route.request().method(),
-              route.request().url()
-            );
-            if (answer === undefined) return route.fallback();
-            return route.fulfill({
-              body: answer.body,
-              headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-              status: answer.status,
-            });
-          }
-        );
+          const route = target.route.bind(target);
+          if (routed) return replayByRoute(target, replay, route, holding);
+          const stop = await replayByFetch(target, replay, holding);
+          let moved: Promise<void> | undefined;
+          const move = () => {
+            moved ??= replayByRoute(target, replay, route, holding).then(() => stop());
+            return moved;
+          };
+          moves.add(move);
+          target.once("close", () => moves.delete(move));
+          target.route = (async (...args: Parameters<Page["route"]>) => {
+            await move();
+            return route(...args);
+          }) as Page["route"];
+        };
+        await replayOn(page);
+        answerers.set(context, replayOn);
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
@@ -166,6 +133,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
       await answerTheLiveSocket(page);
       const recorded = await captureReads(page);
+      answerers.set(context, async (target) => {
+        await answerTheLiveSocket(target);
+        await captureReads(target, recorded);
+      });
       await use(value);
       await context.close();
       if (test.status === "skipped") {
@@ -177,6 +148,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         recordingPath(test, ".har"),
         written(normalise(recorded, new URL(baseURL ?? "").origin))
       );
+    },
+    stubPage: async ({ context, scene }, use) => {
+      void scene;
+      const opened: Page[] = [];
+      await use(async () => {
+        const answer = answerers.get(context);
+        if (answer === undefined)
+          throw new Error("`stubPage` needs the row's `scene` to answer it");
+        const another = await context.newPage();
+        opened.push(another);
+        await answer(another);
+        return another;
+      });
+      for (const another of opened) await another.close();
     },
   });
 }

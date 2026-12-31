@@ -179,13 +179,7 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 			if p == nil {
 				continue
 			}
-			var deadlocks []string
-			for line := range strings.Lines(p.Output.String()) {
-				if logLineNamesDeadlock(line) {
-					deadlocks = append(deadlocks, strings.TrimSpace(line))
-				}
-			}
-			if len(deadlocks) > 0 {
+			if deadlocks := loggedDeadlocks(p.Output.String()); len(deadlocks) > 0 {
 				t.Errorf("the %s logged a deadlock (SQLSTATE %s):\n%s", builds.buildName(p), pgerrcode.DeadlockDetected, strings.Join(deadlocks, "\n"))
 			}
 		}
@@ -246,4 +240,5 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 		t.Errorf("the one order after both moves is %v; want %v, each moved issue directly between its neighbours and every other issue in its place", order, want)
 	}
 	requireRankAcrossEvents(t, ctx, database, since, board, map[string]string{m1: "", q1: m1, m2: "", p2: m2})
+	current.awaitLinesQueuedSoFar(t)
 }

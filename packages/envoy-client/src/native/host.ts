@@ -21,7 +21,7 @@ interface GapItem {
 export type RoleItem = CopyItem | GapItem;
 
 type GapWord = "handled" | "handled-before" | "not-now";
-export type RoleWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
+export type HostWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
 
 export type HoldNotice =
   | { readonly kind: "held" }
@@ -42,7 +42,7 @@ export interface RoleName {
 }
 
 export type RoleGiven = { readonly role: RoleName } & (
-  | (CopyItem & { readonly answer: (word: RoleWord) => void })
+  | (CopyItem & { readonly answer: (word: HostWord) => void })
   | (GapItem & { readonly answer: (word: GapWord) => void })
 );
 
@@ -57,4 +57,19 @@ export interface RoleHost {
   give(given: RoleGiven): void | Promise<void>;
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
+}
+
+export interface MailStatus {
+  readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly reach: bigint;
+  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly movedAt?: number;
+  readonly oldestOpen?: number;
+  readonly handledAbove: number;
+  readonly live: number;
+  readonly page: number;
+  readonly dropped: number;
+  readonly reads: Readonly<Record<string, number>>;
+  readonly listConfirmedAt?: number;
+  readonly nothingMissingAt: ReadonlyMap<string, number>;
 }

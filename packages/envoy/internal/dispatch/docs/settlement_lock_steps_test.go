@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -265,7 +264,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 func (r *docsWriterRig) settledCarry() docsWriter {
 	var request string
 	return docsWriter{
-		name: "answerApprovalAsk",
+		name: "the carried approval",
 		steps: []docsStep{
 			r.ownerStep(), settlementFenceStep(), r.docsBlockNodesStep(),
 			r.docsBlockRowsAt("insert into document_blocks ("),
@@ -329,23 +328,11 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 func (r *docsWriterRig) openMarkedApprovalRequest(t *testing.T, ctx context.Context, document, name string, agent model.Actor, version int) string {
 	t.Helper()
 	documents := []model.AskApprovalDocument{{ArtifactID: document, Name: name, Version: version, RequestedVersion: version}}
-	approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var request string
-	if err := r.database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question, options, urgency, kind, approval)
-		values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3,
-			'[{"label":"Approve"},{"label":"Request changes"}]', 'high', 'approval', $4)
-		returning id::text
-	`, coreIssue, agent.ID, ApprovalQuestion(documents, "Ships it."), approval).Scan(&request); err != nil {
-		t.Fatalf("store the approval request of %s: %v", name, err)
-	}
-	if _, err := graphcensus.BackfillAsks(ctx, r.database); err != nil {
-		t.Fatalf("state the approval request of %s on its node: %v", name, err)
-	}
-	return request
+	return openIssueAsk(t, r.database, coreIssue, asks.New{
+		Author: agent, Kind: "approval", Question: asks.ApprovalQuestion(documents, "Ships it."),
+		Options: []model.AskOption{{Label: "Approve"}, {Label: "Request changes"}}, Urgency: "high",
+		Approval: &model.AskApproval{Documents: documents},
+	})
 }
 
 func (r *docsWriterRig) answerStateCaused(ctx context.Context, ask, state, eventType string) error {

@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+# gazelle:build_tags natslive
 
 # gazelle:build_tags testhooks
 
@@ -6,6 +8,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 ALONE = [
     "TestABatchCutOffInFlightKeepsItsOrder",
+    "TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond",
+    "TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond",
+    "TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond",
     "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal",
     "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites",
     "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce",
@@ -37,10 +42,15 @@ go_library(
         "intents_claims.go",
         "intents_copy.go",
         "intents_relay.go",
+        "lane_batch.go",
+        "lanes.go",
         "lease.go",
         "lease_expiry_pass.go",
         "lookups.go",
+        "nohooks.go",
         "oldest_unsent.go",
+        "plan_chains.go",
+        "prior_sends.go",
         "publisher.go",
         "recipients.go",
         "role.go",
@@ -51,6 +61,9 @@ go_library(
         "role_undelivered_notes.go",
         "send_answer.go",
         "send_time.go",
+        "stand_in.go",
+        "stop_pass.go",
+        "testhooks.go",
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
@@ -62,6 +75,7 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -100,12 +114,14 @@ go_test(
         "attempt_test.go",
         "claim_test.go",
         "controller_feed_test.go",
+        "controller_wake_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_intents_copy_decision_test.go",
         "delivery_intents_day_bound_test.go",
         "delivery_intents_edited_answer_test.go",
         "delivery_intents_expiry_boundary_test.go",
+        "delivery_intents_fill_deadlock_test.go",
         "delivery_intents_kill_test.go",
         "delivery_intents_mention_rule_test.go",
         "delivery_intents_no_nats_test.go",
@@ -127,8 +143,14 @@ go_test(
         "event_ids_restore_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
+        "issue_subject_hooks_test.go",
         "issue_subject_test.go",
         "kept_role_mention_order_test.go",
+        "lane_batch_state_test.go",
+        "lane_copies_test.go",
+        "lane_window_fixture_test.go",
+        "lane_window_live_test.go",
+        "lane_window_test.go",
         "late_mention_delivery_test.go",
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
@@ -141,8 +163,15 @@ go_test(
         "no_intent_comment_test.go",
         "oldest_unsent_test.go",
         "order_test.go",
+        "origin_room_test.go",
+        "outbox_hooks_test.go",
+        "outbox_nohooks_test.go",
         "owed_keys_test.go",
         "owner_lane_test.go",
+        "payload_decode_hooks_test.go",
+        "payload_decode_test.go",
+        "prior_sends_hooks_test.go",
+        "prior_sends_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
         "publisher_comment_recipients_test.go",
@@ -150,11 +179,17 @@ go_test(
         "publisher_document_authors_test.go",
         "publisher_expects_reply_test.go",
         "publisher_mentions_test.go",
+        "publisher_node_changed_test.go",
         "publisher_test.go",
         "publisher_thread_follows_test.go",
         "r17_unrelated_session_test.go",
         "record_batch_lock_order_test.go",
         "refused_test.go",
+        "release1_copies_test.go",
+        "release1_drivers_test.go",
+        "release1_race_test.go",
+        "release1_seed_test.go",
+        "release1_senders_test.go",
         "role_address_bound_test.go",
         "role_expiry_bounds_test.go",
         "role_expiry_copy_test.go",
@@ -166,6 +201,7 @@ go_test(
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
+        "role_retry_copy_test.go",
         "role_send_lines_test.go",
         "role_service_ends_test.go",
         "role_test.go",
@@ -173,18 +209,24 @@ go_test(
         "role_undelivered_notes_test.go",
         "role_window_unchanged_test.go",
         "route_change_test.go",
+        "routed_copy_hooks_test.go",
+        "routed_copy_test.go",
         "scan_nats_lost_record_error_test.go",
         "send_time_test.go",
         "session_answers_test.go",
+        "session_form_test.go",
         "silent_probe_test.go",
         "stalled_holder_latency_test.go",
+        "step_recorded_hooks_test.go",
         "step_recorded_test.go",
+        "stopped_pass_test.go",
         "store_claims_test.go",
         "store_tuples_test.go",
         "subject_names_test.go",
         "targeted_message_role_test.go",
         "thread_audience_test.go",
         "throughput_test.go",
+        "unsubscribe_request_hooks_test.go",
         "unsubscribe_request_test.go",
         "window_test.go",
         "write_recipients_test.go",
@@ -197,10 +239,12 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",  # keep
     ],
     deadline = 300,  # keep
     embed = [":outbox"],
@@ -219,10 +263,12 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",  # keep
         "//packages/envoy/internal/bus/bustest",  # keep
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
@@ -234,6 +280,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
@@ -242,8 +289,11 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",  # keep
         "//packages/envoy/internal/logtest",
@@ -262,10 +312,12 @@ go_test(
         "//packages/envoy/roleresolution",  # keep
         "//packages/envoy/roleresolution/roleresolutiontest",  # keep
         "//packages/envoy/sessiontiming",  # keep
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -308,4 +360,17 @@ go_test_part(
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
     shared = True,
+)
+
+# keep
+go_tagged_test(
+    name = "outbox_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    deadline = 60,
+    services = ["postgres"],
+    tag = "natslive",
+    tags = [],
+    tools = ["nats_servers"],
 )

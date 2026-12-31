@@ -1,5 +1,4 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -16,15 +15,20 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
-        "block_text_reads_test.go",
-        "environment_reads_test.go",
+        "native_role_mail_test.go",
+        "outside_turn_test.go",
         "private_project_repair_test.go",
     ],
     args = [
         "-test.skip",
-        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
+        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],  # keep
-    data = [":environment_read_sources"],  # keep
+    data = [
+        ":environment_read_sources",  # keep
+        ":outside_turn_sources",  # keep
+        "//packages/envoy/cmd/envoy-probe/probe:go_files",  # keep
+        "//packages/envoy/nativeclient:BUILD.bazel",  # keep
+    ],
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
@@ -49,48 +53,19 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "textcheck_block_texts_test",
-    size = "small",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^TestABlocksTextIsReadThroughItsView$$",
-    ],
-    data = [":block_text_sources"],
-    tags = [],
-)
-
-# keep
-tree_files(
-    name = "block_text_sources",
-    srcs = [
-        "//packages/dispatch:all_files",
-        "//packages/envoy:tree",
-        "//scripts:tree",
-    ],
-    exclude_name_suffixes = [
-        "_test.go",
-        ".test.ts",
-        ".test.tsx",
-    ],
-    name_suffixes = [
-        ".go",
-        ".js",
-        ".mjs",
-        ".py",
-        ".sh",
-        ".sql",
-        ".ts",
-        ".tsx",
-        ".txt",
-    ],
-)
-
-# keep
 go_srcs(
     name = "cipher_go_srcs",
     deps = ["//packages/envoy/cmd/cipher"],
+)
+
+# keep
+filegroup(
+    name = "outside_turn_sources",
+    srcs = [
+        "//packages/envoy/cmd/dispatch-seed:go_files",
+        "//packages/envoy/going/eval:go_files",
+        "//packages/envoy/internal/dispatch/store/storetest:outside_turn.txt",
+    ],
 )
 
 # keep
@@ -103,9 +78,7 @@ filegroup(
             package == root or package.startswith(root + "/")
             for root in [
                 "packages/envoy/cmd/dispatch",
-                "packages/envoy/cmd/intake-receiver",
                 "packages/envoy/internal/dispatch",
-                "packages/envoy/internal/intake",
             ]
         ])
     ],

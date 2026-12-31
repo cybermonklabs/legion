@@ -20,17 +20,18 @@ import (
 )
 
 const (
-	bodyBound      = 4096
-	senderBound    = 128
-	roleCap        = 128
-	sourceEventCap = 128
-	keyCap         = 256
-	sourceKeyCap   = 128
-	modeCap        = 64
-	noticeIDCap    = 192
-	mebibyte       = 1 << 20
-	pastEveryCap   = 1 << 10
-	sequence       = math.MaxUint64
+	serviceBodyBound  = 4096
+	listenerBodyBound = (16 << 10) - 1
+	senderBound       = 128
+	roleCap           = 128
+	sourceEventCap    = 128
+	keyCap            = 256
+	sourceKeyCap      = 128
+	modeCap           = 64
+	noticeIDCap       = 192
+	mebibyte          = 1 << 20
+	pastEveryCap      = 1 << 10
+	sequence          = math.MaxUint64
 )
 
 var (
@@ -149,7 +150,14 @@ type built struct {
 	msgID   string
 }
 
-var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.RecipientRefused, "retired"}
+func (b built) bodyBound() int {
+	if b.service {
+		return serviceBodyBound
+	}
+	return listenerBodyBound
+}
+
+var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.ForgedSource, rolenotice.RecipientRefused, "retired"}
 
 func holders(reason rolenotice.Reason) []bool {
 	if reason == rolenotice.Expired {
@@ -204,7 +212,7 @@ func body(t testing.TB, letter contracts.Envelope) []byte {
 	return encoded
 }
 
-func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
+func TestMebibyteFieldsKeepEachLettersBodyWithinItsBound(t *testing.T) {
 	t.Parallel()
 	for _, naming := range []string{"", "issue", "document"} {
 		t.Run("naming "+naming, func(t *testing.T) {
@@ -213,8 +221,8 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 			sum := sha256.Sum256([]byte(in.key))
 			mark := "…~sha256:" + hex.EncodeToString(sum[:])[:32]
 			for _, b := range letters(in) {
-				if n := len(body(t, b.letter)); n > bodyBound {
-					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bodyBound)
+				if n, bound := len(body(t, b.letter)), b.bodyBound(); n > bound {
+					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bound)
 				}
 				requireReport(t, b, in, func(key string) bool { return strings.HasSuffix(key, mark) && escaped(t, key) <= sourceKeyCap })
 			}
@@ -232,8 +240,8 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 			for _, b := range letters(in) {
 				n := len(body(t, b.letter))
 				largest = max(largest, n)
-				if n > bodyBound {
-					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bodyBound)
+				if bound := b.bodyBound(); n > bound {
+					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bound)
 				}
 				if !strings.Contains(b.letter.Payload, ref) {
 					t.Errorf("%s: the letter names no reference %s, the largest a line renders whole:\n%s", b.name, ref, b.letter.Payload)
@@ -247,16 +255,26 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 
 // A sender's id past 128 bytes lengthens the letter by what it adds and by nothing else, since the
 // topic is the sender's whole agent subject.
-func TestALongSendersBodyGrowsByItsIDAlone(t *testing.T) {
+func TestLongSendersAddOnlyTheirIDToEachLettersBody(t *testing.T) {
 	t.Parallel()
 	for name, sender := range longSenders() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			bound := bodyBound + max(0, escaped(t, sender)-senderBound)
 			in := inputsOf("", pastEveryCap)
-			in.sender, in.reportTo = sender, ""
-			for _, b := range letters(in) {
-				if size := len(body(t, b.letter)); size > bound {
+			in.reportTo = ""
+			baseline := letters(in)
+			in.sender = sender
+			for i, b := range letters(in) {
+				size := len(body(t, b.letter))
+				growth := escaped(t, sender) - senderBound
+				if want := len(body(t, baseline[i].letter)) + growth; size != want {
+					t.Errorf("%s: the body is %d bytes, want %d after changing only the sender", b.name, size, want)
+				}
+				bound := b.bodyBound()
+				if b.service {
+					bound += max(0, growth)
+				}
+				if size > bound {
 					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, size, bound)
 				}
 				if want := in.agentSubject(); b.letter.Topic != want {
@@ -329,7 +347,9 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 				t.Fatalf("source_event_id is %q, want %q", letter.SourceEventID, rendered)
 			}
 		}},
-		{"key", keyCap, func(in *inputs, v string) { in.key = v }, expired, bothTexts("The key of the message is %s. ")},
+		{"service key", keyCap, func(in *inputs, v string) { in.key = v }, expired, func(t *testing.T, in inputs, n rolenotice.Notice, rendered string) {
+			holds(t, rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID), fmt.Sprintf("The key of the message is %s. ", rendered))
+		}},
 		{"mode", modeCap, func(in *inputs, v string) { in.mode = v }, func(in inputs) rolenotice.Drop {
 			return rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: in.mode}
 		}, listenerText("does not take the delivery mode %s.")},
@@ -441,16 +461,25 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 
 // The listener's letter of every drop it makes tells a forward Envoy did not confirm
 // (Drop.Forwarded): its text with the flag set is not its text without it, so a sender learns that
-// a session may hold the message.
+// a session may hold the message. The summary of a message too large for the bus says that it is,
+// and tells the forward too.
 func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "01a26a0e", summary: "the first line", key: "a key"}
-	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge} {
+	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.ForgedSource} {
 		for _, holder := range holders(reason) {
 			told, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}), sequence, "")
 			untold, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), sequence, "")
 			if told.Payload == untold.Payload {
 				t.Errorf("%s with holder %t: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told.Payload)
+			}
+			if reason != rolenotice.TooLarge {
+				continue
+			}
+			for forwarded, summary := range map[bool]string{true: told.PayloadSummary, false: untold.PayloadSummary} {
+				if !strings.Contains(summary, "too large for the message bus") || strings.Contains(summary, "may have reached a holder") != forwarded {
+					t.Errorf("%s with holder %t, forwarded %t: the summary is %q", reason, holder, forwarded, summary)
+				}
 			}
 		}
 	}
@@ -482,6 +511,9 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 	for _, w := range writers {
 		name := w.name + "'s letter"
 		expired, refused := w.letter(rolenotice.Expired), w.letter(rolenotice.RecipientRefused)
+		if !strings.Contains(refused.Payload, rolenotice.SendAgain(false, true)) {
+			t.Errorf("%s of a refusal omits the advice for a message a session received:\n%s", name, refused.Payload)
+		}
 		for reason, letter := range map[rolenotice.Reason]contracts.Envelope{rolenotice.Expired: expired, rolenotice.RecipientRefused: refused} {
 			if err := letter.Validate(); err != nil {
 				t.Errorf("%s of %s is no valid envelope: %v", name, reason, err)

@@ -9,15 +9,15 @@ import type { NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
 import grants from "../../../contracts/fixtures/native-session-grant.json";
-import { NatsCluster, type ServerIndex } from "../../test/native/nats-cluster";
 import { rightsTo } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
+import { NatsCluster, type ServerIndex } from "../../test/native/nats-cluster";
 import services from "../../test/native/service-grants.json";
 import { useNatsServerDirectory } from "../../test/nats-server";
-import { HOST_CALLS_MAX } from "../native/hand-over";
 import type { RoleGiven, RoleHost } from "../native/host";
 import { openRoleMail, RoleLinks } from "../native/role-links";
 import { RoleMail } from "../native/role-mail";
+import { HOST_CALLS_MAX } from "../native/row";
 
 const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
 const REVIEWER = { role: "reviewer", project: "ACME" };

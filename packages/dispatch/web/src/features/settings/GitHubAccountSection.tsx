@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -14,7 +15,6 @@ import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-cl
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsSubmitButton } from "./classes";
 
 function signInAgainAddress(): string {
   const query = copyAddress();
@@ -33,7 +33,7 @@ export function GitHubAccountSection(): ReactNode {
     inline: true,
     label: () => "Disconnect GitHub",
     method: "DELETE",
-    write: (_input: void, bounds) => api.disconnectGitHubAccount(bounds),
+    write: (_variables, bounds) => api.disconnectGitHubAccount(bounds),
     onMutate: pressOfWrite,
     onSuccess: (status, _input, press: WritePress) => {
       invalidateGitHubSnippets();
@@ -60,7 +60,7 @@ export function GitHubAccountSection(): ReactNode {
       ) : account.isError ? (
         <QueryError
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
-          onRetry={() => void account.refetch()}
+          onRetry={() => account.refetch()}
           retrying={account.isFetching}
         />
       ) : status === undefined ? null : (
@@ -71,19 +71,19 @@ export function GitHubAccountSection(): ReactNode {
           <div className="flex flex-wrap items-center gap-3">
             {status.state === "connected" ? null : (
               <form action="/auth/github/start" method="post">
-                <button className={settingsSubmitButton} type="submit">
+                <Button type="submit" variant="primary">
                   {status.state === "reconnect_required" ? "Reconnect GitHub" : "Connect GitHub"}
-                </button>
+                </Button>
               </form>
             )}
             {status.state === "unlinked" ? null : (
-              <button
-                className={settingsSubmitButton}
-                type="button"
-                {...heldPress(disconnect.isPending, () => disconnect.mutate())}
+              <Button
+                onClick={heldPress(disconnect.isPending, () => disconnect.mutate()).onClick}
+                pending={disconnect.isPending}
+                variant="primary"
               >
                 Disconnect GitHub
-              </button>
+              </Button>
             )}
           </div>
           {disconnect.isError ? (

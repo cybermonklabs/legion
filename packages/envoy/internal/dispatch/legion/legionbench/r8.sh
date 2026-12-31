@@ -85,7 +85,7 @@ if ! nats_version=$(GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/n
   echo "FAIL r8 the module containing packages/envoy requires no readable github.com/nats-io/nats-server/v2 version, so no NATS server is built"
   exit 1
 fi
-go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+go build $(scripts/nats-server-stamp.sh) -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
 mark "built legionbench and natsd (nats-server $nats_version)"
 
 tree_of() {
@@ -113,7 +113,7 @@ start_server() {
   local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
   local nats_env=(DISPATCH_NATS_DISABLED=1)
   if [ -n "$nats" ]; then
-    nats_env=(NATS_URLS="$nats")
+    nats_env=(NATS_URLS="$nats" ENVOY_MACHINE_ID=dispatch-local)
   fi
   mkdir -p "$home"
   (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
@@ -212,7 +212,7 @@ arm_steps() {
   stop_pid "$server_pid"
   server_pid=""
   mark "migrated $db by $name's server"
-  "$work/bin/legionbench" load -database "$url" -state-url "http://127.0.0.1:$standin_port" -ten-times \
+  "$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://127.0.0.1:$standin_port" -ten-times \
     -scale "${R8_SCALE:-1}" -seed "${R8_SEED:-5577}" -now "$now" || return 1
   psql "$url" -Atc "select 'RESULT r8 arm=$name size database=' || pg_size_pretty(pg_database_size(current_database()))"
   "$work/bin/legionbench" standin -database "$url" -listen "127.0.0.1:$standin_port" >"$work/standin-$name.log" 2>&1 &

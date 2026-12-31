@@ -68,7 +68,7 @@ var (
 )
 
 var (
-	// DocumentOpenInRoom is the rebuild of a document a room holds open.
+	// DocumentOpenInRoom is a rebuild whose document may be held open by a room.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
 	DocumentHistoryLoads = Condition{"document history loads"}
@@ -140,7 +140,7 @@ var (
 	// it ends.
 	AnchorMarkMissing = Condition{"anchor mark missing"}
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
-	// issue the write is on.
+	// issue the write is on, or the stored anchor of a comment whose document has no row left.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
 )
 
@@ -175,8 +175,6 @@ var (
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
-	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
-	ConditionalEditsQueued = Condition{"conditional edits queued"}
 )
 
 var (

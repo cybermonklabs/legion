@@ -1,11 +1,12 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
-import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
+import { barActionOrMoreIn } from "../../components/control-names";
 import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
-import { borderDefault, surfaceBg, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { refusedFor } from "../../components/held-press";
+import { pressClearance } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
@@ -39,7 +40,7 @@ function NewPriorityForm({
   return (
     <form
       aria-label={NEW_PRIORITY_LABEL}
-      className="flex basis-full flex-wrap items-center gap-2"
+      className={`flex basis-full flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={(event) => {
         event.preventDefault();
         const named = title.trim();
@@ -48,19 +49,21 @@ function NewPriorityForm({
       }}
       ref={formRef}
     >
-      <input
-        aria-label="Title of the new priority"
-        className={`w-full min-w-0 flex-none rounded-lg border text-sm sm:w-auto sm:min-w-64 sm:flex-1 ${controlPadding.toolbar} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
-        maxLength={ISSUE_TITLE_MAX}
-        onChange={(event) => {
-          const typed = event.target.value;
-          keptTitle.current = typed;
-          setTitle(typed);
-        }}
-        placeholder="What the new priority is"
-        value={title}
-      />
-      <Button refused={refusal} title={refusal} type="submit">
+      <div className="w-full min-w-0 flex-none sm:w-auto sm:min-w-64 sm:flex-1">
+        <Field label="Title of the new priority" labelHidden>
+          <Input
+            maxLength={ISSUE_TITLE_MAX}
+            onChange={(event) => {
+              const typed = event.target.value;
+              keptTitle.current = typed;
+              setTitle(typed);
+            }}
+            placeholder="What the new priority is"
+            value={title}
+          />
+        </Field>
+      </div>
+      <Button {...refusedFor(refusal)} title={refusal} type="submit">
         Add priority
       </Button>
       <Button onClick={onClose}>Cancel</Button>

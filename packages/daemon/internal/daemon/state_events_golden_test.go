@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
@@ -94,12 +95,16 @@ func newStateGoldenRig(t *testing.T) *stateGoldenRig {
 	if err != nil {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
-	r := &stateGoldenRig{stateRig: newStateRig(t), cfg: cfg}
+	r := &stateGoldenRig{stateRig: newStateRig(t), cfg: cfg, now: stateGoldenStart}
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	r.claims = r.serveState(t, source{runtime: cfg.Runtime.Name, admissionCap: cfg.AdmissionCap, startedAt: stateGoldenStart,
 		gatedSteps: cfg.Gates.Steps(), experiments: cfg.ExperimentsDeclared(), settings: api.SettingsOf(cfg), stateRun: stateTestRun})
-	r.claims.PublishState(cfg.Project, stateTestRun, r.records.EnqueueStateChange, nil)
-	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, dispatchProject: cfg.Project}
+	r.pool, r.runner.pool = r.claims.Pool(), r.claims.Pool()
+	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, recordStore: r.records,
+		projectID: "legion", dispatchProject: cfg.Project, now: func() time.Time { return r.now }, log: quietLogger()}
+	publication := installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
+	publication.worker, r.workflow.selectedClaims = r.workflow, publication
+	publishRecordStates(r.workflow, stateTestRun)
 	return r
 }
 
@@ -199,7 +204,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 	step := stateEventsStep{Name: name, Messages: make([]listenerEnvelope, 0, len(published))}
 	var commits []string
 	for _, publish := range published {
-		message, ok := publish.payload.(stateMessage)
+		message, ok := publish.payload.(stateevent.Message)
 		if !ok {
 			t.Fatalf("step %q published a %T, want a state message", name, publish.payload)
 		}
@@ -243,7 +248,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		t.Fatalf("after step %q the state serves daemon.stateId %q, want the store's id %q, which every message carries", name, state.Daemon.StateID, storeID)
 	}
 	for _, publish := range published {
-		if run := publish.payload.(stateMessage).Run; state.Daemon.StateRun != run {
+		if run := publish.payload.(stateevent.Message).Run; state.Daemon.StateRun != run {
 			t.Fatalf("after step %q the state serves daemon.stateRun %q, want %q, the run of the messages the step published", name, state.Daemon.StateRun, run)
 		}
 	}
@@ -446,6 +451,25 @@ func TestStateEventsGolden(t *testing.T) {
 					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
 			})
 		}},
+		{"the root starts a step of a role its plan defines", func(t *testing.T) {
+			root.Awaiting = nil
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: "artifact-legion-1-plan",
+					Source: record.PlanSourceOwner, GivenBy: architect.Token, GivenAt: r.now}
+				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: version.Version,
+					BlockText: "Check the widget.", State: record.TaskWaiting}
+				step := record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task.Task, Position: 1, Role: string(stepChecker), Type: "testing"}
+				if err := r.scoped.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, []record.PlanStep{step})); err != nil {
+					return err
+				}
+				if err := r.scoped.PutPlanRoles(ctx, tx, root.Key, root.Generation, version.Version, []record.PlanRole{{Issue: root.Key,
+					Generation: root.Generation, PlanVersion: version.Version, Role: step.Role, Type: step.Type, Prompt: "# Checker"}}); err != nil {
+					return err
+				}
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.Step)
+				return err
+			})
+		}},
 	}
 	var golden stateEventsGolden
 	for i, step := range steps {
@@ -454,5 +478,8 @@ func TestStateEventsGolden(t *testing.T) {
 		golden.Steps = append(golden.Steps, r.record(t, step.name))
 	}
 
-	testgolden.Check(t, apifixture.Path(stateEventsGoldenName), golden, *updateStateFixtures, "go test ./internal/daemon/ -run '^TestStateEventsGolden$' -update")
+	path := apifixture.Path(stateEventsGoldenName)
+	encoded := testgolden.Encode(t, path, golden)
+	testgolden.Capture(t, filepath.Join("daemon-api", stateEventsGoldenName), encoded)
+	testgolden.CheckText(t, path, encoded, *updateStateFixtures, "go test ./internal/daemon/ -run '^TestStateEventsGolden$' -update")
 }
