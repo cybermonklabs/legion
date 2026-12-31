@@ -22,8 +22,8 @@ import (
 // answered marked meaning_partial by each search that reaches a slice of VAULT the move takes
 // apart, byte for byte as before the move by every other search, and unmarked once the move has
 // ended. A search at a past time is of the other kind: its arms read embeddings, which no move
-// touches. A search that names VAULT for a reader who may not read it is answered by keywords
-// alone, so it runs no arm.
+// touches. A search that names VAULT for a reader who may not read it is answered at once with no
+// result, so it runs no arm.
 //
 // rita may read OPEN alone, so VAULT stays hidden from her when it is public again; bob may read
 // every public project; alice owns VAULT.
@@ -71,8 +71,8 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			api.ServerDetachedForTest(f.Served).Wait()
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
 			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
-				if shape != core.SearchShapeKeywordForTest {
-					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, core.SearchShapeKeywordForTest)
+				if shape != core.SearchShapeNoneForTest {
+					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, core.SearchShapeNoneForTest)
 				}
 			} else if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
 				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors", form.target, login, shape)

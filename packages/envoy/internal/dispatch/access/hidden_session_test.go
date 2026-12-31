@@ -96,7 +96,7 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 
 func TestNoticesDoNotWaitForAQuestionThatHangs(t *testing.T) {
 	database := seedAccess(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*noticeOriginsWait)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*outboxQuestionWait)
 	defer cancel()
 	stall, err := database.Pool.Begin(ctx)
 	if err != nil {

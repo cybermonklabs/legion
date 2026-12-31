@@ -12,10 +12,16 @@ export interface Outcome {
 /** @internal Where the rules leave the library two ways, both go on side by side, and the first is the plain one. */
 export type Ways = readonly [Facts, ...Facts[]];
 
-const MOST_WAYS = 8;
+const MOST_WAYS = 16;
 
-function mayBeLost({ movedAt, open }: Facts, call: number, answer: SessionAnswer): boolean {
-  const verb = open.get(call)?.request.verb;
+function mayBeLost(
+  { movedAt, open, settled }: Facts,
+  call: number,
+  answer: SessionAnswer
+): boolean {
+  const asked = open.get(call);
+  if (asked?.target !== undefined && settled.has(asked.target)) return false;
+  const verb = asked?.request.verb;
   const isNoList = "refusal" in answer && answer.refusal.code === "no_list";
   return call <= movedAt && (verb === "refuse" ? "result" in answer : verb === "mail" && isNoList);
 }

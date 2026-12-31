@@ -3332,6 +3332,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 				"--replay-user-messages",
 				"--thinking-display", "summarized",
 				"--permission-mode", "bypassPermissions",
+				"--system-prompt-snapshot", "off",
 				"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
 				"--plugin-dir", recorder.root,
 			}

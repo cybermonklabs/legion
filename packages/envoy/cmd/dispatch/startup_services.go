@@ -83,6 +83,10 @@ func (startup *startupState) prepareServices() {
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
+	if err := applyRoomSettings(boot, documentService); err != nil {
+		slog.Error("dispatch: apply the test process's room settings", "error", err)
+		startup.exitBoot()
+	}
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
@@ -298,6 +302,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.ForwardMergeManualResults = boot.ForwardMergeManualResults
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers

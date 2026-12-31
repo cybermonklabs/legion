@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const matrixComments = "MXCOM"
@@ -529,6 +530,7 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 		return err
 	}
 	apitest.RequireTaken(t, "accept the suggestion", fill.AsPerson(t, http.MethodPost, "/api/v1/comments/"+accepted+"/accept", nil), http.StatusOK)
+	facts.LetRowsDiffer(t, fill.database.Pool)
 	for _, anchored := range []struct {
 		id, artifact, body   string
 		onDocument, resolved bool
@@ -864,7 +866,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
 	{tool: "dispatch_follow", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 
 	{tool: "dispatch_unfollow", state: "comment-never-followed",
 		targets: map[string]string{"comment": matrixDocumentComment},
@@ -881,7 +883,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
 	{tool: "dispatch_unfollow", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 }
 
 func matrixWithProvingSession(byClass map[string]apitest.MatrixWant) map[string]apitest.MatrixWant {

@@ -206,8 +206,7 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		t.Cleanup(release)
 		r.publishDelivery(ciTestKind, "blocked", `{}`)
 		testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
-		r.publishDelivery(ciTestKind, "waiting", `{}`)
-		testwait.Span(t, 3*time.Second, "messages to expire")
+		r.awaitExpired(r.publishDelivery(ciTestKind, "waiting", `{}`))
 		release()
 		r.awaitGaps(1)
 		if r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
@@ -234,6 +233,9 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		}
 		next := r.publishDelivery(ciTestKind, "new", `{}`)
 		r.awaitAckFloor(next)
+		if said, lost := errorLines(loggedRecords(r.logs), ciRigDurable, map[string]uint64{"start_seq": 1}), len(r.logged(ciGapsLost)); said != 1 || lost != 1 {
+			t.Errorf("the recreation wrote %d ERROR lines that name the new start 1, and %d of the gap; want one line that is both", said, lost)
+		}
 	})
 }
 
