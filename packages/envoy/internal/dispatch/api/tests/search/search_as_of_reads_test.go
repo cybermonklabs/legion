@@ -78,7 +78,7 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 		if err := built.database.Pool.QueryRow(t.Context(), `
 			with compared as (
 				select s.id from (values ('issue'), ('ask_part'), ('message_block')) kinds(kind),
-					public.search_texts_nearest(kinds.kind, $1, $2, $3, $4::vector) s
+					public.search_texts_nearest(kinds.kind, $1, $2, null, $4::vector) s
 			), held as (
 				select id, project_key from public.embeddings
 				where kind in ('issue', 'ask_part', 'message_block') and embedding is not null and model = $1 and embedded_at <= $2
