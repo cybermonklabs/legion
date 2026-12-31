@@ -32,7 +32,8 @@ const (
 )
 
 const (
-	fileSure        = 0.6
+	fileSure        = 0.5
+	fileWritten     = 0.4
 	moreDoubt       = 0.5
 	instructionSure = 0.6
 	doPossible      = 0.2
@@ -44,9 +45,9 @@ var wantedLines = []string{LineAsk, LineDo, LineFile, LineSearch}
 const wantsWords = "What does the person want from Dispatch, their issue tracker, with `request`, the words they typed into its command bar?"
 
 var wantsCriteria = map[string]string{
-	LineAsk:    "An answer to read: a question, how something is done, a summary, an explanation, a status, a count, a list, a table or a chart, or a draft, rewrite or translation that the person posts themselves.",
-	LineDo:     "Changes to Dispatch's own records: to change, close, claim, assign, comment on, message, record, approve, attach, sync, rename, split, copy or delete issues, comments, asks, documents, checks, projects or other items in Dispatch; to record a fact or a result, such as that an issue is done or that check c3 passed at a commit; to write a handoff, a spec or a document in Dispatch; to create a project, a label, a view or several issues; or one new issue together with a question, an assignee, a label, a due date or another change. A change wanted in the product that the issues are about is not this.",
-	LineFile:   "One new issue and nothing else, with at most its project, parent issue and priority: a bug, a task, a ticket, a follow-up, a sub-issue, a feature request or an idea, asked for with words such as file, log, track, create, add or new issue, or written as the new issue's own title or description: a bug report, or a fix or a feature wanted in the product, such as `Bug: avatars blur when zoomed` or `Settings: remember the last open tab`.",
+	LineAsk:    "An answer to read: a question, how something is done, a summary, an explanation, a status, a count, a list, a table or a chart, or a draft, rewrite or translation that the person posts themselves. Not the person's own answer to an ask in Dispatch, which is a change to Dispatch's records.",
+	LineDo:     "Changes to Dispatch's own records: to change, close, claim, assign, comment on, message, record, approve, attach, sync, rename, split, copy or delete issues, comments, asks, documents, checks, projects or other items in Dispatch; to record a fact or a result, such as that an issue is done or that check c3 passed at a commit; to write a handoff, a spec or a document in Dispatch; to answer an ask in Dispatch with the person's answer; to suggest or propose an edit to a spec, a guide or another document in Dispatch, such as a new value in place of an old one; to create a project, a label, a view or several issues; or one new issue together with a question, an assignee, a label, a due date or another change. A change wanted in the product that the issues are about is not this.",
+	LineFile:   "One new issue and nothing else, with at most its project, parent issue and priority: a bug, a task, a ticket, a follow-up, a sub-issue, a feature request or an idea, asked for with words such as file, log, track, create, add or new issue, or written as the new issue's own title or description: a bug report, or a fix or a feature wanted in the product, such as `Bug: avatars blur when zoomed` or `Settings: remember the last open tab`. A suggested edit of a document in Dispatch is not this, even when the document is about the product.",
 	LineSearch: "To find and open something that exists already, with nothing to be done or answered: a few keywords, a topic, a key, a title, a name, an error message, or a document or spec named by its subject, with no question and no request, such as `payment webhook retries`, `OPS-12 runbook` or `spec for the billing export`.",
 }
 
@@ -192,10 +193,13 @@ type Reading struct {
 //     issues or one made from an item are under 0.5. Words that were no new issue but met the
 //     other bounds read 0.17 or less as a title; 50 in 63 reads of bare titles read over 0.5.
 //   - Otherwise words that want file most are file under the same bounds, with every question of
-//     more under 0.5, a probability of file of at least 0.6, and over 0.5 that they are written as
-//     words to Dispatch or a title. They are search when they are written as a report or a name, or
-//     only give words to find, and change no existing item, and do otherwise: a bare report of a
-//     fault, such as export times out, read 0.96 or more as a report or a name.
+//     more under 0.5, a probability of file of at least 0.5, and over 0.4 that they are written as
+//     words to Dispatch or a title. Words that met the other bounds but were no new issue read
+//     0.29 or less as words to Dispatch or a title, however likely file was; new issues such as
+//     new task: write a comment policy read file at 0.52 to 0.55. Such words are search when they
+//     are written as a report or a name, or only give words to find, and change no existing item,
+//     and do otherwise: a bare report of a fault, such as export times out, read 0.96 or more as a
+//     report or a name.
 //   - Words that want do most are search when they are written as a name and the writes hold no
 //     new issue and no change: such words that are changes read 0.06 or less as a name.
 //   - Words that want an answer are do only when the noul that they tell Dispatch to do something
@@ -218,7 +222,7 @@ func FirstLine(r Reading) (line string, decided bool) {
 	switch a.wanted() {
 	case LineFile:
 		switch {
-		case fresh && a.More < moreDoubt && a.Wants[LineFile] >= fileSure && a.Written[writtenAsks]+a.Written[writtenTitle] > likely:
+		case fresh && a.More < moreDoubt && a.Wants[LineFile] >= fileSure && a.Written[writtenAsks]+a.Written[writtenTitle] > fileWritten:
 			return LineFile, true
 		case found && !r.Writes.Change:
 			return LineSearch, true
