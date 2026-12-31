@@ -100,7 +100,7 @@ func RequireClients(t testing.TB, database *store.Store) Clients {
 func (c Clients) Dump(t testing.TB, database *store.Store, excludedData ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.dump")
-	arguments := []string{"--format=custom", "--file=" + path}
+	arguments := []string{"--format=custom", "--exclude-table-data=public.embedding_queue", "--file=" + path}
 	for _, table := range excludedData {
 		arguments = append(arguments, "--exclude-table-data=public."+table)
 	}

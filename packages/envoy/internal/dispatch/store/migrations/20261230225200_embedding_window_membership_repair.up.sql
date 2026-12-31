@@ -51,3 +51,5 @@ begin
   end if;
 end
 $$;
+
+lock table public.comments in access exclusive mode;
