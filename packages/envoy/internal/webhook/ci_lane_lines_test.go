@@ -3,6 +3,7 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type answeringLane struct {
@@ -84,9 +86,10 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 			err             error
 			counted, result string
 			countedLines    int
+			code            string
 		}{
-			{"a publish that failed", failed, "failed", "failed", 1},
-			{"a publish still in process", inProcess, "in process", "in_process", 0},
+			{"a publish that failed", failed, "failed", "failed", 1, listenerwire.CodeBusUnanswered},
+			{"a publish still in process", inProcess, "in process", "in_process", 0, listenerwire.CodeMaybeStored},
 		} {
 			t.Run(event+"/"+row.name, func(t *testing.T) {
 				logged.Reset()
@@ -96,9 +99,7 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 				delivery := uuid.NewString()
 				for attempt := range 2 {
 					rec := postToLane(t, handler, event, delivery, body)
-					if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != "service unavailable" {
-						t.Fatalf("attempt %d answered %d %q, want 503 %q", attempt, rec.Code, rec.Body.String(), "service unavailable")
-					}
+					wantFailureAnswer(t, fmt.Sprintf("attempt %d", attempt), rec, row.code)
 				}
 				lines := loggedLines(logged)
 				first := fmt.Sprintf("github publish %s: %v delivery=%q event=%q topic=%s", row.counted, row.err, delivery, event, lane.subject)
@@ -123,6 +124,67 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 					t.Fatalf("counted %d deliveries as %s under %s, want 2:\n%s", reg, row.result, event, registry.Text(ciLaneCounter))
 				}
 			})
+		}
+	}
+}
+
+// wantFailureAnswer holds a delivery's failure to a 503 in the listener's refusal form: JSON whose
+// error keeps the words "service unavailable" and whose code is the listenerwire code given.
+func wantFailureAnswer(t *testing.T, name string, rec *httptest.ResponseRecorder, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Content-Type") != "application/json" ||
+		json.Unmarshal(rec.Body.Bytes(), &answer) != nil || answer.Error != "service unavailable" || answer.Code != code {
+		t.Fatalf("%s answered %d (Content-Type %q) %q, want 503 application/json with the error %q and the code %s",
+			name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), "service unavailable", code)
+	}
+}
+
+// A delivery the route could not take answers 503 with the code that names why, as the /v1 routes
+// name the same answer of the bus: an earlier publish of the same delivery still in process, or one
+// whose acknowledgement was lost, may have stored it; a full stream stored nothing; a subject the
+// deployed stream does not capture sent nothing; a record that changed under every write is a
+// store conflict; anything else is a bus that did not answer. Both of the routes' failure writers
+// answer so. A delivery the bus refused is a 422 in plain text, as before.
+func TestADeliveryThatFailedNamesItsCauseInItsCode(t *testing.T) {
+	captureDatedLog(t)
+	failers := []struct {
+		name string
+		fail func(http.ResponseWriter, error)
+	}{
+		{"slack", func(w http.ResponseWriter, err error) {
+			deliveryFailed(w, "slack publish", err, failedOn{delivery: "Ev-1", event: "message"})
+		}},
+		{"github", func(w http.ResponseWriter, err error) {
+			newFailedDeliveries(githubFailuresKept, githubFailureAge).deliveryFailed(w, githubPublishAction, err, failedOn{delivery: "d", event: "push"})
+		}},
+	}
+	for _, row := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"a bus that did not answer", errors.New("nats: timeout"), listenerwire.CodeBusUnanswered},
+		{"an earlier publish still in process", fmt.Errorf("%w: duplicate message id is in process", bus.ErrDuplicateInProcess), listenerwire.CodeMaybeStored},
+		{"a lost acknowledgement", fmt.Errorf("%w: nats: timeout", bus.ErrUnacknowledged), listenerwire.CodeMaybeStored},
+		{"a full stream", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), listenerwire.CodeStreamFull},
+		{"a full stream whose acknowledgement was lost", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, bus.ErrStreamFull), listenerwire.CodeMaybeStored},
+		{"a subject the stream does not capture", fmt.Errorf("publish: %w", bus.ErrSubjectNotDeployed), listenerwire.CodeNotSent},
+		{"a record that moved under every write", fmt.Errorf("record the suite: %w", nats.ErrKeyExists), listenerwire.CodeStoreConflict},
+	} {
+		for _, failer := range failers {
+			rec := httptest.NewRecorder()
+			failer.fail(rec, row.err)
+			wantFailureAnswer(t, failer.name+": "+row.name, rec, row.code)
+		}
+	}
+	for _, failer := range failers {
+		rec := httptest.NewRecorder()
+		failer.fail(rec, fmt.Errorf("%w: invalid subject", bus.ErrRefused))
+		if rec.Code != http.StatusUnprocessableEntity || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") ||
+			strings.TrimSpace(rec.Body.String()) != "refused: invalid subject" {
+			t.Fatalf("%s: a refused delivery answered %d (Content-Type %q) %q, want 422 in plain text naming the refusal",
+				failer.name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 		}
 	}
 }
