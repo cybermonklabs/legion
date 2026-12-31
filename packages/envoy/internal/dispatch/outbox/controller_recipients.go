@@ -209,7 +209,8 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 	}
 	added := len(d.list)
 	for index, recipient := range [2]string{root, addressed} {
-		if recipient == "" || (recipient != addressed && !leave.keeps(recipient)) || event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) {
+		if recipient == "" || (!leave.keeps(recipient) && (recipient != addressed || !d.addressedController(recipient))) ||
+			event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) {
 			continue
 		}
 		d.addressedReplies[index] = recipient

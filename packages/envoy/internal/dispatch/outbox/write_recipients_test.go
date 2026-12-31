@@ -629,6 +629,62 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 	}
 }
 
+func TestAnAddressedReplyLeavesOutASessionThatLeftTheThreadUnlessAMentionOrAControllerRoleKeepsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		mentioned  bool
+		controller bool
+		want       bool
+	}{
+		{name: "a session that left the thread", want: false},
+		{name: "a session that left the thread whose failed mention decides its copy", mentioned: true, want: true},
+		{name: "a current controller that left the thread", controller: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			const issue = "TT-1"
+			seedIssue(t, rig.database, issue, nil)
+			if tc.controller {
+				rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+			}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			leaver := model.Actor{Kind: "session", ID: feedHolder}
+			stayer := model.Actor{Kind: "session", ID: "ses_thread_stayer"}
+			root := seedThreadComment(t, rig.database, issue, "", alice, nil)
+			own := seedThreadComment(t, rig.database, issue, "", leaver, &root)
+			seedThreadComment(t, rig.database, issue, "", stayer, &root)
+			chooseThread(t, rig.database, root, leaver.ID, false)
+			reply := seedThreadComment(t, rig.database, issue, "", alice, &root)
+			var mentioned []string
+			if tc.mentioned {
+				seedMentionDelivery(t, rig.database, reply, leaver.ID, "failed")
+				mentioned = append(mentioned, leaver.ID)
+			}
+			event := appendIssueCommentEvent(t, rig.database, rig.broker, issue, "comment.created", alice,
+				model.Comment{ID: reply, ReplyTo: &root, Answers: &own}, mentioned...)
+			if tc.mentioned {
+				seedIntents(t, rig.database, event, reply)
+			}
+			selected, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
+			if err != nil || len(selected) != 1 {
+				t.Fatalf("write selection of the reply %d = %+v (%v), want one", event.ID, selected, err)
+			}
+			sessions := map[string]bool{}
+			for _, item := range selected[0].Items {
+				if item.Kind == "session" {
+					sessions[item.ID] = true
+				}
+			}
+			if !sessions[stayer.ID] || sessions[leaver.ID] != tc.want {
+				t.Fatalf("the reply that answers %s's comment names sessions %v; want %s named %t and %s, which stayed, named",
+					leaver.ID, sessions, leaver.ID, tc.want, stayer.ID)
+			}
+		})
+	}
+}
+
 func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
