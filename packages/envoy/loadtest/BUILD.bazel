@@ -4513,8 +4513,10 @@ tool_harness_test(
         "common.sh",
         "job/lists-run.sh",
         "routes-INFRA-7293.txt",
+        ":loadtest",
     ],
     deadline = 60,
+    env = {"LISTS_TEST_LOADGEN": "$(rootpath :loadtest)"},
     parts = "--parts",
     tools = [
         "jq",
