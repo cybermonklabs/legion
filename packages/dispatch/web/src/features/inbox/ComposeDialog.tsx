@@ -515,6 +515,7 @@ export function ComposeDialog({
     );
   } else if (one !== undefined && oneAgent !== undefined) {
     const hostDraft: HostDraft = {
+      asking: confirmingDiscard,
       onChange: setBody,
       onDiscard: () => closeIfIdle("discard"),
       onSend: () => setConfirmingDiscard(false),
