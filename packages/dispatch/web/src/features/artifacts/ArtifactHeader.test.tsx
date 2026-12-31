@@ -153,6 +153,7 @@ test("a document's page of an old version reviews nothing and says how to review
             approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           }}
           highlight={false}
+          read={["artifact", artifact.id]}
           showVersionPicker
           version={shown}
         >
