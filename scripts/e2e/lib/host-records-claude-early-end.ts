@@ -5153,6 +5153,7 @@ export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, d
 
 /** Zero leaves the slow hook out, to see what the hook itself changes. */
 const SLOW_SECONDS = Number(process.env.HOST_RECORDS_HOOK_SECONDS ?? "8");
+const HOOK_BESIDE = process.env.HOST_RECORDS_HOOK_BESIDE ?? "0";
 
 /**
  * A hook of the person runs for eight seconds at each start of a session, and the person changes the session in one terminal three times: by `/clear`,
@@ -5160,6 +5161,7 @@ const SLOW_SECONDS = Number(process.env.HOST_RECORDS_HOOK_SECONDS ?? "8");
  * once and one that comes well after the hook show once, each in the session that the terminal has then.
  */
 async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Promise<void> {
+  if (!Number.isFinite(SLOW_SECONDS) || !["0", "1"].includes(HOOK_BESIDE)) throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE}`);
   const { model, relay } = scenarios;
   const own = join(dir, "the-session");
   const host = scenarios.host(own, true);
@@ -5169,7 +5171,17 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const switches = (): Json[] => jsonl(readFileSync(join(own, SWITCHES), "utf8"));
   const known = new Set([host.id]);
-  const hasBeside = process.env.HOST_RECORDS_HOOK_BESIDE === "1";
+  const socketsAtFirst = serverStandings(host).flatMap(({ listens }) => listens);
+  const hasBeside = HOOK_BESIDE === "1";
+  const socketsOf = (of: Host): string[] => serverStandings(of).flatMap(({ listens }) => listens);
+  const opensBeside = async (session: string, where: string): Promise<Host> => {
+    const second = scenarios.host(join(own, where), true, session, undefined, host.root);
+    second.isBeside = true;
+    second.pluginData = host.pluginData;
+    await second.start(true, scenarios.rig.plugin, false);
+    await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
+    return second;
+  };
   let beside: Host | null = null;
   const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
   for (const [name, command] of [
@@ -5180,6 +5192,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     const asked = model.requests.length;
     const before = switches().length;
     const endsBefore = hookEnds().length;
+    const socketsBefore = socketsOf(host);
     const typedAt = Date.now();
     await host.prompt(command);
     const start = (): Json | undefined =>
@@ -5200,6 +5213,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     void watching.catch(() => undefined);
     const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
     const refusals: string[] = [];
+    let toTheSecond = null as { words: string; readAfterMs: number | null } | null;
     const sent: { name: string; words: string; at: number }[] = [];
     const sends = async (when: string): Promise<void> => {
       const agent = { name: `${when}-of-an-agent`, words: tag(`${when}-of-an-agent-after-${name}`), at: Date.now() };
@@ -5216,12 +5230,28 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       await sends("at-once");
       await Bun.sleep(Math.max(0, namedAt + (SLOW_SECONDS + 15) * 1_000 - Date.now()));
       await sends("later");
+      if (name === "a-resume" && beside !== null) {
+        const words = tag("to-the-second-terminal-after-a-resume");
+        await relay.publish(beside.id, words);
+        await soon(() => readBy(words).length > 0, COMES_AGAIN_MS);
+        toTheSecond = { words, readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - namedAt };
+      }
       await Bun.sleep(QUIET_MS);
     } finally {
       isOver = true;
     }
     await watching;
     await host.capture(`after-${name}`);
+    if (toTheSecond !== null) await beside!.capture("after-the-resume");
+    const ofTheSecond =
+      toTheSecond === null
+        ? null
+        : {
+            ...toTheSecond,
+            isOnTheFirstScreen: unspaced(await host.file("output")).includes(toTheSecond.words),
+            isOnTheSecondScreen: unspaced(await beside!.file("output")).includes(toTheSecond.words),
+            most: whatTheAgentHad(scenarios, toTheSecond.words, asked),
+          };
     const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
     of.pluginData = host.pluginData;
     let missing: string | null = null;
@@ -5242,7 +5272,9 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
         .slice(endsBefore)
         .map((at) => at - namedAt),
       sockets,
+      socketsBefore,
       beside: beside === null ? null : serverStandings(beside),
+      ofTheSecond,
       refusals: [...new Set(refusals)],
       messages: sent.map(({ name: which, words, at }) => ({
         which,
@@ -5265,17 +5297,23 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
+    if (ofTheSecond !== null) {
+      assert(ofTheSecond.readAfterMs !== null && ofTheSecond.isOnTheSecondScreen, `A message to the second terminal's session never shows there: ${said}`);
+      assert(!ofTheSecond.isOnTheFirstScreen, `A message to the second terminal's session shows in the first one: ${said}`);
+      assert(ofTheSecond.most.itself <= 1 && ofTheSecond.most.quotes <= 1, `The agent has the second terminal's message twice: ${said}`);
+    }
     if (SLOW_SECONDS > 0 && !change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
-    if (name === "a-resume" && beside !== null && !sockets.some(({ listens }, index) => index > 0 && listens.length > 0 && JSON.stringify(listens) !== JSON.stringify(sockets[0]!.listens)))
+    if (name === "a-resume" && beside !== null && !sockets.some(({ listens }) => listens.some((each) => !socketsBefore.includes(each))))
       throw new Refusal(`The first terminal's server did not move for the second one: ${said}`);
     if (wasClear && hasBeside) {
-      // A second terminal opens the session that the first one leaves next, so its server asks for that session's socket.
-      beside = scenarios.host(join(own, "beside"), true, session, undefined, host.root);
-      beside.isBeside = true;
-      beside.pluginData = host.pluginData;
-      await beside.start(true, scenarios.rig.plugin, false);
-      const second = beside;
-      await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
+      // A server moves only for another terminal. One on the session before the `/clear` sends the first server to its present session's socket.
+      const [ofTheOlder] = socketsAtFirst;
+      const earlier = await opensBeside(host.id, "beside-the-older");
+      const hasLeft = await soon(() => socketsOf(host).length > 0 && !socketsOf(host).includes(ofTheOlder!), 30_000);
+      await earlier.kill();
+      if (!hasLeft) throw new Refusal(`The first terminal's server did not leave ${ofTheOlder} for a second one: ${JSON.stringify(socketsOf(host))}`);
+      // This one opens the session that the first terminal leaves at the `/resume`, so its server needs that socket.
+      beside = await opensBeside(session, "beside");
       await Bun.sleep(SLOW_SECONDS * 1_000 + QUIET_MS);
     }
   }
