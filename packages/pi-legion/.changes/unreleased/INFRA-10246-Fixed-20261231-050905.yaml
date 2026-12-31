@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `task` parameter of the `legion` tool tells `stop_task` to name a task of the issue's selected plan. It also offered `default` for the project's default steps, but the plan Legion selects from those steps names each task by its role, such as `planner` or `implementer`.
+time: 2026-12-31T05:09:05Z
+custom:
+  Issue: INFRA-10246

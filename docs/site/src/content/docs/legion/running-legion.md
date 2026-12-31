@@ -912,11 +912,12 @@ What each part is for:
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
-  The owner of a `default` or `owner-alone` issue can change only the text of its work task:
-  `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
-  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
-  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
-  default work task's text to change".
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
+  change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch
+  from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
+  Dispatch refuses it for the experiment group, the reason is "the recorded plan experiment allows
+  only the default work task's text to change".
   `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
@@ -1537,12 +1538,12 @@ answer. A pre-registration states seven things.
    - **An arm the project's file no longer names.** The record keeps the arm, but a launch names
      only the files the file still holds, so from the moment the arm leaves the file its units load
      none of its files. Its `plan` is the one part that stays, since Legion reads each issue's
-     group from the draw it recorded. So an issue of an arm whose `plan` is `default` still runs
-     the project's default steps, one of `owner-alone` is still done by its owner alone, and the
-     owner of either can change only the text of its work task: `implementer`, or `default` in a
-     plan moved into Dispatch from an earlier daemon's record. Take an arm out of the file only
-     when the experiment is over, and record the date if you do it sooner, because every unit of
-     that arm is unexposed to its files from then on.
+     group from the draw it recorded. So an issue of an arm whose `plan` is `default` still normally
+     runs the project's default steps, one of `owner-alone` is still done by its owner alone, and
+     once Legion has selected the arm's plan, the owner of either can change only the text of its
+     work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's
+     record. Take an arm out of the file only when the experiment is over, and record the date if
+     you do it sooner, because every unit of that arm is unexposed to its files from then on.
 
 A template to copy:
 

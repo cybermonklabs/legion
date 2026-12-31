@@ -175,7 +175,7 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 }
 
 func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
+	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects for an issue whose owner gives no plan or whose experiment's group is default runs them as one task each, then Legion's merge, with its retro beside it",
 		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
 }
 

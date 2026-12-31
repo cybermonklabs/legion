@@ -498,7 +498,7 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe(
         "For take_task, give the original task key or slug, or @plan for the issue's plan. " +
-          "For stop_task, give the selected plan's task ID, or default for the project's default steps; stop_task always requires task. " +
+          "For stop_task, give the selected plan's task ID; stop_task always requires task. " +
           "For sign_off or request_backward_move, give the plan_task block ID if multiple tasks have open steps or multiple are in accepting."
       )
       .optional(),
