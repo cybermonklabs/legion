@@ -475,10 +475,17 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 			}
 			refused := edit(nil)
 			t.Logf("a delete of a %s without a token: %d %s", kind, refused.Code, refused.Body.String())
-			if refused.Code != http.StatusPreconditionRequired {
+			code, says := testserver.RefusalOf(t, refused)
+			if kind == "table_header_row" && refused.Code == http.StatusBadRequest && code == apicode.InvalidOp.Name() {
 				return
 			}
-			_, says := testserver.RefusalOf(t, refused)
+			if refused.Code != http.StatusPreconditionRequired {
+				t.Fatalf("a delete of a %s without a token: %d %s, want 428", kind, refused.Code, refused.Body.String())
+			}
+			withToken, withTokenCode := http.StatusOK, ""
+			if unfit[kind] {
+				withToken, withTokenCode = http.StatusBadRequest, apicode.InvalidOp.Name()
+			}
 			var listed []model.EditBlockPrecondition
 			var own []model.EditBlockPrecondition
 			for _, block := range listedBlocks(t, handler, document) {
@@ -494,21 +501,18 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 			}
 			follow := func(name string, precondition map[string]any, status int, code string) {
 				t.Helper()
-				if unfit[kind] {
-					status, code = http.StatusBadRequest, apicode.InvalidOp.Name()
-				}
 				response := edit(precondition)
 				if got, _ := testserver.RefusalOf(t, response); response.Code != status || got != code {
 					t.Errorf("%s: status=%d body=%s, want %d %s: the refusal says %q", name, response.Code, response.Body.String(), status, code, says)
 				}
 			}
 			if byBlocks {
-				follow("the block's own token", map[string]any{"blocks": own}, http.StatusOK, "")
+				follow("the block's own token", map[string]any{"blocks": own}, withToken, withTokenCode)
 				return
 			}
 			without[kind] = true
 			follow("each token that a read lists", map[string]any{"blocks": listed}, http.StatusBadRequest, apicode.InvalidPrecondition.Name())
-			follow("the document's token", map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, document).Token}, http.StatusOK, "")
+			follow("the document's token", map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, document).Token}, withToken, withTokenCode)
 		})
 	}
 	if want := map[string]bool{"list_item": true, "table_cell": true, "table_header": true, "table_row": true}; !maps.Equal(without, want) {
