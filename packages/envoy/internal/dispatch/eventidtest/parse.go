@@ -77,12 +77,18 @@ func (p *ParseCache) nestedSQL(sql string) (string, error) {
 	if p == nil {
 		return parseSQLJSON(sql)
 	}
+	if p.reference != nil {
+		return p.reference.parseSQL(sql)
+	}
 	return p.sql.parse(sql, parseSQLJSON)
 }
 
 func (p *ParseCache) routine(source string) (string, error) {
 	if p == nil {
 		return parsePLpgSQLJSON(source)
+	}
+	if p.reference != nil {
+		return p.reference.parseRoutine(source)
 	}
 	return p.routines.parse(source, parsePLpgSQLJSON)
 }
@@ -170,13 +176,16 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
 func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
+	if reference := w.reference(); reference != nil {
+		return reference.walkSQLValue(w, tree)
+	}
 	var selectNode func(string) (bool, bool)
 	if w.visitor.SQLNode == nil {
 		selectNode = func(kind string) (bool, bool) {
 			return w.visitor.SQLNodes[kind] != nil || w.sqlNodeReader(kind) != nil, true
 		}
 	}
-	nodes, err := w.readTree(tree, selectNode)
+	nodes, err := treeNodes(tree, selectNode)
 	if err != nil {
 		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
@@ -193,13 +202,19 @@ type treeNode struct {
 	body json.RawMessage
 }
 
-type nodeReader func(json.RawMessage, func(string) (keep, descend bool)) ([]treeNode, error)
+type treeReference interface {
+	walkSQLValue(w *sqlWalker, tree json.RawMessage) error
+	walkPLValue(w *sqlWalker, tree json.RawMessage) error
+	cursorLoopRecords(action json.RawMessage) (map[int]bool, error)
+	parseSQL(sql string) (string, error)
+	parseRoutine(source string) (string, error)
+}
 
-func (w *sqlWalker) readTree(raw json.RawMessage, selectNode func(string) (bool, bool)) ([]treeNode, error) {
-	if w.parses != nil && w.parses.readNodes != nil {
-		return w.parses.readNodes(raw, selectNode)
+func (w *sqlWalker) reference() treeReference {
+	if w.parses == nil {
+		return nil
 	}
-	return treeNodes(raw, selectNode)
+	return w.parses.reference
 }
 
 func treeNodes(tree json.RawMessage, selectNode func(string) (keep, descend bool)) ([]treeNode, error) {
@@ -500,11 +515,11 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	var lines []int
 	vars := map[string]bool{}
 	for _, function := range functions {
-		records, err := function.Function.recordLines(w.readTree)
+		loops, err := w.cursorLoopRecords(function.Function.Action)
 		if err != nil {
 			return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
 		}
-		lines = append(lines, records...)
+		lines = append(lines, function.Function.recordLines(loops)...)
 		function.Function.integerVariables(vars)
 	}
 	if err := w.readRecordDefaults(lines, body); err != nil {
@@ -662,30 +677,38 @@ func declaresDefault(tokens []lineToken, line int) bool {
 // recordLines answers the line of each record variable a DECLARE section of the routine can hold:
 // every PLpgSQL_rec with a line, but a cursor FOR loop's variable, which PL/pgSQL declares itself,
 // inside the loop and with no default.
-func (f plpgsqlFunction) recordLines(read nodeReader) ([]int, error) {
-	loops := map[int]bool{}
-	if len(f.Action) != 0 {
-		nodes, err := read(f.Action, func(kind string) (bool, bool) {
-			return kind == "PLpgSQL_stmt_forc", true
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, node := range nodes {
-			loop, _ := objectFields(node.body)
-			if record, ok := namedNode(loop["var"], "PLpgSQL_rec"); ok {
-				recordFields, _ := objectFields(record)
-				loops[rawInt(recordFields["dno"])] = true
-			}
-		}
-	}
+func (f plpgsqlFunction) recordLines(loops map[int]bool) []int {
 	var lines []int
 	for _, datum := range f.Datums {
 		if record, ok := datum["PLpgSQL_rec"]; ok && record.Lineno > 0 && !loops[record.Dno] {
 			lines = append(lines, record.Lineno)
 		}
 	}
-	return lines, nil
+	return lines
+}
+
+func (w *sqlWalker) cursorLoopRecords(action json.RawMessage) (map[int]bool, error) {
+	if reference := w.reference(); reference != nil {
+		return reference.cursorLoopRecords(action)
+	}
+	loops := map[int]bool{}
+	if len(action) == 0 {
+		return loops, nil
+	}
+	nodes, err := treeNodes(action, func(kind string) (bool, bool) {
+		return kind == "PLpgSQL_stmt_forc", true
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, node := range nodes {
+		loop, _ := objectFields(node.body)
+		if record, ok := namedNode(loop["var"], "PLpgSQL_rec"); ok {
+			recordFields, _ := objectFields(record)
+			loops[rawInt(recordFields["dno"])] = true
+		}
+	}
+	return loops, nil
 }
 
 func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
@@ -698,7 +721,10 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
-	nodes, err := w.readTree(raw, func(kind string) (bool, bool) {
+	if reference := w.reference(); reference != nil {
+		return reference.walkPLValue(w, raw)
+	}
+	nodes, err := treeNodes(raw, func(kind string) (bool, bool) {
 		keep := w.plNodeReader(kind) != nil
 		return keep, !keep
 	})

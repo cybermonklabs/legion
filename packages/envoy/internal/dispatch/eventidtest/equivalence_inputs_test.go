@@ -24,6 +24,34 @@ type walkInput struct {
 	name, sql string
 }
 
+var dynamicPLpgSQLWalkInputs = []walkInput{
+	{"a for loop over an execute", `do $$
+declare
+  r record;
+begin
+  for r in execute 'delete from comments returning id' loop
+  end loop;
+end $$`},
+	{"an open for execute", `do $$
+declare
+  c refcursor;
+begin
+  open c for execute 'update comments set body = body returning id';
+end $$`},
+	{"a return query execute", `create function returned_comments() returns setof bigint language plpgsql as $$
+begin
+  return query execute 'insert into comments default values returning id';
+end $$`},
+	{"a cursor for loop", `do $$
+declare
+  c cursor for select id from comments;
+begin
+  for r in c loop
+    delete from comments where id = r.id;
+  end loop;
+end $$`},
+}
+
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 func migrationWalkInputs(t *testing.T) []walkInput {
