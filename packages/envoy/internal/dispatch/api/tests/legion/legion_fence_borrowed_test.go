@@ -536,7 +536,7 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 				before := borrowedSnapshot(t, rig)
 				delete(before, "legion_fences")
 				check, gate, raiseGate := &fenceBarrier{}, &fenceBarrier{}, &fenceBarrier{}
-				rig.Served.AfterFenceCheck, rig.Served.FenceStepHooks.AfterGate, rig.Served.FenceRaiseHooks.AfterGate = check.pass, gate.pass, raiseGate.pass
+				rig.Served.Hooks.AfterFenceCheck, rig.Served.FenceStepHooks.AfterGate, rig.Served.FenceRaiseHooks.AfterGate = check.pass, gate.pass, raiseGate.pass
 				hold, err := rig.Database.Pool.Begin(t.Context())
 				if err != nil {
 					t.Fatal(err)

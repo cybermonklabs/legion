@@ -102,9 +102,7 @@ func (s *server) legionDaemonProject(r *http.Request) (project string, daemon bo
 
 func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
-	if s.FenceMounted != nil {
-		s.FenceMounted(name)
-	}
+	s.Hooks.RunBeforeFenceMount(name)
 	if refuses := core.CallerKindFactsOf(route.Caller.Kind).FenceRefuses; refuses != nil {
 		return s.refusingGate(route, refuses, handler)
 	}
@@ -155,9 +153,7 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 		fenced := r.WithContext(store.WithFenceStep(write, legion.TransactionStep(project, epoch, func(outcome string, stale *legion.StaleEpochError) {
 			judgedTransaction(write, outcome, stale)
 		}, s.FenceStepHooks)))
-		if s.AfterFenceCheck != nil {
-			s.AfterFenceCheck()
-		}
+		s.Hooks.RunAfterFenceCheck()
 		admitted(w, fenced)
 	}
 }
