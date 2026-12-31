@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -120,6 +122,64 @@ func TestARegistrationWhoseClearAPlannedRenewalCutCountsTheFullPathOnce(t *testi
 	}
 	if full := termCounter(t, met, "envoy_listener_registrations_total", `{path="full"}`); full != 1 {
 		t.Fatalf("the registration whose clear's answer the planned renewal cut moved envoy_listener_registrations_total full by %d; want 1: the retried admission runs the full path of the same request", full)
+	}
+}
+
+func TestARegistrationMadeAgainAfterAPlannedRenewalIsJudgedByTheRecordItReadsAgain(t *testing.T) {
+	t.Parallel()
+	const sessionID, other = "ses_clear_cut_record_gone", "person:eve@example.com"
+	relay, client, url := relayedListenerClient(t)
+	rig := newKnownSessionRigOn(t, client, url)
+	registerAs(t, rig.known, "service:another-fleet", sessionID)
+	direct := testnats.Connect(t, url)
+	t.Cleanup(direct.Close)
+	js, err := direct.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	known, err := js.KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket on a connection of its own: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(direct), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open the session registry on a connection of its own: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
+	othersToken := session.NewAdmissionToken(other, "")
+
+	reached, release := relay.holdClientWrite(client.Conn.Opts.Name, `"stream":"KV_`+bus.KnownSessionBucket+`"`)
+	t.Cleanup(release)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
+		answers <- recorder
+	}()
+	testwait.Receive(t, "the clear of the other principal's record to land and its answer to reach the held relay", reached)
+	if err := known.Delete(sessionID); err != nil {
+		t.Fatalf("delete the session's known-session record: %v", err)
+	}
+	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: sessionID, Projects: []string{}, BrokerToken: true, AdmissionToken: othersToken}
+	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+		t.Fatalf("store the entry of %s's registration without a key: %v", other, err)
+	}
+	if !natscred.Renew(testwait.Context(t), client.Connection()) {
+		t.Fatal("the planned renewal never read its connection connected again")
+	}
+	release()
+	recorder := testwait.Receive(t, "the registration's answer", answers)
+
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	if recorder.Code != http.StatusForbidden || json.Unmarshal(recorder.Body.Bytes(), &refusal) != nil || refusal.Error != errRegistrationContinuity.Error() {
+		t.Fatalf("the registration made again after the planned renewal, which reads no known-session record and %s's entry without a key, answered %d %s; want 403 for the registration's continuity, as a first registration that read them is answered", other, recorder.Code, recorder.Body.String())
+	}
+	stored, found, err := sessions.ReadEntry(testwait.Context(t), sessionID)
+	if err != nil || !found || stored.AdmissionToken != othersToken {
+		t.Fatalf("the session's entry is %+v (found %t, %v) after the refused registration, want %s's entry with its admission token %q", stored, found, err, other, othersToken)
 	}
 }
 
