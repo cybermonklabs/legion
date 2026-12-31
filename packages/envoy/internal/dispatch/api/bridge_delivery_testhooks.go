@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
@@ -57,7 +58,9 @@ const MaxCommentMentionsForTest = maxCommentMentions
 
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
-var MergeBotGroupV2OfForTest = mergeBotGroupV2Of
+func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
+	return mergeBotGroupV2Of(group, mergeBotSightOf(viewer, map[int]bool{}, mergeBotGroupPulls([]mergebot.Group{group})))
+}
 
 type MergeBotGroupsV2ForTest = mergeBotGroupsV2
 
