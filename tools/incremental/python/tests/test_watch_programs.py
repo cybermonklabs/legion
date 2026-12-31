@@ -1457,7 +1457,9 @@ def test_which_process_can_be_one_that_a_stage_started(monkeypatch: pytest.Monke
     later = subprocess.Popen(["sleep", "60"])
     try:
         assert can_be(str(later.pid))
-        assert not can_be(str(os.getppid())), "it was there before"
+        with monkeypatch.context() as patch:  # a parent can have begun in the same moment
+            patch.setattr(_stage, "_state", lambda process: ("S", "1", "5" if process == "1" else "6"))
+            assert not can_be("1"), "it was there before"
         user = os.getuid()
         monkeypatch.setattr(os, "getuid", lambda: user + 1)
         assert not can_be(str(later.pid)), "another user's"

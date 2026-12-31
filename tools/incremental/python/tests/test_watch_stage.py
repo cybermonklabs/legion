@@ -61,6 +61,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     """Does one stage after the other in this process, and gives the record of each."""
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_ended", None)
     monkeypatch.setattr(_stage, "_kept", _stage.Kept(_hooks.is_of_project))
     # Not of the C code that the tests' own libraries have.
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
@@ -1100,6 +1101,76 @@ def test_other_threads_are_heard_while_the_watch_does_something_of_its_own(
     assert "words.txt" in stage(work)["files"]
 
 
+@pytest.mark.parametrize("hear", ["look_for", "read", "ask", "list", "variable", "library"])
+def test_a_stage_ends_while_a_thread_still_puts_down_what_it_did(
+    hear: str, root: pathlib.Path, stage: Finish
+) -> None:
+    before, goes_on = sys.getswitchinterval(), threading.Event()
+    goes_on.set()
+
+    def puts(told: Any) -> None:
+        for number in range(200_000):
+            if not goes_on.is_set():
+                break
+            path = f"/no/{number % 40}/{number}"
+            if hear == "look_for":
+                told.look_for(path, "module")
+            elif hear == "variable":
+                told.variable(f"NAME_{number}", by_project=True)
+            elif hear == "library":
+                names: dict[str, Any] = {"__file__": f"/usr/lib/of_{number}.py"}
+                exec("def look(told, path):\n    told.ask(path)", names)
+                names["look"](told, path)
+            else:
+                getattr(told, hear)(path)
+
+    threads = list[threading.Thread]()
+
+    def work() -> None:
+        threads.append(threading.Thread(target=puts, args=(_hooks.listener,)))
+        threads[0].start()
+        time.sleep(0.02)
+
+    try:
+        sys.setswitchinterval(1e-5)
+        assert stage(work)["missed"] == []
+    finally:
+        goes_on.clear()
+        sys.setswitchinterval(before)
+        threads[0].join()
+
+
+@pytest.mark.parametrize(
+    ("puts", "kind", "name"),
+    [
+        (lambda told, root: told.read(f"{root}/words.txt"), "files", "words.txt"),
+        (lambda told, root: told.ask(f"{root}/words.txt"), "links", "words.txt"),
+        (lambda told, root: told.list(f"{root}/words"), "dirs", "words"),
+        (lambda told, root: told.variable("LEVEL", by_project=True), "variables", "LEVEL"),
+        (lambda told, root: told.look_for(str(root), "words_of"), "links", "words_of.py"),
+        (lambda told, root: told.unwatched("tool", "why"), "unheard", "tool"),
+    ],
+)
+def test_what_a_thread_puts_down_after_its_stage_counts_for_each_later_one(
+    puts: Callable[[Any, pathlib.Path], None],
+    kind: str,
+    name: str,
+    root: pathlib.Path,
+    stage: Finish,
+) -> None:
+    """It began to look before the stage was over, and got to say so only then."""
+    (root / "words.txt").write_text("old")
+    (root / "words").mkdir()
+    told = list[Any]()
+
+    def has_it(work: Callable[[], object]) -> bool:
+        return any(name in one for one in stage(work)[kind])
+
+    assert not has_it(lambda: told.append(_hooks.listener))
+    puts(told[0], root)
+    assert [has_it(lambda: None), has_it(lambda: None)] == [True, True]
+
+
 @pytest.mark.parametrize(
     ("asks", "fails"),
     [
@@ -1554,6 +1625,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
 
     def record(steps: list[tuple[str, str]]) -> dict[str, object]:
         monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+        monkeypatch.setattr(_stage, "_ended", None)
         _stage._kept.left.clear()
         monkeypatch.chdir(root)
         shutil.rmtree(place, ignore_errors=True)

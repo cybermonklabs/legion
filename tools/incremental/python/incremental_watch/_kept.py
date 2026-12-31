@@ -150,7 +150,7 @@ class Kept:
         place = tuple((address(one.f_globals), one.f_lineno or 0, one.f_lasti) for one in way)
         known = self._places.setdefault(path, {place})
         if place not in known:
-            if known and _is_one_place(next(iter(known)), place, way):
+            if known and _is_one_place([*known][0], place, way):
                 known.add(place)
             else:
                 known.clear()
@@ -251,7 +251,7 @@ class Kept:
 
     def names_of_new(self) -> set[Name]:
         """The project's modules that the stage imported, each as whatever name in it."""
-        return {(at, None) for at in self._new}
+        return {(at, None) for at in [*self._new]}
 
     def is_kept(self, path: str) -> bool | None:
         """Whether it was looked at for a module of the project that was imported, or a library
@@ -273,7 +273,7 @@ class Kept:
     def is_library_other(self, *, is_unknown: bool = False) -> bool:
         """`is_unknown`: whether it can hold what C code read, in whatever function."""
         lines = None if is_unknown else self._ways
-        return any(self._holds_other(at, lines) for at in self._libraries)
+        return any(self._holds_other(at, lines) for at in [*self._libraries])
 
     def _holds_other(self, at: int, lines: set[tuple[int, int]] | None) -> bool:
         if at not in self._others:
@@ -281,10 +281,11 @@ class Kept:
             self._others[at] = None if before is None else change(before, state(space))
         if (other := self._others[at]) is None or not other.is_only_answers:
             return True
+        looked = [*(lines or self._ways)]  # another thread can still put one more there
         return (lines is None and other.is_any) or any(
             space == one.space and one.first <= line <= one.last
             for one in other.answers
-            for space, line in lines or self._ways
+            for space, line in looked
         )
 
     @property
