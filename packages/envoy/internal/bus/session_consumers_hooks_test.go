@@ -242,13 +242,20 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_late_delete"
 	ctx := testwait.Context(t)
-	uri, name := testnats.URL(t), fixedName(t, session)
-	deletes := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("DELETE", name))
+	cluster, name := testnats.StartCluster(t, 3), fixedName(t, session)
+	deletes := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], consumerAPI("DELETE", name))
 	updates := testnats.StartUnansweredRelayOn(t, deletes.URL(), consumerAPI("CREATE", name))
-	fake := clocktest.New(time.Now())
-	owner, consumers := sessionConsumersThrough(t, uri, updates.URL(), WithClock(fake))
+	owner, consumers := clusterSessionConsumersThrough(t, cluster, updates.URL())
 	filters := []string{contracts.LegacyAgentSubject(session)}
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	before := testnats.AwaitConsumerCopies(t, owner.JS(), Stream, name, 3)
 	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+	fake := clocktest.New(time.Now())
 	restart := func(call context.Context) error {
 		_, err := consumers.RestartAtFloor(call, session, filters)
 		return err
@@ -276,7 +283,13 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	land := sync.OnceFunc(func() {
 		unhold()
 		testwait.Until(t, "the held delete to land", func() (string, bool) {
-			_, err := owner.JS().ConsumerInfo(Stream, name)
+			err := testnats.AwaitReply(t, "the read of the consumer whose delete was let go", func(time.Duration) error {
+				_, err := owner.JS().ConsumerInfo(Stream, name, nats.MaxWait(restartTimeLimit/10))
+				return err
+			})
+			if err != nil && !errors.Is(err, nats.ErrConsumerNotFound) {
+				t.Fatalf("read the consumer whose delete was let go: %v", err)
+			}
 			return fmt.Sprint(err), errors.Is(err, nats.ErrConsumerNotFound)
 		})
 	})
@@ -284,10 +297,12 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 		land()
 		return false
 	})
-	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	restartOnACluster(t, consumers, session, filters)
 	land()
-	if err != nil || !start.Created || start.StartSeq > held {
-		t.Fatalf("the restart under which the delete landed = %+v, %v; want the consumer made again at or before %d, the unconfirmed message", start, err, held)
+	made := testnats.AwaitConsumerCopies(t, owner.JS(), Stream, name, 3)
+	if made.Created.Equal(before.Created) || made.Config.OptStartSeq > held {
+		t.Fatalf("the restart under which the delete landed left the consumer created at %s with the start %d, want the one created at %s made again at or before %d, the unconfirmed message",
+			made.Created, made.Config.OptStartSeq, before.Created, held)
 	}
 	requireNext(t, pullSession(t, consumers, session), held, "the message that awaited its ack when the delete was sent")
 }

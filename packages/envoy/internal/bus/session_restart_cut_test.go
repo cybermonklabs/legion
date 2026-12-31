@@ -429,8 +429,13 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
+	return clusterSessionConsumersThrough(t, cluster, cluster.URLs()...)
+}
+
+func clusterSessionConsumersThrough(t *testing.T, cluster *testnats.Cluster, through ...string) (*Client, *SessionConsumers) {
+	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers(through, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
