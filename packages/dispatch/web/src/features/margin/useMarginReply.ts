@@ -78,9 +78,8 @@ function useReplyState(
   let current: ReplyState = saved.scope === scope ? saved : { choice: "unset", scope };
   const chosen = openReplyOf(current)?.post;
   const chosenPost = chosen === undefined ? undefined : (postIn(thread, chosen.id) ?? chosen);
-  const discardedDeleted =
-    chosenPost !== undefined && postDeletion(chosenPost) !== null && !held.has(chosenPost.id);
-  if (discardedDeleted) current = { choice: "unset", scope };
+  const chosenDeleted = chosenPost !== undefined && postDeletion(chosenPost) !== null;
+  if (chosenDeleted) current = { choice: "unset", scope };
   const fallback =
     openReplyOf(current) === undefined ? preferredPost(thread, named, held) : undefined;
   if (
@@ -92,7 +91,7 @@ function useReplyState(
   ) {
     current = {
       choice: {
-        focus: !discardedDeleted && named === undefined && !held.has(fallback.id),
+        focus: !chosenDeleted && named === undefined && !held.has(fallback.id),
         post: fallback,
       },
       scope,
@@ -108,7 +107,7 @@ function useReplyState(
       return taken === undefined ? state : { ...state, choice: { ...taken, focus: false } };
     });
   }, [takesFocus]);
-  const post = discardedDeleted ? fallback : (chosenPost ?? fallback);
+  const post = chosenDeleted ? fallback : (chosenPost ?? fallback);
   const openIn = (
     target: Thread | undefined,
     id: string,

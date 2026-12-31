@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { TextMargin } from "./TextMargin";
 import type { AddressedTextThread } from "./text-comment-landing";
@@ -202,3 +202,50 @@ for (const { deleted, name } of [
     }
   });
 }
+
+test("Reply answers the root once the post under a refused reply is deleted, and the refused words stay", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const reply = comment("reply-1", "The export ledger.", { reply_to: root.id });
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (named: Comment) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <Margin landing={landingOn(named)} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(reply));
+  try {
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Then rename it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(/the server is down/);
+
+    view.rerender(
+      page({
+        ...reply,
+        body: "",
+        deleted_at: "2026-09-10T00:05:00Z",
+        deleted_by: { id: "bob", kind: "user" },
+      })
+    );
+    expect(screen.getByText("Then rename it.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(
+      field.closest("[data-thread-reply-editor]")?.getAttribute("data-thread-reply-editor")
+    ).toBe(root.id);
+    expect(field).toHaveFocus();
+    expect(field.value).toBe("");
+    expect(screen.getByText("Then rename it.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Discard my draft" })).toBeVisible();
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
