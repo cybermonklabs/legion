@@ -80,6 +80,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The message keeps what the checks of a typed task read, and before its send the claim's machine checks the same wait, step, look, retro and retro's wake.
   Right before the send the machine reads the news of the approved design that the message carries again, as it reads a typed task's news at its send: news that no longer stands drops out of the text, and a message of news alone ends unsent when none of its news stands.
   The same read gives the text that the plan has now and the working copy of the process that gets the words, as at a typed task's send.
+  Words whose text or news changed since they were stored go out under a key of their own, because Envoy drops a second message under a key that it knows, and an earlier try can have been sent although its finish failed.
   The finish of the sent message keeps what it told of the design, so a start that comes later says only what the agent was not yet told.
   Words that no longer hold end unsent with one line that says why; a check that fails keeps the message for its next try.
   Words of a claim that is over, or that a project release stopped, wait while work can start that claim again, by the rule that decides whether the next boot starts a claim that a release stopped, and words of a claim that is over end when no such work is left.

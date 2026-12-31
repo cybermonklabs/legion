@@ -442,6 +442,123 @@ func TestTheWordsOfAStartEndWhenTheirClaimIsOverForGood(t *testing.T) {
 	}
 }
 
+func (r *commandArchitect) replaceTheDesign() {
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
+			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true}); err != nil {
+			return err
+		}
+		for _, changes := range []record.DesignChanges{
+			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 5, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
+				Sections: []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}},
+			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
+				Sections: []record.SectionChange{{Heading: "Retry limits", Change: "changed"}, {Heading: "Replacement design", Change: "changed"}}},
+		} {
+			if err := r.records.PutDesignChanges(ctx, tx, changes); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func TestAnOpeningAfterAFailedFinishReachesTheAgent(t *testing.T) {
+	t.Parallel()
+	for name, reopened := range map[string]bool{"the gate stays as it was": false, "the gate closes and opens again": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			r.changeTheDesign()
+			moves := func(ways ...bool) {
+				r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
+					for _, opens := range ways {
+						err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
+					}
+					return err
+				})
+			}
+			moves(true)
+			id := r.architectStart(record.SuperviseRequest{News: true})
+			r.run(id)
+			r.runner.failFinish = func(record.OutboxRow) error {
+				r.runner.failFinish = nil
+				return errors.New("the daemon ended after the send")
+			}
+			r.run(id)
+			if reopened {
+				moves(false, true)
+			}
+			r.run(id)
+			wantRowDone(t, r.pool, id)
+			keys := map[string]bool{}
+			for _, sent := range r.sent {
+				keys[sent.IdempotencyKey] = true
+			}
+			if len(r.sent) != 2 || r.sent[0].Text != r.sent[1].Text || (len(keys) == 2) != reopened {
+				t.Fatalf("the two sends are %+v, want the same text, under two keys: %t", r.sent, reopened)
+			}
+		})
+	}
+}
+
+func TestWordsThatChangedAfterAFailedFinishReachTheAgent(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
+	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token),
+		Task: retroTaskLine(closed) + " The plan's text: first."})
+	finishFails := func() {
+		w.runner.failFinish = func(record.OutboxRow) error {
+			w.runner.failFinish = nil
+			return errors.New("the daemon ended after the send")
+		}
+		w.run(id)
+	}
+	finishFails()
+	finishFails()
+	if sent := w.told.sent; len(sent) != 2 || sent[0].Text != sent[1].Text || sent[0].IdempotencyKey != sent[1].IdempotencyKey {
+		t.Fatalf("after a finish that failed the agent was sent %+v, want the same words twice under one key", sent)
+	}
+	w.planText = func(task string) string { return strings.Replace(task, "text: first.", "text: second.", 1) }
+	w.run(id)
+	wantRowDone(t, w.pool, id)
+	if len(w.told.sent) != 3 {
+		t.Fatalf("the agent has %d messages, want the words again with the plan's text as it is now", len(w.told.sent))
+	}
+	last := oneMessage(t, w.told.sent[2:], retroAgentSession, "The plan's text: second.")
+	if last.IdempotencyKey == w.told.sent[0].IdempotencyKey {
+		t.Fatalf("the changed words went out under the key %q of the words before, so Envoy drops them as a repeat", last.IdempotencyKey)
+	}
+}
+
+func TestNewsReplacedAfterAFailedFinishIsQueuedAnew(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	id := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(id)
+	r.runner.failFinish = func(record.OutboxRow) error {
+		r.runner.failFinish = nil
+		return errors.New("the daemon ended after the send")
+	}
+	r.run(id)
+	r.replaceTheDesign()
+	r.run(id)
+	wantRowDone(t, r.pool, id)
+	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
+	var queued int
+	if err := r.pool.QueryRow(r.ctx, "select count(*) from outbox where kind = $1", record.OutboxKindDesignChanges).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if told := r.toldVersion(); told != 4 || queued != 1 {
+		t.Fatalf("the architect counts as told of version %d with %d reads of the newer news queued, want 4 and 1", told, queued)
+	}
+}
+
 func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)
@@ -461,23 +578,7 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	if len(r.tries) != 1 || len(r.sent) != 0 {
 		t.Fatalf("the first words were tried %d times and sent %d times, want one refused try", len(r.tries), len(r.sent))
 	}
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
-			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true}); err != nil {
-			return err
-		}
-		for _, changes := range []record.DesignChanges{
-			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 5, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
-				Sections: []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}},
-			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
-				Sections: []record.SectionChange{{Heading: "Retry limits", Change: "changed"}, {Heading: "Replacement design", Change: "changed"}}},
-		} {
-			if err := r.records.PutDesignChanges(ctx, tx, changes); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	r.replaceTheDesign()
 	second := r.architectStart(record.SuperviseRequest{News: true})
 	r.run(second)
 	r.run(second)

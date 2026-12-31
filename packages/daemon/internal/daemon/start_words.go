@@ -1,9 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -99,7 +103,8 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	}
 	defer release()
 	held, sent := machine.Claim(), false
-	d, why, err := machine.DeliveryHolds(ctx, startDelivery(row.ID, message))
+	stored := startDelivery(row.ID, message)
+	d, why, err := machine.DeliveryHolds(ctx, stored)
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
 		return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
@@ -117,7 +122,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
 			sent = true
 			return r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true})
+				Text: text, IdempotencyKey: wordsKey(row, stored, d), LiveOnly: true})
 		})
 		switch {
 		case errors.Is(err, supervise.ErrMachineBusy):
@@ -151,6 +156,15 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		}
 	}
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
+}
+
+func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
+	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+	if now.Task == stored.Task && bytes.Equal(now.News, stored.News) {
+		return key
+	}
+	sum := sha256.Sum256(slices.Concat([]byte(now.Task), []byte{0}, now.News))
+	return key + ":" + hex.EncodeToString(sum[:8])
 }
 
 func startDelivery(row int64, message record.AgentMessage) supervise.Delivery {
