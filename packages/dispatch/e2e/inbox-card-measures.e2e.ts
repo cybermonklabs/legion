@@ -1445,7 +1445,7 @@ function partWidths(card: Locator): Promise<string> {
 async function expectShare(
   card: Locator,
   at: string,
-  share: number,
+  share: number | null,
   numbers: Record<string, number>,
   finger: boolean,
   dismisses: boolean
@@ -1463,10 +1463,32 @@ async function expectShare(
   numbers[`head ${at}`] = Math.round(read.head);
   numbers[`issue ${at}`] = Math.round(read.issue);
   numbers[`percent ${at}`] = Math.round((100 * read.issue) / read.head);
-  const parts = read.issue / read.head >= share ? "" : ` (${await partWidths(card)})`;
+  if (share !== null) {
+    const parts = read.issue / read.head >= share ? "" : ` (${await partWidths(card)})`;
+    expect
+      .soft(read.issue / read.head, `${at}: the key and title's share of the head${parts}`)
+      .toBeGreaterThanOrEqual(share);
+  }
   expect
-    .soft(read.issue / read.head, `${at}: the key and title's share of the head${parts}`)
-    .toBeGreaterThanOrEqual(share);
+    .soft(
+      await card.evaluate((frame) => {
+        const key = frame.querySelector("[data-ask-card-head] [data-ask-issue-key]");
+        const clip = key?.parentElement;
+        if (key == null || clip == null) return "no key";
+        const range = document.createRange();
+        range.selectNodeContents(key);
+        const words = range.getBoundingClientRect();
+        const own = key.getBoundingClientRect();
+        const outer = clip.getBoundingClientRect();
+        const left = Math.max(own.left, outer.left);
+        const right = Math.min(own.right, outer.right);
+        return words.left >= left - 0.5 && words.right <= right + 0.5
+          ? "whole"
+          : `${Math.round(Math.max(left - words.left, words.right - right))} px cut`;
+      }),
+      `${at}: the issue's key`
+    )
+    .toBe("whole");
   expect
     .soft({ clear: line.clear, lines: line.lines, mute: line.mute }, `${at}: the head's line`)
     .toEqual({
@@ -1541,8 +1563,12 @@ for (const pointer of ["mouse", "finger"] as const) {
         ? "in words before Dismiss"
         : "as a row of More"
       : "nowhere";
+    const tight = pointer === "finger" && MUTE_ON && target >= MUTE_ROOM;
+    const keeps = tight
+      ? "the key stays whole on the head's one line, its share recorded for a Blocking question the reader replied to and at least 30% of the head for a comment thread"
+      : "the key and title keep at least 30% of the head";
     // SLOW(>=2s): a Blocking question the reader replied to and a comment thread seeded on an unowned P1 issue, each opened in the reading pane narrowed to one head width with one pointer.
-    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} and the key and title keep at least 30% of the head, with a ${pointer}${presses}`, async ({
+    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} and ${keeps}, with a ${pointer}${presses}`, async ({
       browser,
     }, testInfo) => {
       await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1557,10 +1583,8 @@ for (const pointer of ["mouse", "finger"] as const) {
       try {
         const page = await context.newPage();
         await page.setViewportSize({ height: 900, width: 1920 });
-        for (const item of [
-          { ...replied, at: "a question the reader replied to, Blocking" },
-          { ...thread, at: "a comment thread" },
-        ]) {
+        const fullest = { ...replied, at: "a question the reader replied to, Blocking" };
+        for (const item of [fullest, { ...thread, at: "a comment thread" }]) {
           const card = await openItem(page, item, "/?assignee=everyone");
           const grow = target - (await headSpace(card));
           await inboxPane(page).evaluate((pane, by) => {
@@ -1572,7 +1596,8 @@ for (const pointer of ["mouse", "finger"] as const) {
             Math.abs((await headSpace(card)) - target),
             `${at}: the head's width`
           ).toBeLessThan(1);
-          await expectShare(card, at, 0.3, numbers, pointer === "finger", item.dismisses);
+          const share = item === fullest && tight ? null : 0.3;
+          await expectShare(card, at, share, numbers, pointer === "finger", item.dismisses);
         }
       } finally {
         await context.close();
