@@ -374,8 +374,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	checkImplementerHeld(false)
 	keepsCommittedSlot("after ordinary close of "+pending, state, body)
 	startsNothingNew("after ordinary close of "+pending, body)
-	setDispatchStatus(t, baseURL, pending, "in_progress")
-	verifyClose(pending)
+	setDispatchStatus(t, baseURL, pending, "done")
 	state, body = settled(t, d, "take in Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(s api.State) bool {
 		kept := keptBlockers(t, pool, cfg.Project)[free]
 		return kept.Revision > shown.Revision && len(kept.Keys) == 0
