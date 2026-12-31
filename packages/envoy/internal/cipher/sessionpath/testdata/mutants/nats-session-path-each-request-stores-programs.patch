@@ -3,8 +3,8 @@
 # must fail: TestOnlyARequestThatNamesProgramsChangesThem
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -212,6 +212,9 @@
- // them.
+@@ -252,6 +252,9 @@
+ // actor's always gets them.
  func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, error) {
  	programs := knownOf(r.Programs)
 +	if programs == nil {
