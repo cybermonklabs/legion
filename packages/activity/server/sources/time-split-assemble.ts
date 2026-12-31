@@ -185,8 +185,10 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
     (row) => row.at_ms < admissionCovered.to && (row.prior || row.at_ms >= admissionCovered.from)
   );
   const admissionByIssue = admissionWaiting(admission);
-  const admissionKnownFrom =
-    admission.length === 0 ? null : Math.min(...admission.map((row) => row.at_ms));
+  // A loop, not a spread: a long window holds more rows than a call takes arguments.
+  let admissionKnownFrom: number | null = null;
+  for (const { at_ms } of admission)
+    if (admissionKnownFrom === null || at_ms < admissionKnownFrom) admissionKnownFrom = at_ms;
   const lostScope = new Set(answers.lostIntervals.asked);
   const lost = indexBy(rowsOf(answers.lostIntervals), rowKey);
   const classes = indexBy(rowsOf(answers.callClasses), rowKey);

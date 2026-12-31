@@ -561,8 +561,10 @@ async function readBatch(
     // Each statement reads at most one piece of the window; their rows together are the answer.
     const snapshots = await answer(project === "" ? [] : [project], covered, async () => {
       const out: z.output<typeof rows.admission>[] = [];
+      // One row at a time: a spread of a statement's rows passes the engine's argument limit.
       for (const sql of timeSplitSql.admissionReads(project, since, window))
-        out.push(...(await read("admission", rows.admission, sql, admissionThreads)));
+        for (const row of await read("admission", rows.admission, sql, admissionThreads))
+          out.push(row);
       return out;
     });
     const issued = "rows" in snapshots ? issuedAdmission(project, snapshots.rows) : null;

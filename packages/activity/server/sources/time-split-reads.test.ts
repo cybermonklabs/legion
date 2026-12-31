@@ -261,10 +261,16 @@ test("the admission read cuts its window into pieces of at most seven days that 
     expect(sql).not.toContain("UNION ALL");
     expect(sql).not.toContain("issue_key != ''");
   }
-  // A window of at most one piece is one statement, the whole read.
+  // A window of at most one piece is one statement, the whole read, cut at the window's end.
   const short = { fromNs: 300_000_000n, toNs: BigInt(since + 7 * day) * 1_000_000n };
   expect(timeSplitSql.admissionReads("EXA", since, short)).toEqual([
     timeSplitSql.admission("EXA", since, short),
+  ]);
+  const oneDay = { fromNs: 300_000_000n, toNs: BigInt(since + day) * 1_000_000n };
+  const [only, ...more] = timeSplitSql.admissionReads("EXA", since, oneDay);
+  expect(more).toEqual([]);
+  expect([...new Set([...(only ?? "").matchAll(stretch)].map(([, f, t]) => `${f}-${t}`))]).toEqual([
+    `${since}-${since + day}`,
   ]);
 });
 
