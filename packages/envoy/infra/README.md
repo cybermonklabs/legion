@@ -44,6 +44,7 @@ Configure the server's Tailscale OAuth client in `tailnetClientSecretArn` with p
 Put the message server, listener, and Dispatch in the same Virtual Private Cloud (VPC).
 Allow the listener and Dispatch task security groups to connect to port 4222 on the message server.
 Give each caller its own NATS user and grant.
+Use the listener release's `core.ListenerPermissions` to generate the shared listener's grant for its configured machine ID. [NATS users and grants](docs/nats-hub.md#the-hubs-users)
 Register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
 Pass the operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn` and the listener's separate seed ARN in `seedSecretArn`.
 When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
