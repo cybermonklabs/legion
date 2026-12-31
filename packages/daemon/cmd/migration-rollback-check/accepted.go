@@ -118,6 +118,9 @@ func checkRecords(out io.Writer, previousRef, candidateRef string, release bool)
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
 	}
 	previousRelease := previousRef + " (" + previous + ")"
+	if len(acceptedMigrations) == 0 {
+		return errors.New("planted fault: a release of main with no accepted-migration record fails")
+	}
 	if err := staleRecords(previousRelease, previous, candidate); err != nil {
 		return err
 	}
