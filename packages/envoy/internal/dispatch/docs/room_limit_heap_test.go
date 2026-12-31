@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func heldHeap() int64 {
+func heldHeap(t *testing.T, service *Service) int64 {
+	t.Helper()
+	dropReadBuffers(t, service)
 	held := int64(math.MaxInt64)
 	for range 3 {
 		runtime.GC()
@@ -36,6 +38,16 @@ func heldHeap() int64 {
 		held = min(held, int64(stats.HeapAlloc))
 	}
 	return held
+}
+
+func dropReadBuffers(t *testing.T, service *Service) {
+	t.Helper()
+	for _, connection := range service.store.Pool.AcquireAllIdle(context.Background()) {
+		if err := connection.Ping(context.Background()); err != nil {
+			t.Errorf("read on an idle database connection: %v", err)
+		}
+		connection.Release()
+	}
 }
 
 func pasteParagraph(txn *crdt.Transaction, text string) *crdt.YXmlText {
@@ -91,7 +103,7 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 			charge int64
 		}{room, chargeOf(service, room)}
 	}
-	before := heldHeap()
+	before := heldHeap(t, service)
 
 	dials := make([]<-chan openedSocket, 0, pages)
 	for _, id := range ids {
@@ -112,7 +124,7 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 	if live := len(service.srv.Rooms()); open != fit || live != fit {
 		t.Errorf("%d pages opened %d documents at once: %d pages and %d documents are open, want %d", pages, pages, open, live, fit)
 	}
-	held, charged, limit := heldHeap()-before, chargedSum(service), service.roomSlots.limit
+	held, charged, limit := heldHeap(t, service)-before, chargedSum(service), service.roomSlots.limit
 	t.Logf("TOGETHER|charged %d|heap %d|limit %d", charged, held, limit)
 	if charged > limit || held > charged {
 		t.Errorf("the open documents hold %d and are charged %d, want no more than the charge, within the limit of %d", held, charged, limit)
@@ -129,14 +141,14 @@ const processHoldsAtMost = 1 << 20
 
 func openAndCloseFirstDocument(t *testing.T, service *Service, serverURL, id string) {
 	t.Helper()
-	before := heldHeap()
+	before := heldHeap(t, service)
 	openQuietPage(t, serverURL, id)
 	writeAsPage(t, service, serverURL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })
 	waitForLandedAppends(t, service, id)
 	foldAgedRows(t, service, id)
 	rereadRooms(t, service)
 	closeDocumentRoom(t, service, id)
-	held := heldHeap() - before
+	held := heldHeap(t, service) - before
 	t.Logf("CHARGE|%s|the first document closed|heap %d", t.Name(), held)
 	if held > processHoldsAtMost {
 		t.Errorf("a process that opened and closed its first document holds %d bytes more than before, want at most %d", held, processHoldsAtMost)
@@ -149,7 +161,7 @@ func chargeCoversHeap(t *testing.T, service *Service, id, when string, before in
 	const pagesTakeTheirFrames = 5 * time.Second
 	var held int64
 	testwait.Holds(pagesTakeTheirFrames, testwait.Poll, func() bool {
-		held, charge = heldHeap()-before, chargeOf(service, id)
+		held, charge = heldHeap(t, service)-before, chargeOf(service, id)
 		return held <= charge
 	})
 	t.Logf("CHARGE|%s|%s|stored %d|heap %d|charged %d", t.Name(), when, storedBytes(t, service, id), held, charge)
@@ -159,12 +171,12 @@ func chargeCoversHeap(t *testing.T, service *Service, id, when string, before in
 	return charge
 }
 
-func closedDocumentLeavesNothing(t *testing.T, before int64) {
+func closedDocumentLeavesNothing(t *testing.T, service *Service, before int64) {
 	t.Helper()
 	const collectorTakesIt = 5 * time.Second
 	var held int64
 	testwait.Holds(collectorTakesIt, testwait.Poll, func() bool {
-		held = heldHeap() - before
+		held = heldHeap(t, service) - before
 		return held <= processHoldsAtMost
 	})
 	t.Logf("CHARGE|%s|closed|heap %d", t.Name(), held)
@@ -207,7 +219,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			reserved := storedLogOf(t, service, id).charge()
 			firstOpensToSettle := roomCharge(storedBytes(t, service, ids[0]))
 			service.roomSlots.limit = 2*reserved + firstOpensToSettle
-			before := heldHeap()
+			before := heldHeap(t, service)
 			openQuietPage(t, server.URL, id)
 			if charge := chargeCoversHeap(t, service, id, "after its load", before); charge > reserved {
 				t.Errorf("the load raised the charge from %d to %d", reserved, charge)
@@ -216,7 +228,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			chargeCoversHeap(t, service, id, "after an edit", before)
 			if shape.clients != "" {
 				closeDocumentRoom(t, service, id)
-				closedDocumentLeavesNothing(t, before)
+				closedDocumentLeavesNothing(t, service, before)
 			}
 		})
 	}
@@ -248,7 +260,7 @@ func TestTheChargeOfAFoldedDocumentCoversItsHeap(t *testing.T) {
 			openAndCloseFirstDocument(t, service, server.URL, ids[0])
 			id := ids[1]
 			storeRows(t, database, id, markdownRows(t, ""))
-			before := heldHeap()
+			before := heldHeap(t, service)
 			openQuietPage(t, server.URL, id)
 			writeAsPage(t, service, server.URL, id, written.write)
 			unfolded := chargeCoversHeap(t, service, id, "written", before)
@@ -279,7 +291,7 @@ func TestTheChargeCoversPastesThatArriveInOneRelay(t *testing.T) {
 	openAndCloseFirstDocument(t, there, thereServer.URL, ids[1])
 	id := ids[2]
 	storeRows(t, database, id, markdownRows(t, ""))
-	before := heldHeap()
+	before := heldHeap(t, here)
 	openQuietPage(t, hereServer.URL, id)
 	live := here.srv.GetDoc(id)
 	cursor := here.cursorOf(live)
