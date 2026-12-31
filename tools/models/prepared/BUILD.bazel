@@ -1,0 +1,6 @@
+exports_files([
+    "bun.lock",
+    "package.json",
+    "prepared-quint.cjs",
+    "quint-run.patch",
+])

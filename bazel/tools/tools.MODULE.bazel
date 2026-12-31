@@ -394,6 +394,16 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+quint_prepared = use_repo_rule("//tools/models/prepared:repository.bzl", "quint_prepared")
+
+quint_prepared(
+    name = "quint_prepared",
+    adapter = "//tools/models/prepared:prepared-quint.cjs",
+    bun = "@bun//:bun",
+    package_json = "//tools/models/prepared:package.json",
+    patch = "//tools/models/prepared:quint-run.patch",
+)
+
 ci_tools_archive(
     name = "quint_linux_amd64",
     build_file_content = 'exports_files(["quint"])',

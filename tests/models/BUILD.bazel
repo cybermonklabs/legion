@@ -138,20 +138,63 @@ with_tools_test(
 
 agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
 
+_SMALL_MARKS_CHECKS = "suspended-marks-small/checks"
+
+_PREPARED_QUINT = "@quint_prepared//:bundle/prepared-quint.js"
+
+_PREPARED_QUINT_ASSETS = [
+    _PREPARED_QUINT,
+    "@quint_prepared//:bundle/reflection.proto",
+]
+
+_SMALL_MARKS_INPUT = "suspended-marks/suspended_marks_small.qnt"
+
+# keep
+genrule(
+    name = "suspended_marks_small_run_input",
+    testonly = True,
+    srcs = [
+        _SMALL_MARKS_INPUT,
+        "suspended-marks/suspended_marks.qnt",
+    ],
+    outs = ["suspended_marks_small_run_input.json"],
+    cmd = " ".join([
+        "QUINT_ROW=\"$(location //bazel/tools:quint_row)\"",
+        "\"$(location @bun//:bun)\"",
+        "\"$(location %s)\"" % _PREPARED_QUINT,
+        "prepare \"$@\" \"$(location %s)\"" % _SMALL_MARKS_INPUT,
+        "--main suspended_marks_small",
+        "--init init --step step",
+        "--invariants holdsAtEachStep",
+        "--witnesses bothMarkOneSuspend frozenAfterTheLoss",
+    ]),
+    tools = [
+        "//bazel/tools:quint_row",
+        "@bun",
+    ] + _PREPARED_QUINT_ASSETS,
+)
+
+_SMALL_MARKS_RUN_ENV = [
+    "env",
+    "QUINT=$${TEST_SRCDIR}/_main/$(rootpath %s)" % _PREPARED_QUINT,
+    "QUINT_PREPARED_INPUT=$${TEST_SRCDIR}/_main/$(rootpath :suspended_marks_small_run_input)",
+]
+
 # keep
 [
     with_tools_test(
         name = "formal_model_" + leg.replace("-", "_").replace("/", "_"),
         size = "small",
-        args = [
-            "--",
+        args = ["--"] + (_SMALL_MARKS_RUN_ENV if leg == _SMALL_MARKS_CHECKS else []) + [
             "bash",
             "tests/models/matrix-leg.sh",
             "run",
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             leg,
         ],
-        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"] + (
+            _PREPARED_QUINT_ASSETS + [":suspended_marks_small_run_input"] if leg == _SMALL_MARKS_CHECKS else []
+        ),
         deadline = 59,
         tags = [
             "block-network",
@@ -164,7 +207,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "jq",
             "quint",
             "source_tree",
-        ],
+        ] + (["bun"] if leg == _SMALL_MARKS_CHECKS else []),
     )
     for leg, tags in _SUSPENDED_MARKS_LEGS.items()
 ]
