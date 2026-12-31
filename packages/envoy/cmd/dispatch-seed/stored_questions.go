@@ -61,7 +61,7 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if found, err := refs.LockItemOwner(ctx, tx, refs.ItemAsk, line.ID); err != nil {
+	if _, found, err := refs.LockItemOwner(ctx, tx, refs.ItemAsk, line.ID); err != nil {
 		return err
 	} else if !found {
 		return errors.New("no such ask")
