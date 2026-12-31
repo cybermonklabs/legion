@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "check-in", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkInInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkInView{}, Also: []core.RouteAnswer{{Status: http.StatusOK, Body: checkInView{}}}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, HidesRow: missingCheckInIssue,
 		NoCommand: "program-only:check-ins",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, checkInThreadKindRefusal, checkInOffAnIssueRefusal,

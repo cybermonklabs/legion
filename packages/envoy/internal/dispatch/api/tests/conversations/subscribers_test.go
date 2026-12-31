@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1646,37 +1647,44 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, rig.database.Pool, `analyze events`); err != nil {
 		t.Fatal(err)
 	}
+	credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: []string{model.ScopePerson}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, read := range []struct {
-		column     string
-		value      any
-		key, index string
+		name, column string
+		value        any
+		key, index   string
+		credential   [][]byte
 	}{
-		{api.SubscriptionSessionColumnForTest, "ses_noise_1", "session_id", "events_subscription_session"},
-		{"issue_key", *rig.places[0].own.IssueKey, "issue_key", ""},
-		{"artifact_id", *rig.places[1].own.ArtifactID, "artifact_id", ""},
+		{"session_id", api.SubscriptionSessionColumnForTest, "ses_noise_1", "session_id", "events_subscription_session", nil},
+		{"session_id under a credential that proves no session", api.SubscriptionSessionColumnForTest, "ses_noise_1", "session_id",
+			"events_subscription_session", [][]byte{credential}},
+		{"issue_key", "issue_key", *rig.places[0].own.IssueKey, "issue_key", "", nil},
+		{"artifact_id", "artifact_id", *rig.places[1].own.ArtifactID, "artifact_id", "", nil},
 	} {
 		tx, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin the read by %s: %v", read.column, err)
+			t.Fatalf("begin the read by %s: %v", read.name, err)
 		}
 		recorded := &explaintest.RecordedTx{Tx: tx}
-		if _, err := core.UnsubscribeRequestsForTest(ctx, recorded, read.column, read.value); err != nil {
-			t.Fatalf("read the requests by %s: %v", read.column, err)
+		if _, err := core.UnsubscribeRequestsForTest(ctx, recorded, read.column, read.value, read.credential...); err != nil {
+			t.Fatalf("read the requests by %s: %v", read.name, err)
 		}
 		if err := tx.Rollback(ctx); err != nil {
-			t.Fatalf("end the read by %s: %v", read.column, err)
+			t.Fatalf("end the read by %s: %v", read.name, err)
 		}
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := explaintest.ExplainBuffered(t, ctx, rig.database.Pool, recorded.Holding(t, "with subscription as"), mode, "json")
+			plan := explaintest.ExplainBuffered(t, ctx, rig.database.Pool, recorded.Holding(t, "subscription as ("), mode, "json")
 			scans := explaintest.IndexScans(t, plan)
-			t.Logf("the read by %s under %s searches %v", read.column, mode, scans)
+			t.Logf("the read by %s under %s searches %v", read.name, mode, scans)
 			if explaintest.SeqScansRelation(t, plan, "events") {
-				t.Errorf("the read by %s scans events under %s:\n%s", read.column, mode, explaintest.Outline(t, plan))
+				t.Errorf("the read by %s scans events under %s:\n%s", read.name, mode, explaintest.Outline(t, plan))
 			}
 			if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool {
 				return strings.Contains(scan.Cond, read.key) && (read.index == "" || scan.Index == read.index)
 			}) {
-				t.Errorf("the read by %s searches no index of its own under %s:\n%s", read.column, mode, explaintest.Outline(t, plan))
+				t.Errorf("the read by %s searches no index of its own under %s:\n%s", read.name, mode, explaintest.Outline(t, plan))
 			}
 		}
 	}

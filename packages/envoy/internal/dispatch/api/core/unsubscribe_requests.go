@@ -23,15 +23,24 @@ type RecordedUnsubscribeRequest struct {
 	Open        bool
 }
 
+// UnsubscribeSight is a CTE that resolves the credential argument (access.CredentialArgument) that
+// parameter binds in the statement's own snapshot, so access that ends before the read hides the
+// row, and the clause that passes an event of an issue or document that credential sees.
+func UnsubscribeSight(parameter string) (cte, clause string) {
+	return `unsubscribe_viewer as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`,
+		access.ItemOwnerClause("issue_key", "artifact_id", `(select arg from unsubscribe_viewer)`)
+}
+
 // UnsubscribeRequests reads the unsubscribe requests whose column equals value, oldest first. With
-// sight, a visibility argument, it reads only those of the issues and documents that sight sees.
-func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any, sight ...[]byte) ([]RecordedUnsubscribeRequest, error) {
-	seen, args := "", []any{value}
-	if len(sight) > 0 {
-		seen, args = ` and `+access.ItemOwnerClause("issue_key", "artifact_id", "$2"), append(args, sight[0])
+// credential, a credential argument, it reads only those of the issues and documents it sees.
+func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any, credential ...[]byte) ([]RecordedUnsubscribeRequest, error) {
+	viewer, seen, args := "", "", []any{value}
+	if len(credential) > 0 {
+		cte, clause := UnsubscribeSight("$2")
+		viewer, seen, args = cte+`, `, ` and `+clause, append(args, credential[0])
 	}
 	rows, err := q.Query(ctx, `
-		with subscription as (
+		with `+viewer+`subscription as (
 			select id, type, payload, created_at,
 				type = 'subscription.removed'
 					and payload -> 'reported' is not distinct from 'true'::jsonb as is_report,

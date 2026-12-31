@@ -54,15 +54,15 @@ func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Reque
 	return caller, session, true
 }
 
-func (s *server) unsubscribeRequestSight(r *http.Request, caller model.Actor) ([][]byte, error) {
+func unsubscribeRequestCredential(caller model.Actor) ([][]byte, error) {
 	if core.CredentialProvesSession(caller) {
 		return nil, nil
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	credential, err := access.CredentialArgument(caller)
 	if err != nil {
 		return nil, err
 	}
-	return [][]byte{access.VisibilityArgument(viewer)}, nil
+	return [][]byte{credential}, nil
 }
 
 func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Request) {
@@ -77,12 +77,12 @@ func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sight, err := s.unsubscribeRequestSight(r, caller)
+	credential, err := unsubscribeRequestCredential(caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID, sight...)
+	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID, credential...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -103,12 +103,12 @@ func (s *server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	sight, err := s.unsubscribeRequestSight(r, caller)
+	credential, err := unsubscribeRequestCredential(caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	report, err := s.reportUnsubscribeRequest(r.Context(), session, r.PathValue("event_id"), sight...)
+	report, err := s.reportUnsubscribeRequest(r.Context(), session, r.PathValue("event_id"), credential...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -119,7 +119,9 @@ func (s *server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, eventID string, sight ...[]byte) (*model.Event, error) {
+// reportUnsubscribeRequest judges a credential argument it is given in the owner's read and again
+// in the read after the owner's lock, so access that ends while the report waits hides the request.
+func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, eventID string, credential ...[]byte) (*model.Event, error) {
 	missing := core.Errorf(apicode.UnsubscribeRequestNotFound, "session %s has no unsubscribe request %s", session.ID, eventID)
 	requestID, wellFormed := events.ParseEnvelopeEventID(eventID)
 	if !wellFormed {
@@ -131,12 +133,13 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	}
 	defer tx.Rollback(ctx)
 	var own core.Owner
-	seen, args := "", []any{requestID, session.ID}
-	if len(sight) > 0 {
-		seen, args = ` and `+access.ItemOwnerClause("issue_key", "artifact_id", "$3"), append(args, sight[0])
+	viewer, seen, args := "", "", []any{requestID, session.ID}
+	if len(credential) > 0 {
+		cte, clause := core.UnsubscribeSight("$3")
+		viewer, seen, args = `with `+cte+` `, ` and `+clause, append(args, credential[0])
 	}
 	err = tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text from events
+		`+viewer+`select issue_key, artifact_id::text from events
 		where id = $1 and (issue_key is not null or artifact_id is not null)
 		  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
 		  and payload -> 'reported' is distinct from 'true'::jsonb`+seen+`
@@ -154,7 +157,7 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if err != nil {
 		return nil, err
 	}
-	requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
+	requests, err := core.UnsubscribeRequests(ctx, tx, column, value, credential...)
 	if err != nil {
 		return nil, err
 	}

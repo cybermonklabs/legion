@@ -1120,13 +1120,19 @@ func TestASessionListReadsProjectAccessWithTheCheckIns(t *testing.T) {
 	}
 }
 
-type snapshotGate struct {
+// statementGate holds the first statement that holds fragment, once armed, until release closes.
+type statementGate struct {
+	fragment         string
 	armed            atomic.Bool
 	started, release chan struct{}
 }
 
-func (g *snapshotGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(data.SQL, "begin isolation level repeatable read") && g.armed.CompareAndSwap(true, false) {
+func newStatementGate(fragment string) *statementGate {
+	return &statementGate{fragment: fragment, started: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+func (g *statementGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, g.fragment) && g.armed.CompareAndSwap(true, false) {
 		g.started <- struct{}{}
 		select {
 		case <-g.release:
@@ -1136,11 +1142,26 @@ func (g *snapshotGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	return ctx
 }
 
-func (*snapshotGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*statementGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// hold sends a request held at the gate's statement, makes ANS private while it waits there, and
+// answers what the request answers after it goes on.
+func (g *statementGate) hold(t *testing.T, f checkInFixture, step string, send func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	release := sync.OnceFunc(func() { close(g.release) })
+	defer release()
+	g.armed.Store(true)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- send() }()
+	testwait.Receive(t, step+" at its held statement", g.started)
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	release()
+	return testwait.Receive(t, step+" after ANS became private", answered)
+}
 
 func TestAnIssuesCheckInReadsProjectAccessWithTheCheckIn(t *testing.T) {
 	t.Parallel()
-	gate := &snapshotGate{started: make(chan struct{}, 1), release: make(chan struct{})}
+	gate := newStatementGate("begin isolation level repeatable read")
 	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{Tracer: gate})
 	f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
@@ -1183,6 +1204,38 @@ func TestACheckInChangeAndDeleteReplayRecheckProjectAccess(t *testing.T) {
 	}
 	if response := remove(deleteKey); response.Code != http.StatusNotFound {
 		t.Errorf("the former reader's replay of the delete answered %d %s, want 404", response.Code, response.Body.String())
+	}
+}
+
+// TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck: the kept answer of a check-in change
+// or delete holds the check-in and its prompt, so a repeat under the same key reads the caller's
+// access again before it replays that answer. Access that ends after the path's check passed, here
+// while the repeat claims its key, answers the repeat with the body of a fresh request.
+func TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck(t *testing.T) {
+	t.Parallel()
+	for _, write := range []struct {
+		name, method string
+		body         any
+	}{
+		{"change", http.MethodPut, map[string]int{"interval_hours": 4}},
+		{"delete", http.MethodDelete, nil},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			gate := newStatementGate("insert into request_keys")
+			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{Tracer: gate})
+			f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+			send := func(key string) *httptest.ResponseRecorder {
+				return apitest.KeyedRequest(t, f.Handler, write.method, checkInTarget(f.Issue), write.body, "bob", key)
+			}
+			requireStatus(t, "the owner's "+write.name, send(write.name), http.StatusOK, "")
+			repeat := gate.hold(t, f, "the repeat", func() *httptest.ResponseRecorder { return send(write.name) })
+			fresh := send("fresh-" + write.name)
+			requireStatus(t, "a fresh "+write.name+" after ANS became private", fresh, http.StatusNotFound, "ISSUE_NOT_FOUND")
+			if repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() {
+				t.Fatalf("the repeat answers %d %s, want the fresh request's %d %s", repeat.Code, repeat.Body.String(), fresh.Code, fresh.Body.String())
+			}
+		})
 	}
 }
 
@@ -1400,6 +1453,119 @@ func TestAnUnprovenTokenReportsNoUnsubscribeRequestOfAProjectItCannotSee(t *test
 	if got := open(); len(got) != 0 {
 		t.Fatalf("after both reports the open requests are %v, want none", got)
 	}
+}
+
+// TestAnUnsubscribeRequestIsJudgedInTheStatementThatReadsIt: under a credential that proves no
+// session, GET /agents/{session_id}/unsubscribe-requests and PUT .../{event_id}/report judge the
+// request's project in the statement that reads the request, and the report judges it again once
+// it holds the issue. Access that ends after the credential was read, or while the report waits
+// for the issue, hides the request: the list leaves it out, and the report answers as for an
+// unknown event_id and appends nothing. A repeat of a report under its own key gets the report's
+// first 204, which tells nothing of the request, and a fresh key gets the 404.
+func TestAnUnsubscribeRequestIsJudgedInTheStatementThatReadsIt(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, fragment string) (f checkInFixture, gate *statementGate, token, event string) {
+		t.Helper()
+		gate = newStatementGate(fragment)
+		f = newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{Tracer: gate})
+		user := model.Actor{Kind: "user", ID: "alice"}
+		event = events.EnvelopeEventID(testserver.SeedUnsubscribeEvent(t, f.Database, core.IssueOwnerForTest(f.Issue), "subscription.removed", user,
+			model.SubscriptionRemovedEventPayload{SessionID: apitest.AnswersSession, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(f.Issue, ">")}},
+			checkInStart.Add(time.Minute)).ID)
+		testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+		return f, gate, personTokenListing(t, f, "mallory", "ANS"), event
+	}
+	listed := func(t *testing.T, f checkInFixture, step string, send func() *httptest.ResponseRecorder) []string {
+		t.Helper()
+		response := send()
+		requireStatus(t, step, response, http.StatusOK, "")
+		var ids []string
+		for _, item := range apitest.DecodeBody[core.PageForTest[struct {
+			EventID string `json:"event_id"`
+		}]](t, response).Items {
+			ids = append(ids, item.EventID)
+		}
+		return ids
+	}
+	list := func(t *testing.T, f checkInFixture, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.bearer(t, token, http.MethodGet, "/api/v2/agents/"+apitest.AnswersSession+"/unsubscribe-requests", "", "")
+	}
+	report := func(t *testing.T, f checkInFixture, token, event, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.bearer(t, token, http.MethodPut, "/api/v2/agents/"+apitest.AnswersSession+"/unsubscribe-requests/"+event+"/report", apitest.AnswersSession, key)
+	}
+	reports := func(t *testing.T, f checkInFixture, event string) int64 {
+		t.Helper()
+		id, _ := events.ParseEnvelopeEventID(event)
+		return apitest.CountRows(t, f.Database, `select count(*) from events
+			where type = 'subscription.removed' and (payload ->> 'request_event_id')::bigint = $1`, id)
+	}
+
+	t.Run("the list", func(t *testing.T) {
+		t.Parallel()
+		f, gate, token, event := start(t, "subscription as (")
+		if got := listed(t, f, "the list while ANS is public", func() *httptest.ResponseRecorder { return list(t, f, token) }); !slices.Equal(got, []string{event}) {
+			t.Fatalf("while ANS is public mallory lists %v, want %s", got, event)
+		}
+		if got := listed(t, f, "the list held at its read", func() *httptest.ResponseRecorder {
+			return gate.hold(t, f, "the list", func() *httptest.ResponseRecorder { return list(t, f, token) })
+		}); len(got) != 0 {
+			t.Fatalf("the list read after ANS became private lists %v, want none", got)
+		}
+	})
+	t.Run("the report", func(t *testing.T) {
+		t.Parallel()
+		f, gate, token, event := start(t, "select issue_key, artifact_id::text from events")
+		held := gate.hold(t, f, "the report", func() *httptest.ResponseRecorder { return report(t, f, token, event, "") })
+		requireStatus(t, "the report held at its read", held, http.StatusNotFound, "UNSUBSCRIBE_REQUEST_NOT_FOUND")
+		if got := reports(t, f, event); got != 0 {
+			t.Fatalf("the report read after ANS became private appended %d reports", got)
+		}
+	})
+	t.Run("the report that waits for the issue", func(t *testing.T) {
+		t.Parallel()
+		f, _, token, event := start(t, "")
+		ctx := t.Context()
+		holder, err := f.Database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(ctx)
+		if err := store.LockOwner(ctx, holder, store.IssueOwner(f.Issue)); err != nil {
+			t.Fatal(err)
+		}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- report(t, f, token, event, "") }()
+		if response, early, _ := storetest.AwaitOwnerLockWaiter(t, f.Database, "the report", answered); early {
+			t.Fatalf("the report answered %d %s before the issue lock was released", response.Code, response.Body.String())
+		}
+		testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		requireStatus(t, "the report after the issue lock is released", testwait.Receive(t, "the report after the issue lock", answered),
+			http.StatusNotFound, "UNSUBSCRIBE_REQUEST_NOT_FOUND")
+		if got := reports(t, f, event); got != 0 {
+			t.Fatalf("the report that lost access while it waited appended %d reports", got)
+		}
+	})
+	t.Run("a repeat of a report", func(t *testing.T) {
+		t.Parallel()
+		f, _, token, event := start(t, "")
+		const key = "report-once"
+		requireStatus(t, "the report while ANS is public", report(t, f, token, event, key), http.StatusNoContent, "")
+		testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+		if repeat := report(t, f, token, event, key); repeat.Code != http.StatusNoContent || !apitest.Replayed(repeat) || repeat.Body.Len() != 0 {
+			t.Fatalf("the repeat after ANS became private answers %d %q (replayed %t), want the first answer, 204 and no body",
+				repeat.Code, repeat.Body.String(), apitest.Replayed(repeat))
+		}
+		requireStatus(t, "a report under a fresh key after ANS became private", report(t, f, token, event, "report-again"),
+			http.StatusNotFound, "UNSUBSCRIBE_REQUEST_NOT_FOUND")
+		if got := reports(t, f, event); got != 1 {
+			t.Fatalf("the report and its repeats appended %d reports, want 1", got)
+		}
+	})
 }
 
 // TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees: a personal token holds the person

@@ -7,7 +7,8 @@ body: |-
   /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report` answers 404
   `UNSUBSCRIBE_REQUEST_NOT_FOUND` for a request of a project that the caller cannot see, as for an
   unknown id, and the request stays open. Before, the caller closed the request and learned that it
-  exists.
+  exists. A repeat of a report under its own `Idempotency-Key` still gets its first 204, which tells
+  nothing about the request.
 time: 2026-12-31T05:06:14Z
 custom:
   Issue: INFRA-10248

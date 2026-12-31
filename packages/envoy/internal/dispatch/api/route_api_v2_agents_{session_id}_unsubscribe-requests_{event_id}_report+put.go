@@ -19,7 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one it cannot see included. Under a bearer credential, for the session itself alone: a credential that proves no session " +
 			"names it in actor (400 ACTOR_KIND otherwise), and another session and a person's cookie are 403 " +
 			"SESSION_SCOPE. A credential that proves no session reports only the requests of the issues and documents " +
-			"it sees, and any other answers as an unknown event_id. 404 UNSUBSCRIBE_REQUEST_NOT_FOUND for an event_id " +
+			"it sees, and any other answers as an unknown event_id; a repeat under the report's own Idempotency-Key still " +
+			"gets its first 204, which tells nothing about the request. 404 UNSUBSCRIBE_REQUEST_NOT_FOUND for an event_id " +
 			"that is malformed or unknown, of another session, or of an event that is no unsubscribe request. A " +
 			"session_id that is no session id is 400 INVALID_SESSION_ID.",
 		Handler:  (&server{Server: s}).putUnsubscribeRequestReportV2,

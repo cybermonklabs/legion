@@ -182,6 +182,14 @@ func requireVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, c
 	return core.IssueNotFoundOf(err, issueKey)
 }
 
+// missingCheckInIssue is the HidesRow of the check-in writes. It answers as the path's check
+// answers an issue the caller may not read. It ignores its argument: HidesRow is passed the path's
+// {id}, and these paths name {key}.
+func missingCheckInIssue(string) error {
+	code, message := core.SightNotFound(core.ProjectPathIssueForAPI, nil)
+	return core.Errorf(code, "%s", message)
+}
+
 func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, commentID string) (string, error) {
 	offTheIssue := core.Errorf(apicode.CheckInThreadKind, "thread_id %s names no comment of %s, and a check-in belongs to a comment thread of its issue", commentID, issueKey)
 	canonical, valid := access.CanonicalID(commentID)
