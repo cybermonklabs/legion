@@ -22,6 +22,11 @@ claude-envoy is the same design for Claude Code.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+  A role claim that is still on its way at the deadline of its move is cancelled, and the next claim goes out only once it has ended; the queue's other steps do not wait for it.
+  A cancelled claim may have landed, so its role is recorded as a hold that a later pass confirms or hands back.
+  A pass hands back a role that the process gave up under a session it has left once: after a failure it only watches that hold, and a later pass claims the role once the listener has freed it.
+  A claim that the listener refuses for such a session hands the role back itself and asks once more.
+  Each hand-back names this process, and the listener frees only a claim of the process named, so a session id that another process has resumed keeps its role and the refusal stands.
   Registration and delivery state belong to the open session, which may change during any `await`.
   In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).

@@ -735,7 +735,11 @@ export class EnvoyUnreachedError extends Error {
 }
 
 export class EnvoyUnansweredError extends Error {
-  override readonly name = "EnvoyUnansweredError";
+  override readonly name: string = "EnvoyUnansweredError";
+}
+
+export class EnvoyCredentialError extends EnvoyUnansweredError {
+  override readonly name = "EnvoyCredentialError";
 }
 
 export class EnvoyNoAnswerError extends Error {
@@ -969,7 +973,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (busUnanswered !== undefined) return busUnanswered;
           const notSent = outcome.notSent;
           return unanswered
-            ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
+            ? new EnvoyCredentialError(messageFor(notSent), { cause: notSent })
             : notSent;
         };
       } else {

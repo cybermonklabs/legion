@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { messageFor } from "@legion/envoy-client/errors";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
 import {
@@ -25,6 +26,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   followedTopics,
+  onPassClock,
   type PiFixture,
   rowProbe,
   sessionContext,
@@ -127,6 +129,7 @@ async function withOutageHost<T>(
       return answer;
     }
     if (answer === "accept") {
+      failedAttempts.delete(registration.sessionID);
       sent.push({ atMs, sessionID: registration.sessionID, accepted: true });
       return responseWithRegistration(input, init, {});
     }
@@ -2272,7 +2275,7 @@ describe("a role claim made while the session cannot register", () => {
               (error: unknown) => error
             )
           );
-          expect(refused).toMatchObject({ name: "RoleHeldError", holder: "ses_other" });
+          expect(messageFor(refused)).toContain("ses_other");
           expect(worker.holder()).toBe("ses_other");
           expect(worker.rolePaths).toEqual(["/v1/roles/set-if-holder"]);
         }
@@ -2320,6 +2323,147 @@ describe("a role claim made while the session cannot register", () => {
       );
     })
   );
+
+  test(
+    "is cancelled at a pass deadline of 5 s beside a heartbeat of 5 s, and is made again only once that request has ended",
+    inRow(async () => {
+      const EACH_MS = 5_000;
+      const RETRY_MS = 1_000;
+      const session = "ses_claim_given_up";
+      const ended = Promise.withResolvers<void>();
+      const lines: string[] = [];
+      let asked = 0;
+      await withEnvoyTimings({ heartbeatMs: EACH_MS, passDeadlineMs: EACH_MS }, () =>
+        withOutageHost(
+          {
+            query: "claim-given-up",
+            firstID: session,
+            startMs: 0,
+            answer: () => "accept",
+            other: async (url, _timeline, init) => {
+              if (!url.pathname.startsWith("/v1/roles/set")) return undefined;
+              asked += 1;
+              if (asked > 1) return claimGranted(session, WORKER_ROLE);
+              await ended.promise;
+              throw init?.signal?.reason;
+            },
+          },
+          async (host) => {
+            await host.start();
+            await onPassClock(async (clock) => {
+              const claiming = claimRoleAgainOnBusy(
+                (retryState) =>
+                  claimEnvoyRole(session, WORKER_ROLE, host.context, undefined, retryState),
+                roleClaimWords(WORKER_ROLE),
+                { log: (line) => lines.push(line), firstDelayMs: RETRY_MS }
+              );
+              await clock.hold("the claim to reach the listener", () => asked === 1);
+              await clock.advance(EACH_MS);
+              await clock.hold("the claim to be given up", () => lines.length === 1);
+              await host.timeline.run(() => EACH_MS, settle);
+              const registered = host.sent.length;
+              await clock.advance(RETRY_MS);
+              await clock.hold("the next try to register", () => host.sent.length > registered);
+              await clock.turns(50, "the next try to ask for the role too early", () => asked > 1);
+              expect(asked).toBe(1);
+              ended.resolve();
+              await clock.stepping("the claim to land", claiming, EACH_MS);
+              expect(asked).toBe(2);
+              expect(lines).toHaveLength(1);
+            });
+          }
+        )
+      );
+    })
+  );
+
+  for (const { query, when, handBacksRefused } of [
+    { query: "claim-after-new", when: "the listener is back", handBacksRefused: 0 },
+    {
+      query: "claim-after-new-hand-back-fails",
+      when: "the listener takes hand-backs again, and names the earlier session until then",
+      handBacksRefused: 2 * LISTENER_CALL_ATTEMPTS,
+    },
+  ]) {
+    test(
+      `after a /new in an outage takes the role from the session it left, once ${when}`,
+      inRow(async () => {
+        const left = `ses_left_${handBacksRefused}`;
+        const next = `ses_next_${handBacksRefused}`;
+        const lines: string[] = [];
+        const freed: string[] = [];
+        let down = false;
+        let refusals = handBacksRefused;
+        let holder: { readonly session: string; readonly process: string } | undefined;
+        await withOutageHost(
+          {
+            query,
+            firstID: left,
+            startMs: 0,
+            answer: () => (down ? refusedConnection() : "accept"),
+            other: (url, _timeline, init) => {
+              if (url.pathname === "/v1/interests/unsubscribe") {
+                if (down) refusedConnection();
+                const release = JSON.parse(String(init?.body));
+                if (!release.topics.includes(`notifications.role.${WORKER_ROLE}`)) {
+                  return response({});
+                }
+                if (refusals-- > 0) refusedConnection();
+                if (
+                  holder?.session === release.session_id &&
+                  holder?.process === release.client_instance_id
+                ) {
+                  freed.push(release.session_id);
+                  holder = undefined;
+                }
+                return response({});
+              }
+              const conditional = url.pathname === "/v1/roles/set-if-holder";
+              if (!conditional && url.pathname !== "/v1/roles/set") return undefined;
+              if (down) refusedConnection();
+              const claim = JSON.parse(String(init?.body));
+              if (conditional && holder !== undefined && holder.session !== claim.session_id) {
+                return Response.json(
+                  { error: "the role is held", role: WORKER_ROLE, holder: holder.session },
+                  { status: 409 }
+                );
+              }
+              holder = { session: claim.session_id, process: claim.client_instance_id };
+              return claimGranted(claim.session_id, WORKER_ROLE);
+            },
+          },
+          async (host) => {
+            await host.start();
+            await claimEnvoyRole(left, WORKER_ROLE, host.context);
+            down = true;
+            await settled("the /new to end", host.switchTo(next, "new"));
+            let ended = false;
+            const landed = claimRoleAgainOnBusy(
+              (retryState) =>
+                claimEnvoyRole(next, WORKER_ROLE, host.context, undefined, retryState),
+              roleClaimWords(WORKER_ROLE),
+              { log: (line) => lines.push(line), firstDelayMs: 1 }
+            ).finally(() => {
+              ended = true;
+            });
+            await until(
+              "a failed try, or the claim's end",
+              rowProbe(() => lines.length >= 1 || ended)
+            );
+            expect(holder?.session).toBe(left);
+
+            const inOutage = lines.length;
+            down = false;
+            await settled("the claim to land", landed);
+            expect(holder?.session).toBe(next);
+            expect(freed).toEqual([left]);
+            const waited = lines.slice(inOutage).filter((line) => line.includes(left));
+            expect(waited).toHaveLength(handBacksRefused / LISTENER_CALL_ATTEMPTS);
+          }
+        );
+      })
+    );
+  }
 
   for (const { query, first, run } of [
     {

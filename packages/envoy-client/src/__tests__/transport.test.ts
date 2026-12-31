@@ -3803,7 +3803,7 @@ describe("EnvoyClient", () => {
     expect(failure).toBeInstanceOf(EnvoyUnansweredError);
   });
 
-  test("a call whose first attempt got no answer and whose last was not sent throws EnvoyUnansweredError", async () => {
+  test("a call whose first attempt got no answer and whose last had no credential throws an error of its own name, which may have reached the listener", async () => {
     let minted = 0;
     const credential: RequestCredential = {
       ...bearerCredential("listener-token"),
@@ -3827,7 +3827,7 @@ describe("EnvoyClient", () => {
         (error: unknown) => error
       );
     expect(minted).toBe(2);
-    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+    expect(failure).toHaveProperty("name", "EnvoyCredentialError");
     expect(mayHaveReachedListener(failure)).toBe(true);
   });
 
