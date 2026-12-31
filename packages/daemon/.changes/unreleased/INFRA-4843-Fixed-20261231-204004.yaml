@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
-  The daemon no longer tells a worker of a CI failure on a pull request while a merger of that
-  pull request is still running after a release closed the merger's task. The merger reads that
-  failure, as Dispatch now holds the merged work until the merger's launch ends.
+  The daemon no longer tells a worker of a CI failure on a pull request while a merger of that pull request still holds the failure after a release closed the merger's task.
+  It holds the notice back until Dispatch retires the merger's launch, as Dispatch holds the merged work until then.
 time: 2026-12-31T20:40:04Z
 custom:
     Issue: INFRA-4843

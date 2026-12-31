@@ -549,18 +549,14 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			if err := s.releaseMergerCI(write, write.writer.Actor); err != nil {
+			events, err := s.ReleaseMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, write.writer.Actor)
+			write.events = append(write.events, events...)
+			if err != nil {
 				return nil, err
 			}
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
-}
-
-func (s *Server) releaseMergerCI(write *runReportWrite, actor model.Actor) error {
-	events, err := s.ReleaseMergerCI(write.request.Context(), write.tx, write.Issue, write.Run, write.writer.CallerProject, actor)
-	write.events = append(write.events, events...)
-	return err
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {

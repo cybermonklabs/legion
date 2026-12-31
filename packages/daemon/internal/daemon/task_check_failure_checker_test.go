@@ -115,8 +115,8 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // holds keep the evidence order, as the daemon's launch record and Envoy's holder show; work that a merging tester
 // needs but does not attest keeps its implementer; delegated work that names no merge choice is delivered by the
 // reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once; and
-// only a merger with a live session on this pull request holds the notice back, also after a release closed its task,
-// until its launch has a recorded end.
+// only a merger with a session on this pull request holds the notice back, also after a release closed its task or
+// the end of its launch was recorded, until Dispatch retires that launch.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
@@ -300,7 +300,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{"of this pull request", merger(reloadFailurePull, "session-merger", false), true},
 			{"with no placement", merger(0, "session-merger", false), true},
 			{"whose task a release closed while its launch is live", closed, true},
-			{"whose launch has a recorded end", ended, false},
+			{"whose launch has a recorded end and is not retired", ended, true},
 		} {
 			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
 				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)

@@ -88,12 +88,6 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			return nil, err
 		}
 		write.events = append(write.events, event)
-		if input.EndedAt != nil || input.ScopeEnd != nil {
-			// A recorded end ends the launch, so a merger's launch no longer holds the work it merges.
-			if err := s.releaseMergerCI(write, actor); err != nil {
-				return nil, err
-			}
-		}
 		return receipt, nil
 	})
 }

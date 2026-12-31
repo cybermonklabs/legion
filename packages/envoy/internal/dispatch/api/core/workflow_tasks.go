@@ -110,7 +110,7 @@ func TaskWriteError(err error) error {
 }
 
 // ReleaseMergerCI settles the CI of the work that the attempt run of issue merges after a write
-// ended the attempt's launch, when run is a generated merger or a merger that the import converted
+// retired the attempt's launch, when run is a generated merger or a merger that the import converted
 // from the older workflow: a required check that failed while the merger held that work starts its
 // fix (workflowstore.ReleaseMergerCI). It reads the workflow as callerProject's dependencies show
 // it, and it returns the event, by actor, of the task whose fix started.

@@ -2302,8 +2302,9 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 
 // taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
 // to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does: while its latest launch has a
-// session, is not retired and has no recorded end, also after a release closed its task, since its worker can still
-// write the branch until it stops. A merger whose launch names another pull request decides nothing for this one.
+// session and is not retired, also after a release closed its task or the launch's end was recorded, since Dispatch
+// starts the held fix only when it retires the launch. A merger whose launch names another pull request decides
+// nothing for this one.
 func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
 		if attempt.Report != nil || len(attempt.Launches) == 0 {
@@ -2314,7 +2315,7 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 		case claim.RoleRetro:
 			return attempt.Current
 		case claim.RoleMerger:
-			return !launch.Retired && launch.EndedAt == nil && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
+			return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
 		}
 		return false
 	})

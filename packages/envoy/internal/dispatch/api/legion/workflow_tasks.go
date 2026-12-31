@@ -441,7 +441,6 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return opened, changed, err
 		}
-		// Open retired the task's launches, so a merger among them no longer holds the work it merges.
 		var events []model.Event
 		for _, end := range input.Ended {
 			a := workflow.Attempt(end.Attempt)

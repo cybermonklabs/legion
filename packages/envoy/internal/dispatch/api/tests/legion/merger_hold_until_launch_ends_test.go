@@ -23,10 +23,12 @@ import (
 // launch after, so for a while the task is closed and the merger's worker still runs. In that
 // window the verification's required check "CI / Startup" fails at that head. The failure starts
 // no separate fix of the work the merger merges, because the merger's worker can still write to
-// the pull request's branch. The hold ends when the launch ends, by any of the daemon's three
-// writes: it retires the launch, it records the launch's end, or it opens the task with the
-// launch's end proof. Then the held failure starts its fix. The control ends the launch before
-// the check fails: nothing holds the work, and the failure starts the fix at once.
+// the pull request's branch. The hold ends when Dispatch retires the launch, by either of the
+// daemon's two writes: it retires the launch, or it opens the task with the launch's end proof.
+// A recorded end of the launch alone keeps the hold, so the merger's own failing report could still
+// return the work; the daemon then opens the task. Then the held failure starts its fix. The
+// control retires the launch before the check fails: nothing holds the work, and the failure
+// starts the fix at once.
 func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 	t.Parallel()
 	const before = "ended before the failure"
@@ -58,6 +60,8 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 							"/runs/"+m.merger+"/launches/1/execution", m.Daemon, report.LaunchExecution{
 								TeamRun: m.Team, BindingID: m.binding, EndedAt: new(time.Now()),
 							}), http.StatusOK)
+						m.requireHeldFailure(t)
+						fallthrough
 					case "task opened":
 						apitest.WantStatus(t, "the daemon opens the merger's task with the end proof of launch 1", m.Call(t, http.MethodPost,
 							task+"/release/open", m.Daemon, report.TaskOpenInput{TeamRun: m.Team, ReleaseID: closed.ReleaseID,
