@@ -40,6 +40,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2841,7 +2843,7 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 func TestAFenceRefusalPastTheKeptSizeFreesItsKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusConflict, core.ErrorBodyForTest{Code: contracts.StaleEpochCode, Error: strings.Repeat("x", core.KeyedAnswerKeptForTest)})
+		routing.WriteJSON(w, http.StatusConflict, core.ErrorBodyForTest{Code: contracts.StaleEpochCode, Error: strings.Repeat("x", core.KeyedAnswerKeptForTest)})
 	})
 	for run := int32(1); run <= 2; run++ {
 		answer := rig.Send(t, "a", nil, "alice", "large-refusal")
@@ -2866,12 +2868,12 @@ func TestAFenceRefusalInTheProblemFormFreesItsKey(t *testing.T) {
 		t.Run(size.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
-				apirefusal.Write(w, r, apirefusal.V2Problem, apicode.StaleEpoch, size.message)
+				apirefusal.Write(w, r, refusalform.V2Problem, apicode.StaleEpoch, size.message)
 			})
 			for run := int32(1); run <= 2; run++ {
 				answer := rig.Send(t, "a", nil, "alice", "problem-refusal")
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode ||
-					answer.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
+					answer.Header().Get("Content-Type") != refusalform.ProblemContentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
 					t.Fatalf("send %d: status=%d %s code=%s replayed=%v after %d runs, want a 409 %s problem from a run of its own",
 						run, answer.Code, answer.Header().Get("Content-Type"), code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode)
 				}
@@ -2899,7 +2901,7 @@ func TestAStaleEpochAtCommitIsDeclaredForTheHandlerOfAProblemFormRoute(t *testin
 		t.Fatal("the route table holds no PUT /api/v2/issues/{key}/role-holder-set")
 	}
 	route := routes[index]
-	route.RefusalForm = core.RefusalProblem
+	route.RefusalForm = routing.RefusalProblem
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -2921,8 +2923,8 @@ func TestAStaleEpochAtCommitIsDeclaredForTheHandlerOfAProblemFormRoute(t *testin
 	requireFenceRefusal(t, "the problem-form write once the fence stands at 3", answer, http.StatusConflict, contracts.StaleEpochCode, "")
 	rig.requireChecksCounted(t, "the problem-form write refused at its commit", checks,
 		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
-	if got := answer.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("the problem-form write answered Content-Type %q, want %q", got, apirefusal.ProblemContentType)
+	if got := answer.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("the problem-form write answered Content-Type %q, want %q", got, refusalform.ProblemContentType)
 	}
 	if violations := apitest.TakeRoutePolicyViolations(route.Method + " " + route.Pattern); len(violations) > 0 {
 		t.Errorf("the refused commit wrote a code its route does not declare: %+v", violations)

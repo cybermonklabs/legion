@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var relatedCheckStatsWindowRefusal = apicode.Refusal{Condition: apicode.RelatedCheckStatsWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/related-checks"),
 		Description: "Count the related-item checks recorded when an issue, an ask or a new decision block was " +
 			"written: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY " +
@@ -31,11 +32,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"edge the count can name a write more or fewer than the window's checks show, and a write whose offer rows " +
 			"could not be recorded is not counted. Every count takes in only the projects the caller sees.",
 		Handler:  (&server{Server: s}).getRelatedCheckStatsV2,
-		Resource: "related-check-stats", Kind: core.KindReportForAPI,
+		Resource: "related-check-stats", Kind: routing.KindReport,
 		TimeFields: []string{"created_at"}, CrossProject: true,
 		Query:       relatedCheckStatsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: relatedCheckStatsV2{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.QueryProjectMalformedRefusal, relatedCheckStatsWindowRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

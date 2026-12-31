@@ -23,9 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
@@ -50,7 +51,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 		return apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), login)
 	}
 	member := func(response *httptest.ResponseRecorder) string {
-		if response.Header().Get("Content-Type") == apirefusal.ProblemContentType {
+		if response.Header().Get("Content-Type") == refusalform.ProblemContentType {
 			return "invocation_steps"
 		}
 		return "steps"
@@ -129,7 +130,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	if want := apitest.DecodeBody[map[string]any](t, baseline); !reflect.DeepEqual(members, want) {
 		t.Fatalf("enrichment changed refusal members: %v, want %v", members, want)
 	}
-	if refused.Header().Get("Idempotency-Key") != "handler-refusal" || refused.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+	if refused.Header().Get("Idempotency-Key") != "handler-refusal" || refused.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("enrichment changed response headers: %v", refused.Header())
 	}
 
@@ -263,8 +264,8 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 		t.Fatal("the route table holds no DELETE /api/v2/comments/{id}")
 	}
 	route, plain := routes[index], routes[index]
-	route.RefusalForm = core.RefusalProblem
-	plain.RefusalForm = core.RefusalPlain
+	route.RefusalForm = routing.RefusalProblem
+	plain.RefusalForm = routing.RefusalPlain
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +299,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 
 	baseline := probe(person(http.MethodDelete, target, nil))
 	if code, _ := testserver.RefusalOf(t, baseline); baseline.Code != http.StatusForbidden || code != "NOT_AUTHOR" ||
-		baseline.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		baseline.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("the problem-form copy outside an invocation: %d %s %s, want a 403 NOT_AUTHOR problem", baseline.Code, baseline.Header().Get("Content-Type"), baseline.Body)
 	}
 	written := invoke(rig.Serve, person(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Earlier durable note."}), `"z-note"`)
@@ -321,7 +322,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 		if response != refused && !apitest.Replayed(response) {
 			t.Errorf("%s was not replayed: %d %s", name, response.Code, response.Body)
 		}
-		if response.Code != http.StatusForbidden || response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		if response.Code != http.StatusForbidden || response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 			t.Errorf("%s: %d %s, want a 403 problem", name, response.Code, response.Header().Get("Content-Type"))
 		}
 		raw := apitest.DecodeBody[map[string]json.RawMessage](t, response)
@@ -475,15 +476,15 @@ func TestInvocationRefusalEnriches5xx(t *testing.T) {
 				return
 			}
 			if r.PathValue("thing") == "commit-500" {
-				core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after commit"})
+				routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after commit"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
 		case "fail-500":
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "later 500"})
+			routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "later 500"})
 		case "nested-write":
 			core.AdmitCallerForTest(r, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "bob", Credential: core.PersonCredentialForTest, Proven: true}, Human: true}))
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after a write of its own"})
+			routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after a write of its own"})
 		case "refused":
 			core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 		}

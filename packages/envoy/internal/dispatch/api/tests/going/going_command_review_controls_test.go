@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -352,14 +353,14 @@ func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
 			}
 			req := httptest.NewRequest(http.MethodPut, path+"/"+route, nil)
 			marked := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: req})
-			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
+			apirefusal.WriteAt(marked, req, refusalform.V2Problem, apicode.AnswerNotKept,
 				http.StatusOK, "the original command answer is not kept")
 			api.ServerSettleRequestKeyForTest(w.Server, t.Context(), req,
 				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, true, false, false)
 			beforeProblemReplay := len(apitest.AccessLines(t, logged))
 			repeat := send()
 			if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) ||
-				repeat.Header().Get("Content-Type") != apirefusal.ProblemContentType ||
+				repeat.Header().Get("Content-Type") != refusalform.ProblemContentType ||
 				!bytes.Equal(repeat.Body.Bytes(), core.KeyedAnswerBodyForTest(marked).Bytes()) {
 				t.Fatalf("the stored command problem was read as a resource receipt: HTTP %d %s (replayed=%t)",
 					repeat.Code, repeat.Body, apitest.Replayed(repeat))

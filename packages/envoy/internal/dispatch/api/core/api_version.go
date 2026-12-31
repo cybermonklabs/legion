@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type ApiVersion int
@@ -39,28 +41,28 @@ func ContextAPIVersion(ctx context.Context) ApiVersion {
 	return ApiV1
 }
 
-func (version ApiVersion) refusalForm() apirefusal.Form {
+func (version ApiVersion) refusalForm() refusalform.Form {
 	if version == ApiV2 {
-		return apirefusal.V2
+		return refusalform.V2
 	}
-	return apirefusal.V1
+	return refusalform.V1
 }
 
-func (route ApiRoute) RefusalFormForAPI() apirefusal.Form {
-	if route.Version == ApiV2 && route.RefusalForm == RefusalProblem {
-		return apirefusal.V2Problem
+func (route ApiRoute) RefusalFormForAPI() refusalform.Form {
+	if route.Version == ApiV2 && route.RefusalForm == routing.RefusalProblem {
+		return refusalform.V2Problem
 	}
 	return route.Version.refusalForm()
 }
 
-func RequestRefusalForm(r *http.Request) apirefusal.Form {
+func RequestRefusalForm(r *http.Request) refusalform.Form {
 	if r == nil {
-		return apirefusal.V1
+		return refusalform.V1
 	}
 	served, ok := r.Context().Value(MountKey{}).(*Mount)
 	switch {
 	case !ok:
-		return apirefusal.V1
+		return refusalform.V1
 	case served.Route != nil:
 		return served.Route.RefusalFormForAPI()
 	}

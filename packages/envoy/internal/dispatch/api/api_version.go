@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func withMountedRoute(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
@@ -14,7 +15,7 @@ func withMountedRoute(route core.ApiRoute, loneCRs core.LoneCRWarner, handler ht
 	mounted := withMount(&core.Mount{Version: route.Version, Route: &route, Name: route.Method + " " + route.Pattern, LoneCRs: loneCRs,
 		Policy: policy, PlanWrite: planWritePolicy(route, policy)}, handler)
 	hold := heldV2Answers
-	if hold == nil || route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if hold == nil || route.RefusalFormForAPI() != refusalform.V2Problem {
 		return mounted
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -41,7 +42,7 @@ func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if viewer.Restricted {
 		answer = limitedAccessRecord(answer, viewer.Person)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -204,7 +205,7 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	s.Publish(ctx, appended...)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {

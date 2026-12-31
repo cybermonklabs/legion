@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues", Caller: core.CallerRule{Kind: core.CallerIssueCreatorForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+
 			"create names its project, an import included: external with no project, or an empty one, is 400 "+
@@ -67,21 +68,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
 		Handler:  (&Server{Server: s}).createIssueV2,
-		Resource: "issues", Kind: core.KindCollectionForAPI, Key: "{key}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateIssueInput{}},
+		Resource: "issues", Kind: routing.KindCollection, Key: "{key}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CreateIssueInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},
-			Also: []core.RouteAnswer{{
+			Also: []routing.StatusBody{{
 				Status: http.StatusOK, Body: model.Issue{},
 				Advice: displaymodel.WriteAdvice{}, OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},
 			}},
-			Refusals: []core.RouteAnswer{
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},
 		},
-		Scope: core.ScopeProjectInBodyForAPI,
+		Scope: routing.ScopeProjectInBody,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
 			dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, issueRefInvalidRefusal,
 			core.ParentStatusConflictRefusal, core.DocumentServiceDownRefusal,
@@ -91,6 +92,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.TitleNearCopy, Code: apicode.PossibleDuplicate},
 			apicode.Refusal{Condition: apicode.IssueProjectOutOfReach, Code: apicode.NotFound},
 		)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

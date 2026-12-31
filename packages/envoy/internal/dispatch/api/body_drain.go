@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const bodyDrainLimit = time.Minute
@@ -133,8 +134,8 @@ func (b fixedTextBody) Read(p []byte) (int, error) {
 	return n, withFixedText(err)
 }
 
-func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
-	if form != apirefusal.V2Problem {
+func fixedTextFor(form refusalform.Form, body io.ReadCloser) io.ReadCloser {
+	if form != refusalform.V2Problem {
 		return body
 	}
 	return fixedTextBody{body}
@@ -163,7 +164,7 @@ type drainingWriter struct {
 	http.ResponseWriter
 	refuse        func(refusal error)
 	req           *http.Request
-	form          apirefusal.Form
+	form          refusalform.Form
 	body          *drainedBody
 	limit         int64
 	tooLarge      *apicode.Refused

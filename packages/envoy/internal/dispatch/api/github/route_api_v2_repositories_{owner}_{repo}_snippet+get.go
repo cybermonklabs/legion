@@ -7,18 +7,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
-		OwnerRules: []store.OwnerRule{
+		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightFiltered,
+		OwnerRules: []ownerrule.Rule{
 			store.OwnerReadsGitHubSnippetAuthority, store.OwnerClaimsGitHubSnippetRead,
 			store.OwnerReadsGitHubSnippetCache, store.OwnerPublishesGitHubSnippetRead,
 		},
-		Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory,
 			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
 				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +
 				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
@@ -40,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Unreadable, oversized, nontext and out-of-range files all answer null. " +
 			"Invalid repository names are 400 INVALID_REPOSITORY. Invalid blobs or line ranges are 400 INVALID_QUERY.",
 		Handler:  (&Server{Server: s}).getGitHubSnippet,
-		Resource: "snippet", Kind: core.KindSingletonForAPI,
+		Resource: "snippet", Kind: routing.KindSingleton,
 		Query: gitHubSnippetQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: gitHubSnippetAnswer{},
 			NoETag: "Every answer requires current authority and carries its remaining lifetime.",
@@ -54,6 +56,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 			{Condition: apicode.GitHubSnippetLinkInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

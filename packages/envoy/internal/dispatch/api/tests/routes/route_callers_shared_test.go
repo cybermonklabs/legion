@@ -89,15 +89,15 @@ func callerMounts(t *testing.T) []callerMount {
 	return mounts
 }
 
-func (mount callerMount) rule() core.CallerRuleForTest {
+func (mount callerMount) rule() routing.Caller {
 	if mount.socket {
 		return core.DeclaredSocketForTest(mount.pattern).Caller
 	}
 	return mount.route.Caller
 }
 
-func daemonRule(kind core.CallerKindForTest) bool {
-	return kind == core.CallerLegionDaemonForTest || kind == core.CallerRoleHolderDaemonForTest
+func daemonRule(kind routing.CallerKind) bool {
+	return kind == routing.CallerLegionDaemon || kind == routing.CallerRoleHolderDaemon
 }
 
 func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
@@ -108,7 +108,7 @@ func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
 		switch {
 		case daemonRule(kind):
 			daemon = append(daemon, mount.Name())
-		case kind == core.CallerIssuePlanForTest:
+		case kind == routing.CallerIssuePlan:
 			plans = append(plans, mount.Name())
 		}
 	}

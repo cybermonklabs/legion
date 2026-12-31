@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -38,8 +39,8 @@ func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requested := core.V2Query[invocationReadV2Query](r).StepKey
-	if len(requested) > core.MaxListLimitForAPI {
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("step_key names at most %d values (%d named)", core.MaxListLimitForAPI, len(requested)))
+	if len(requested) > routing.MaxListLimit {
+		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("step_key names at most %d values (%d named)", routing.MaxListLimit, len(requested)))
 		return
 	}
 	for _, key := range requested {
@@ -54,7 +55,7 @@ func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, invocations.Response{ID: id, Digest: digest, Steps: unionInvocationSteps(steps, requested)})
+	routing.WriteJSON(w, http.StatusOK, invocations.Response{ID: id, Digest: digest, Steps: unionInvocationSteps(steps, requested)})
 }
 
 func invocationStepState(status *int, liveLease, hasRecovery, committed bool) string {
