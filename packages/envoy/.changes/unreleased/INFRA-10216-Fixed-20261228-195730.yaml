@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A merge that lands just before Dispatch reads a repository no longer counts as a force push. It used to drop the changed-file list of every pull request on that branch, which left their code owners unread for up to an hour. Dispatch now asks GitHub whether the new tip contains the old one, and drops the lists only where it does not, or where GitHub no longer holds the old one.
+time: 2026-12-28T19:57:30Z
+custom:
+  Issue: INFRA-10216

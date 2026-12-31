@@ -642,8 +642,18 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	stage = "base moves"
 	if prior != "" && queue.base != prior {
 		whole, baseMoved = true, true
-		if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
+		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
+		if errors.Is(err, githubapp.ErrCompareNotFound) {
+			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
+				return whole, errors.Join(err, heldErr)
+			}
+		} else if err != nil {
 			return whole, err
+		}
+		if !contained {
+			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
+				return whole, err
+			}
 		}
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
