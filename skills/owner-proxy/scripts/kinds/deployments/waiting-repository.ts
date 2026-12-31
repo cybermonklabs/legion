@@ -1,5 +1,10 @@
-import { GitHubSourceDeadline, observeGitHubReadFailure } from "../github/source-deadline.ts";
-import type { SourceItem, SourceScope } from "../registry.ts";
+import {
+  GitHubSourceDeadline,
+  type GitHubSourceItem,
+  githubSourceObservedAt,
+  observeGitHubReadFailure,
+} from "../github/source-deadline.ts";
+import type { SourceScope } from "../registry.ts";
 import {
   type DeploymentReads,
   deploymentRepository,
@@ -15,7 +20,7 @@ import type { RepositoryProgress, RunWork } from "./repository-checkpoint.ts";
 import { readWaitingPage } from "./waiting-pages.ts";
 
 export type DeploymentScan = {
-  items: Map<string, SourceItem>;
+  items: Map<string, GitHubSourceItem>;
   failures: string[];
   gateErrors: Record<string, string>;
   paused?: string;
@@ -34,10 +39,12 @@ async function readWaitingRun(
   const { run } = work;
   const label = `pending gates for ${repository} run ${run.id}`;
   scan.paused = label;
-  if (!work.pending || work.pending.refresh) {
+  let sourceObservedAt = work.pending?.source_observed_at;
+  if (!work.pending || work.pending.refresh || sourceObservedAt === undefined) {
     const path = api.path(pendingDeploymentEndpoint(run.id));
     try {
-      const { gates, failures } = await pendingEnvironments(api, run.id);
+      const { gates, date, failures } = await pendingEnvironments(api, run.id);
+      sourceObservedAt = githubSourceObservedAt(path, date);
       const previous = work.pending;
       const known = [...(previous?.gates ?? []), ...(previous?.unreadable ?? [])];
       const done = previous?.done ?? [];
@@ -48,6 +55,7 @@ async function readWaitingRun(
       scope.observeGitHubRead?.({ path, ...(invalid.length && { error: invalid.join("\n") }) });
       work.pending = {
         at: previous?.at ?? clock().toISOString(),
+        source_observed_at: sourceObservedAt,
         refresh: invalid.length > 0,
         unreadable: known.filter(
           ({ gate }) =>
@@ -98,6 +106,7 @@ async function readWaitingRun(
       item,
       project,
       arrived,
+      source_observed_at: sourceObservedAt,
       ...(arrived === null && {
         observed_at: pending.at,
         observation_source: pendingDeploymentEndpoint(run.id),

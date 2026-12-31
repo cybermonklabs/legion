@@ -9,6 +9,7 @@ export type RunWork = {
     gates: GateWork[];
     unreadable?: GateWork[];
     at: string;
+    source_observed_at?: string;
     refresh: boolean;
     done: number[];
   };

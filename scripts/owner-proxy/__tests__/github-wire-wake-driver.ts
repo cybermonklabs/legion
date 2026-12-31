@@ -12,7 +12,7 @@ import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/l
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import type { WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
-import type { GitHubWireFault } from "./github-wire-fixture.ts";
+import { type GitHubWireFault, withGitHubFixtureDate } from "./github-wire-fixture.ts";
 import type { FixtureClock } from "./github-wire-wake-clock.fixture.ts";
 import type { RelayedGitHubRequest } from "./github-wire-wake-fetch.fixture.ts";
 import type { RelayedDispatchRequest } from "./github-wire-wake-process.fixture.ts";
@@ -266,6 +266,7 @@ export async function createGithubWireWakeDriver(
             response.body instanceof Uint8Array ? Buffer.from(response.body) : response.body,
             { status, headers }
           );
+    withGitHubFixtureDate(reply);
     entry.outcome = "responded";
     entry.status = reply.status;
     return reply;

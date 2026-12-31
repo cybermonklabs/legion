@@ -1,8 +1,18 @@
 import { remainingWakeMs, withReadBudget } from "../../lib/wake-deadline.ts";
-import type { SourceScope } from "../registry.ts";
+import type { SourceItem, SourceScope } from "../registry.ts";
 import { type GitHubRead, GitHubReadError } from "./transport.ts";
 
 const persistenceAndNoticeMs = 35_000;
+
+export type GitHubSourceItem = SourceItem & { source_observed_at: string };
+
+export function githubSourceObservedAt(path: string, header: string | null): string {
+  const at = new Date(header ?? "");
+  if (at.toUTCString() !== header || !Number.isFinite(at.valueOf())) {
+    throw new GitHubReadError(path, "missing or invalid Date header");
+  }
+  return at.toISOString();
+}
 
 export function remainingGitHubSourceMs(): number {
   return remainingWakeMs() - persistenceAndNoticeMs;

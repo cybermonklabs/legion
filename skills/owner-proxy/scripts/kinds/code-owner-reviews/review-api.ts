@@ -48,19 +48,24 @@ export function pullBinding(pull: unknown, expected: PullTarget) {
   return { item, head, base: stringField(base, "sha"), state };
 }
 
-export async function readPull(
-  read: GitHubRead,
-  config: ProxyConfig,
-  target: PullTarget
-): Promise<unknown> {
+export async function readPullResponse(read: GitHubRead, config: ProxyConfig, target: PullTarget) {
   const path = pullPath(target);
   const response = await read(config, target.repository, path);
   const actual = githubResponsePath(response) ?? path;
   if (!response.ok)
     throw githubReadError(actual, `pull request read returned HTTP ${response.status}`);
-  return response.json().catch(() => {
+  const body: unknown = await response.json().catch(() => {
     throw githubReadError(actual, "pull request reply is not JSON");
   });
+  return { body, date: response.headers.get("date"), path: actual };
+}
+
+export async function readPull(
+  read: GitHubRead,
+  config: ProxyConfig,
+  target: PullTarget
+): Promise<unknown> {
+  return (await readPullResponse(read, config, target)).body;
 }
 
 export async function* reviewRows(

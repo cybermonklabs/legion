@@ -1,15 +1,18 @@
 import type { ProxyConfig } from "../../lib/config.ts";
-import { type ProxyEntry, utcTime } from "../../lib/entry.ts";
+import { utcTime } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
-import { observeGitHubReadFailure } from "../github/source-deadline.ts";
+import {
+  type GitHubSourceItem,
+  githubSourceObservedAt,
+  observeGitHubReadFailure,
+} from "../github/source-deadline.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { SourceItem, SourceScope } from "../registry.ts";
+import type { SourceScope } from "../registry.ts";
 import {
   type PullTarget,
   pullBinding,
   pullPath,
-  pullTarget,
-  readPull,
+  readPullResponse,
   teamName,
 } from "./review-api.ts";
 import { ReviewScanDeadline } from "./scope.ts";
@@ -139,24 +142,8 @@ async function requestArrival(
   return waiting[0];
 }
 
-export function ownerPublications(records: readonly ProxyEntry[]): Set<string> {
-  return new Set(
-    records.flatMap((entry) => {
-      if (
-        entry.type !== "principle_update" ||
-        entry.destination !== "github" ||
-        !entry.principle_id ||
-        typeof entry.link !== "string"
-      ) {
-        return [];
-      }
-      return pullTarget(entry.link) ? [entry.link.toLowerCase()] : [];
-    })
-  );
-}
-
 interface PendingReview {
-  item: SourceItem | null;
+  item: GitHubSourceItem | null;
   failure?: string;
   continuation?: ArrivalCursor;
 }
@@ -167,16 +154,22 @@ export async function readPending(
   target: PullTarget,
   project: string,
   saved?: unknown,
-  observe?: SourceScope["observeGitHubRead"]
+  observe?: SourceScope["observeGitHubRead"],
+  listedAt?: string
 ): Promise<PendingReview> {
   const path = pullPath(target);
   const requestedItem = `https://github.com/${target.repository}/pull/${target.number}`;
-  const { item, head, base, active } = await readPull(read, config, target)
-    .then((pull) => {
-      const binding = pullBinding(pull, target);
+  const { item, head, base, active, source_observed_at } = await readPullResponse(
+    read,
+    config,
+    target
+  )
+    .then(({ body, date, path }) => {
+      const source_observed_at = listedAt ?? githubSourceObservedAt(path, date);
+      const binding = pullBinding(body, target);
       const active =
-        binding.state === "open" ? reviewers(config, target.repository, pull) : new Set<string>();
-      return { ...binding, active };
+        binding.state === "open" ? reviewers(config, target.repository, body) : new Set<string>();
+      return { ...binding, active, source_observed_at };
     })
     .catch((error) => {
       observeGitHubReadFailure(
@@ -190,6 +183,7 @@ export async function readPending(
     });
   observe?.({ path, item: requestedItem });
   if (!active.size) return { item: null };
+  const observedItem = { item, project, revision: head, source_observed_at };
   const observedAt = new Date().toISOString();
   const cursor = resumeArrival(
     saved,
@@ -199,7 +193,7 @@ export async function readPending(
   );
   try {
     const arrived = await requestArrival(read, config, target, active, cursor, observe);
-    return { item: { item, project, revision: head, arrived } };
+    return { item: { ...observedItem, arrived } };
   } catch (error) {
     const failure = error instanceof Error ? error.message : String(error);
     if (error instanceof ReviewScanDeadline) {
@@ -209,12 +203,10 @@ export async function readPending(
       failure,
       ...(error instanceof ReviewHistoryPageUnreadable && { continuation: cursor }),
       item: {
-        item,
-        project,
-        revision: head,
+        ...observedItem,
         arrived: null,
         observed_at: observedAt,
-        observation_source: `/repos/${target.repository}/pulls/${target.number}`,
+        observation_source: path,
       },
     };
   }

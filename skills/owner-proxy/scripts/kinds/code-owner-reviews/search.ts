@@ -1,6 +1,6 @@
 import { field, stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
-import { observeGitHubReadFailure } from "../github/source-deadline.ts";
+import { githubSourceObservedAt, observeGitHubReadFailure } from "../github/source-deadline.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
 import type { SourceScope } from "../registry.ts";
 import {
@@ -25,7 +25,7 @@ async function searchQueries(
   projects: ProjectIndex,
   progress: SearchProgress,
   queries: (SearchScope & { query: string })[],
-  verify: (matches: string[]) => Promise<void>
+  verify: (matches: ReadonlyMap<string, string>) => Promise<void>
 ): Promise<void> {
   let remaining = queries.filter(
     ({ query }) => !progress.completed.has(query) && !progress.overflowed.has(query)
@@ -33,7 +33,7 @@ async function searchQueries(
   for (const { query } of remaining) progress.unread.add(query);
   while (remaining.length && !progress.deadline) {
     const nextQueries: typeof remaining = [];
-    const candidates = new Set<string>();
+    const candidates = new Map<string, string>();
     await batches(
       remaining,
       async ({ organization, repository, query }) => {
@@ -46,10 +46,9 @@ async function searchQueries(
           observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
           return recordReviewReadFailure(progress, query, error);
         }
-        const response = await githubPage(read, scope.config, organization, path).catch(readFailed);
-        if (!response) return undefined;
         try {
-          const { body, next } = response;
+          const { body, date, next } = await githubPage(read, scope.config, organization, path);
+          const listedAt = githubSourceObservedAt(path, date);
           const count = field(body, "total_count");
           const rows = field(body, "items");
           if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
@@ -110,6 +109,7 @@ async function searchQueries(
           });
           return {
             matches,
+            listedAt,
             overflow,
             malformed: errors.size > 0,
             cursor:
@@ -121,7 +121,9 @@ async function searchQueries(
       },
       (search, result) => {
         if (!result) return;
-        for (const candidate of result.matches) candidates.add(candidate);
+        for (const candidate of result.matches) {
+          if (!candidates.has(candidate)) candidates.set(candidate, result.listedAt);
+        }
         if (result.malformed && !result.overflow) {
           progress.unread.delete(search.query);
           return;
@@ -137,10 +139,8 @@ async function searchQueries(
         }
       },
       async () => {
-        if (!candidates.size) return;
-        const matches = [...candidates];
+        if (candidates.size) await verify(candidates);
         candidates.clear();
-        await verify(matches);
       }
     );
     remaining = nextQueries;
@@ -152,7 +152,7 @@ export async function searchReviews(
   scope: SourceScope,
   projects: ProjectIndex,
   progress: SearchProgress,
-  verify: (matches: string[]) => Promise<void>
+  verify: (matches: ReadonlyMap<string, string>) => Promise<void>
 ): Promise<void> {
   const owner = scope.config.owner.github.toLowerCase();
   if (!/^[a-z\d-]+$/.test(owner)) throw new Error("Invalid GitHub login in the review scope");

@@ -102,6 +102,7 @@ export type PendingGate = {
 
 type PendingEnvironments = {
   gates: PendingGate[];
+  date: string | null;
   failures: { id?: number; reason: string }[];
 };
 
@@ -115,7 +116,7 @@ export async function pendingEnvironments(
 ): Promise<PendingEnvironments> {
   const endpoint = pendingDeploymentEndpoint(run);
   const path = api.path(endpoint);
-  const response = await api.json(endpoint);
+  const { body: response, date } = await api.jsonResponse(endpoint);
   if (!Array.isArray(response))
     throw githubReadError(path, "GitHub did not return pending deployments as a list");
   const gates: PendingGate[] = [];
@@ -152,7 +153,11 @@ export async function pendingEnvironments(
       failures.push({ id, reason: githubReadError(path, error).message });
     }
   }
-  return { gates: gates.filter(({ environment }) => !duplicates.has(environment.id)), failures };
+  return {
+    gates: gates.filter(({ environment }) => !duplicates.has(environment.id)),
+    date,
+    failures,
+  };
 }
 
 export function pendingGate(pending: PendingEnvironments, environment: Environment) {

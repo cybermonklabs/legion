@@ -17,7 +17,7 @@ import type {
   SourceResult,
   SourceScope,
 } from "../registry.ts";
-import { ownerPublications, readPending, reviewReadLabel } from "./pending.ts";
+import { readPending, reviewReadLabel } from "./pending.ts";
 import { checkpointRepositoryLists } from "./repositories.ts";
 import { pullTarget, repositoryName } from "./review-api.ts";
 import { orgInScope, projectFor, reviewScopeKey } from "./scope.ts";
@@ -28,6 +28,22 @@ interface ReviewDependencies {
   projects(): Promise<ProjectIndex>;
   records(config: ProxyConfig): Promise<readonly ProxyEntry[]>;
   remainingMs(): number;
+}
+
+function ownerPublications(records: readonly ProxyEntry[]): Set<string> {
+  return new Set(
+    records.flatMap((entry) => {
+      if (
+        entry.type !== "principle_update" ||
+        entry.destination !== "github" ||
+        !entry.principle_id ||
+        typeof entry.link !== "string"
+      ) {
+        return [];
+      }
+      return pullTarget(entry.link) ? [entry.link.toLowerCase()] : [];
+    })
+  );
 }
 
 export function createReviewSource({
@@ -46,8 +62,16 @@ export function createReviewSource({
       const index = await projects();
       const ambiguities: ProjectAmbiguities = {};
       const scopeKey = reviewScopeKey(scope, index, ambiguities);
-      const { pending, checked, history, previouslyFound, search, items, failed } =
-        await readWaitingReviews(scopedRead, scope, index, scopeKey, scan, eventHistory);
+      const {
+        pending,
+        pendingObservations,
+        checked,
+        history,
+        previouslyFound,
+        search,
+        items,
+        failed,
+      } = await readWaitingReviews(scopedRead, scope, index, scopeKey, scan, eventHistory);
       const failures = [...search.failures];
       const unread = [...search.unread, ...failures];
       for (const key of pending) {
@@ -87,6 +111,9 @@ export function createReviewSource({
                 version: 1,
                 scope: scopeKey,
                 pending: [...pending],
+                ...(pendingObservations.size > 0 && {
+                  pending_observations: Object.fromEntries(pendingObservations),
+                }),
                 checked: [...checked],
                 population_count:
                   previouslyFound +

@@ -204,10 +204,18 @@ test("a configured team request is listed at its request time and current head",
     [issueEvents]: [...teamRequest, { event: "labeled", created_at: updated }],
   });
   const result = await source.readWaiting(scope);
-  expect(result).toEqual({
+  expect<unknown>(result).toEqual({
     ok: true,
     count: 1,
-    items: [{ item, project: "WORK", revision: head, arrived: requested }],
+    items: [
+      {
+        item,
+        project: "WORK",
+        revision: head,
+        arrived: requested,
+        source_observed_at: "2026-12-31T12:00:00.000Z",
+      },
+    ],
   });
   expect(calls).toEqual([directSearch, teamSearch, path, issueEvents]);
 });
@@ -387,11 +395,14 @@ test("a failed pull request read leaves verified reviews available and retries j
   const secondPath = `/repos/${repository}/pulls/24`;
   const routes = {
     ...waitingRoutes,
-    [teamSearch]: {
-      total_count: 2,
-      incomplete_results: false,
-      items: [...reviewMatch.items, { number: 24, pull_request: { html_url: second } }],
-    },
+    [teamSearch]: Response.json(
+      {
+        total_count: 2,
+        incomplete_results: false,
+        items: [...reviewMatch.items, { number: 24, pull_request: { html_url: second } }],
+      },
+      { headers: { Date: "Wed, 07 Jan 2026 12:00:00 GMT" } }
+    ),
     [secondPath]: new Response(null, { status: 503 }),
   };
   const first = await discovery(routes).source.readWaiting(scope);
@@ -404,13 +415,16 @@ test("a failed pull request read leaves verified reviews available and retries j
   if (!first.ok) throw new Error(first.error);
   const { source, calls } = discovery({
     ...routes,
-    [secondPath]: { ...pull, number: 24, html_url: second },
+    [secondPath]: Response.json(
+      { ...pull, number: 24, html_url: second },
+      { headers: { Date: "Thu, 08 Jan 2026 12:00:00 GMT" } }
+    ),
     [`/repos/${repository}/issues/24/events?per_page=100`]: teamRequest,
   });
   expect(await source.readWaiting(scope, first.partial?.continuation)).toMatchObject({
     ok: true,
     count: 1,
-    items: [{ item: second }],
+    items: [{ item: second, source_observed_at: "2026-01-07T12:00:00.000Z" }],
   });
   expect(calls.filter((request) => request.includes("/pulls/"))).toEqual([secondPath]);
 });
@@ -504,11 +518,12 @@ test("a delivery reads only the named pull request and uses the matching request
       },
     ],
   });
-  expect((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
+  expect<unknown>((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
     arrived: requested,
+    source_observed_at: "2026-12-31T12:00:00.000Z",
   });
   expect(calls).toEqual([path, issueEvents]);
 });
@@ -517,21 +532,23 @@ test("only the durable proxy publication receipt marks a pull request as waiting
   const appPull = { ...pull, user: { login: "review-app[bot]" } };
   const routes = { [path]: appPull, [issueEvents]: teamRequest };
   const { source } = discovery(routes, [receipt]);
-  expect((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
+  expect<unknown>((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
     arrived: requested,
+    source_observed_at: "2026-12-31T12:00:00.000Z",
     ownerWait: true,
   });
   const { source: sharedApp } = discovery(routes, [
     { ...receipt, link: "https://github.com/example/managed/pull/24" },
   ]);
-  expect((await sharedApp.readGitHubEvent(scope, requestEvent)).item).toEqual({
+  expect<unknown>((await sharedApp.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
     arrived: requested,
+    source_observed_at: "2026-12-31T12:00:00.000Z",
   });
 });
 

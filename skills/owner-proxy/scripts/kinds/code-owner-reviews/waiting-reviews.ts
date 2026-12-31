@@ -57,6 +57,12 @@ export async function readWaitingReviews(
   const pendingRows = field(saved, "pending");
   const checkedRows = field(saved, "checked");
   const pending = new Set(isStrings(pendingRows) ? pendingRows : []);
+  const pendingObservations = new Map<string, string>();
+  for (const [key, at] of Object.entries(asObject(field(saved, "pending_observations")) ?? {})) {
+    if (pending.has(key) && typeof at === "string" && Number.isFinite(Date.parse(at))) {
+      pendingObservations.set(key, at);
+    }
+  }
   const checked = new Set(isStrings(checkedRows) ? checkedRows : []);
   const history = new Map<string, JsonValue>(
     Object.entries({
@@ -101,6 +107,7 @@ export async function readWaitingReviews(
       const project = target && projectFor(scope, index, target.repository);
       if (!target || !project || checked.has(key)) {
         pending.delete(key);
+        pendingObservations.delete(key);
         history.delete(key);
         return [];
       }
@@ -127,7 +134,8 @@ export async function readWaitingReviews(
             target,
             project,
             history.get(key),
-            scope.observeGitHubRead
+            scope.observeGitHubRead,
+            pendingObservations.get(key)
           );
           if (result.failure && (!result.continuation || result.item))
             search.failures.add(`${label}: ${result.failure}`);
@@ -148,6 +156,7 @@ export async function readWaitingReviews(
       ({ key }, item) => {
         if (item === undefined) return;
         pending.delete(key);
+        pendingObservations.delete(key);
         checked.add(key);
         if (item) items.push(item);
       }
@@ -156,8 +165,12 @@ export async function readWaitingReviews(
 
   await verifyPending();
   await searchReviews(read, scope, index, search, async (matches) => {
-    for (const candidate of matches) if (!checked.has(candidate)) pending.add(candidate);
+    for (const [key, at] of matches) {
+      if (checked.has(key)) continue;
+      pending.add(key);
+      if (!pendingObservations.has(key)) pendingObservations.set(key, at);
+    }
     await verifyPending();
   });
-  return { pending, checked, history, previouslyFound, search, items, failed };
+  return { pending, pendingObservations, checked, history, previouslyFound, search, items, failed };
 }

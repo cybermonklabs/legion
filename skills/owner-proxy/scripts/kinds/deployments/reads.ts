@@ -66,11 +66,16 @@ export class DeploymentReads {
     return result;
   }
 
-  async json(endpoint: string): Promise<unknown> {
+  async jsonResponse(endpoint: string) {
     const response = await this.get(endpoint);
-    return response.json().catch(() => {
+    const body: unknown = await response.json().catch(() => {
       throw githubReadError(this.path(endpoint), "invalid JSON");
     });
+    return { body, date: response.headers.get("date") };
+  }
+
+  async json(endpoint: string): Promise<unknown> {
+    return (await this.jsonResponse(endpoint)).body;
   }
 
   async run(id: number): Promise<Run> {

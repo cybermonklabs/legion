@@ -50,7 +50,7 @@ async function snapshot(response: Response) {
       chunks.push(Buffer.from(value));
     }
   }
-  const headers = ["link", "content-type", "x-github-request-id"].flatMap((name) => {
+  const headers = ["date", "link", "content-type", "x-github-request-id"].flatMap((name) => {
     const value = response.headers.get(name);
     return value ? [[name, value]] : [];
   });
@@ -148,7 +148,7 @@ export async function githubPage(
   config: ProxyConfig,
   ownerOrRepository: string,
   path: string
-): Promise<{ body: unknown; next?: string }> {
+): Promise<{ body: unknown; date: string | null; next?: string }> {
   const page = apiUrl(path);
   const route = page.pathname + page.search;
   const response = await read(config, ownerOrRepository, route);
@@ -156,13 +156,14 @@ export async function githubPage(
   const body: unknown = await response.json().catch(() => {
     throw new Error(`GitHub ${route}: invalid JSON`);
   });
+  const date = response.headers.get("date");
   const link = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get("link") ?? "")?.[1];
-  if (!link) return { body };
+  if (!link) return { body, date };
   const next = new URL(link, page.origin);
   const number = next.searchParams.get("page");
   if (next.origin !== page.origin || !number || !/^[1-9]\d*$/.test(number))
     throw new Error(`GitHub ${route}: invalid pagination link`);
-  return { body, next: number };
+  return { body, date, next: number };
 }
 
 export async function* githubPages(

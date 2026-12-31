@@ -122,33 +122,35 @@ test("lists each owner-reviewed environment at its gate time and binds only jobs
       ]),
     () => new Date(observedTime)
   );
-  expect(await source.readWaiting({ config, projects: ["EXAMPLE"], mode: () => "shadow" })).toEqual(
-    {
-      ok: true,
-      count: 2,
-      items: [
-        {
-          item: newer,
-          project: "EXAMPLE",
-          arrived: gateTime,
-          revision: {
-            ...newerRevision,
-            workflow_file: ".github/workflows/test.yml",
-            job_id: 822,
-            job_name: "Deploy",
-          },
+  expect<unknown>(
+    await source.readWaiting({ config, projects: ["EXAMPLE"], mode: () => "shadow" })
+  ).toEqual({
+    ok: true,
+    count: 2,
+    items: [
+      {
+        item: newer,
+        project: "EXAMPLE",
+        arrived: gateTime,
+        source_observed_at: "2026-12-31T12:00:00.000Z",
+        revision: {
+          ...newerRevision,
+          workflow_file: ".github/workflows/test.yml",
+          job_id: 822,
+          job_name: "Deploy",
         },
-        {
-          item: `${origin}/actions/runs/42#environment-9`,
-          project: "EXAMPLE",
-          arrived: null,
-          observed_at: observedTime,
-          observation_source: "/actions/runs/42/pending_deployments",
-          revision: { ...newerRevision, environment_id: 9, environment: "stage" },
-        },
-      ],
-    }
-  );
+      },
+      {
+        item: `${origin}/actions/runs/42#environment-9`,
+        project: "EXAMPLE",
+        arrived: null,
+        source_observed_at: "2026-12-31T12:00:00.000Z",
+        observed_at: observedTime,
+        observation_source: "/actions/runs/42/pending_deployments",
+        revision: { ...newerRevision, environment_id: 9, environment: "stage" },
+      },
+    ],
+  });
 });
 
 const facts = {

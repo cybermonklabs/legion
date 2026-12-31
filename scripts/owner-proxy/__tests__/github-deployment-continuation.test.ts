@@ -20,6 +20,7 @@ import {
   repo,
   runHead,
 } from "./github-deployment-packet-fixture.ts";
+import { withGitHubFixtureDate } from "./github-wire-fixture.ts";
 
 const project = "EXAMPLE";
 const otherRepo = "example/unreadable";
@@ -85,7 +86,7 @@ async function scan(
     const body = routes[path];
     if (body instanceof GitHubSourceDeadline) throw body;
     if (path === exhaustAfter) exhausted = true;
-    return body instanceof Response ? body.clone() : Response.json(body);
+    return withGitHubFixtureDate(body instanceof Response ? body.clone() : Response.json(body));
   };
   const config = {
     owner: { github: "owner" },

@@ -235,8 +235,16 @@ async function recordedRequest(url: string, response: () => Promise<Response>) {
   return result;
 }
 
+export function withGitHubFixtureDate(response: Response): Response {
+  if (response.ok && !response.headers.has("date")) {
+    response.headers.set("date", "Thu, 31 Dec 2026 12:00:00 GMT");
+  }
+  return response;
+}
+
 export function recordGitHubRead(read: GitHubRead): GitHubRead {
-  return (...args) => recordedRequest(args[2], () => read(...args));
+  return (...args) =>
+    recordedRequest(args[2], async () => withGitHubFixtureDate(await read(...args)));
 }
 
 export function recordGitHubFetch(send: typeof fetch): typeof fetch {
