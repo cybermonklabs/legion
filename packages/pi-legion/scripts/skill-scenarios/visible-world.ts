@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { runFields } from "./run-names/run-fields";
+import { runFields } from "./run-names/run-names";
 
 export interface Term {
   readonly kind: string;
@@ -714,78 +714,20 @@ class GitInspectionRefusal extends Error {
   }
 }
 
-// One python3 start lists every directory that copyGitTree visits in each tree it is given (fd 3,
-// fd 4, ...: "objects" or "refs" in argv), in the order copyGitTree visits them: a stack, last
-// pushed first, each directory's names in the order the directory gives them. Python reads the
-// names as the bytes the directory holds, which Bun's readdir does not: it replaces bytes that are
-// not UTF-8. It stops reading once the names it has read, with the one it would add, reach the
-// entries still allowed (argv[1]), so a vast directory costs no more than the copy may hold, and
-// marks that directory "limit". A name that is not UTF-8 or longer than 255 bytes marks its
-// directory "name", a directory it cannot open marks "open", and one that changed since its parent
-// named it marks "changed". Each mark ends the listing; copyGitTree reaches it in the same order.
-const GIT_TREE_NAMES = `
-import json, os, stat, sys
-allowed = int(sys.argv[1])
-FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-HEX = "0123456789abcdef"
-read = 0
-listings = []
-def end(tree, why):
-    listings.append({"tree": tree, "stop": why})
-    print(json.dumps(listings))
-    sys.exit(0)
-for tree, kind in enumerate(sys.argv[2:]):
-    base = 3 + tree
-    top = os.fstat(base)
-    stack = [([], (top.st_dev, top.st_ino))]
-    while stack:
-        parts, identity = stack.pop()
-        fd = os.dup(base)
-        try:
-            try:
-                for name in parts:
-                    child = os.open(name, FLAGS, dir_fd=fd)
-                    os.close(fd)
-                    fd = child
-            except OSError:
-                end(tree, "open")
-            opened = os.fstat(fd)
-            if (opened.st_dev, opened.st_ino) != identity:
-                end(tree, "changed")
-            names = []
-            with os.scandir(fd) as entries:
-                for entry in entries:
-                    if read + len(names) + 1 >= allowed:
-                        end(tree, "limit")
-                    name = entry.name
-                    try:
-                        long = len(name.encode("utf-8")) > 255
-                    except UnicodeEncodeError:
-                        long = True
-                    if long:
-                        end(tree, "name")
-                    names.append(name)
-            read += len(names)
-            listings.append({"tree": tree, "dev": opened.st_dev, "ino": opened.st_ino, "names": names})
-            for name in names:
-                if kind == "objects" and (parts or not (name == "pack" or (len(name) == 2 and all(c in HEX for c in name)))):
-                    continue
-                try:
-                    named = os.lstat(name, dir_fd=fd)
-                except OSError:
-                    continue
-                if stat.S_ISDIR(named.st_mode):
-                    stack.append((parts + [name], (named.st_dev, named.st_ino)))
-        finally:
-            os.close(fd)
-print(json.dumps(listings))
+const GIT_DIRECTORY_NAMES = `
+import json, os, sys
+limit = int(sys.argv[1])
+names = []
+with os.scandir(3) as entries:
+    for entry in entries:
+        if len(names) + 1 >= limit:
+            sys.exit(75)
+        name = entry.name
+        if len(name.encode("utf-8")) > 255:
+            sys.exit(76)
+        names.append(name)
+print(json.dumps(names))
 `;
-
-interface GitListing {
-  readonly identity?: string;
-  readonly names?: readonly string[];
-  readonly stop?: string;
-}
 
 class GitCopyBudget {
   private bytes = 0;
@@ -798,44 +740,30 @@ class GitCopyBudget {
       throw new GitInspectionRefusal("copy entry limit reached");
   }
 
-  // The listing of a directory of n names would take the entries to the limit.
-  room(n: number) {
-    if (n >= this.limits.entries - this.entries)
-      throw new GitInspectionRefusal("copy entry limit reached");
-  }
-
-  // The listings of each tree open at `fds`, with one python3 start for all of them.
-  trees(fds: readonly number[], kinds: readonly ("objects" | "refs")[]): GitListing[][] {
+  names(fd: number): string[] {
     const remaining = this.limits.entries - this.entries;
-    // A name takes at most 255 bytes, so 1,530 characters of JSON escapes and 4 more; a directory's
-    // identity and keys take less than 100, and there are no more directories than names and trees.
-    const output = execFileSync(
-      "python3",
-      ["-I", "-S", "-c", GIT_TREE_NAMES, `${remaining}`, ...kinds],
-      {
-        encoding: "utf8",
-        maxBuffer: (remaining + fds.length) * 1_700 + 64,
-        stdio: ["ignore", "pipe", "ignore", ...fds],
-      }
-    );
-    const listed: unknown = JSON.parse(output);
-    if (!Array.isArray(listed)) throw new Error("invalid git directory listing");
-    const trees: GitListing[][] = kinds.map(() => []);
-    for (const item of listed) {
-      const tree = item?.tree;
-      const into = typeof tree === "number" ? trees[tree] : undefined;
-      if (into === undefined) throw new Error("invalid git directory listing");
-      if (typeof item.stop === "string") into.push({ stop: item.stop });
-      else if (
-        typeof item.dev === "number" &&
-        typeof item.ino === "number" &&
-        Array.isArray(item.names) &&
-        item.names.every((name: unknown): name is string => typeof name === "string")
+    try {
+      const output = execFileSync(
+        "python3",
+        ["-I", "-S", "-c", GIT_DIRECTORY_NAMES, `${remaining}`],
+        {
+          encoding: "utf8",
+          maxBuffer: remaining * 1536 + 2,
+          stdio: ["ignore", "pipe", "ignore", fd],
+        }
+      );
+      const names: unknown = JSON.parse(output);
+      if (
+        !Array.isArray(names) ||
+        !names.every((name: unknown): name is string => typeof name === "string")
       )
-        into.push({ identity: fileIdentity(item), names: item.names });
-      else throw new Error("invalid git directory listing");
+        throw new Error("invalid git directory listing");
+      return names;
+    } catch (error) {
+      if (error !== null && typeof error === "object" && "status" in error && error.status === 75)
+        throw new GitInspectionRefusal("copy entry limit reached");
+      throw error;
     }
-    return trees;
   }
 
   checkBytes(n: number) {
@@ -900,31 +828,17 @@ function gitObjectEntry(relative: readonly string[]): "directory" | "file" | und
   return allowed ? "file" : undefined;
 }
 
-function copyGitTree(
-  base: FoundFile,
-  destDir: string,
-  budget: GitCopyBudget,
-  listings: readonly GitListing[],
-  objects = false
-) {
+function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, objects = false) {
   budget.entry();
   const dirs: { found: FoundFile; relative: string[] }[] = [{ found: base, relative: [] }];
-  let next = 0;
   while (dirs.length > 0) {
     const dir = dirs.pop();
     if (dir === undefined) break;
     const { root, parts } = dir.found;
-    const listing = listings[next++];
     inDirectory(root, parts, (fd) => {
-      const identity = fileIdentity(fstatSync(fd));
-      if (identity !== dir.found.identity) throw new Error("directory changed");
-      if (listing?.stop === "limit") throw new GitInspectionRefusal("copy entry limit reached");
-      // Python listed this directory in this same order; its identity shows it listed this one.
-      if (listing?.names === undefined || listing.identity !== identity)
-        throw new Error("git directory listing does not match");
-      budget.room(listing.names.length);
+      if (fileIdentity(fstatSync(fd)) !== dir.found.identity) throw new Error("directory changed");
       mkdirSync(path.join(destDir, ...dir.relative), { recursive: true });
-      for (const name of listing.names) {
+      for (const name of budget.names(fd)) {
         budget.entry();
         if (!isComponent(name)) throw new Error("invalid git entry name");
         const relative = [...dir.relative, name];
@@ -949,7 +863,6 @@ function copyGitTree(
       }
     });
   }
-  if (next !== listings.length) throw new Error("git directory listing does not match");
 }
 
 function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
@@ -976,22 +889,8 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
     const packed = optional("packed-refs");
     budget.entry();
     copyAnchoredFile(head, path.join(scratch, "HEAD"), budget);
-    // One python3 start lists both trees before the copy, rather than one start for each directory.
-    const [objectListings = [], refListings = []] = inDirectory(
-      objects.root,
-      objects.parts,
-      (objectsFd) => {
-        if (fileIdentity(fstatSync(objectsFd)) !== objects.identity)
-          throw new Error("directory changed");
-        return inDirectory(refsDir.root, refsDir.parts, (refsFd) => {
-          if (fileIdentity(fstatSync(refsFd)) !== refsDir.identity)
-            throw new Error("directory changed");
-          return budget.trees([objectsFd, refsFd], ["objects", "refs"]);
-        });
-      }
-    );
-    copyGitTree(objects, path.join(scratch, "objects"), budget, objectListings, true);
-    copyGitTree(refsDir, path.join(scratch, "refs"), budget, refListings);
+    copyGitTree(objects, path.join(scratch, "objects"), budget, true);
+    copyGitTree(refsDir, path.join(scratch, "refs"), budget);
     if (packed !== undefined) {
       budget.entry();
       copyAnchoredFile(packed, path.join(scratch, "packed-refs"), budget);

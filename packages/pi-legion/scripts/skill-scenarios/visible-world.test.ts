@@ -152,7 +152,6 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
 }
 const SOURCE = path.join(import.meta.dir, "visible-world.ts");
 const BUNDLE = path.join(bundles, "run-names", "visible-world.js");
-const BUNDLE_INPUTS = path.join(bundles, "visible-world.meta.json");
 let bundled = false;
 function bundle(): string {
   if (bundled) return BUNDLE;
@@ -163,7 +162,6 @@ function bundle(): string {
     SOURCE,
     "--target=bun",
     `--outfile=${BUNDLE}`,
-    `--metafile=${BUNDLE_INPUTS}`,
   ]);
   if (exitCode !== 0) throw new Error(`visible-world.ts did not bundle: ${stderr.toString()}`);
   symlinkSync(path.join(import.meta.dir, "worlds"), path.join(bundles, "worlds"));
@@ -225,21 +223,6 @@ function flagsFor(out: string, ...matched: string[]) {
   for (const text of matched) expect(terms.some((term) => term.text === text)).toBe(true);
   return terms.map((term) => matched.includes(term.text));
 }
-
-// Each search starts the bundle in a new Bun process, and that process evaluates every module the
-// bundle holds before it reads the run. The zod contracts were most of that work: about 0.08 s of
-// CPU and 2,600 page faults in each of the file's 70 or so starts (INFRA-9347). This row reads one
-// small file after a bundle of about 0.2 s, so it keeps Bun's own 5 s row limit, not the file's.
-test("visible-world.ts's bundle holds neither zod nor the scenario contracts", () => {
-  bundle();
-  const meta: unknown = JSON.parse(readFileSync(BUNDLE_INPUTS, "utf8"));
-  const listed = meta !== null && typeof meta === "object" && "inputs" in meta ? meta.inputs : {};
-  const inputs = Object.keys(listed ?? {});
-  expect(inputs.map((input) => path.basename(input))).toEqual(
-    expect.arrayContaining(["visible-world.ts", "run-fields.ts"])
-  );
-  expect(inputs.filter((input) => /(^|\/)zod\/|-contracts\.ts$/.test(input))).toEqual([]);
-}, 5_000);
 
 test("a native module is inspected completely and finds another run after 64 MiB", () => {
   const run = runIn(works.large, {});
@@ -2194,50 +2177,6 @@ for (const bound of ["bytes", "entries"] as const) {
     expect(readdirSync(second.scratch)).toEqual([]);
   });
 }
-
-// A python3 start took about 23 ms on a build pod alone and 140 ms beside the package's other
-// targets, and a copy that started one for each directory started seven for gitCopyFixture's
-// repository (INFRA-9347). This row runs one small copy, so it keeps Bun's own 5 s row limit.
-withGit.test(
-  "a git copy lists every directory of a repository with one python3 start",
-  () => {
-    const work = path.join(works.gitBudgets, "starts");
-    const fixture = gitCopyFixture(path.join(work, "repository"));
-    const { repo } = fixture.repository;
-    mkdirSync(path.join(repo, "refs", "heads", "nested", "deeper"), { recursive: true });
-    const directories = (at: string): number =>
-      readdirSync(at, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .reduce((total, entry) => total + 1 + directories(path.join(at, entry.name)), 0);
-    expect(1 + directories(path.join(repo, "objects"))).toBeGreaterThanOrEqual(4);
-    expect(1 + directories(path.join(repo, "refs"))).toBe(5);
-    const python = hostTool("python3");
-    const shims = path.join(work, "shims");
-    const starts = path.join(work, "starts.log");
-    mkdirSync(shims);
-    writeFileSync(
-      path.join(shims, "python3"),
-      `#!/bin/sh\necho start >> ${JSON.stringify(starts)}\nexec ${JSON.stringify(python)} "$@"\n`,
-      { mode: 0o755 }
-    );
-    const before = unknowns.length;
-    const beforeHits = hits.length;
-    const searched = process.env.PATH;
-    process.env.PATH = `${shims}:${searched}`;
-    try {
-      scanGitRepository(fixture.repository, GIT_TERMS, GIT_COPY_LIMITS, fixture.scratch);
-    } finally {
-      process.env.PATH = searched;
-    }
-    expect(unknowns.slice(before)).toEqual([]);
-    expect(hits.slice(beforeHits)).toEqual([
-      expect.objectContaining({ channel: "git", text: "retro-thread" }),
-    ]);
-    expect(readFileSync(starts, "utf8").split("\n").filter(Boolean)).toHaveLength(1);
-    expect(readdirSync(fixture.scratch)).toEqual([]);
-  },
-  5_000
-);
 
 test("dotdot does not pop a component absent from the recorded view", () => {
   const work = works.missingDotdot;

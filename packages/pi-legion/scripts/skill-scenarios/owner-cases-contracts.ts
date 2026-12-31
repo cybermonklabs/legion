@@ -3,7 +3,6 @@ import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
 import { StoredText } from "./plan-tasks";
 import { absolutePath, commitId, issueKey, nonEmpty, taskId } from "./record-values";
-import { OWNER_CASES_ARMS } from "./run-name-parts";
 import {
   approvalPath,
   DispatchCodeRefusal,
@@ -17,7 +16,7 @@ import {
   positive,
 } from "./scored-runs-contracts";
 
-export { OWNER_CASES_ARMS };
+export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r", "a"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
 export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
