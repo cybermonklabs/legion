@@ -283,7 +283,7 @@ func BrokerDescription(text, sentSession, sentPerson string) string {
 			continue
 		}
 		if brokerRefusalSlotsMatch(form.SubexpNames()[1:], values[1:], sentSession, sentPerson) {
-			return Description(text)
+			return text
 		}
 		break
 	}
