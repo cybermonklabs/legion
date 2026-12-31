@@ -28,13 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const exactCloseLater = "4e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+const (
+	exactCloseLater      = "4e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+	exactCloseChildHead  = "4e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+	exactCloseChildMerge = "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+)
 
 type exactCloseRig struct {
 	handler       http.Handler
 	database      *store.Store
 	served        *api.ServerForTest
-	issue         string
+	issue, child  string
 	github        *githubtest.Counter
 	head          *atomic.Pointer[string]
 	moves, unread *atomic.Bool
@@ -43,12 +47,18 @@ type exactCloseRig struct {
 
 func newExactCloseRig(t *testing.T) exactCloseRig {
 	t.Helper()
+	return newExactCloseRigOf(t, false)
+}
+
+func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
+	t.Helper()
 	merge := apitest.MergeCommit
 	rig := exactCloseRig{head: &atomic.Pointer[string]{}, moves: &atomic.Bool{}, unread: &atomic.Bool{}, refAsks: &atomic.Int64{}}
 	rig.head.Store(&merge)
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 		func(base, head string) (int, string) {
-			if base == "main" || base == exactCloseLater && head == apitest.MergeCommit {
+			if base == "main" || base == exactCloseLater && head == apitest.MergeCommit ||
+				(base == exactCloseLater || base == apitest.MergeCommit) && head == exactCloseChildMerge {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
@@ -71,23 +81,11 @@ func newExactCloseRig(t *testing.T) exactCloseRig {
 	rig.github = github
 	rig.handler, rig.database, _, rig.served = testserver.NewRegisteredTestServer(t, options)
 	rig.issue = testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "A merged issue whose recovery the exact branch proves").Key
-	apitest.CloseCheckDocument(t, rig.handler, rig.issue,
-		":::check{#k1 when=\"default_branch\"}\nThe trunk builds.\n:::\n\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
-	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 31, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)
-	apitest.VerifyFixturePullRepository(t, rig.database, apitest.CloseCheckRepo, 31)
 	closeCheckRefuseWrites(t, rig.database, "commit_holds", "true")
-	fail := apitest.RecordBranchResultAsPerson(t, rig.handler, rig.issue, "alice",
-		apitest.ResultBody("k1", "fail", apitest.MergeCommit, map[string]any{"failed": 1, "run_branch": "main"}))
-	pass := apitest.RecordBranchResultAsPerson(t, rig.handler, rig.issue, "bob",
-		apitest.ResultBody("k1", "pass", apitest.MergeCommit, map[string]any{"run_branch": "main"}))
-	apitest.WantStatus(t, "say that the pass supersedes the fail", apitest.DispatchRequest(t, rig.handler, http.MethodPut,
-		"/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The repaired environment passed."), "alice"), http.StatusOK)
-	testserver.RecordAfterMerge(t, rig.handler, rig.issue, "k9", "tester", "pass", exactCloseLater)
-	results := apitest.ReadResults(t, rig.handler, rig.issue)
-	for _, check := range []string{"k1", "k9"} {
-		if stands := apitest.CheckOf(t, results, check).PassStands; stands.Answer != model.PassStandsYes {
-			t.Fatalf("before the close %s stands %+v, want yes", check, stands)
-		}
+	rig.prove(t, rig.issue, 31, apitest.HeadCommit, apitest.MergeCommit)
+	if group {
+		rig.child = closeGroupMember(t, rig.handler, rig.issue, "A child whose recovery the same exact branch proves")
+		rig.prove(t, rig.child, 32, exactCloseChildHead, exactCloseChildMerge)
 	}
 	testserver.AwaitBackgroundWrites(t, rig.served)
 	testserver.AwaitSettledDocuments(t, rig.database)
@@ -96,6 +94,27 @@ func newExactCloseRig(t *testing.T) exactCloseRig {
 	testserver.ForgetCommitPullReads(t, rig.served)
 	rig.refAsks.Store(0)
 	return rig
+}
+
+func (rig exactCloseRig) prove(t *testing.T, issue string, number int, head, merge string) {
+	t.Helper()
+	apitest.CloseCheckDocument(t, rig.handler, issue,
+		":::check{#k1 when=\"default_branch\"}\nThe trunk builds.\n:::\n\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, number, head, issue, "main", merge)
+	apitest.VerifyFixturePullRepository(t, rig.database, apitest.CloseCheckRepo, number)
+	fail := apitest.RecordBranchResultAsPerson(t, rig.handler, issue, "alice",
+		apitest.ResultBody("k1", "fail", apitest.MergeCommit, map[string]any{"failed": 1, "run_branch": "main"}))
+	pass := apitest.RecordBranchResultAsPerson(t, rig.handler, issue, "bob",
+		apitest.ResultBody("k1", "pass", apitest.MergeCommit, map[string]any{"run_branch": "main"}))
+	apitest.WantStatus(t, "say that the pass supersedes the fail", apitest.DispatchRequest(t, rig.handler, http.MethodPut,
+		"/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The repaired environment passed."), "alice"), http.StatusOK)
+	testserver.RecordAfterMerge(t, rig.handler, issue, "k9", "tester", "pass", exactCloseLater)
+	results := apitest.ReadResults(t, rig.handler, issue)
+	for _, check := range []string{"k1", "k9"} {
+		if stands := apitest.CheckOf(t, results, check).PassStands; stands.Answer != model.PassStandsYes {
+			t.Fatalf("before the close %s of %s stands %+v, want yes", check, issue, stands)
+		}
+	}
 }
 
 func (rig exactCloseRig) verifiedClose(t *testing.T) *httptest.ResponseRecorder {
@@ -208,27 +227,68 @@ func TestAVerifiedCloseAnInstallOvertakesAsksAgainForALookupThatFailed(t *testin
 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestACloseThatAnInstallMeetsAtEachConfirmationAsksForTheRequestAgain(t *testing.T) {
-	const installs = 8
+	confirms := map[string]int64{"patch": 2, "status_change": 3, "state": 2}
 	for _, path := range closeRequestPaths {
 		t.Run(path.name, func(t *testing.T) {
-			schemas := [2]pmdoc.BlockSchema{pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1), pmdoctest.CalloutKindCreatableSince(t, 1)}
-			pmdoctest.UseBlockSchema(t, schemas[0])
-			rig := newExactCloseRig(t)
-			var confirmations atomic.Int64
-			(*api.ServerCloseConfirmingForTest(rig.served)) = func(context.Context, string) func() {
-				if at := confirmations.Add(1); at <= installs {
-					if err := pmdoc.Install(schemas[at%2]); err != nil {
-						t.Errorf("install a schema while the close confirms its read: %v", err)
-					}
-				}
-				return nil
-			}
+			rig, confirmations := newInstalledCloseRig(t, 8)
 			apitest.CloseCheckRefusal(t, closeRequestClose(t, rig.handler, rig.issue, path), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name())
-			if got := confirmations.Load(); got != 2 {
-				t.Errorf("the close confirmed %d reads, want one and its repeat", got)
+			if got := confirmations.Load(); got != confirms[path.name] {
+				t.Errorf("the close confirmed %d reads, want %d", got, confirms[path.name])
 			}
 			apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
 		})
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAStatusChangeThatTwoInstallsMeetAtItsConfirmationsCloses(t *testing.T) {
+	rig, confirmations := newInstalledCloseRig(t, 2)
+	apitest.RequireTaken(t, "the close", closeRequestClose(t, rig.handler, rig.issue, closeRequestPaths[1]), http.StatusOK)
+	if got := confirmations.Load(); got < 3 {
+		t.Errorf("the close confirmed %d reads, want one after each of its two installs", got)
+	}
+	apitest.CloseCheckStatus(t, rig.database, rig.issue, "done", true)
+}
+
+func newInstalledCloseRig(t *testing.T, installs int64) (exactCloseRig, *atomic.Int64) {
+	t.Helper()
+	schemas := [2]pmdoc.BlockSchema{pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1), pmdoctest.CalloutKindCreatableSince(t, 1)}
+	pmdoctest.UseBlockSchema(t, schemas[0])
+	rig := newExactCloseRig(t)
+	var confirmations atomic.Int64
+	(*api.ServerCloseConfirmingForTest(rig.served)) = func(context.Context, string) func() {
+		if at := confirmations.Add(1); at <= installs {
+			if err := pmdoc.Install(schemas[at%2]); err != nil {
+				t.Errorf("install a schema while the close confirms its read: %v", err)
+			}
+		}
+		return nil
+	}
+	return rig, &confirmations
+}
+
+func TestAGroupCloseAsksForTheExactBranchOfEachMember(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths[1:] {
+		for _, moves := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the branch loses the commit between the members: %t", path.name, moves), func(t *testing.T) {
+				t.Parallel()
+				rig := newExactCloseRigOf(t, true)
+				rig.moves.Store(moves)
+				answer := apitest.DispatchRequest(t, rig.handler, path.method, path.path(rig.issue),
+					map[string]any{path.field: "done", "include_children": true}, "alice")
+				status, closed := "done", true
+				if moves {
+					status, closed = "triage", false
+					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1")
+				} else {
+					apitest.RequireTaken(t, "the group close", answer, http.StatusOK)
+				}
+				for _, issue := range []string{rig.issue, rig.child} {
+					apitest.CloseCheckStatus(t, rig.database, issue, status, closed)
+				}
+			})
+		}
 	}
 }
 

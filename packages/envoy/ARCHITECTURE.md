@@ -925,8 +925,10 @@ The four share one module, which pins their dependency versions, and one image; 
   From the live read it takes whether one commit holds another where storage has no answer, since that cannot change.
   What the checks of a close never read from the database comes from there too, such as the default branch and the listener's own CI records.
   A refusal is also confirmed with the other answers that the request holds and storage lacks; a pass never rests on those.
-  The verified POST asks for each exact branch again right before its transaction.
-  A schema install that overtakes a closing transaction makes the close take both decisions again from what GitHub already answered.
+  An issue takes no GitHub answer that was given for another member of its group.
+  Each new attempt asks GitHub again for default branches, exact branches, check runs and each answer that was not whole.
+  The verified POST asks for each exact branch a second time before its transaction.
+  A schema install that overtakes a closing transaction makes the close take both decisions again from what GitHub already answered, that second answer included; it asks again only for an answer that was not whole.
   That repeat keeps what the close stored before its transaction, and does not count as one of its attempts.
 
 - A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.

@@ -18,29 +18,36 @@ import (
 
 type closeRequestKey struct{}
 
+type closeIssueKey struct{}
+
 type closeRequest struct {
+	*closeShared
 	*closeAnswers
 	events  map[ciHeadKey]ciEventsRead
 	records map[ciRecordKey]ciRecordAnswer
 }
 
-type closeAnswers struct {
-	schema       pmdoc.Schema
-	runs         map[ciHeadKey]ciListing
-	merges       map[mergeRow]mergeRefresh
-	pulls        map[[2]string]commitPullsAnswer
-	messages     delivery.CommitMessageReads
-	holds        map[[3]string]delivery.HoldAnswer
-	carried      delivery.BranchCarry
-	defaults     map[string]defaultBranchAnswer
-	branches     map[[3]string]*delivery.BranchComparison
-	exact        map[[3]string]delivery.BranchAnswer
-	confirmed    map[[3]string]bool
+type closeShared struct {
+	answers      map[string]*closeAnswers
 	wholeReads   []delivery.CIWholeRead
 	flushed      int
 	fenced       map[string]bool
 	applied      map[mergeRow]bool
 	storedShared bool
+}
+
+type closeAnswers struct {
+	schema    pmdoc.Schema
+	runs      map[ciHeadKey]ciListing
+	merges    map[mergeRow]mergeRefresh
+	pulls     map[[2]string]commitPullsAnswer
+	messages  delivery.CommitMessageReads
+	holds     map[[3]string]delivery.HoldAnswer
+	carried   delivery.BranchCarry
+	defaults  map[string]defaultBranchAnswer
+	branches  map[[3]string]*delivery.BranchComparison
+	exact     map[[3]string]delivery.BranchAnswer
+	confirmed map[[3]string]bool
 }
 
 type ciEventsRead struct {
@@ -76,26 +83,44 @@ type mergeRefresh struct {
 	pulls   delivery.CommitPulls
 }
 
-// WithCloseRequest gives every check read under ctx one set of GitHub answers, so that a close
-// repeated after a schema install asks GitHub again only for what failed.
-func WithCloseRequest(ctx context.Context, issues ...string) context.Context {
-	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
+// WithCloseRequest gives the check reads under ctx one set of GitHub answers for each issue, so that
+// a close repeated after a schema install asks GitHub again only for an answer that was not whole.
+// No issue takes the answers of another one: no decision over the stored facts asks for each of them
+// again.
+func WithCloseRequest(ctx context.Context, fenced ...string) context.Context {
+	shared, held := ctx.Value(closeRequestKey{}).(*closeShared)
 	if !held {
-		answers = &closeAnswers{}
-		ctx = context.WithValue(ctx, closeRequestKey{}, answers)
+		shared = &closeShared{}
+		ctx = context.WithValue(ctx, closeRequestKey{}, shared)
 	}
-	for _, issue := range issues {
-		keepAnswer(&answers.fenced, issue, true)
+	for _, issue := range fenced {
+		keepAnswer(&shared.fenced, issue, true)
 	}
 	return ctx
 }
 
-func closeRequestOf(ctx context.Context) *closeRequest {
-	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
-	if !held {
-		answers = &closeAnswers{}
+func withCloseOf(ctx context.Context, issue string) context.Context {
+	return context.WithValue(ctx, closeIssueKey{}, issue)
+}
+
+func closeSharedOf(ctx context.Context) *closeShared {
+	if shared, held := ctx.Value(closeRequestKey{}).(*closeShared); held {
+		return shared
 	}
-	return &closeRequest{closeAnswers: answers}
+	return &closeShared{}
+}
+
+func closeRequestOf(ctx context.Context) *closeRequest {
+	shared := closeSharedOf(ctx)
+	issue, _ := ctx.Value(closeIssueKey{}).(string)
+	return &closeRequest{closeShared: shared, closeAnswers: shared.answersOf(issue)}
+}
+
+func (c *closeShared) answersOf(issue string) *closeAnswers {
+	if answers, held := c.answers[issue]; held {
+		return answers
+	}
+	return keepAnswer(&c.answers, issue, &closeAnswers{})
 }
 
 func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
@@ -106,15 +131,13 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 	return answer
 }
 
-// ForgetFailedCloseLookups drops each GitHub lookup of the request that failed and each merged pull
-// request that the request read and stored, so that the attempt after a stale one asks again for
-// what storage does not hold. It also drops what startAttempt drops. Every other answer GitHub gave
-// stays.
+// ForgetFailedCloseLookups drops, for each issue of the request, each GitHub answer that was not
+// whole and each merged pull request that the request read and stored, so that the attempt after a
+// stale one asks again for what storage does not hold. It also drops what startAttempt drops. Every
+// other answer GitHub gave stays.
 func ForgetFailedCloseLookups(ctx context.Context) {
-	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
-		answers.startAttempt()
-		answers.forgetFailures()
-		maps.DeleteFunc(answers.merges, func(_ mergeRow, refresh mergeRefresh) bool { return refresh.outcome == mergeStored })
+	for _, answers := range closeSharedOf(ctx).answers {
+		answers.forgetStale()
 	}
 }
 
@@ -122,20 +145,25 @@ func ForgetFailedCloseLookups(ctx context.Context) {
 // stale one asks GitHub again for all of it: a dry run stores none of its answers, and an older one
 // would hide what storage learned since.
 func ForgetCloseLookups(ctx context.Context) {
-	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
-		*answers = closeAnswers{}
-	}
+	*closeSharedOf(ctx) = closeShared{}
+}
+
+func (a *closeAnswers) forgetStale() {
+	a.startAttempt()
+	a.forgetFailures()
+	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool { return refresh.outcome == mergeStored })
 }
 
 // startAttempt drops the answers that a confirmation compares with a newer one, which would make
-// each later attempt stale again, and the commit lists, which hold failed reads too.
+// each later attempt stale again, the check runs, which can turn while an attempt runs, and the
+// commit lists, which hold failed reads too.
 func (a *closeAnswers) startAttempt() {
-	a.defaults, a.exact, a.confirmed = nil, nil, nil
+	a.defaults, a.exact, a.confirmed, a.runs = nil, nil, nil, nil
 	a.messages = delivery.CommitMessageReads{}
 }
 
-// readUnder starts a check read of the request under schema. A read that repeats one that a schema
-// install overtook asks GitHub again for what failed, and for nothing else.
+// readUnder starts a check read of the issue under schema. A read that repeats one that a schema
+// install overtook asks GitHub again for each answer that was not whole, and for nothing else.
 func (a *closeAnswers) readUnder(schema pmdoc.Schema) {
 	if a.schema != schema {
 		a.forgetFailures()
