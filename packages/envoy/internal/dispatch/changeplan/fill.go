@@ -124,7 +124,7 @@ func (f *filler) fill() error {
 	f.byOps()
 	suggestible := f.suggestible()
 	maps.Copy(f.body, f.operation.Picks)
-	fields := f.fillable(f.fields())
+	fields, copied := f.copiedOut(f.fillable(f.fields()))
 	slots := f.pathSlots()
 	for _, field := range fields {
 		if field.kind == fillRecord {
@@ -166,6 +166,12 @@ func (f *filler) fill() error {
 		return err
 	}
 	if done, err := f.edit(); err != nil || done {
+		return err
+	}
+	if found == nil {
+		found = answers{}
+	}
+	if err := f.copyRecord(copied, fields, found); err != nil {
 		return err
 	}
 	var prose []field

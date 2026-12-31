@@ -140,6 +140,10 @@ func anchorWords(after, before string) string {
 // Called is what a person calls one record that list lists: "the spec" for a record with a slug,
 // followed by "of" and of where of is not empty, else its label, quoted and cut, else "".
 func Called(list Operation, item map[string]any, of string) string {
+	return called(list, item, of, calledRunes)
+}
+
+func called(list Operation, item map[string]any, of string, most int) string {
 	if slug, _ := item["slug"].(string); strings.TrimSpace(slug) != "" {
 		called := "the " + strings.ReplaceAll(strings.TrimSpace(slug), "-", " ")
 		if of != "" {
@@ -151,8 +155,8 @@ func Called(list Operation, item map[string]any, of string) string {
 	if label = strings.Join(strings.Fields(label), " "); label == "" {
 		return ""
 	}
-	if runes := []rune(label); len(runes) > calledRunes {
-		label = strings.TrimSpace(string(runes[:calledRunes])) + "…"
+	if runes := []rune(label); most > 0 && len(runes) > most {
+		label = strings.TrimSpace(string(runes[:most])) + "…"
 	}
 	return "“" + label + "”"
 }
@@ -161,6 +165,16 @@ func Called(list Operation, item map[string]any, of string) string {
 // reads that list such records show it, of the issue or the project it belongs to; "" where no read
 // lists such records.
 func (c Catalogue) CalledAt(record string, item map[string]any) string {
+	return c.calledAt(record, item, calledRunes)
+}
+
+// QuotedAt is what CalledAt is, with the record's label in full and never cut: the words of a
+// record that a person answers, such as the question of an ask, shown word for word.
+func (c Catalogue) QuotedAt(record string, item map[string]any) string {
+	return c.calledAt(record, item, 0)
+}
+
+func (c Catalogue) calledAt(record string, item map[string]any, most int) string {
 	lists := c.Lists(record)
 	if len(lists) == 0 {
 		return ""
@@ -169,5 +183,5 @@ func (c Catalogue) CalledAt(record string, item map[string]any) string {
 	if of == "" {
 		of, _ = item["project"].(string)
 	}
-	return Called(lists[0], item, of)
+	return called(lists[0], item, of, most)
 }

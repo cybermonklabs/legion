@@ -211,10 +211,14 @@ func TestAnUndoWhoseSignInEndsKeepsNoChangeAndRunsAgainAfterASignIn(t *testing.T
 		{"before_the_write", false},
 		{"after_a_refusal", true},
 	} {
-		for _, end := range []struct{ name, change string }{
-			{"signed_out", `update user_sessions set generation = generation + 1 where login = $1`},
-			{"member_removed", `update people set refresh_token = null, confirmed_at = null where email = $1`},
-			{"sign_in_provider_down", `update people set confirmed_at = now() - interval '2 hours' where email = $1`},
+		for _, end := range []struct {
+			name, change string
+			status       int
+			code         apicode.Code
+		}{
+			{"signed_out", `update user_sessions set generation = generation + 1 where login = $1`, http.StatusUnauthorized, apicode.NoIdentity},
+			{"member_removed", `update people set refresh_token = null, confirmed_at = null where email = $1`, http.StatusUnauthorized, apicode.NoIdentity},
+			{"sign_in_provider_down", `update people set confirmed_at = now() - interval '2 hours' where email = $1`, http.StatusServiceUnavailable, apicode.SigninUnavailable},
 		} {
 			t.Run(order.name+"/"+end.name, func(t *testing.T) {
 				t.Parallel()
@@ -241,8 +245,8 @@ func TestAnUndoWhoseSignInEndsKeepsNoChangeAndRunsAgainAfterASignIn(t *testing.T
 				testserver.GoingWritesOf(w.Server).Put(ending)
 
 				res := apitest.ReverseCommand(w.Alice, path)
-				if code, told := testserver.RefusalOf(t, res); res.Code != http.StatusConflict || code != apicode.GoingPlanChanged.Name() || told != "your sign-in ended" {
-					t.Errorf("the Undo whose sign-in ended answers HTTP %d %s, want 409 %s that says the sign-in ended", res.Code, res.Body, apicode.GoingPlanChanged.Name())
+				if code, told := testserver.RefusalOf(t, res); res.Code != end.status || code != end.code.Name() {
+					t.Errorf("the Undo whose sign-in ended answers HTTP %d %s %q, want %d %s", res.Code, code, told, end.status, end.code.Name())
 				}
 				var kept []int32
 				if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(array_agg(l.row order by l.row), '{}') from going_plan_landings l

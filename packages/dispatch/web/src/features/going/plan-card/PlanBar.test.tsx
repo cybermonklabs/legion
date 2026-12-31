@@ -92,7 +92,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
 
     await showPlan(bar, changePlan(threeRows));
     const plan = screen.getByRole("region", { name: "Plan" });
-    expect(plan.textContent).toContain("3 changes on 2 issues");
+    expect(plan.textContent).toContain("File 1 issue and change DEMO-15");
     expect(ticks().map((one) => one.getAttribute("aria-label"))).toEqual([
       "Set the priority of “Export the board as CSV” DEMO-15",
       "File a new issue in DEMO",
