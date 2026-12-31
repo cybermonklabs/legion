@@ -1747,7 +1747,7 @@ The rule leaves three cases, each reached only where an operator step was skippe
 
 - **Two skipped recreations:** with copy streams E1, E2 and E3 made in turn and E3 live, a receipt can name E1 with E3's sequence, and a server that still holds E2 can answer at E2, newer than E1, with that sequence above its last, so the reference settles.
 - **A hub move with a writer running:** a restore whose snapshot lacks the copy settles the reference while only the source hub holds the copy; the move stops every writer first ([the same users](../infra/docs/nats-hub.md#the-same-users)).
-- **The same-epoch paths:** in the receipt race, a stale answer at the reference's own epoch with the sequence below its first settles the reference, and a stale GET that finds an older message at that sequence drops it; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
+- **The same-epoch paths:** in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
