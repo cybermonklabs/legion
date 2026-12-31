@@ -32,6 +32,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { everyRow } from "./every-row";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -251,6 +252,28 @@ export const issueQuery = (key: string | undefined, full = false) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
+export function heldIssueQuery(client: QueryClient, key: string | undefined) {
+  if (key === undefined) return issueQuery(key);
+  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
+  if (whole?.data === undefined) return issueQuery(key);
+  if (narrow?.data === undefined) return issueQuery(key, true);
+  const told =
+    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
+      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
+      : 0;
+  if (told !== 0) return issueQuery(key, told > 0);
+  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
+}
+
+export function issueQueryToFetch(client: QueryClient, key: string | undefined) {
+  const pending = [issueQuery(key, true), issueQuery(key)].find(({ queryKey }) => {
+    const status = client.getQueryState(queryKey)?.fetchStatus;
+    return status === "fetching" || status === "paused";
+  });
+  return pending ?? heldIssueQuery(client, key);
+}
+
 export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["artifacts", key],
@@ -383,6 +406,12 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
+export const artifactReviewsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["artifact-reviews", id],
+    queryFn: () => api.listArtifactReviews(id),
+  });
+
 function referenceTargetBatches(named: readonly string[]): string[][] {
   const batches: string[][] = [];
   let batch: string[] = [];
@@ -429,6 +458,12 @@ export const userAgentStateQuery = () =>
   });
 
 export const myRepliesKey = ["me", "replies"] as const;
+
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
@@ -538,12 +573,6 @@ export const usersQuery = () =>
     queryKey: ["users"],
     queryFn: () => api.listUsers(),
     staleTime: Number.POSITIVE_INFINITY,
-  });
-
-export const architectureSourcesQuery = () =>
-  queryOptions({
-    queryKey: ["architecture-sources"],
-    queryFn: () => api.listArchitectureSources(),
   });
 
 export const projectArchitectureSourcesQuery = (project: string) =>
@@ -763,25 +792,18 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
-export async function listAllProjectDocuments(
+export function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  const documents: ArtifactV2[] = [];
-  let offset = 0;
-  for (;;) {
-    const page = await api.listProjectArtifacts(project, {
+  return everyRow((offset) =>
+    api.listProjectArtifacts(project, {
       issue: "none",
       ...(includeDeleted ? { include_deleted: true } : {}),
       limit: 200,
       offset,
-    });
-    const rows = page.items ?? [];
-    documents.push(...rows);
-    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
-    if (next === undefined || rows.length === 0) return documents;
-    offset = next;
-  }
+    })
+  );
 }
 
 export const projectDocumentsQuery = (project: string) =>

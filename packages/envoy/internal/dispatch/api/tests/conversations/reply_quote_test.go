@@ -13,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -800,7 +801,7 @@ func TestABlockThatNamesAHiddenIssueTakesNoQuote(t *testing.T) {
 	for _, id := range []string{generated, listed, copied} {
 		read := as(owner, http.MethodGet, "/api/v2/comments/"+id+"/body", nil)
 		apitest.RequireTaken(t, "read the comment's blocks", read, http.StatusOK)
-		for _, block := range apitest.DecodeBody[api.CommentBodyV2ForTest](t, read).Blocks {
+		for _, block := range apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, read).Blocks {
 			blocks[id] = append(blocks[id], block.ID)
 		}
 		if len(blocks[id]) != 2 {

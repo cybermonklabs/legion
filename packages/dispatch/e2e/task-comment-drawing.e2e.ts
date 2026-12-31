@@ -113,6 +113,7 @@ import {
   markerAbsence,
   RowEvidence,
   shownText,
+  treesOf,
   watchAnswers,
 } from "./task-drawing/surfaces";
 import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
@@ -592,6 +593,8 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
     ).toEqual([]);
     evidence.add({ input: { mode: "DisplayBody tree", tree }, kind });
   }
+  const broadcast = written.find(({ kind }) => kind === "broadcast")?.id;
+  if (broadcast === undefined) throw new Error("seedBodies wrote no broadcast");
   const turns = written
     .filter(({ kind }) => kind !== "broadcast")
     .map(({ id, kind }) => `${kind}:${id}`);
@@ -613,16 +616,8 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
           stripped,
         });
       }
-      const listed = page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" &&
-          new URL(response.url()).pathname === "/api/v2/broadcasts"
-      );
+      const listed = watchAnswers(page, (path) => path === "/api/v2/broadcasts");
       await page.goto("/agents/broadcasts");
-      expect(
-        (await (await listed).text()).includes('"body_tree":'),
-        `the broadcasts list the page draws carries body trees (stripped: ${stripped})`
-      ).toBe(!stripped);
       const body = page
         .locator(".dispatch-markdown")
         .filter({ hasText: form.block?.text ?? "" })
@@ -630,6 +625,17 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
       await expectCompleted(body, "the broadcast body");
       const text = await shownText(body, "the broadcast body");
       expect(markerAbsence(text, form), "broadcast").toEqual([]);
+      await expect
+        .poll(async () => {
+          await listed.settled();
+          const holding = listed.answers.filter(({ body }) =>
+            JSON.stringify(body).includes(broadcast)
+          );
+          return [
+            ...new Set(holding.map(({ body }) => treesOf(body, broadcast, "body_tree").length)),
+          ];
+        }, `the broadcast's body trees in each read of the list (stripped: ${stripped})`)
+        .toEqual([stripped ? 0 : 1]);
       evidence.add({
         mount: "/agents/broadcasts",
         render: await renderMode(body),

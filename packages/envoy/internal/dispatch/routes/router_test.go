@@ -11,8 +11,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -2006,27 +2008,156 @@ func scriptSources(scripts ...string) string {
 	return sources.String()
 }
 
-func policyAt(host, scripts string) string {
-	return "default-src 'self'; script-src" + scripts + " " + host + "/assets/ " + host + "/push-label.js" +
-		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
-		"; worker-src " + host + "/assets/ " + host + "/sw.js" +
-		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports"
+type pageResourcePaths struct{ script, worker []string }
+
+func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback bool, headers http.Header) pageResourcePaths {
+	t.Helper()
+	return requirePolicy(t, what, host, scripts, frame, fallback, false, headers)
 }
 
-func fallbackPolicies(scripts string) []string {
-	return []string{
-		"default-src 'self'; script-src" + scripts + " 'self' 'self'" +
-			"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
-			"; worker-src 'self' 'self'; object-src 'none'; base-uri 'none'; form-action 'self'" +
-			"; report-uri /api/csp-reports; frame-ancestors 'none'",
-		"script-src" + scripts + " http://*:*/assets/ https://*:*/assets/ http://*:*/push-label.js https://*:*/push-label.js" +
-			"; worker-src http://*:*/assets/ https://*:*/assets/ http://*:*/sw.js https://*:*/sw.js" +
-			"; report-uri /api/csp-reports",
+func requirePolicy(t *testing.T, what, host, scripts, frame string, fallback, assetWorker bool, headers http.Header) pageResourcePaths {
+	t.Helper()
+	policies := headers.Values("Content-Security-Policy")
+	wantCount := 1
+	if fallback {
+		wantCount++
+	}
+	if len(policies) != wantCount {
+		t.Errorf("%s: sent %d enforced policies, want %d (%q)", what, len(policies), wantCount, policies)
+		return pageResourcePaths{}
+	}
+	for index, policy := range policies {
+		seen := map[string]bool{}
+		for directive := range strings.SplitSeq(policy, ";") {
+			fields := strings.Fields(directive)
+			if len(fields) == 0 {
+				continue
+			}
+			name := fields[0]
+			if index == 1 && name != "script-src" && name != "worker-src" && name != "report-uri" {
+				t.Errorf("%s: fallback script and worker policy adds %s", what, name)
+			}
+			if seen[name] {
+				t.Errorf("%s: duplicate %s directive in %q", what, name, policy)
+			}
+			seen[name] = true
+		}
+	}
+	ordinary := policySources(policies[0], "default-src")
+	if len(ordinary) == 0 {
+		t.Errorf("%s: the page lacks a default source policy", what)
+	}
+	for _, directive := range []string{"connect-src", "font-src"} {
+		if sources := policySources(policies[0], directive); !slices.Equal(sources, ordinary) {
+			t.Errorf("%s: %s is %q, want the default sources %q", what, directive, sources, ordinary)
+		}
+	}
+	expectedScriptCode := strings.Fields(scripts)
+	scriptResources := func(policy string) []string {
+		t.Helper()
+		actual := policySources(policy, "script-src")
+		if assetWorker {
+			count := 0
+			actual = slices.DeleteFunc(actual, func(source string) bool {
+				if strings.HasPrefix(source, "'") && !slices.Contains(ordinary, source) {
+					count++
+					return true
+				}
+				return false
+			})
+			if count != 1 {
+				t.Errorf("%s: want one script capability in the asset worker policy, got %d", what, count)
+			}
+		}
+		for _, code := range expectedScriptCode {
+			if !slices.Contains(actual, code) {
+				t.Errorf("%s: script policy does not authorize %q", what, code)
+			}
+		}
+		return slices.DeleteFunc(actual, func(source string) bool {
+			return slices.Contains(expectedScriptCode, source)
+		})
+	}
+	resourcePolicy := policies[0]
+	if fallback {
+		scripts := slices.Compact(scriptResources(policies[0]))
+		workers := slices.Compact(policySources(policies[0], "worker-src"))
+		if !slices.Equal(scripts, ordinary) || !slices.Equal(workers, ordinary) {
+			t.Errorf("%s: the first fallback policy must restrict scripts and workers to the document's default sources, got scripts %q, workers %q, default %q", what, scripts, workers, ordinary)
+		}
+		resourcePolicy, host = policies[1], ""
+	}
+	if got := policyDirective(policies[0], "frame-ancestors"); got != frame {
+		t.Errorf("%s: frame policy is %q, want %q", what, got, frame)
+	}
+	return pageResourcePaths{
+		script: requireResourcePaths(t, what, "script-src", scriptResources(resourcePolicy), host),
+		worker: requireResourcePaths(t, what, "worker-src", policySources(resourcePolicy, "worker-src"), host),
 	}
 }
 
+func requireResourcePaths(t *testing.T, what, directive string, sources []string, host string) []string {
+	t.Helper()
+	if len(sources) == 0 {
+		t.Errorf("%s: %s has no resource paths", what, directive)
+	}
+	type resource struct{ protocol, path string }
+	seen := make(map[resource]bool)
+	var paths []string
+	for _, source := range sources {
+		protocol, address, explicit := strings.Cut(source, "://")
+		if !explicit {
+			protocol, address = "", source
+		}
+		authority, path, hasPath := strings.Cut(address, "/")
+		path = "/" + path
+		matchesHost := !explicit && authority == host
+		if host == "" {
+			name, port, err := net.SplitHostPort(authority)
+			matchesHost = err == nil && name == "*" && port == "*" && (protocol == "http" || protocol == "https")
+		}
+		key := resource{protocol, path}
+		if !matchesHost || !hasPath || path == "/" || strings.ContainsAny(path, "*?#") || seen[key] {
+			t.Errorf("%s: unexpected resource in %s: %q", what, directive, source)
+			continue
+		}
+		seen[key] = true
+		paths = append(paths, path)
+	}
+	if host == "" {
+		for key := range seen {
+			other := "https"
+			if key.protocol == other {
+				other = "http"
+			}
+			if !seen[resource{other, key.path}] {
+				t.Errorf("%s: %s has %q for %s and omits its %s counterpart", what, directive, key.path, key.protocol, other)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+func pagePolicyOutsideScriptsAndWorkers(policy string) []string {
+	var directives []string
+	for text := range strings.SplitSeq(policy, ";") {
+		fields := strings.Fields(text)
+		if len(fields) != 0 && fields[0] != "script-src" && fields[0] != "worker-src" {
+			directives = append(directives, strings.Join(fields, " "))
+		}
+	}
+	slices.Sort(directives)
+	return directives
+}
+
+func policySources(policy, name string) []string {
+	return strings.Fields(strings.TrimPrefix(policyDirective(policy, name), name))
+}
+
 func policyDirective(policy, name string) string {
-	for directive := range strings.SplitSeq(policy, "; ") {
+	for text := range strings.SplitSeq(policy, ";") {
+		directive := strings.TrimSpace(text)
 		if directive == name || strings.HasPrefix(directive, name+" ") {
 			return directive
 		}
@@ -2053,10 +2184,10 @@ func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-func requirePageHeaders(t *testing.T, what, host string, response *httptest.ResponseRecorder, frame pageFrame, scripts ...string) {
+func requirePageHeaders(t *testing.T, what, host string, response *httptest.ResponseRecorder, frame pageFrame, scripts ...string) pageResourcePaths {
 	t.Helper()
+	paths := requirePagePolicy(t, what, host, scriptSources(scripts...), frame.policy, false, response.Header())
 	for _, header := range []struct{ name, want string }{
-		{"Content-Security-Policy", policyAt(host, scriptSources(scripts...)) + "; " + frame.policy},
 		{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
 		{"X-Content-Type-Options", "nosniff"},
 	} {
@@ -2070,6 +2201,7 @@ func requirePageHeaders(t *testing.T, what, host string, response *httptest.Resp
 		}
 	}
 	requireFrame(t, what, response, frame)
+	return paths
 }
 
 func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
@@ -2143,9 +2275,7 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	if fallbackRefused.Code != http.StatusForbidden || !strings.HasPrefix(fallbackRefused.Header().Get("Content-Type"), "text/html") {
 		t.Errorf("the fallback-host sign-in refusal page: status %d Content-Type %q, want 403 text/html", fallbackRefused.Code, fallbackRefused.Header().Get("Content-Type"))
 	}
-	if got, want := fallbackRefused.Header().Values("Content-Security-Policy"), fallbackPolicies(""); !slices.Equal(got, want) {
-		t.Errorf("the fallback-host sign-in refusal page's Content-Security-Policy is %q, want separate header values %q", got, want)
-	}
+	requirePagePolicy(t, "fallback-host sign-in refusal", "dispatch_dev.example", "", framedByNoSite.policy, true, fallbackRefused.Header())
 
 	for path, status := range map[string]int{
 		"/assets/app.js":     http.StatusOK,
@@ -2181,6 +2311,8 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
+	var namedPolicy []string
+	var namedPaths pageResourcePaths
 	for _, host := range []string{
 		"dispatch.example", "dispatch.example:8443", "dispatch", "localhost:8766", "old-name.dispatch.example", "127.0.0.1", "127.0.0.1:8766",
 	} {
@@ -2188,7 +2320,11 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 		if response.Code != http.StatusOK || response.Body.String() != page {
 			t.Fatalf("GET / at %q: status %d body %q, want 200 and %q", host, response.Code, response.Body.String(), page)
 		}
-		requirePageHeaders(t, "GET / at "+strconv.Quote(host), host, response, framedByNoSite, script)
+		paths := requirePageHeaders(t, "GET / at "+strconv.Quote(host), host, response, framedByNoSite, script)
+		if host == "dispatch.example" {
+			namedPolicy = pagePolicyOutsideScriptsAndWorkers(response.Header().Get("Content-Security-Policy"))
+			namedPaths = paths
+		}
 	}
 	for _, host := range []string{
 		"100.64.0.1", "10.1.2.3:8766", "[::1]:8766", "[fd7a:115c:a1e0::1]", "dispatch_dev.example", "dispatch.example.", "dispatch.example:port",
@@ -2213,8 +2349,12 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 			{"GET /", response},
 			{"GET / revalidated", revalidated},
 		} {
-			if got, want := answer.response.Header().Values("Content-Security-Policy"), fallbackPolicies(scriptSources(script)); !slices.Equal(got, want) {
-				t.Errorf("%s at %q: Content-Security-Policy is %q, want separate header values %q", answer.what, host, got, want)
+			paths := requirePagePolicy(t, fmt.Sprintf("%s at %q", answer.what, host), host, scriptSources(script), framedByNoSite.policy, true, answer.response.Header())
+			if !slices.Equal(paths.script, namedPaths.script) || !slices.Equal(paths.worker, namedPaths.worker) {
+				t.Errorf("%s at %q: script and worker paths %v differ from the named host's %v", answer.what, host, paths, namedPaths)
+			}
+			if got := pagePolicyOutsideScriptsAndWorkers(answer.response.Header().Get("Content-Security-Policy")); !slices.Equal(got, namedPolicy) {
+				t.Errorf("%s at %q: policy outside script and worker sources is %q, want the named-host policy %q", answer.what, host, got, namedPolicy)
 			}
 			for _, header := range []struct{ name, want string }{
 				{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
@@ -2274,12 +2414,15 @@ func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 		{"dispatch.example.", true},
 		{"a.example; script-src *", true},
 	} {
-		for _, file := range []struct{ path, encoding, body, scripts string }{
-			{"/assets/app.worker.js", "", worker, " 'wasm-unsafe-eval'"},
-			{"/assets/app.worker.js", "br", compressed, " 'wasm-unsafe-eval'"},
-			{"/assets/previous-build.worker.js", "", retained, " 'wasm-unsafe-eval'"},
-			{"/sw.js", "", worker, ""},
-			{"/assets/worker.html", "", page, scriptSources(script)},
+		for _, file := range []struct {
+			path, encoding, body, scripts string
+			assetWorker                   bool
+		}{
+			{"/assets/app.worker.js", "", worker, "", true},
+			{"/assets/app.worker.js", "br", compressed, "", true},
+			{"/assets/previous-build.worker.js", "", retained, "", true},
+			{"/sw.js", "", worker, "", false},
+			{"/assets/worker.html", "", page, scriptSources(script), false},
 		} {
 			request := httptest.NewRequest(http.MethodGet, "https://dispatch.test"+file.path, nil)
 			request.Host = address.host
@@ -2292,13 +2435,8 @@ func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 			if got := response.Header().Get("Content-Encoding"); got != file.encoding {
 				t.Errorf("GET %s (%q) at %q: Content-Encoding %q, want %q", file.path, file.encoding, address.host, got, file.encoding)
 			}
-			want := []string{policyAt(address.host, file.scripts) + "; frame-ancestors 'none'"}
-			if address.fallback {
-				want = fallbackPolicies(file.scripts)
-			}
-			if got := response.Header().Values("Content-Security-Policy"); !slices.Equal(got, want) {
-				t.Errorf("GET %s (%q) at %q: Content-Security-Policy %q, want separate header values %q", file.path, file.encoding, address.host, got, want)
-			}
+			what := fmt.Sprintf("GET %s (%q) at %q", file.path, file.encoding, address.host)
+			requirePolicy(t, what, address.host, file.scripts, framedByNoSite.policy, address.fallback, file.assetWorker, response.Header())
 		}
 	}
 }
@@ -2673,6 +2811,8 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
 		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodPut, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	cases = append(cases,

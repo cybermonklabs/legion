@@ -136,7 +136,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
     const path = new URL(request.url()).pathname;
     if (
       request.method() === "POST" &&
-      (path === "/api/v1/broadcasts" ||
+      (path === "/api/v2/broadcasts" ||
         /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
         (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
@@ -523,7 +523,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     const agentsMany = page.waitForRequest(
       (request) =>
-        request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts"
+        request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts"
     );
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
@@ -588,7 +588,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     expect(
       writes.map((request) => new URL(request.url()).pathname),
       `the writes the dialog sent for three recipients:\n${described(writes)}`
-    ).toEqual(["/api/v1/broadcasts"]);
+    ).toEqual(["/api/v2/broadcasts"]);
     await expect(outcomes).toBeVisible();
     const [broadcastWrite] = writes;
     if (broadcastWrite === undefined) throw new Error("the dialog sent no broadcast");
@@ -860,7 +860,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       await readHeld;
       await route.continue();
     });
-    const answer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const answer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     const created = (await (await answer).json()) as BroadcastCreated;
     await expect(dialog).toBeVisible();
@@ -1134,13 +1134,13 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       .fill("Freeze at five, please.");
     const mode = listTrigger(dialog, "Delivery mode");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       await sleep(2_000);
       await route.fulfill({ response });
     });
-    const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const broadcastAnswer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
     await expect(mode).toHaveAttribute("aria-disabled", "true");
     await mode.click({ force: true });
@@ -1153,7 +1153,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     ).toBe("false");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await (await broadcastAnswer).finished();
-    await page.unroute("**/api/v1/broadcasts");
+    await page.unroute("**/api/v2/broadcasts");
 
     await done.click();
     await page.mouse.move(0, 0);

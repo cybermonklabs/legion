@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -299,7 +301,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **spec** at dispatch://" + issue + "/spec names the cut."}, http.StatusCreated)
 
-	sent := apitest.DecodeBody[api.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
+	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
 		"/api/v2/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
 		t.Fatalf("seed a reply to the broadcast's message: the broadcast reached no session")
@@ -320,22 +322,22 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	w.publishPersonWords(t)
 
 	spec := "dispatch://" + issue + "/spec"
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
 		"/api/v1/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": "trade-off", "verdict": "Keep **one** region.",
 			"findings": []string{"A second region *doubles* the cost."},
 		}, http.StatusCreated))
-	premortem := apitest.DecodeBody[api.LensInvokedForTest](t, write("a pre-mortem on the spec", http.MethodPost,
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a pre-mortem on the spec", http.MethodPost,
 		"/api/v1/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, write("a risk under the pre-mortem", http.MethodPost,
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, write("a risk under the pre-mortem", http.MethodPost,
 		"/api/v1/issues/"+issue+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "The **migration** locks the table.",
 			"early_warning": "Writes *queue*.", "prevention": "Build the index *concurrently*.",
 		}, http.StatusCreated))
-	standard := apitest.DecodeBody[api.ConstraintReadForTest](t, write("a constraint that is a standard", http.MethodPost,
+	standard := apitest.DecodeBody[issues.ConstraintReadForTest](t, write("a constraint that is a standard", http.MethodPost,
 		"/api/v1/issues/"+issue+"/constraints",
 		map[string]any{"standard": "RFC **9110**", "reference": "section *9.2.2*"}, http.StatusCreated))
 	write("a constraint that is a measurement", http.MethodPost, "/api/v1/issues/"+issue+"/constraints",

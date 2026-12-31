@@ -5681,9 +5681,11 @@ describe("executeDispatchTool", () => {
       const result = await run(
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement" },
-        serve(requests, () => response({ ...summary(handoffId, 2), body }))
+        serve(requests, () =>
+          response({ items: [{ ...summary(handoffId, 2), body }], total: 2, limit: 1, offset: 0 })
+        )
       );
-      expect(requests).toEqual(["GET /api/v1/issues/DSP-1/handoffs/implement/latest"]);
+      expect(requests).toEqual(["GET /api/v2/issues/DSP-1/handoffs"]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 2 (id ${handoffId}), written by session session-1 at 2026-10-26T00:00:02Z\n${body}`
       );
@@ -5742,9 +5744,7 @@ describe("executeDispatchTool", () => {
         run(
           "dispatch_handoff_read",
           { issue: "DSP-1", phase: "plan" },
-          serve([], () =>
-            response({ code: "HANDOFF_NOT_FOUND", error: "issue DSP-1 has no plan handoff" }, 404)
-          )
+          serve([], () => response({ items: [], total: 0, limit: 1, offset: 0 }))
         )
       ).rejects.toThrow("HANDOFF_NOT_FOUND: issue DSP-1 has no plan handoff");
     });
@@ -23885,6 +23885,148 @@ for (const [name, args, issueStands, named] of [
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(named);
+  });
+}
+
+const missingId = "11111111-2222-4333-8444-555555555555";
+
+const refusedReads =
+  (codes: { readonly item: string; readonly issue?: string }) =>
+  async (url: RequestInfo | URL): Promise<Response> => {
+    const { pathname } = new URL(String(url));
+    const path = pathname.replace(/^\/api\/v\d+\//, "");
+    const refused = (code: string): Response =>
+      response(
+        { code, error: code === "NO_ROUTE" ? `no route for GET ${pathname}` : "refused" },
+        404
+      );
+    if (path === "projects/CORE/artifacts/runbook") {
+      return response({ id: "artifact-1", name: "Runbook", slug: "runbook" });
+    }
+    const ofIssue = /^issues\/[^/]+(\/asks)?$/.exec(path);
+    if (ofIssue === null) return refused(codes.item);
+    if (codes.issue !== undefined) return refused(codes.issue);
+    return response(
+      ofIssue[1] === undefined
+        ? { issue: { key: "CORE-1", title: "An issue", status: "todo" } }
+        : []
+    );
+  };
+
+const sentenceOf = (error: unknown): string => messageFor(error).replace(/^[A-Z_]+: /, "");
+
+for (const [kind, code] of [
+  ["ask", "ASK_NOT_FOUND"],
+  ["comment", "COMMENT_NOT_FOUND"],
+  ["message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `dispatch_read says that the issue holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        refusedReads({ item })
+      );
+
+      expect(sentenceOf(error)).toBe(`refused; CORE-1 holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    ["NOT_FOUND", "NOT_FOUND"],
+    [code, "ISSUE_NOT_FOUND"],
+  ])(`dispatch_read names the missing issue of the ${kind} on %s and %s`, async (item, issue) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://NOPE-9/${kind}/${missingId}` },
+      refusedReads({ item, issue })
+    );
+
+    expect(sentenceOf(error)).toBe("refused; this Dispatch holds no issue NOPE-9");
+  });
+
+  test.each(
+    ["PROJECT_NOT_FOUND", "ASK_NOT_FOUND", "COMMENT_NOT_FOUND", "MESSAGE_NOT_FOUND"].filter(
+      (other) => other !== code
+    )
+  )(`dispatch_read of the ${kind} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item })
+    );
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
+  });
+
+  test.each(["PROJECT_NOT_FOUND", code])(
+    `dispatch_read of the ${kind} does not call its issue missing on %s`,
+    async (issue) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        async (url) =>
+          refusedReads(
+            new URL(String(url)).pathname.endsWith("/asks") ? { item: code } : { item: code, issue }
+          )(url)
+      );
+
+      expect(messageFor(error)).toContain(
+        "the read of CORE-1 failed, so this does not say whether CORE-1 exists"
+      );
+      expect(messageFor(error)).not.toContain("holds no issue");
+    }
+  );
+
+  test(`dispatch_read does not take NO_ROUTE for a missing ${kind}`, async () => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item: "NO_ROUTE" })
+    );
+
+    expect(messageFor(error)).toContain("a new release of Dispatch is in progress");
+    expect(messageFor(error)).not.toContain("holds no");
+  });
+}
+
+test("dispatch_read of a comment on a project document keeps the server's own words on ISSUE_NOT_FOUND", async () => {
+  const error = await runWithFixture(
+    "dispatch_read",
+    { ref: `dispatch://CORE/artifact/runbook/comment/${missingId}` },
+    refusedReads({ item: "ISSUE_NOT_FOUND" })
+  );
+
+  expect(error).toMatchObject({ code: "ISSUE_NOT_FOUND" });
+  expect(sentenceOf(error)).toBe("refused");
+});
+
+for (const [tool, args, kind, code] of [
+  ["dispatch_read", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_edit_comment", { comment: missingId, body: "x" }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_resolve_comment", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_delete_message", { message: missingId }, "message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `${tool} says that Dispatch holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+      expect(sentenceOf(error)).toBe(`refused; this Dispatch holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    "PROJECT_NOT_FOUND",
+    "ISSUE_NOT_FOUND",
+    kind === "comment" ? "MESSAGE_NOT_FOUND" : "COMMENT_NOT_FOUND",
+  ])(`${tool} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
   });
 }
 
