@@ -218,7 +218,10 @@ An ordinary dependent of a separately merging task waits for its delivery.
 A check or a join can use the reported revision before it merges.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
 
-The document writer accepts `role`, `agent`, `model` and same-document `attests`.
+By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
+A document that holds one keeps it, and takes it on its other tasks too.
+Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+The next release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
@@ -941,7 +944,7 @@ Dispatch-routed human comment or answer reaches the live session.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+If a closed tree prevents the start, Legion logs that the look ended without a report and tells nobody: no architect runs on the issue then, and the controller gets no notice of it.
 At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
 When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
 The check still tries its last look at its bound.
@@ -1067,8 +1070,8 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
 Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`), or, for a task claim that failed, the
-first launch of a new attempt of its task clears the count: each launches the claim at
+issue (a move of it, or of its tree's root, back to `todo`), or, for a failed or exhausted task
+claim, the first launch of a new attempt of its task clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue

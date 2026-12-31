@@ -1006,8 +1006,8 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *
 	rig.awaitClaim(claim.RoleImplementer, "its process released from the replacement that did not happen", func(c supervise.Claim) bool {
 		return c.PodReplacement == (supervise.PodReplacementHold{})
 	})
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("before the bound the controller was told %+v, want nothing", notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("before the bound the architect was told %q, want nothing", notices)
 	}
 
 	rig.clockAt(podUpdateBound)
@@ -1015,12 +1015,14 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAndIsToldPastTheBound(t *
 	if replaced := rig.replacements(); len(replaced) != 0 {
 		t.Fatalf("the pod was replaced %+v while the outside task's scope in it had not ended", replaced)
 	}
-	notices := rig.notices()
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "until the scope of each task run for another team in it has ended") ||
-		!strings.Contains(notices[0].Reason, refused.Error()) {
-		t.Fatalf("at the bound the controller was told %+v, want one update-stalled notice that names the outside scope and %q", notices, refused)
+	notices := rig.stallNotices()
+	if len(notices) != 1 || !strings.Contains(notices[0], "until the scope of each task run for another team in it has ended") ||
+		!strings.Contains(notices[0], refused.Error()) {
+		t.Fatalf("at the bound the architect was told %q, want one update-stalled notice that names the outside scope and %q", notices, refused)
 	}
 }
+
+
 
 func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T) {
 	t.Parallel()
