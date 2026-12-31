@@ -49,7 +49,7 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		var unknown *pflag.NotExistError
 		if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "source" && unknown.GetSpecifiedShortnames() == "" {
-			return clikit.Usage("Remove --source. Envoy sends every message as source agent.")
+			return clikit.Usage(sourceRefusal)
 		}
 		return flagError(cmd, err)
 	})

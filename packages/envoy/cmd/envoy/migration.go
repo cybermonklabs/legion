@@ -105,7 +105,9 @@ func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []stri
 	case "ps":
 		psRows(&call, args[1:])
 	case "send", "notify":
-		sendRows(&call, args[0], args[1:])
+		if err := sendRows(&call, args[0], args[1:]); err != nil {
+			return err
+		}
 	case "broadcast":
 		if err := broadcastRows(&call, args[1:]); err != nil {
 			return err
@@ -141,16 +143,24 @@ func psRows(call *oldCall, args []string) {
 	}
 }
 
-// sendRows: send takes --source and --message-file P in any order before the target, and notify
-// --message-file P (spec lines 1778 and 1779). The rest of the call picks the row whose forms the
-// refusal names: its target, a session or a topic, and its body, a file, stdin or words.
-func sendRows(call *oldCall, command string, args []string) {
+// sourceRefusal refuses --source as an unknown flag: every message has source agent (spec v58
+// R5), and line 1834 gives the old --source with a value other than envoy no row.
+const sourceRefusal = "Remove --source. Envoy sends every message as source agent."
+
+// sendRows: send takes --source envoy and --message-file P in any order before the target, and
+// notify --message-file P (spec lines 1778 and 1779). The rest of the call picks the row whose
+// forms the refusal names: its target, a session or a topic, and its body, a file, stdin or
+// words. Any other --source is refused as an unknown flag (line 1834).
+func sendRows(call *oldCall, command string, args []string) error {
 	file := ""
 	i := 0
 flags:
 	for i < len(args) {
 		switch args[i] {
 		case "--source":
+			if command != "send" || i+1 >= len(args) || args[i+1] != "envoy" {
+				return clikit.Usage(sourceRefusal)
+			}
 			call.take("envoy send --source envoy")
 		case "--message-file":
 			if i+1 < len(args) {
@@ -176,6 +186,7 @@ flags:
 	if row, ok := call.table[rest]; ok {
 		call.rest = &row
 	}
+	return nil
 }
 
 // broadcastRows reads broadcast as the script's _envoy_broadcast does (spec line 1780): flags in

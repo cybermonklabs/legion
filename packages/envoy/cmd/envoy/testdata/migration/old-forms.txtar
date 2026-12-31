@@ -21,6 +21,18 @@ envoy-exit 2 notify --message-file body.txt notifications.team.example
 ! stdout .
 stderr '(?m)^- envoy topic publish TOPIC --message-file PATH\n- envoy session send SESSION --message-file PATH$'
 
+# --source with a value other than envoy has no row (spec line 1834): it is refused as an unknown
+# flag, and the refusal names no new form.
+envoy-exit 2 send --source human 0f8fad5b-d9cb-469f-a165-70867728950e hello
+! stdout .
+stderr 'Remove --source'
+! stderr 'envoy session send'
+
+envoy-exit 2 send --source envoy 0f8fad5b-d9cb-469f-a165-70867728950e hello
+! stdout .
+stderr '(?m)^- envoy session send SESSION --message TEXT\n- envoy topic publish TOPIC --message TEXT$'
+stderr 'without --source envoy'
+
 envoy-exit 2 ps --subagents --local --json
 ! stdout .
 stderr '"envoy session list --subagents --local --json"'
