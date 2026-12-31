@@ -68,6 +68,58 @@ func TestMergeBotPreservesMainFailureEvidenceFromARefusedDirectReply(t *testing.
 	}
 }
 
+// TestMergeBotWritesNoMainFailureRecordForAMergeIntoAnotherBranch checks that the main failure
+// record never reads a squash that merged into another branch than the landing's as a commit of
+// main, though it has the tested tree: its row records a refusal of its own kind. A squash on main
+// that the bot refused for its trailers keeps its record, as the control of the same fixture.
+func TestMergeBotWritesNoMainFailureRecordForAMergeIntoAnotherBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure string
+		edit          func(g *landingGitHub)
+		records       int
+	}{
+		{"merged_into_another_branch", "#1 merged into release, not " + botBranch, func(g *landingGitHub) { g.pulls[1].base = "release" }, 0},
+		{"squash_on_main_with_another_run", noTrailers, func(g *landingGitHub) {
+			commit := g.commits[g.main]
+			commit.Message += "\n\nTrain-Run: wrong-run"
+			g.commits[g.main] = commit
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g, records, finish := testerBuildStaging(t)
+			r.group.Members = r.group.Members[:1]
+			g.members = 1
+			r.recordGroup(t)
+			g.onMerge = func() {
+				g.onMerge = nil
+				tc.edit(g)
+			}
+			r.step(t)
+			started := r.first(t)
+			finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+			r.step(t)
+			r.step(t)
+			commit := g.pulls[1].mergeCommit
+			rows, err := r.s.Merges(t.Context(), stagingRepo, started.ID)
+			if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind == "" || rows[0].Action != mergebot.MergeFailurePosted ||
+				commit == "" || g.main != commit || landed(t, r) || !strings.Contains(landingFailure(t, r), tc.failure) {
+				t.Fatalf("fixture did not reach a refused squash at %s: failure=%q journal=%+v err=%v calls=%v", commit, landingFailure(t, r), rows, err, g.calls)
+			}
+			if tc.records == 0 && rows[0].RefusedKind == mergebot.RefusedMergedOutside {
+				t.Errorf("the merge into another branch is refused as %s, the kind the main failure record reads as a squash on main", rows[0].RefusedKind)
+			}
+			for range 2 {
+				if err := finishFailureRecords(t, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(records.writes) != tc.records {
+				t.Fatalf("main failure writes = %+v; want %d for a squash refused as %s", records.writes, tc.records, rows[0].RefusedKind)
+			}
+		})
+	}
+}
+
 func TestMergeBotFoundBeforePostRetriesAnAtomicRefusal(t *testing.T) {
 	r, g, _, finish := testerBuildStaging(t)
 	r.group.Members = r.group.Members[:1]
