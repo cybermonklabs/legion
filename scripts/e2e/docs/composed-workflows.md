@@ -4,9 +4,11 @@ This driver exercises composed workflows through real Dispatch, the full daemon,
 The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
-`bazel test //scripts:composed_workflows_test` runs the `readers` case.
-The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
-The test uses no Git history or network download.
+`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
+The reader build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
+The upgrade build compiles each writer from its release's pinned source, module proxy and order stamp ([scripts/e2e/lib/composed-upgrade.bzl](../lib/composed-upgrade.bzl)).
+It packs each writer's own pi-envoy and pi-legion with that release's frozen lockfile: that one action downloads the locked Bun packages, as the release source's own fetch does.
+The test run itself reads no Git history and downloads nothing.
 `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
 
 Run this proof in CI or a build Job, not in an issue pod:
@@ -50,7 +52,7 @@ The launch must wait with its event settled and no process, then start once at t
 `review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
-`upgrade` runs alone.
+`upgrade` runs alone or after `readers`.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
 All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
@@ -161,10 +163,16 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
+The two releases run at the same time, each with its own broker, databases and daemons, and `upgrade-exit.tsv` records each release's exit status.
 The candidate retains the running pane and receives its legacy report during the import.
 The test stops the candidate daemon at the Dispatch import transaction's commit, at the committed import reply, and at the committed report reply.
 It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.
 The evidence contains a `task-import-complete.json` and process logs for each writer.
+
+In the Bazel run, `LEGION_E2E_UPGRADE_WRITERS` names each writer's build, and `LEGION_E2E_UPGRADE_CLIENT` names the candidate's.
+The candidate's build is a Git bundle of its sources, with its legion and legiond linked to that bundle's commit and to the candidate's order of the contract entries ([owner_order.txt](../../../packages/daemon/internal/daemon/owner_order.txt)).
+The script clones the bundle as the client's tree, so the expected client identities are the bundle's.
+`LEGION_E2E_UPGRADE_PLUGINS` holds the candidate's plugins, which the upgrade case alone takes as `LEGION_TEST_CHAIN_PLUGINS`; the server profile installs the writer's own.
 
 ## Early writer capture
 

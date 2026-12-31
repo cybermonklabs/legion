@@ -33,6 +33,12 @@ The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and
 Each test has a 60-second deadline.
 Running `consumer-lag-judge-fixtures.sh` by hand with no arguments runs every check.
 
+`live_proofs()` makes the medium `//scripts:composed_workflows_test`, which runs `--cases readers,upgrade`.
+A proof that uses the checkout's Dispatch CLI (`cli = True`) takes its script's arguments in `args`.
+For the `upgrade` case, `composed_upgrade` (`lib/composed-upgrade.bzl`) builds each pinned writer from its release's source and the candidate's client tree, legion and legiond.
+The candidate numbers its contract entries in the order of `owner_order.txt`, which holds main's whole merge order up to the newest writer, so the writers and the candidate number those entries alike.
+The target runs only on x86_64, where the `omp` tool runs.
+
 `live_proofs()` also makes `//scripts:pane_environment_tmux_test` of [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh), the one pane proof that needs no root, small with the 60-second deadline.
 By hand, its run ([`lib/pane-rig.sh`](./pane-rig.md#libpane-rigsh)) builds `legion`, `legiond` and a `nats-server` with the host `go`, and reads the PostgreSQL that `LEGION_E2E_PG_DSN` names.
 The target hands the script each of these instead, so this run too builds nothing and reaches no network:

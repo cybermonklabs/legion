@@ -674,6 +674,14 @@ dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
+dispatch_release_sources.release(
+    name = "legion_v34_1_0_writer_source",
+    commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
+)
+dispatch_release_sources.release(
+    name = "legion_v35_2_2_writer_source",
+    commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
@@ -682,6 +690,8 @@ use_repo(
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
+    "legion_v34_1_0_writer_source",
+    "legion_v35_2_2_writer_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
