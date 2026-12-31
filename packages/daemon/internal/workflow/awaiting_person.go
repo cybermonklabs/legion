@@ -52,12 +52,17 @@ func (e *Engine) declare(ctx context.Context, tx pgx.Tx, root record.Issue, mark
 
 type declaredAnswersKey struct{}
 
-type declaredAnswers struct {
-	issue string
-	asks  map[string]int64
+type DeclaredAnswer struct {
+	Revision int64
+	Answered int64
 }
 
-func WithDeclaredAnswers(ctx context.Context, issue string, asks map[string]int64) context.Context {
+type declaredAnswers struct {
+	issue string
+	asks  map[string]DeclaredAnswer
+}
+
+func WithDeclaredAnswers(ctx context.Context, issue string, asks map[string]DeclaredAnswer) context.Context {
 	if len(asks) == 0 {
 		return ctx
 	}
@@ -69,8 +74,8 @@ func declaredAnswer(ctx context.Context, issue, ask string, mark record.EventMar
 	if !ok || owned.issue != issue {
 		return false
 	}
-	seq, ok := owned.asks[ask]
-	return ok && seq > 0 && seq == mark.Seq
+	wait, ok := owned.asks[ask]
+	return ok && wait.Revision < mark.Seq && mark.Seq <= wait.Answered
 }
 
 func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark, decline *record.AskDecline) error {
@@ -131,7 +136,8 @@ func (e *Engine) itemLeft(ctx context.Context, tx pgx.Tx, root record.Issue, bef
 		return err
 	}
 	onSubject := root.Awaiting.Ask == before.Ask || isRequest && root.Awaiting.GateVersion != 0
-	if next, ok := waitSubject(asks[root.Key], e.cfg.Steps, gates, root.Awaiting.Since); ok {
+	declared := declaredQuestions(asks[root.Key], max(root.DeclaredSeq, root.Awaiting.Since.Seq))
+	if next, ok := waitSubject(declared, e.cfg.Steps, gates, root.Awaiting.Since); ok {
 		if !onSubject {
 			return nil
 		}

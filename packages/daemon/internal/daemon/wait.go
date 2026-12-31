@@ -29,7 +29,11 @@ func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d su
 
 func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 	if c.Role == claim.RoleArchitect && strings.HasPrefix(id, personWaitPrefix) {
-		return currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
+		current, err := currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
+		if err != nil || current {
+			return current, err
+		}
+		return false, forgetPersonTask(ctx, w.pool, c.Issue, id)
 	}
 	var current bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

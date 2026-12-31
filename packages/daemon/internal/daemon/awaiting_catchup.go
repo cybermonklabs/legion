@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+var personActKinds = []string{"ask.answered", "ask.resolved", "comment.created", "comment.answered"}
+
 type catchUpRoot struct {
 	issue     record.Issue
 	gates     []record.DesignGate
@@ -337,7 +339,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		return 0, 0, fmt.Errorf("read which events of %s the catch-up applied: %w", root.issue.Key, err)
 	}
 	for _, event := range window {
-		if applied[catchUpEventID(event.id)] || event.kind != "ask.answered" && event.kind != "ask.resolved" {
+		if applied[catchUpEventID(event.id)] || !slices.Contains(personActKinds, event.kind) {
 			continue
 		}
 		declared, err := w.declaredAnswersOf(ctx, root.issue.Key)
