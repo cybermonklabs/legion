@@ -1185,6 +1185,29 @@ test("a comment's and a message's words are edited in the plan and go with the a
   }
 });
 
+test("after the run a write whose route has no Undo says it was sent and not undone", async () => {
+  const bar = openBar();
+  const done = [
+    { ...comment, state: "done" as const },
+    { ...message, state: "done" as const },
+  ];
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(done, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planRowElement(1).textContent).toContain("Sent, not undone");
+    expect(planRowElement(0).textContent).not.toContain("not undone");
+    expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
+  } finally {
+    bar.restore();
+  }
+});
+
 test("rows Undo reversed wear the undo mark, a sent message says it stays sent, and the plan says what was undone", async () => {
   const bar = openBar();
   const done = [

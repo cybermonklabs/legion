@@ -749,6 +749,11 @@ function PlanRowItem({
                 Changed since the plan
               </span>
             ) : null}
+            {reversal === undefined && view.kept && row.state === "done" ? (
+              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+                Sent, not undone
+              </span>
+            ) : null}
             {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
             {reversal === "kept" ? (
               <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
