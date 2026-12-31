@@ -121,7 +121,7 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
 		if !read {
 			return nil, supervise.Claim{}, false
 		}
-		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(session))
+		failed := held && supervise.IsGone(c.State) && (c.Session == "" || c.HoldsSession(session))
 		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(session)
 		if (failed || ended) && provesTerminalClaim(c, secret) {
 			s.writeAnswer(w, r, answer, http.StatusOK, nothing)
