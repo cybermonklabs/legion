@@ -1196,6 +1196,7 @@ go_test(
         "lastseqfault_kept_cursor_test.go",
         "lastseqfault_rig_test.go",
         "lastseqfault_takeover_test.go",
+        "late_unfollow_hooks_test.go",
         "lease_answers_test.go",
         "lease_bucket_test.go",
         "lease_connection_test.go",
