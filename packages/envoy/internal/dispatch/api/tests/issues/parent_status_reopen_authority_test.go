@@ -156,7 +156,11 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			if tree.parentProject != tree.childProject {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
 			}
-			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			childStatus := "done"
+			if tree.name == "listed child of an open parent" {
+				childStatus = "in_progress"
+			}
+			child := issues.FileIn(t, tree.childProject, tree.name+" child", childStatus, under)
 			closed := []string{child}
 			if under != parent {
 				closed = append(closed, under)
