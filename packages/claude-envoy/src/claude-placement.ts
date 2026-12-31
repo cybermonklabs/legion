@@ -1,5 +1,10 @@
-import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  capAgentStreamText,
+} from "@legion/contracts"
+import {
+  AGENT_STREAM_RING_BYTES,
   type AgentStreamPosition,
   type AgentStreamPublisher,
   agentStreamKey,
@@ -14,6 +19,12 @@ import type { ClaudeTranscriptRead } from "./claude-transcript"
 import { type TimelineChain, timelineStep } from "./claude-transcript-events"
 
 export const AGENT_STREAM_SEEN_ROWS_MAX = 512
+
+const HELD_BYTES = 2 * AGENT_STREAM_RING_BYTES
+
+const HELD_ROW_BYTES = 512
+
+const HELD_STRING_BYTES = 128
 
 export interface StepAnchor {
   readonly key: string
@@ -37,30 +48,32 @@ export interface ClaudePlacementOptions {
   readonly recordedPlace: (uuid: string) => number | undefined
 }
 
+interface HeldRow {
+  row: ProjectedRow
+  bytes: number
+}
+
 function cut(text: string, limit: number): string {
   const shown = capAgentStreamText(text, limit)
   return shown === text ? text : copied(shown)
 }
 
-function heldMessage(message: StreamInput): StreamInput {
+function withWords(message: StreamInput, words: (text: string) => string): StreamInput {
   if (message.role === "event") {
-    const words = message.content
-    if (typeof words !== "string") return message
-    const shown = cut(words, AGENT_STREAM_LIMITS.partChars)
-    return shown === words ? message : { ...message, content: shown }
+    const { content } = message
+    if (typeof content !== "string") return message
+    const shown = words(content)
+    return shown === content ? message : { ...message, content: shown }
   }
   const { content } = message
   if (typeof content === "string") {
-    const limit =
-      message.role === "toolResult" ? AGENT_STREAM_LIMITS.toolChars : AGENT_STREAM_LIMITS.partChars
-    const shown = cut(content, limit)
+    const shown = words(content)
     return shown === content ? message : { ...message, content: shown }
   }
   let changed = false
   const parts = content.map((part) => {
-    const text = part.text === undefined ? undefined : cut(part.text, AGENT_STREAM_LIMITS.partChars)
-    const thinking =
-      part.thinking === undefined ? undefined : cut(part.thinking, AGENT_STREAM_LIMITS.partChars)
+    const text = part.text === undefined ? undefined : words(part.text)
+    const thinking = part.thinking === undefined ? undefined : words(part.thinking)
     if (text === part.text && thinking === part.thinking) return part
     changed = true
     return {
@@ -72,10 +85,49 @@ function heldMessage(message: StreamInput): StreamInput {
   return changed ? { ...message, content: parts } : message
 }
 
-function heldRow(row: ProjectedRow): ProjectedRow {
-  const [subject, message, streaming, dispatchId, anchor, waitsForLine] = row
-  const held = heldMessage(message)
-  return held === message ? row : [subject, held, streaming, dispatchId, anchor, waitsForLine]
+function heldWords(message: StreamInput): { readonly chars: number; readonly bytes: number } {
+  let chars = 0
+  let strings = 0
+  withWords(message, (text) => {
+    chars += text.length
+    strings += 1
+    return text
+  })
+  return { chars, bytes: HELD_ROW_BYTES + strings * HELD_STRING_BYTES + 2 * chars }
+}
+
+function within(limit: number): (text: string) => string {
+  let room = limit
+  return (text) => {
+    if (text.length <= Math.max(room, AGENT_STREAM_TRUNCATION_SUFFIX.length)) {
+      room = Math.max(0, room - text.length)
+      return text
+    }
+    const shown = cut(text, Math.max(0, room - AGENT_STREAM_TRUNCATION_SUFFIX.length))
+    room = 0
+    return shown
+  }
+}
+
+function withMessage(row: ProjectedRow, message: StreamInput): ProjectedRow {
+  if (message === row[1]) return row
+  const [subject, , streaming, dispatchId, anchor, waitsForLine] = row
+  return [subject, message, streaming, dispatchId, anchor, waitsForLine]
+}
+
+function heldRow(row: ProjectedRow): HeldRow {
+  const message = row[1]
+  const limit =
+    message.role === "toolResult" &&
+    message.toolCallId !== undefined &&
+    typeof message.content === "string"
+      ? AGENT_STREAM_LIMITS.toolChars
+      : AGENT_STREAM_LIMITS.historyBytes
+  const kept = withMessage(
+    row,
+    withWords(message, (text) => cut(text, limit)),
+  )
+  return { row: kept, bytes: heldWords(kept[1]).bytes }
 }
 
 export class ClaudePlacement {
@@ -84,7 +136,8 @@ export class ClaudePlacement {
   readonly #awaitingPosition = new Map<string, (string | StepAnchor)[]>()
   readonly #anchoredRows = new Set<string>()
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
-  readonly #held = new Map<string, { readonly reportedAt: number; readonly rows: ProjectedRow[] }>()
+  readonly #held = new Map<string, { readonly reportedAt: number; readonly rows: HeldRow[] }>()
+  #heldBytes = 0
   readonly #slots = new Map<string, number>()
   readonly #unplacedSteps = new Map<string, StepAnchor>()
   readonly #transcriptRows = new Set<string>()
@@ -208,20 +261,25 @@ export class ClaudePlacement {
     const position = this.#positions.get(anchor)
     if (position !== undefined) return this.#send(row, position)
     const kept = heldRow(row)
+    this.#heldBytes += kept.bytes
     const waiting = this.#held.get(anchor)
     if (waiting !== undefined) {
       const key = agentStreamKey(row[1])
       const same =
-        key === null ? -1 : waiting.rows.findIndex((held) => agentStreamKey(held[1]) === key)
+        key === null ? -1 : waiting.rows.findIndex((held) => agentStreamKey(held.row[1]) === key)
       if (same === -1) waiting.rows.push(kept)
-      else waiting.rows[same] = kept
-      return undefined
+      else {
+        this.#heldBytes -= waiting.rows[same]?.bytes ?? 0
+        waiting.rows[same] = kept
+      }
+    } else {
+      this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [kept] })
+      if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX) {
+        const [oldest] = this.#held.keys()
+        if (oldest !== undefined) this.#releaseUnplaced(oldest)
+      }
     }
-    this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [kept] })
-    if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX) {
-      const [oldest] = this.#held.keys()
-      if (oldest !== undefined) this.#releaseUnplaced(oldest)
-    }
+    this.#fitHeld()
     return undefined
   }
 
@@ -260,6 +318,7 @@ export class ClaudePlacement {
     this.#anchoredRows.clear()
     this.#unplacedNotes.clear()
     this.#held.clear()
+    this.#heldBytes = 0
     this.#reportOrder.clear()
     this.#slots.clear()
     this.#unplacedSteps.clear()
@@ -296,8 +355,28 @@ export class ClaudePlacement {
 
   #takeHeld(uuid: string): readonly ProjectedRow[] | undefined {
     const waiting = this.#held.get(uuid)
+    if (waiting === undefined) return undefined
     this.#held.delete(uuid)
-    return waiting?.rows
+    for (const { bytes } of waiting.rows) this.#heldBytes -= bytes
+    return waiting.rows.map(({ row }) => row)
+  }
+
+  #fitHeld(): void {
+    for (const { rows } of this.#held.values()) {
+      for (const held of rows) {
+        while (this.#heldBytes > HELD_BYTES) {
+          const message = held.row[1]
+          const over = this.#heldBytes - HELD_BYTES
+          const shown = withWords(message, within(heldWords(message).chars - Math.ceil(over / 2)))
+          const { bytes } = heldWords(shown)
+          if (bytes >= held.bytes) break
+          held.row = withMessage(held.row, shown)
+          this.#heldBytes += bytes - held.bytes
+          held.bytes = bytes
+        }
+        if (this.#heldBytes <= HELD_BYTES) return
+      }
+    }
   }
 
   #matchPosition(uuid: string, target: string | StepAnchor): void {
@@ -325,7 +404,7 @@ export class ClaudePlacement {
 
   #releaseReportedBefore(reportedAt: number): void {
     for (const [uuid, held] of this.#held) {
-      if (held.reportedAt < reportedAt && !held.rows.some((row) => row[5])) {
+      if (held.reportedAt < reportedAt && !held.rows.some(({ row }) => row[5])) {
         this.#releaseUnplaced(uuid)
       }
     }
