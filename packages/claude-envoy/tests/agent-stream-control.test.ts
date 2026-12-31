@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -28,15 +28,17 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { startAgentStream } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
-import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
+import { type ClaudeStop, type ClaudeStopOutcome, createClaudeStop } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { waitForTranscript } from "../src/legion-claim"
 import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
+import { startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
-import { SessionIdentity } from "../src/session-identity"
+import { SessionIdentity, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import {
@@ -60,6 +62,7 @@ import {
 } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { A_SECOND_MS, heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
@@ -5428,3 +5431,82 @@ test("a row with two tool results keeps one place for both and for the next row,
     paged.mod.close()
   }
 })
+
+const A_LONG_LINE = "word ".repeat(20_000)
+
+test.each([3, 60])(
+  "a Stop of the running turn reaches it at a server that was away, after a /clear and %p long typed lines",
+  async (lines) => {
+    const { clock, passes } = heldClock()
+    let session = STARTED_SESSION
+    let read = ""
+    const { directory, enters, events, handoffFile, run, server } = await startMod({
+      clock,
+      sessionId: () => {
+        read = session
+        return session
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
+    await server.close()
+    for (let line = 0; line < lines; line += 1) {
+      await enters({ origin: { kind: "composer" }, text: A_LONG_LINE, uuid: `line-${line}` })
+    }
+    session = CLEARED
+    await writeSessionHandoff(handoffFile, CLEARED)
+    await run("session.end", { reason: "clear" })
+    await until("the mod to read its next session", () => read === CLEARED)
+    await settle()
+    await run("turn.start", { text: "go", turnId: TURN })
+
+    const link = await startModLink({
+      sessionId: CLEARED,
+      env: { XDG_RUNTIME_DIR: directory },
+      handoffFile,
+    })
+    onTestFinished(() => link.close())
+    const claude = modSession({ link, sessionId: () => CLEARED, warn: () => undefined })
+    const heard = new Set<string>()
+    claude.watchStopEvents(({ kind }) => heard.add(kind))
+    const turnStop = createClaudeStop({
+      inboxSocket: undefined,
+      stopSocket: undefined,
+      sessionId: () => CLEARED,
+      markWaiting: () => ({ finish: () => [] }),
+      log: () => undefined,
+      tmux: {
+        mod: claude,
+        pane: {
+          verify: async () => undefined,
+          key: () => Promise.reject(new Error("the Stop reached the terminal")),
+        },
+      },
+    })
+    const nats = new FakeNats()
+    const runner = startAgentStream({
+      connection: nats,
+      followsSessionId: true,
+      link,
+      observe: (event) => claude.observe(event),
+      sessionId: CLEARED,
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      turnStop,
+      warn: () => undefined,
+    })
+    onTestFinished(() => runner.stop())
+    link.onConnected(() => claude.refreshStopState())
+    const control = agentStreamControlSubject(CLEARED)
+    await until("the server to hear of the turn and to offer its Stop", () => {
+      passes(A_SECOND_MS)
+      const isHeard = heard.has("turn-start") && heard.has("state")
+      return isHeard && turnStop.capability.stoppable && nats.subscriptions.has(control)
+    })
+    nats.emit(control, JSON.stringify(interruptRequest()), "_INBOX.stop")
+    await until("the answer to the Stop", () => nats.repliesOn("_INBOX.stop").length > 0)
+    expect(wireAnswer(nats, "_INBOX.stop")).toMatchObject({
+      outcome: "cannot_stop",
+      reason: expect.stringContaining("reached the terminal"),
+    })
+  },
+)

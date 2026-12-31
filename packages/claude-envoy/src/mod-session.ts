@@ -164,6 +164,7 @@ interface OpenMessage {
   readonly messageId?: string
   token?: string
   row?: string
+  endsBefore?: number
   readonly end: PromiseWithResolvers<MessageEnd>
 }
 
@@ -369,6 +370,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     return { saved: true }
   }
 
+  let endsSeen = 0
   const open = new Set<OpenMessage>()
   const endedRows = new Map<string, RowEnd>()
 
@@ -406,7 +408,11 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   const observeEnds = (event: ModEvent): void => {
     if (event.kind === "session-end") {
-      open.clear()
+      endsSeen += 1
+      for (const message of open) {
+        const { endsBefore } = message
+        if (endsBefore !== undefined && endsBefore < endsSeen) open.delete(message)
+      }
       endedRows.clear()
     }
     const rowEnd = ROW_ENDS.get(event.kind)
@@ -451,6 +457,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     message: ModUnreadMessage | ModStatusMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
+    taken?: (endsBefore: number) => void,
     attributionToken?: string,
     serverVerifiedAbsent?: true,
     recordName?: string,
@@ -466,7 +473,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
         ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId() }),
       },
-      { timeoutMs: showMs },
+      { timeoutMs: showMs, taken: (olderEnds) => taken?.(endsSeen + olderEnds) },
     )
 
   return {
@@ -538,6 +545,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async show({ text, content, eventId, dispatchMessageId, mayWrite, serverVerifiedAbsent }) {
       let card: OpenMessage | undefined
+      let endsBefore = 0
       const token =
         mayWrite &&
         attributed({
@@ -552,6 +560,9 @@ export function modSession(options: ModSessionOptions): ModSession {
         { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
         content,
         eventId,
+        (ends) => {
+          endsBefore = ends
+        },
         token,
         serverVerifiedAbsent,
         readCardMarks(text)?.[0],
@@ -561,6 +572,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
       card = opened()
+      card.endsBefore = endsBefore
       if (answer.as === "row") waitForRow(card, answer.uuid)
       return { ...as, end: card.end.promise }
     },
@@ -619,6 +631,9 @@ export function modSession(options: ModSessionOptions): ModSession {
           { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
           content,
           eventId,
+          (endsBefore) => {
+            message.endsBefore = endsBefore
+          },
           token,
           input.serverVerifiedAbsent,
         )

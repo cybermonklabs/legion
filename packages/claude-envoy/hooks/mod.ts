@@ -434,6 +434,22 @@ function createLink(): SessionLink {
     return sessionId === oldestSessionId || (await tellsSession(path))
   }
 
+  const postBatch = async (): Promise<number> => {
+    const texts: string[] = []
+    let chars = EVENTS_BODY_CHARS
+    for (const event of queued) {
+      const text = postedEvent(event)
+      chars += text.length + (texts.length === 0 ? 0 : 1)
+      if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
+      texts.push(text)
+    }
+    leaveQueue(texts.length)
+    if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
+      connected = false
+    }
+    return texts.length
+  }
+
   const connect = (): Promise<boolean> => {
     if (connecting !== undefined) return connecting
     const { signal } = sessionOver
@@ -443,12 +459,15 @@ function createLink(): SessionLink {
     const look = async (): Promise<boolean> => {
       const sessionId = currentSessionId
       const path = await findServer()
-      const isReady = !isAway || path === seen
+      const isReady = isSearching() && (!isAway || path === seen)
       seen = path
       if (path === undefined || !isReady || sessionId !== currentSessionId) return false
       if (!(await tellsSession(path)) || sessionId !== currentSessionId) return false
       socketPath = path
-      return true
+      connected = true
+      let kept = queued.length
+      while (connected && kept > 0) kept -= await postBatch()
+      return connected
     }
     const attempt = async (): Promise<boolean> => {
       for (const delay of CONNECT_DELAYS_MS) {
@@ -486,31 +505,22 @@ function createLink(): SessionLink {
     return connecting
   }
 
+  const isLinked = (): boolean => connected && connecting === undefined
+
   const flush = async (): Promise<void> => {
     while (!finished) {
-      if (!connected && !(await connect())) return
+      if (!isLinked() && !(await connect())) return
       if (finished) return
       if (queued.length === 0) {
         await nextEvent.promise
         continue
       }
-      const texts: string[] = []
-      let chars = EVENTS_BODY_CHARS
-      for (const event of queued) {
-        const text = postedEvent(event)
-        chars += text.length + (texts.length === 0 ? 0 : 1)
-        if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
-        texts.push(text)
-      }
-      leaveQueue(texts.length)
-      if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
-        connected = false
-      }
+      await postBatch()
     }
   }
 
   const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
-    while (!finished && !isAway) {
+    while (!finished && (connected || !isAway)) {
       const text = connected
         ? await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
         : undefined
@@ -845,13 +855,13 @@ function createLink(): SessionLink {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
     const body = { results: [result] } satisfies ModResultsBody
-    if (!connected && !(await connect())) return
+    if (!isLinked() && !(await connect())) return
     await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
   }
 
   const pump = async (): Promise<void> => {
     while (!finished) {
-      if (!connected && !(await connect())) return
+      if (!isLinked() && !(await connect())) return
       if (finished) return
       const pollStartedAt = Date.now()
       const text = await fetch(MOD_ROUTE_REQUESTS, "{}")

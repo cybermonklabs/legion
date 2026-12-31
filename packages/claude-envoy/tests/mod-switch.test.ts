@@ -22,10 +22,18 @@ import {
 import type { ModLink } from "../src/mod-link"
 import { writeSessionHandoff } from "../src/session-identity"
 import { sessionModSocket } from "./mod-socket-scratch"
-import { heldClock, STARTED_SESSION, startMod } from "./started-mod"
+import {
+  A_MINUTE_MS,
+  A_SECOND_MS,
+  comesWithinAMinute,
+  heldClock,
+  holdsRequest,
+  losesOnePost,
+  STARTED_SESSION,
+  startMod,
+} from "./started-mod"
 
 const WORDS = "Not that file."
-const A_MINUTE_MS = 60_000
 
 type Sleep = EngineInterface["clock"]["sleep"]
 
@@ -470,21 +478,6 @@ test("the line of a message is the message's own where an Escape breaks the wait
   expect(await written).toEqual({ as: "row", uuid: "line", waits: true })
 })
 
-const A_SECOND_MS = 1_000
-
-async function comesWithinAMinute(
-  passes: (ms: number) => void,
-  isThere: () => boolean,
-): Promise<boolean> {
-  let left = A_MINUTE_MS
-  await until("a minute of the mod's time", () => {
-    passes(A_SECOND_MS)
-    left -= A_SECOND_MS
-    return isThere() || left <= 0
-  })
-  return isThere()
-}
-
 async function postOfAnotherMod({ http }: EngineInterface, server: ModLink): Promise<number> {
   const { status } = await http.fetch(`${MOD_URL_BASE}${MOD_ROUTE_EVENTS}`, {
     method: "POST",
@@ -493,31 +486,6 @@ async function postOfAnotherMod({ http }: EngineInterface, server: ModLink): Pro
     socketPath: server.socketPath,
   })
   return status
-}
-
-function losesOnePost({ http }: EngineInterface): () => boolean {
-  const { fetch } = http
-  let isLost = false
-  http.fetch = async (url, init) => {
-    if (isLost || !url.endsWith(MOD_ROUTE_EVENTS)) return await fetch(url, init)
-    isLost = true
-    throw new Error("the server does not answer")
-  }
-  return () => isLost
-}
-
-function holdsRequest({ http }: EngineInterface, route: string, socketPath: string) {
-  const { fetch } = http
-  const { promise, resolve } = Promise.withResolvers<void>()
-  let isHeld = false
-  http.fetch = async (url, init) => {
-    if (!isHeld && url.endsWith(route) && init?.socketPath === socketPath) {
-      isHeld = true
-      await promise
-    }
-    return await fetch(url, init)
-  }
-  return { isHeld: () => isHeld, goesOn: () => resolve() }
 }
 
 async function afterAnAbsence(isInteractive: boolean) {

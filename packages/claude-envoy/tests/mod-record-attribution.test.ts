@@ -3,11 +3,13 @@ import { addCardMarks, readCardMarks } from "@legion/envoy-client/host/card-corr
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModCallArguments,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
-import { MessageStopped, modSession } from "../src/mod-session"
+import { MessageStopped, type ModSession, modSession } from "../src/mod-session"
+import { comesWithinAMinute, heldClock, holdsRequest, startMod } from "./started-mod"
 
 const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
@@ -590,4 +592,64 @@ test("a line that comes while the server is asked about a card goes first, and t
     ["before-write", true],
     ["before-write", false],
   ])
+})
+
+test("a message that the next server repeats while its line waits for its save goes back to Envoy from that server", async () => {
+  const words = "Not that file."
+  const { clock, passes } = heldClock()
+  const { directory, engine, enters, events, run, server, startServer } = await startMod({
+    clock,
+    observe: (event) => session.observe(event),
+    attribute: (row) => session.attributeRow(row),
+    submit: async ({ text }) => ({ text }),
+  })
+  let session: ModSession = modSession({ link: server, warn: () => undefined })
+  const sends = () =>
+    session.deliver({
+      text: words,
+      messageId: "m1",
+      content: [{ type: "text", text: words }],
+      eventId: "e1",
+      saveAttempt: async () => undefined,
+      attribute: async () => undefined,
+    })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  const first = await sends()
+  first.end?.catch(() => undefined)
+  await server.close()
+  const save = holdsRequest(engine, MOD_ROUTE_ROW_ATTRIBUTION, server.socketPath)
+  const line = enters({ text: words, uuid: "line" })
+  const next = await startServer()
+  session = modSession({ link: next, warn: () => undefined })
+  const again = sends()
+  expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+  const { end } = await again
+  let ended = "never"
+  void end?.then(
+    (as) => {
+      ended = as
+    },
+    () => {
+      ended = "goes back"
+    },
+  )
+  save.goesOn()
+  const hasWords = (await line).includes(words)
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  await until("the mod to give the message back", () =>
+    events.some(({ kind }) => kind === "rows-given-back"),
+  )
+  await settled()
+  expect({ hasWords, waited: end !== undefined, ended }).toEqual({
+    hasWords: false,
+    waited: true,
+    ended: "goes back",
+  })
 })

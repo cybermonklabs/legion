@@ -1216,7 +1216,7 @@ It takes a server that it finds twice in a row, so a server of another Claude Co
 A server binds the socket of the session in which Claude Code is when the server starts, and it stays there when Claude Code goes on to another session.
 So the mod looks at the socket of each session that it has been in.
 The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
-On the socket of its present session the mod takes any server.
+On the socket of its present session the mod takes any server, also one of another terminal in the same session.
 On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
 A server that cannot read that file names no session.
 Where the session changes during a look, the mod keeps no server from that look and looks again.
@@ -1224,9 +1224,12 @@ A mod that a server refuses leaves that socket out of its search, and with no ot
 A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
 Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.
 A server leaves out a `session-id` that names the session it already has.
+Then the mod posts the events that it kept, and only after them takes the server's requests, so the server hears of a running turn before it asks what runs.
+A `session-end` among those events does not touch a message that the server handed out after it, even where the server reads the event later (`takeQueued` in `src/mod-link.ts`).
 A headless session stops looking and drops its queued events, since a wait of the mod could hold its exit.
 The end of a session stops the search and its wait at once; a `/clear` or a resume goes on with it.
 What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
+Where that server has sent the message again, the mod names that delivery.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.
