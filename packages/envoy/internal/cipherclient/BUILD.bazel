@@ -209,6 +209,7 @@ go_test(
 # keep
 exports_files(
     [
+        "testdata/device-login-files.json",
         "testdata/github-actions-token.json",
         "testdata/machine-identities.json",
         "testdata/renewal.json",

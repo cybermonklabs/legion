@@ -7,32 +7,57 @@ import (
 
 func TestOwnKeyIdentityRefusesTheIdentitiesWhoseKeyIsNotTheProgramsOwn(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		kind  string
-		parts []string
-	}{
-		{kind: "pane", parts: []string{"AGENT_SECRETS_MACHINE_IDENTITY=pane names this tmux pane's", "key and session the Legion daemon registered for the pane"}},
-		{kind: " device-login ", parts: []string{"AGENT_SECRETS_MACHINE_IDENTITY=device-login names this machine's device login", "the login's own key"}},
-	} {
-		env := map[string]string{
-			IdentityVar: row.kind, PaneRegistrarVar: "fixture-registrar", BrokerURLVar: "https://broker.example", "HOME": t.TempDir(),
+	const program = "fixture-program"
+	accepted := map[string]map[string]string{
+		IdentityKubernetes: {MachineTokenFileVar: "/fixture/token"},
+		IdentityMetadata:   {MachineAudienceVar: "https://cipher.example"},
+		IdentityPool: {
+			MachineTokenFileVar: "/fixture/token", MachineAudienceVar: "https://cipher.example",
+			PoolAudienceVar: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/example/providers/example",
+			PoolAccountVar:  "fleet@example.iam.gserviceaccount.com",
+		},
+		IdentityGitHubActions: {
+			ActionsIDTokenRequestURLVar: "https://actions.example/token", ActionsIDTokenRequestTokenVar: "fixture-request-token",
+			MachineAudienceVar: "https://cipher.example",
+		},
+	}
+	for kind, extra := range accepted {
+		env := map[string]string{IdentityVar: kind}
+		for name, value := range extra {
+			env[name] = value
 		}
-		if source, err := MachineIdentity(func(name string) string { return env[name] }); err != nil || source == nil {
-			t.Fatalf("MachineIdentity(%q) = %v, %v; want a source, so the refusal below is OwnKeyIdentity's own", row.kind, source, err)
+		getenv := func(name string) string { return env[name] }
+		want, err := MachineIdentity(getenv)
+		if err != nil || want == nil {
+			t.Fatalf("MachineIdentity(%s) = %v, %v; want a source", kind, want, err)
 		}
-		source, err := OwnKeyIdentity(func(name string) string { return env[name] }, "fixture-program")
-		if source != nil || err == nil {
-			t.Fatalf("OwnKeyIdentity(%q) = %v, %v; want a refusal", row.kind, source, err)
-		}
-		for _, part := range append(row.parts, "fixture-program proves its trades with a key of its own", "unset it for fixture-program", "kubernetes, metadata, pool or github-actions") {
-			if !strings.Contains(err.Error(), part) {
-				t.Errorf("OwnKeyIdentity(%q) refused with %q, which does not say %q", row.kind, err, part)
-			}
+		got, err := OwnKeyIdentity(getenv, program)
+		if err != nil || got == nil || got.Describe() != want.Describe() {
+			t.Errorf("OwnKeyIdentity(%s) = %v, %v; want the source MachineIdentity gives", kind, got, err)
 		}
 	}
-	env := map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: "/fixture/token"}
-	source, err := OwnKeyIdentity(func(name string) string { return env[name] }, "fixture-program")
-	if err != nil || source == nil || !strings.Contains(source.Describe(), "projected service-account token") {
-		t.Errorf("OwnKeyIdentity(kubernetes) = %v, %v; want the projected token source MachineIdentity gives", source, err)
+	for _, kind := range []string{"pane", " device-login "} {
+		env := map[string]string{
+			IdentityVar: kind, PaneRegistrarVar: "fixture-registrar", BrokerURLVar: "https://broker.example", "HOME": t.TempDir(),
+		}
+		getenv := func(name string) string { return env[name] }
+		if source, err := MachineIdentity(getenv); err != nil || source == nil {
+			t.Fatalf("MachineIdentity(%q) = %v, %v; want a source, so the refusal below is OwnKeyIdentity's own", kind, source, err)
+		}
+		source, err := OwnKeyIdentity(getenv, program)
+		if source != nil || err == nil {
+			t.Fatalf("OwnKeyIdentity(%q) = %v, %v; want a refusal", kind, source, err)
+		}
+		text := err.Error()
+		for _, part := range []string{program, IdentityVar + "=" + strings.TrimSpace(kind)} {
+			if !strings.Contains(text, part) {
+				t.Errorf("OwnKeyIdentity(%q) refused with %q, which does not name %q", kind, text, part)
+			}
+		}
+		for usable := range accepted {
+			if !strings.Contains(text, usable) {
+				t.Errorf("OwnKeyIdentity(%q) refused with %q, which does not offer %s, an identity it accepts", kind, text, usable)
+			}
+		}
 	}
 }
