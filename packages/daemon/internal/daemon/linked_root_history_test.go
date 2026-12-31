@@ -191,7 +191,7 @@ func (h *historyRig) openAttempt() {
 		h.t.Fatal(err)
 	}
 	h.board.tasks = []dispatch.WorkflowTaskSlot{{ID: "slot-build", Key: "build", Role: "implementer", TeamRun: team, Attempt: uuid.NewString()}}
-	h.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	h.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		if snapshot.Issue != xpRoot {
 			return nil
 		}

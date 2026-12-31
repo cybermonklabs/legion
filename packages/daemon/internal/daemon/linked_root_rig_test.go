@@ -301,7 +301,7 @@ func (h *historyRig) list(boot bool) {
 
 func (h *historyRig) restart() {
 	h.t.Helper()
-	queue, err := newTaskIssueQueue(h.w, h.served, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(h.w, h.served, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		h.t.Fatal(err)
 	}

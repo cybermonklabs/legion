@@ -294,7 +294,7 @@ func tellsItsParentOnce(t *testing.T, listed bool) {
 	stage("a second delivery of the link")
 	list()
 	stage("a listing")
-	queue, err := newTaskIssueQueue(r.w, r.board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(r.w, r.board, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
