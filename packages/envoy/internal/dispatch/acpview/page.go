@@ -116,15 +116,25 @@ type subagentsFrame struct {
 	Omitted   int           `json:"omitted,omitempty"`
 }
 
-type subagentRow struct {
+type startedSubagent struct {
 	ID               string `json:"id"`
 	Title            string `json:"title"`
 	State            string `json:"state"`
 	Agent            string `json:"agent,omitempty"`
-	Activity         string `json:"activity,omitempty"`
-	StartedAt        int64  `json:"startedAt,omitempty"`
-	EndedAt          int64  `json:"endedAt,omitempty"`
 	TranscriptCursor string `json:"transcriptCursor,omitempty"`
+}
+
+type subagentRow struct {
+	startedSubagent
+	Activity   string `json:"activity,omitempty"`
+	StartedAt  int64  `json:"startedAt,omitempty"`
+	EndedAt    int64  `json:"endedAt,omitempty"`
+	ToolCallID string `json:"toolCallId,omitempty"`
+}
+
+type startedChild struct {
+	startedSubagent
+	Seq int64 `json:"seq"`
 }
 
 type contextFrame struct {
@@ -222,7 +232,7 @@ func (f *fold) frame(r record) json.RawMessage {
 	c := r.call
 	pictures, omitted := f.pictures(c.pictures)
 	shown := shownResult{
-		ID: c.id, Tool: cmp.Or(c.name, "tool"), At: c.at, Output: c.result(), IsError: c.failed, EndedAt: c.endedAt, View: c.resultView(),
+		ID: c.id, Tool: cmp.Or(c.name, "tool"), At: c.at, Output: c.result(), IsError: c.failed, EndedAt: c.endedAt, View: f.resultView(c),
 		Pictures: pictures, PicturesOmitted: omitted,
 	}
 	if c.stopped {

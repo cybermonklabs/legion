@@ -163,6 +163,8 @@ type subagent struct {
 	startedAt int64
 	endedAt   int64
 	own       bool
+	call      string
+	changed   int64
 }
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
@@ -226,6 +228,10 @@ func (f *fold) add(l line) {
 			f.planChange(l, entries)
 		}
 		f.setState(l)
+	case "subagent_update":
+		starts := f.kid(u.SessionID) == nil && u.Title != ""
+		f.setState(l)
+		f.subagentCall(l, starts)
 	default:
 		f.setState(l)
 	}
@@ -460,7 +466,15 @@ func (f *fold) sessionMessage(l line) {
 	} else if kid := f.kid(other); kid != nil && kid.title != "" {
 		name = kid.title
 	}
-	f.event(l, "message:"+u.MessageID, "", heading+name+":", wordsOf(readBlocks(u.Content)))
+	body := wordsOf(readBlocks(u.Content))
+	if kid := f.kid(u.Recipient); kid != nil && u.Sender == f.session && body != "" {
+		if c := f.calls[kid.call]; c != nil && c.row != nil && c.args == "" {
+			l.update = update{ToolCallID: kid.call, RawInput: encode(map[string]string{"prompt": body})}
+			f.toolCall(l, false)
+			return
+		}
+	}
+	f.event(l, "message:"+u.MessageID, "", heading+name+":", body)
 }
 
 func (f *fold) replyChunk(l line, kind string) {
@@ -741,7 +755,8 @@ func (f *fold) addKid(id string, at int64) *subagent {
 func (f *fold) subagentUpdate(l line) {
 	u := l.update
 	kid := f.addKid(u.SessionID, l.at)
-	kid.own = true
+	kid.own, kid.changed = true, l.number
+	kid.call = cmp.Or(kid.call, "subagent:"+u.SessionID)
 	kid.name(u.Title, u.Description)
 	var state struct {
 		State      string `json:"state"`
@@ -758,6 +773,20 @@ func (f *fold) subagentUpdate(l line) {
 		kid.set("pending", l.at)
 	}
 	f.subagents(l.number)
+}
+
+func (f *fold) subagentCall(l line, starts bool) {
+	kid := f.kid(l.update.SessionID)
+	if !starts && !kid.ended() {
+		return
+	}
+	l.update = update{ToolCallID: kid.call, Name: "Agent", Title: kid.title}
+	if kid.ended() {
+		l.update.Status = "completed"
+	}
+	f.toolCall(l, starts)
+	c := f.calls[kid.call]
+	c.failed, c.stopped, c.cut = kid.state == "failed" || kid.state == incomplete, kid.state == incomplete, false
 }
 
 func (s *subagent) name(title, agent string) {
@@ -784,12 +813,15 @@ func (f *fold) childLine(l line) {
 
 func (f *fold) taskProgress(l line, output toolOutput) {
 	changed := false
-	for _, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
+	for i, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
 		kid := f.kid(task.ID)
 		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
 			continue
 		}
 		kid = f.addKid(task.ID, l.at)
+		if kid.changed = l.number; i < len(output.Details.Progress) {
+			kid.call = cmp.Or(kid.call, l.update.ToolCallID)
+		}
 		kid.name(task.Description, task.Agent)
 		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
 		if state = cmp.Or(state, "incomplete"); state != kid.state {
@@ -814,17 +846,35 @@ func (f *fold) subagents(number int64) {
 	kept = kept[max(0, more):]
 	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
-		shown := subagentRow{
-			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
-			Agent: kid.agent, Activity: kid.activity,
-			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
-		}
-		if kid.own {
-			shown.TranscriptCursor = place{log: f.log.name, picture: noPicture, session: kid.id}.cursor()
-		}
-		frame.Subagents = append(frame.Subagents, shown)
+		frame.Subagents = append(frame.Subagents, subagentRow{
+			startedSubagent: f.started(kid), Activity: kid.activity, StartedAt: kid.startedAt, EndedAt: kid.endedAt, ToolCallID: kid.call,
+		})
 	}
 	f.state["subagents"] = stateFrame{number, frame}
+}
+
+func (f *fold) started(kid *subagent) startedSubagent {
+	shown := startedSubagent{ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state, Agent: kid.agent}
+	if kid.own {
+		shown.TranscriptCursor = place{log: f.log.name, picture: noPicture, session: kid.id}.cursor()
+	}
+	return shown
+}
+
+func (f *fold) startedBy(c *call) *resultView {
+	view := &resultView{Kind: c.kind}
+	for _, kid := range f.kids {
+		if kid.call == c.id {
+			view.Children = append(view.Children, startedChild{f.started(kid), f.head("", kid.changed).Seq})
+		}
+	}
+	for len(view.Children) > contracts.AgentStreamSubagents || len(encode(view)) > contracts.AgentStreamToolViewBytes {
+		view.Children, view.Omitted = view.Children[:len(view.Children)-1], view.Omitted+1
+	}
+	if len(view.Children) == 0 {
+		return nil
+	}
+	return view
 }
 
 func (f *fold) left(records []record) int {

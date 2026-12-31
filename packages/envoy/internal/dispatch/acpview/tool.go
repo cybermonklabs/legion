@@ -60,6 +60,9 @@ type resultView struct {
 	Plan           *plan        `json:"plan,omitempty"`
 	Changes        []planChange `json:"changes,omitempty"`
 	ChangesOmitted int          `json:"changesOmitted,omitempty"`
+
+	Children []startedChild `json:"children,omitempty"`
+	Omitted  int            `json:"omitted,omitempty"`
 }
 
 type diff struct {
@@ -190,8 +193,10 @@ func (c *call) shownView() *callView {
 	return &c.view
 }
 
-func (c *call) resultView() *resultView {
+func (f *fold) resultView(c *call) *resultView {
 	switch {
+	case c.kind == "subagent":
+		return f.startedBy(c)
 	case c.kind == "execute" && c.exitCode != nil:
 		return &resultView{Kind: c.kind, ExitCode: c.exitCode}
 	case c.kind == "edit" && c.diff != nil:

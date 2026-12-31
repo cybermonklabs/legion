@@ -2781,6 +2781,154 @@
           }
         }
       ]
+    },
+    {
+      "name": "Claude Code starts a subagent",
+      "lines": [
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "child-1",
+          "title": "Run echo command and report output",
+          "description": "general-purpose",
+          "capabilities": {
+            "cancel": {}
+          },
+          "state": {
+            "state": "running"
+          }
+        },
+        {
+          "sessionUpdate": "session_message",
+          "messageId": "call-1",
+          "senderSessionId": "root",
+          "recipientSessionId": "child-1",
+          "content": [
+            {
+              "type": "text",
+              "text": "Run exactly this shell command once: echo CHILD$((6*7)). Report the output."
+            }
+          ],
+          "recipientMessageId": "call-1"
+        },
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "child-1",
+          "state": {
+            "state": "idle",
+            "stopReason": "end_turn"
+          }
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "a subagent that a stop ended",
+      "lines": [
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "child-1",
+          "title": "Run echo command and report output",
+          "description": "general-purpose",
+          "capabilities": {
+            "cancel": {}
+          },
+          "state": {
+            "state": "running"
+          }
+        },
+        {
+          "sessionUpdate": "session_message",
+          "messageId": "call-1",
+          "senderSessionId": "root",
+          "recipientSessionId": "child-1",
+          "content": [
+            {
+              "type": "text",
+              "text": "Run exactly this shell command once: echo CHILD$((6*7)). Report the output."
+            }
+          ],
+          "recipientMessageId": "call-1"
+        },
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "child-1",
+          "state": {
+            "state": "idle",
+            "stopReason": "cancelled"
+          }
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex starts a subagent",
+      "lines": [
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "root:subagent:child-1",
+          "capabilities": {},
+          "title": "Child command"
+        },
+        {
+          "sessionUpdate": "session_message",
+          "messageId": "call-1:to:child-1",
+          "senderSessionId": "root",
+          "recipientSessionId": "root:subagent:child-1"
+        },
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "root:subagent:child-1",
+          "state": {
+            "state": "running"
+          }
+        },
+        {
+          "sessionUpdate": "subagent_update",
+          "sessionId": "root:subagent:child-1",
+          "state": {
+            "state": "idle",
+            "stopReason": "end_turn"
+          }
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Oh My Pi starts a subagent",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call-1",
+          "name": "task",
+          "title": "One subagent",
+          "status": "pending",
+          "rawInput": {}
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call-1",
+          "status": "completed",
+          "rawOutput": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Spawned"
+              }
+            ],
+            "details": {
+              "progress": [
+                {
+                  "id": "Echo",
+                  "agent": "task",
+                  "status": "running",
+                  "task": "Echo it"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "frames": []
     }
   ]
 }

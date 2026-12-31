@@ -458,9 +458,11 @@ func TestSubagents(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	v := watch(t, source)
 	main := newScreen(t).apply(v.replay().Frames)
-	main.want("user (event)\n  text: Message to Count:\n  text: Count to two.")
+	main.want(`
+assistant (streaming)
+  Agent { "prompt": "Count to two." } "Count"`)
 	kids := func() map[string]any { return main.state["subagents"]["subagents"].([]any)[0].(map[string]any) }
-	if kid := kids(); kid["title"] != "Count" || kid["agent"] != "general-purpose" || kid["state"] != "running" {
+	if kid := kids(); kid["title"] != "Count" || kid["agent"] != "general-purpose" || kid["state"] != "running" || kid["toolCallId"] != "subagent:kid" {
 		t.Errorf("subagent = %v", kid)
 	}
 	cursor, _ := kids()["transcriptCursor"].(string)
@@ -484,6 +486,35 @@ assistant
 	}
 }
 
+func TestTheStartAndTheEndOfASubagentInPagesOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	message := func(text string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":%q,"senderSessionId":%q,"recipientSessionId":"kid","content":[{"type":"text","text":%q}]}`, "to:"+text, programSession, text)
+	}
+	l.say(programSession, turnStarted("t1"), person("d1", "Start one."),
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"running"}}`, message("Count to two."),
+		said("m1", "It runs."), turnEnded("t1", "end_turn"),
+		turnStarted("t2"), person("d2", "Let it go on."), message("Now to three."), said("m2", "It goes on."),
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","state":{"state":"idle","stopReason":"end_turn"}}`, turnEnded("t2", "end_turn"))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d1) (user ana@example.com)
+  text: Start one.
+assistant
+  Agent { "prompt": "Count to two." } "Count"
+assistant
+  text: It runs.
+user (message d2) (user ana@example.com)
+  text: Let it go on.
+user (event)
+  text: Message to Count:
+  text: Now to three.
+assistant
+  text: It goes on.
+result subagent:kid ok:`)
+	partsGiveTheWhole(t, l, 1)
+}
+
 func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -495,13 +526,16 @@ func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	v := watch(t, newSource(t, l, agentstream.NewMemory()))
 	page := newScreen(t).apply(v.replay().Frames)
 	kid := func() map[string]any { return page.state["subagents"]["subagents"].([]any)[0].(map[string]any) }
-	if got := kid(); got["title"] != "Echo" || got["agent"] != "task" || got["state"] != "running" || got["transcriptCursor"] != nil {
+	if got := kid(); got["title"] != "Echo" || got["agent"] != "task" || got["state"] != "running" || got["transcriptCursor"] != nil || got["toolCallId"] != "c1" {
 		t.Errorf("subagent = %v", got)
 	}
 	l.say(programSession,
 		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"wait","title":"Wait","status":"pending","rawInput":{}}`,
 		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"done"}],"details":{"jobs":[{"id":"Echo","type":"task","status":"completed"},{"id":"bg_1","type":"bash","status":"running"}]}}}`)
 	v.waitFor("the wait's result ends the subagent", page, func() bool { return kid()["state"] == "completed" })
+	if got := kid()["toolCallId"]; got != "c1" {
+		t.Errorf("the wait took the subagent over: it was started by %v", got)
+	}
 	if all := page.state["subagents"]["subagents"].([]any); len(all) != 1 {
 		t.Errorf("a background command is listed as a subagent: %v", all)
 	}
