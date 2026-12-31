@@ -152,6 +152,47 @@ test("views-off: a second press on a view returns to the whole conversation at t
   await expect.poll(placeOf, "the place after a press on Conversation").toBe(read);
 });
 
+// SLOW(>=2s): each view opened and left twice with a real click, at two widths.
+test("views-press: at 1440 and 390 px a click opens each view, and a click on the open view or on the Conversation tab returns to the whole conversation, where the page stands as before", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Press each view" });
+  await requirementIn(key, "The log keeps every photo.");
+  for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
+  const conversation = page.getByRole("tab", { exact: true, name: "Conversation" });
+  const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
+  const drawn = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done()))
+        )
+    );
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ height: 800, width });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(viewPanel(page, "All").getByText("Thought 40 about the log.")).toBeAttached();
+    for (const [view, address] of VIEWS) {
+      for (const back of [viewButton(page, view), conversation]) {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await viewButton(page, view).click();
+        await expectView(page, view);
+        await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
+        await back.click();
+        await expectView(page, "All");
+        await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+        await expect(viewPanel(page, "All").getByText("Thought 1 about the log.")).toBeVisible();
+        await drawn();
+        expect(await scrolled(), `${width} px, back from ${view}`).toBe(0);
+        await page.goBack();
+        await expectView(page, view);
+        await page.goBack();
+        await expectView(page, "All");
+      }
+    }
+  }
+});
+
 // SLOW(>=2s): three issues and three page loads.
 test("views-landing: the bare address opens the whole conversation where nothing is written, and the written spec where there is one", async ({
   page,
