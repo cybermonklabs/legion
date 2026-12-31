@@ -583,7 +583,7 @@ go_test_part(
         "-test.run",
         anchored([
             "TestARecordedTipMovesOnlyWhenItsCommitChanges",
-            "TestTwoSweepsThatRecordTheFirstTipMoveItOnce",
+            "TestASweepWaitsForTheSweepThatReadTheTipBeforeIt",
         ]),
     ],
     deadline = 60,

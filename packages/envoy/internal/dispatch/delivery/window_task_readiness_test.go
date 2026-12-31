@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
@@ -371,45 +374,74 @@ func TestARecordedTipMovesOnlyWhenItsCommitChanges(t *testing.T) {
 	}
 }
 
-func TestTwoSweepsThatRecordTheFirstTipMoveItOnce(t *testing.T) {
+func TestASweepWaitsForTheSweepThatReadTheTipBeforeIt(t *testing.T) {
 	t.Parallel()
-	database, ctx := storetest.Open(t), t.Context()
-	first, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Rollback(ctx)
-	second, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Rollback(ctx)
-	if moved, err := recordWindowTaskBase(ctx, first, "acme/tips", "main", "one", windowTestStart); err != nil || !moved {
-		t.Fatalf("the first sweep: moved=%t, %v, want moved", moved, err)
-	}
-	type answer struct {
+	for _, test := range []struct {
+		name  string
+		held  bool
+		first time.Duration
 		moved bool
-		err   error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		moved, err := recordWindowTaskBase(ctx, second, "acme/tips", "main", "one", windowTestStart.Add(time.Minute))
-		answered <- answer{moved, err}
-	}()
-	storetest.WaitForLockWaiters(t, first, 1)
-	if err := first.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-answered; got.err != nil || got.moved {
-		t.Fatalf("the second sweep of the same tip: %+v, want no move", got)
-	}
-	if err := second.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var at time.Time
-	if err := database.Pool.QueryRow(ctx, `select observed_at from workflow_task_readiness_base_tips
-		where repo = 'acme/tips' and base_ref = 'main'`).Scan(&at); err != nil || !at.Equal(windowTestStart.Add(time.Minute)) {
-		t.Errorf("the tip is of %s, %v, want the second sweep's later read", at, err)
+	}{
+		{name: "the first sweep records the first tip", moved: true},
+		{name: "the first sweep reads the held tip at the same time again", held: true},
+		{name: "the first sweep reads the held tip at an earlier time", held: true, first: -time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database, ctx := storetest.Open(t), testwait.Context(t)
+			begin := func() pgx.Tx {
+				t.Helper()
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				return tx
+			}
+			if test.held {
+				tx := begin()
+				if _, err := recordWindowTaskBase(ctx, tx, "acme/tips", "main", "one", windowTestStart); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, second := begin(), begin()
+			if moved, err := recordWindowTaskBase(ctx, first, "acme/tips", "main", "one", windowTestStart.Add(test.first)); err != nil || moved != test.moved {
+				t.Fatalf("the first sweep: moved=%t, %v, want moved=%t", moved, err, test.moved)
+			}
+			type answer struct {
+				moved bool
+				err   error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				moved, err := recordWindowTaskBase(ctx, second, "acme/tips", "main", "two", windowTestStart.Add(time.Minute))
+				answered <- answer{moved, err}
+			}()
+			testwait.UntilBeforeAnswer(t, "the second sweep to queue behind the first", "the second sweep", answered, func() (int, bool) {
+				waiting, err := storetest.LockWaiters(ctx, first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting == 1
+			})
+			if err := first.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := testwait.Receive(t, "the second sweep to answer", answered); got.err != nil || !got.moved {
+				t.Fatalf("the second sweep: %+v, want a move to its tip", got)
+			}
+			if err := second.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var sha string
+			var at time.Time
+			if err := database.Pool.QueryRow(ctx, `select sha, observed_at from workflow_task_readiness_base_tips
+				where repo = 'acme/tips' and base_ref = 'main'`).Scan(&sha, &at); err != nil || sha != "two" || !at.Equal(windowTestStart.Add(time.Minute)) {
+				t.Errorf("the tip is %s of %s, %v, want the second sweep's", sha, at, err)
+			}
+		})
 	}
 }
 

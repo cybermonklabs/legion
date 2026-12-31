@@ -41,12 +41,12 @@ func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string
 	})
 	batch.Queue(`
 		with before as (
-			select sha from workflow_task_readiness_base_tips
-			where repo = $1 and base_ref = $2 and observed_at < $4
-			for update
+			select sha, observed_at from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = $2
+			for no key update
 		), tip as (
 			update workflow_task_readiness_base_tips held set sha = $3, observed_at = $4
-			from before where held.repo = $1 and held.base_ref = $2
+			from before where held.repo = $1 and held.base_ref = $2 and before.observed_at < $4
 			returning before.sha is distinct from $3 as moved
 		)
 		select exists(select from tip where moved)`, repo, base, sha, at).QueryRow(func(row pgx.Row) error { return row.Scan(&changed) })
