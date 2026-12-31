@@ -204,7 +204,8 @@ func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
 }
 
 // Requests that take a few milliseconds each: a time made in request 0 on the head, 1 ms after it
-// started, lies within any slack of the head's request 1, and must still be placed in request 0.
+// started, lies within any slack of the head's request 1, and must still be placed in request 0. So
+// must a time that lies within the slack of a boot that request 0 followed at once.
 func TestATimeIsPlacedInTheRequestWhoseWindowHoldsItHoweverShortTheWindows(t *testing.T) {
 	t.Parallel()
 	run := New()
@@ -218,6 +219,18 @@ func TestATimeIsPlacedInTheRequestWhoseWindowHoldsItHoweverShortTheWindows(t *te
 		jsonAnswer(200, `{"since":"`+ms(24).Format(time.RFC3339Nano)+`"}`))
 	if len(got) != 0 {
 		t.Fatalf("a time made in request 0 on each side: got %+v, want no difference", got)
+	}
+	booted := New()
+	booted.SetBootWindow(Base, Window{ms(-1000), ms(-1)})
+	booted.SetBootWindow(Head, Window{ms(-900), ms(-1)})
+	booted.SetWindow(Base, 0, Window{ms(0), ms(22)})
+	booted.SetWindow(Head, 0, Window{ms(0), ms(90)})
+	made := func(at int) Answer { return jsonAnswer(200, `{"made":"`+ms(at).Format(time.RFC3339Nano)+`"}`) }
+	if got := answered(t, booted, 0, made(1), made(80)); len(got) != 0 {
+		t.Fatalf("a time made in request 0 on each side, right after the boot: got %+v, want no difference", got)
+	}
+	if got := answered(t, booted, 0, made(-20), made(80)); len(got) != 1 {
+		t.Fatalf("a time made at the base's boot and in the head's request 0: got %+v, want one difference", got)
 	}
 }
 
