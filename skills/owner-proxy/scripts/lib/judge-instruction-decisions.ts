@@ -26,7 +26,7 @@ const sourceRef = new RegExp(
   `^dispatch://([A-Z][A-Z0-9]*)(-\\d+)?(?:/artifact/([a-zA-Z0-9._-]+))?(/ask/${uuid})?/(ask|comment)/(${uuid})$`
 );
 const reviewRef = /^dispatch:\/\/([A-Z][A-Z0-9]*)(-\d+)?\/artifact\/([a-zA-Z0-9._-]+)@v([1-9]\d*)$/;
-const pageSize = 200;
+const pageSize = 100;
 
 function unreadable(source: string, reason: string): UnreadableJudgeFact {
   return new UnreadableJudgeFact(`Cannot verify the cited decision at ${source}: ${reason}`);
@@ -151,21 +151,15 @@ async function reviewParts(
   )
     throw unreadable(source, "no matching native review document");
 
-  const log = issue ? `/api/v2/issues/${issue}/events` : `/api/v2/artifacts/${artifact}/events`;
+  const log = `/api/v1/${issue ? `issues/${issue}` : `artifacts/${artifact}`}/events`;
   let before: number | undefined;
   for (;;) {
-    const path = `${log}?sort=-seq&limit=${pageSize}${before === undefined ? "" : `&before=${before}`}`;
-    const page = asObject(await read.readDispatch(path, read.asOf));
-    if (
-      !Array.isArray(page?.items) ||
-      typeof page.total !== "number" ||
-      !Number.isSafeInteger(page.total) ||
-      page.total < 0 ||
-      page.items.length !== Math.min(page.total, pageSize)
-    )
-      throw unreadable(source, "the native review event page is incomplete");
+    const path = `${log}?order=desc&limit=${pageSize}${before === undefined ? "" : `&before=${before}`}`;
+    const page = await read.readDispatch(path, read.asOf);
+    if (!Array.isArray(page) || page.length > pageSize)
+      throw unreadable(source, "the native review event page is unreadable");
     let last = before ?? Infinity;
-    for (const value of page.items) {
+    for (const value of page) {
       const event = asObject(value);
       if (
         typeof event?.seq !== "number" ||
@@ -204,8 +198,7 @@ async function reviewParts(
         version: [artifact, version, event.id, event.created_at, state, reason, actor.act],
       };
     }
-    if (page.items.length === page.total)
-      throw unreadable(source, "no native owner review of that version");
+    if (page.length < pageSize) throw unreadable(source, "no native owner review of that version");
     before = last;
   }
 }

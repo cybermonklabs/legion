@@ -166,8 +166,8 @@ test("a versioned review citation binds the native owner review and detects its 
       if (path === "/api/v1/issues/BUILD-4/artifacts/spec-queue-md") {
         return { id: artifact, issue_key: "BUILD-4", project: "BUILD", slug: "spec-queue-md" };
       }
-      if (path === "/api/v2/issues/BUILD-4/events?sort=-seq&limit=200") {
-        return { items: reviews, total: reviews.length };
+      if (path === "/api/v1/issues/BUILD-4/events?order=desc&limit=100") {
+        return reviews;
       }
       throw new Error(`Unexpected review source ${path}`);
     },
