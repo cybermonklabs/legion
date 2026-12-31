@@ -21,8 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -854,7 +854,7 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 		}
 		return items
 	}
-	for _, search := range []struct {
+	for _, asked := range []struct {
 		name  string
 		query url.Values
 		kinds []string
@@ -863,17 +863,17 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 		{"meaning", url.Values{"q": {"wibbleflorp"}}, []string{"issue", "ask", "message"}},
 	} {
 		for _, projects := range [][]string{{near}, {near, far}} {
-			t.Run(search.name+" of "+strings.Join(projects, " and "), func(t *testing.T) {
-				answer := func(more url.Values) api.SearchResultsV2ForTest {
+			t.Run(asked.name+" of "+strings.Join(projects, " and "), func(t *testing.T) {
+				answer := func(more url.Values) search.SearchResultsV2ForTest {
 					t.Helper()
 					query := url.Values{"project": projects, "limit": {"50"}}
-					maps.Copy(query, search.query)
+					maps.Copy(query, asked.query)
 					maps.Copy(query, more)
 					target := "/api/v2/search-results?" + query.Encode()
-					return apitest.DecodeBody[api.SearchResultsV2ForTest](t, apitest.WantStatus(t, "GET "+target,
+					return apitest.DecodeBody[search.SearchResultsV2ForTest](t, apitest.WantStatus(t, "GET "+target,
 						apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
 				}
-				require := func(what string, got api.SearchResultsV2ForTest, want []string) {
+				require := func(what string, got search.SearchResultsV2ForTest, want []string) {
 					t.Helper()
 					found := make([]string, len(got.Items))
 					for index, item := range got.Items {
@@ -885,8 +885,8 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 						t.Errorf("%s: found %v and counted %d, want %v", what, found, got.Total, want)
 					}
 				}
-				ended := items(before, projects, search.kinds)
-				require("with no end date", answer(nil), append(items(after, projects, search.kinds), ended...))
+				ended := items(before, projects, asked.kinds)
+				require("with no end date", answer(nil), append(items(after, projects, asked.kinds), ended...))
 				require("up to the date", answer(url.Values{"to": {end.Format(time.RFC3339Nano)}}), ended)
 			})
 		}
