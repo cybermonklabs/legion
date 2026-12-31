@@ -484,7 +484,7 @@ func TestASessionsUseRecordedInsideAWriteLeavesTheWriteItsRepeat(t *testing.T) {
 		if _, err := served.BearerSessionActor(request, model.Actor{Kind: "service", ID: "shared-agent"}, &model.Actor{Kind: "session", ID: session}); err != nil {
 			return struct{}{}, fmt.Errorf("name the session: %w", err)
 		}
-		if rows := apitest.CountRows(t, database, `select count(*) from agent_sessions where session_id = $1`, session); rows != 1 {
+		if rows := apitest.CountRows(t, database, `select count(*) from agent_sessions where id = $1`, session); rows != 1 {
 			t.Errorf("attempt %d holds %d records of the session, want one", attempts, rows)
 		}
 		tx, err := served.Begin(ctx)
