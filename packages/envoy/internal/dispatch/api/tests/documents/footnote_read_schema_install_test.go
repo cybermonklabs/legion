@@ -125,7 +125,7 @@ func TestEachReferenceListTwoInstallsOvertakeAnswers503InsteadOfAPartial200(t *t
 	}
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	list, rows := "?"+url.Values{"to": {reference}}.Encode(), "?"+apitest.ReferenceRowsQuery(reference, "header").Encode()
-	for _, target := range []string{"/api/v1/references" + list, "/api/v2/references" + list, "/api/v1/reference-rows" + rows, "/api/v2/reference-rows" + rows} {
+	for _, target := range []string{"/api/v1/references" + list, "/api/v2/references" + list, "/api/v2/reference-rows" + rows} {
 		path, _, _ := strings.Cut(target, "?")
 		read := func() *httptest.ResponseRecorder {
 			request := httptest.NewRequest(http.MethodGet, target, nil)

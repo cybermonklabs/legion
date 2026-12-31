@@ -276,7 +276,9 @@ export class DispatchQueryClient extends QueryClient {
   #note(query: Query, own: Promise<boolean>): void {
     notes.get(this)?.push(
       own.then(
-        (cancelled) => (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash)),
+        async (cancelled) => {
+          await (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash));
+        },
         () => undefined
       )
     );
@@ -423,20 +425,19 @@ export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read
   }
 }
 
-function nextAnswer(client: QueryClient, query: Query): Promise<void> {
+function nextAnswer(client: QueryClient, query: Query): Promise<boolean> {
   const cache = client.getQueryCache();
   const drawn = () => cache.get(query.queryHash) === query && query.isActive();
-  if (!drawn()) return Promise.resolve();
-  const { promise, resolve } = Promise.withResolvers<void>();
+  if (!drawn()) return Promise.resolve(false);
+  const { promise, resolve } = Promise.withResolvers<boolean>();
   const stop = cache.subscribe((event) => {
     if (event.query !== query) return;
     const action = event.type === "updated" ? event.action : undefined;
-    const answered =
-      (action?.type === "success" && action.manual !== true) ||
-      (action?.type === "error" && isReadRefusal(action.error));
-    if (!answered && drawn()) return;
+    const isRead = action?.type === "success" && action.manual !== true;
+    const isRefused = action?.type === "error" && isReadRefusal(action.error);
+    if (!isRead && !isRefused && drawn()) return;
     stop();
-    resolve();
+    resolve(isRead);
   });
   return promise;
 }
@@ -445,11 +446,27 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
  * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
  * answer. A refusal is an answer; a value that a write puts into the query is none.
  */
-export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
+export async function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  return query?.state.status === "error" && !isReadRefusal(query.state.error)
-    ? nextAnswer(client, query)
-    : Promise.resolve();
+  if (query?.state.status === "error" && !isReadRefusal(query.state.error)) {
+    await nextAnswer(client, query);
+  }
+}
+
+/**
+ * Reads a drawn query again and resolves at the answer of a read that started after this call: true
+ * when it brought data, false when Dispatch refused it or nothing draws the query any more.
+ */
+export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promise<boolean> {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) return false;
+  await fetchOut(query)?.then(
+    () => undefined,
+    () => undefined
+  );
+  const answer = nextAnswer(client, query);
+  void client.invalidateQueries({ exact: true, queryKey });
+  return answer;
 }
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {

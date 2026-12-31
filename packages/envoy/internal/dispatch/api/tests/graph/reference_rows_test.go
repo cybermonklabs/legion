@@ -181,7 +181,7 @@ type referenceRowsPage struct {
 	Offset  int                   `json:"offset"`
 }
 
-func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, prefix string, query url.Values, limit int) []referenceRowsPage {
+func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, query url.Values, limit int) []referenceRowsPage {
 	t.Helper()
 	size := limit
 	if size == 0 {
@@ -194,7 +194,7 @@ func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, prefix str
 		if limit != 0 {
 			paged.Set("limit", fmt.Sprint(limit))
 		}
-		target := prefix + "/reference-rows?" + paged.Encode()
+		target := "/api/v2/reference-rows?" + paged.Encode()
 		response := reader.get(t, target)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
@@ -261,7 +261,7 @@ func referenceRowsNames(edges []referenceRowsEdge) string {
 
 func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, target string, status int, code string) {
 	t.Helper()
-	for _, route := range []string{"/api/v2/reference-rows", "/api/v1/reference-rows", "/api/v2/reference-row-count", "/api/v1/reference-row-count"} {
+	for _, route := range referenceRowsRoutes {
 		response := reader.get(t, route+"?"+apitest.ReferenceRowsQuery(target, "header").Encode())
 		if got, _ := testserver.RefusalOf(t, response); response.Code != status || got != code {
 			t.Errorf("GET %s naming %q as %s: status=%d body=%s, want %d %s", route, target, reader.name, response.Code, response.Body.String(), status, code)
@@ -275,9 +275,9 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // the rows whose source is in the private project PRIV for a reader who may not read it, every
 // byte of each row, its excerpt and its trees included; each page names the sources its rows are
 // of, says that a row follows it on every page but the last, and answers the whole read's node;
-// the pages of 40 at /api/v1 read the same; and the count is the rows the pages hold. A session
-// whose list names PRIV reads the rows alice, who owns PRIV, reads, and a session whose list names
-// no private project the rows bob, who may not read PRIV, reads.
+// the pages of 40 read the same; and the count is the rows the pages hold. A session whose list
+// names PRIV reads the rows alice, who owns PRIV, reads, and a session whose list names no private
+// project the rows bob, who may not read PRIV, reads.
 // An issue of PRIV is 404 NOT_FOUND to a reader who may not read PRIV, as an issue that does not
 // exist is to every reader, and the page answers it so having sent none of its statements over
 // the links into the issue (pageStatement); each route answers it 200 to a reader of PRIV. A target
@@ -384,23 +384,21 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 					}
 				}
 				query := apitest.ReferenceRowsQuery(reference, surface)
-				pages := readReferenceRowsPages(t, reader, "/api/v2", query, 0)
+				pages := readReferenceRowsPages(t, reader, query, 0)
 				joined[reader.name+"/"+surface] = requireReferenceRowsPages(t, pages, node, want, 20)
 
-				byForty := readReferenceRowsPages(t, reader, "/api/v1", query, 40)
+				byForty := readReferenceRowsPages(t, reader, query, 40)
 				requireReferenceRowsPages(t, byForty, node, want, 40)
 
-				for _, prefix := range []string{"/api/v1", "/api/v2"} {
-					target := prefix + "/reference-row-count?" + query.Encode()
-					response := reader.get(t, target)
-					if response.Code != http.StatusOK {
-						t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
-					}
-					if count := apitest.DecodeBody[struct {
-						Count *int `json:"count"`
-					}](t, response).Count; count == nil || *count != len(want.edges) {
-						t.Errorf("GET %s as %s answers %s; the pages hold %d rows", target, reader.name, response.Body.String(), len(want.edges))
-					}
+				target := "/api/v2/reference-row-count?" + query.Encode()
+				response := reader.get(t, target)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
+				}
+				if count := apitest.DecodeBody[struct {
+					Count *int `json:"count"`
+				}](t, response).Count; count == nil || *count != len(want.edges) {
+					t.Errorf("GET %s as %s answers %s; the pages hold %d rows", target, reader.name, response.Body.String(), len(want.edges))
 				}
 			})
 		}
@@ -434,7 +432,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 				refused, statements[walked])
 		}
 		for _, reader := range []referenceRowsReader{alice, listsPrivate} {
-			for _, route := range []string{"/api/v2/reference-rows", "/api/v2/reference-row-count"} {
+			for _, route := range referenceRowsRoutes {
 				if response := reader.get(t, route+"?"+apitest.ReferenceRowsQuery("dispatch://"+privateIssue, "header").Encode()); response.Code != http.StatusOK {
 					t.Errorf("GET %s of %s as %s, who reads PRIV: status=%d body=%s, want 200", route, privateIssue, reader.name, response.Code, response.Body.String())
 				}
@@ -485,7 +483,7 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 		want := referenceRowsOracle(whole, issue, surface, func(referenceRowsEdge) bool { return false })
 		for _, size := range []int{7, 20} {
 			t.Run(fmt.Sprintf("%s/%d", surface, size), func(t *testing.T) {
-				pages := readReferenceRowsPages(t, reader, "/api/v2", apitest.ReferenceRowsQuery(reference, surface), size)
+				pages := readReferenceRowsPages(t, reader, apitest.ReferenceRowsQuery(reference, surface), size)
 				joined := requireReferenceRowsPages(t, pages, node, want, size)
 				for index, document := range refs {
 					at := slices.IndexFunc(joined, func(edge referenceRowsEdge) bool { return edge.Node.Document == document })
@@ -556,7 +554,7 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 	} {
 		read := referenceRowsPerson(handler, reader.login, false)
 		for _, surface := range []string{"header", "details"} {
-			pages := readReferenceRowsPages(t, read, "/api/v2", apitest.ReferenceRowsQuery(reference, surface), 0)
+			pages := readReferenceRowsPages(t, read, apitest.ReferenceRowsQuery(reference, surface), 0)
 			if len(pages) != 1 {
 				t.Fatalf("%s's %s list took %d pages, want 1", reader.login, surface, len(pages))
 			}
@@ -603,8 +601,8 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
-// A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each surface
-// at /api/v1 and /api/v2, and nothing to the count of bob, an open member who does not, nor of
+// A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each
+// surface, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
 // routes, as an issue that does not exist is, and 200 to alice. A constraint and a lens that alice
 // stands under ACME-1 and reserves for herself add one each to her count alone: the routes give
@@ -614,10 +612,8 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 	handler, database, _, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{})
 	const carol = "carol@example.com"
 	var targets []string
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, surface := range []string{"header", "details"} {
-			targets = append(targets, prefix+"/reference-row-count?"+apitest.ReferenceRowsQuery(reference, surface).Encode())
-		}
+	for _, surface := range []string{"header", "details"} {
+		targets = append(targets, "/api/v2/reference-row-count?"+apitest.ReferenceRowsQuery(reference, surface).Encode())
 	}
 	count := func(login, target string) int {
 		t.Helper()
@@ -678,20 +674,18 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 		}
 	}
 	for _, reader := range readers {
-		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			for _, surface := range []string{"header", "details"} {
-				query, rows := apitest.ReferenceRowsQuery(reference, surface), 0
-				for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), prefix, query, 0) {
-					rows += len(page.Items)
-				}
-				if counted := count(reader.login, prefix+"/reference-row-count?"+query.Encode()); rows != counted {
-					t.Errorf("the %s pages of %s hold %d rows for %s, whose count is %d", surface, prefix, rows, reader.login, counted)
-				}
+		for _, surface := range []string{"header", "details"} {
+			query, rows := apitest.ReferenceRowsQuery(reference, surface), 0
+			for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), query, 0) {
+				rows += len(page.Items)
+			}
+			if counted := count(reader.login, "/api/v2/reference-row-count?"+query.Encode()); rows != counted {
+				t.Errorf("the %s pages hold %d rows for %s, whose count is %d", surface, rows, reader.login, counted)
 			}
 		}
 	}
 	requireReferenceRowsRefused(t, referenceRowsPerson(handler, carol, false), "dispatch://PRIV-1", http.StatusNotFound, "NOT_FOUND")
-	for _, route := range []string{"/api/v1/reference-rows", "/api/v2/reference-rows", "/api/v1/reference-row-count", "/api/v2/reference-row-count"} {
+	for _, route := range referenceRowsRoutes {
 		target := route + "?" + apitest.ReferenceRowsQuery("dispatch://PRIV-1", "header").Encode()
 		if response := referenceRowsPerson(handler, "alice", true).get(t, target); response.Code != http.StatusOK {
 			t.Errorf("control: GET %s as alice, who owns PRIV: status=%d body=%s, want 200", target, response.Code, response.Body.String())
@@ -708,7 +702,7 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const erin = "erin@example.com"
-	for _, route := range []string{"/api/v2/reference-rows", "/api/v1/reference-rows", "/api/v2/reference-row-count", "/api/v1/reference-row-count"} {
+	for _, route := range referenceRowsRoutes {
 		t.Run(strings.TrimPrefix(route, "/api/"), func(t *testing.T) {
 			t.Parallel()
 			var armed, ran atomic.Bool
@@ -828,7 +822,7 @@ func TestReferencedByListsNoLinkOfTheConversationTree(t *testing.T) {
 				t.Errorf("%s on %s counts %d links, want the %d of the whole read", issue, surface, count, len(want.edges))
 			}
 			for _, size := range []int{5, 20} {
-				requireReferenceRowsPages(t, readReferenceRowsPages(t, reader, "/api/v2", query, size), node, want, size)
+				requireReferenceRowsPages(t, readReferenceRowsPages(t, reader, query, size), node, want, size)
 			}
 		}
 	}
