@@ -4265,6 +4265,57 @@ test.each(SEND_STATES)(
   }
 );
 
+test.each(SEND_STATES)(
+  "a message whose row stood as read says that it is %s, to its sender and after a reload, until it went in",
+  async (_, state, words) => {
+    const id = "read-too-early";
+    const body = "Start an agent on the cache costs";
+    const { history, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+    const taken = userFrame(2, stored + 2_000, body, id);
+    view.frame(taken);
+    await waitFor(() => expect(within(row).queryByText(ACCEPTED_SEND)).toBeNull());
+
+    const unread = { ...taken.message, state: { at: stored + 3_000, ...state } };
+    view.frame({ ...taken, message: unread, seq: 3 });
+    expect(await within(row).findByText(words)).toBeInTheDocument();
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    reloadWith(view, [history, { ...taken, message: unread, seq: 3 }], {
+      conversation: FIRST_CONVERSATION,
+    });
+    await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, `dispatch:${id}`]));
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    const socket = sockets.latest();
+    const data = userFrame(4, stored + 9_000, body, id);
+    act(() =>
+      socket.receive({ data, event: "frame", sub: agentSubscription(socket), type: "agent" })
+    );
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(screen.getAllByText(body)).toHaveLength(1);
+  }
+);
+
+test("corrected words of a message that Dispatch holds say that a stop dropped them", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "corrected-message";
+  const corrected = userFrame(2, at + 9_000, "Stop at ten.", id);
+  const state = { at: at + 9_500, name: "dropped" as const };
+  renderLiveView({
+    agentState: {},
+    messages: [sendRead(id, "Stop at ten.", at, ACCEPTED_FIELDS)],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at, "Stop at tne.", id),
+      { ...corrected, message: { ...corrected.message, state } },
+    ],
+  });
+  await screen.findByText("Stop at tne.");
+  expect(await screen.findAllByText("Stop at ten.")).toHaveLength(1);
+  expect(await screen.findAllByText(GOES_AGAIN)).toHaveLength(1);
+});
+
 test("corrected words that a stop dropped show with that line, under the first words that the agent read", async () => {
   const at = Date.parse("2026-09-27T21:16:15Z");
   const id = "corrected-comment";

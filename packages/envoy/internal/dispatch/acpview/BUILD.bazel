@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -33,6 +33,17 @@ go_library(
     ],
 )
 
+# The tests that take the longest under race run in a target of their own.
+LONG_READING_TESTS = [
+    "TestALoadedConversationIsReadFromItsNewestMessages",
+    "TestAPageDoesNotDependOnWhereItsReadingBegan",
+    "TestAReadingKeepsNoMoreThanItsPageNeeds",
+    "TestAViewKeepsNoMoreThanItsPagesNeed",
+    "TestAnyConversationIsTheSameLiveAfterAReloadAndInParts",
+    "TestPartsOfAConversationGiveTheWholeOne",
+    "TestTheLauncherDropsLinesWhileALongTurnIsRead",
+]
+
 go_test(
     name = "acpview_test",
     size = "small",
@@ -46,9 +57,15 @@ go_test(
         "settings_test.go",
         "tool_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LONG_READING_TESTS),
+    ],  # keep
     data = ["//packages/contracts:fixtures/acp-tool-calls.json"],  # keep
+    deadline = 60,  # keep
     embed = [":acpview"],
     race = "on",
+    shared_inner = True,  # keep
     tags = ["cpu:2"],
     deps = [
         "//packages/envoy/acprelay",
@@ -62,6 +79,18 @@ go_test(
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "acpview_long_reading_test",
+    size = "small",
+    of = "acpview_test",
+    args = [
+        "-test.run",
+        anchored(LONG_READING_TESTS),
+    ],
+    shared = True,
 )
 
 go_test(

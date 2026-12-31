@@ -204,7 +204,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 	}
 	replay := first.replay
 	state, crowded := replay.state, replay.crowded
-	if !send(agentEventResponder, replay.responderEvent()) {
+	if state != replayConnecting && !send(agentEventResponder, replay.responderEvent()) {
 		return ""
 	}
 	if len(replay.frame) > 0 && !send(agentEventReplay, replay.frame) {
@@ -226,17 +226,24 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			return ""
 		}
 	}
+	holdsFrames := func() bool { return state == replayConnecting || state == replayUnanswered }
 	answer := func(reply AgentStreamReplay) (reason string, goesOn bool) {
 		switch {
-		case state == replayUnanswered && reply.state == replayNoResponder:
+		case holdsFrames() && reply.state == replayNoResponder:
+			if state == replayConnecting && !send(agentEventResponder, reply.responderEvent()) {
+				return "", false
+			}
 			return liveEndedBehind, false
+		case state == replayNoResponder && reply.state == replayConnecting:
+			state = replayConnecting
+			return "", true
 		case reply.state == state && reply.crowded != crowded:
 			crowded = reply.crowded
 			return "", send(agentEventResponder, reply.responderEvent())
 		case reply.state <= state:
 			return "", true
 		}
-		if state == replayNoResponder && !send(agentEventResponder, responderEvent(true)) {
+		if state <= replayConnecting && !send(agentEventResponder, responderEvent(true)) {
 			return "", false
 		}
 		state = reply.state
@@ -258,7 +265,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		var reply replayReply
 		var gotReply bool
 		wake := queue.wake
-		if state == replayUnanswered {
+		if holdsFrames() {
 			wake = nil
 		}
 		select {
@@ -288,7 +295,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			continue
 		}
 		if reason := endedBy(); reason != "" {
-			if reason == liveEndedDropped && state != replayUnanswered {
+			if reason == liveEndedDropped && !holdsFrames() {
 				last, _ := queue.take()
 				for _, frame := range append(frames, last...) {
 					if !send(agentEventFrame, frame) {

@@ -250,8 +250,11 @@ function mergeTranscript(
   const observedTakes = new Map<string, StreamPosition>();
   const carried = new Set<string>();
   const unreadStates = new Map<string, AgentStreamSendState>();
-  for (const { dispatchMessageId, state } of unread.values()) {
-    unreadStates.set(dispatchMessageId, state);
+  for (const { id } of stream) {
+    const read = turns.get(id);
+    if (read !== undefined) unreadStates.delete(read.dispatchMessageId);
+    const send = unread.get(id);
+    if (send !== undefined) unreadStates.set(send.dispatchMessageId, send.state);
   }
   let staleAt: number | undefined;
   const now = dispatchNow() ?? Date.now();
@@ -273,7 +276,10 @@ function mergeTranscript(
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const slot = byMessage.get(source.id);
-    const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
+    const state = unreadStates.get(source.id);
+    const shown =
+      !withdrawn &&
+      (state !== undefined || (message.stream === undefined && !carried.has(source.id)));
     const status = shown
       ? sendStatusMarks(source, {
           listed: sessionListed,
@@ -281,7 +287,7 @@ function mergeTranscript(
           reportsSaved,
           rowsSince,
           sessionId,
-          state: unreadStates.get(source.id),
+          state,
           storedById,
           watched: slot !== undefined,
         })
@@ -354,7 +360,9 @@ function mergeTranscript(
     // A take this tab saw before its frame left the replay places the stored copy where that take
     // frame did (`sendTakes`); native history brings the frame itself back.
     const observed =
-      first === undefined && stream === undefined ? knownTakes.get(message.id) : undefined;
+      first === undefined && stream === undefined && !unreadStates.has(message.id)
+        ? knownTakes.get(message.id)
+        : undefined;
     const content =
       outputs === undefined && echo === undefined
         ? [{ text: message.body, type: "text" as const }]
@@ -387,12 +395,7 @@ function mergeTranscript(
   }
 
   const taken = new Set<string>();
-  const lastRead = new Map<string, number>();
-  for (const [place, frame] of stream.entries()) {
-    const turn = turns.get(frame.id);
-    if (turn !== undefined) lastRead.set(turn.dispatchMessageId, place);
-  }
-  for (const [place, frame] of stream.entries()) {
+  for (const frame of stream) {
     const waiting = deferred.get(frame.id);
     if (waiting !== undefined) {
       const { matchesBody, slot } = waiting;
@@ -402,14 +405,14 @@ function mergeTranscript(
       holders.set(frame.id, sendRowId(slot.rowKey));
       continue;
     }
-    const waits = unread.get(frame.id)?.dispatchMessageId;
+    const waits = unread.get(frame.id);
     if (waits !== undefined) {
-      const source = storedMessage(waits);
+      const source = storedMessage(waits.dispatchMessageId);
       if (source !== undefined) {
         holders.set(frame.id, storedRowKey(source));
         continue;
       }
-      if ((lastRead.get(waits) ?? -1) > place) continue;
+      if (unreadStates.get(waits.dispatchMessageId) !== waits.state) continue;
     }
     const turn = turns.get(frame.id);
     const id = streamId(frame.id);
@@ -521,7 +524,7 @@ function mergeTranscript(
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, observedTakes, sends, staleAt, timeline };
+  return { holders, observedTakes, sends, staleAt, timeline, unreadStates };
 }
 
 export function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
@@ -675,8 +678,8 @@ export function AgentRuntimeThread({
   );
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
-    takes.remember(merged.observedTakes);
-  }, [merged.observedTakes, rows, takes, transcript]);
+    takes.remember(merged.observedTakes, merged.unreadStates);
+  }, [merged.observedTakes, merged.unreadStates, rows, takes, transcript]);
   const { slots } = rows;
 
   const views = useLiveViews();

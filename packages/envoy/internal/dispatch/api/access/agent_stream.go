@@ -70,6 +70,7 @@ type replayAnswer int
 
 const (
 	replayNoResponder replayAnswer = iota
+	replayConnecting
 	replayUnanswered
 	replayAnswered
 )
@@ -91,6 +92,8 @@ func (s *Server) ReplayAgentStream(
 		return AgentStreamReplay{state: replayNoResponder}
 	case errors.Is(err, agentstream.ErrTooManyViews):
 		return AgentStreamReplay{state: replayNoResponder, crowded: true}
+	case errors.Is(err, agentstream.ErrConnecting):
+		return AgentStreamReplay{state: replayConnecting}
 	case err != nil:
 		return AgentStreamReplay{state: replayUnanswered}
 	}
