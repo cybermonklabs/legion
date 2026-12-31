@@ -250,27 +250,26 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 		SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
-	unread := []struct{ table, triggers string }{
-		{"issues", "issues_embeddings_enqueue search_coverage_issues_rows meaning_vectors_issue_insert"},
-		{"artifacts", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
-		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
+	unread := []struct{ table, on, triggers string }{
+		{"issues", "enable", "issues_embeddings_enqueue issues_issue_resolved_insert search_coverage_issues_rows meaning_vectors_issue_insert"},
+		{"artifacts", "enable always", "artifacts_scope_marks"},
+		{"artifacts", "enable", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
+		{"artifact_versions", "enable", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
 	}
-	turn := func(way string) {
-		for _, on := range unread {
-			for _, trigger := range strings.Fields(on.triggers) {
-				SeedExec(t, database, way+" "+trigger, "alter table "+on.table+" "+way+" trigger "+trigger)
+	turn := func(on bool) {
+		for _, group := range unread {
+			way := "disable"
+			if on {
+				way = group.on
+			}
+			for _, trigger := range strings.Fields(group.triggers) {
+				SeedExec(t, database, way+" "+trigger, "alter table "+group.table+" "+way+" trigger "+trigger)
 			}
 		}
 	}
-	turn("disable")
+	turn(false)
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
-		{"the issues with the triggers off whose tables no plan here reads", `alter table issues disable trigger issues_embeddings_enqueue,
-			disable trigger issues_issue_resolved_insert, disable trigger meaning_vectors_issue_insert, disable trigger search_coverage_issues_rows`},
-		{"the specs with the triggers off whose tables no plan here reads", `alter table artifacts disable trigger artifacts_question_revisions_inserted,
-			disable trigger artifacts_scope_marks, disable trigger search_coverage_artifacts_rows`},
-		{"the specs' text with the triggers off whose tables no plan here reads", `alter table artifact_versions disable trigger artifact_versions_issue_embeddings_enqueue,
-			disable trigger artifact_versions_question_revisions_written, disable trigger search_coverage_artifact_versions_rows`},
 		{"the projects", `insert into projects (key, name, default_assignee)
 			select 'GATE', 'Gate', 'alice' union all select 'OTH' || n, 'Other ' || n, 'alice' from generate_series(1, 60) n`},
 		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -290,7 +289,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
-	turn("enable")
+	turn(true)
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
