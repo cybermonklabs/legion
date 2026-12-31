@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -154,6 +155,7 @@ type startCallerKey struct{}
 type recorder struct {
 	http.ResponseWriter
 	route                  string
+	shown                  func(path string) string
 	mu                     sync.Mutex
 	caller                 callerFacts
 	logID                  string
@@ -587,8 +589,9 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
+	shown := func(path string) string { return logform.Path(route, path) }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger, shares)
+		serveLogged(w, r, route, shown, auth.ForwardedAddress, next, clk, logger, shares)
 	})
 }
 
@@ -603,14 +606,23 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 	return handler.ServeHTTP
 }
 
+// Unserved is HandlerFunc for an address that no route serves. Its line's path keeps the words of
+// known, and hides every other part.
+func Unserved(route string, known *logform.Words, next http.HandlerFunc, shares *Shares) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		serveLogged(w, r, route, known.Path, auth.ForwardedAddress, next, clock.Real(), nil, shares)
+	}
+}
+
 // Refused answers r with refuse, written before any route of the server read r, and logs the
 // request as HandlerOn logs a route's, so the line holds the same fields and each request's database
 // time is charged on shares as a route's is: the middleware around the router refuses there a
 // request from a trusted proxy whose X-Forwarded-For that proxy could not have written, and no
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
-// own: the header that would name another is the one refused.
-func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
+// own: the header that would name another is the one refused. Its path keeps the words of known, as
+// Unserved's does.
+func Refused(w http.ResponseWriter, r *http.Request, known *logform.Words, refuse http.HandlerFunc, shares *Shares) {
+	serveLogged(w, r, RefusedRoute, known.Path, peerAddress, refuse, clock.Real(), nil, shares)
 }
 
 const bufferBeforeChunkingSize = 2048
@@ -628,7 +640,7 @@ func commitOf(ctx context.Context) string {
 	return commit
 }
 
-func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
+func serveLogged(w http.ResponseWriter, r *http.Request, route string, shown func(path string) string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	caller, resolved := r.Context().Value(startCallerKey{}).(callerFacts)
 	if !resolved {
@@ -637,6 +649,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
+		shown:          shown,
 		caller:         caller,
 		request:        r.Context(),
 		head:           r.Method == http.MethodHead,
@@ -1681,7 +1694,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
-		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldPath, Clip(logform.Path(route, path))),
 		slog.String(fieldCallerKind, kind),
 		slog.String(fieldCaller, Clip(id)),
 		slog.String(fieldHost, Clip(r.Host)),
@@ -1879,7 +1892,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
-		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldPath, Clip(rec.shown(r.URL.EscapedPath()))),
 		slog.String(fieldCallerKind, lineKind),
 		slog.String(fieldCaller, Clip(lineID)),
 		slog.String(fieldHost, Clip(r.Host)),

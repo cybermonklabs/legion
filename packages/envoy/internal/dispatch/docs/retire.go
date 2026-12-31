@@ -141,7 +141,7 @@ func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey strin
 	}
 	if len(retracted) > 0 {
 		slog.Info("dispatch: a retired document's checks take their prevented_by tuples with them",
-			"document", refKey, "retracted", len(retracted))
+			"artifact", artifactID, "retracted", len(retracted))
 	}
 	return retracted, nil
 }

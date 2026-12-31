@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "serverlog",
+    srcs = ["serverlog.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/serverlog",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/text/logform",
+        "//packages/envoy/internal/logging",
+    ],
+)

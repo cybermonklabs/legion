@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -51,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -719,6 +721,14 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
 
+var addressWords = sync.OnceValue(func() *logform.Words {
+	patterns := text.PagePatterns()
+	for _, route := range api.DeclaredRoutes() {
+		patterns = append(patterns, route.Pattern)
+	}
+	return logform.WordsOf(patterns...)
+})
+
 var assetRoots = []string{"/assets"}
 
 var sourceMapRoots = []string{"/source-maps"}
@@ -733,7 +743,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
 	if isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		accesslog.Unserved(unmatchedRoute, addressWords(), writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||

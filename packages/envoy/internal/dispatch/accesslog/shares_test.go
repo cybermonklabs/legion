@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,7 +152,7 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 			HandlerFuncOn("/r", noteAndSpend, clk, nil, shares)(w, r)
 		}, "person", "alice", []string{"caller_kind=user", "caller=alice"}},
 		{"Refused", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
-			Refused(w, r, spendOnly, shares)
+			Refused(w, r, logform.WordsOf(), spendOnly, shares)
 		}, "address", "192.0.2.1", []string{"route=" + RefusedRoute}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

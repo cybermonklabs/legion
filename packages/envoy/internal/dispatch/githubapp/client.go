@@ -2075,12 +2075,30 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	for _, file := range listing.Files {
 		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
 		if err != nil {
-			return nil, err
+			return nil, &FileError{path: file.Path, err: err}
 		}
 		files[file.Name] = content
 	}
 	return files, nil
 }
+
+// FileError is why DirFiles could not read one file. Its text can name the file.
+type FileError struct {
+	path string
+	err  error
+}
+
+func (e *FileError) Error() string { return e.err.Error() }
+
+func (e *FileError) Unwrap() error { return e.err }
+
+// Unnamed is the text of e without the name of its file, for a line of the log. The refusal of a file
+// past the size limit still names it, so a caller logs that one by its class.
+func (e *FileError) Unnamed() string {
+	return strings.ReplaceAll(e.err.Error(), inBrackets(e.path), "")
+}
+
+func inBrackets(path string) string { return " (" + ShownBody(path) + ")" }
 
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {
 	target := repoBase + "/git/blobs/" + url.PathEscape(sha)
@@ -2089,16 +2107,16 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body))
+		return nil, fmt.Errorf("GET %s%s: %s", ShownBody(target), inBrackets(path), StatusText(status, body))
 	}
 	var payload struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("decode blob %s (%s): %w", ShownBody(sha), ShownBody(path), ShownErr(err))
+		return nil, fmt.Errorf("decode blob %s%s: %w", ShownBody(sha), inBrackets(path), ShownErr(err))
 	}
-	return decodeContent(fmt.Sprintf("blob %s (%s)", ShownBody(sha), ShownBody(path)), path, payload.Encoding, payload.Content)
+	return decodeContent("blob "+ShownBody(sha)+inBrackets(path), path, payload.Encoding, payload.Content)
 }
 
 func decodeContent(what, path, encoding, content string) ([]byte, error) {
