@@ -136,7 +136,7 @@ func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 		t.Fatalf("store its first version: %v", err)
 	}
 
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": "Uploaded after the bound.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -148,7 +148,7 @@ func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 	}](t, uploaded); version.Artifact.ID != id || version.Version.Number != 2 {
 		t.Fatalf("the upload stored artifact %s version %d, want %s version 2", version.Artifact.ID, version.Version.Number, id)
 	}
-	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", map[string]any{
+	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "An agent's line."}},
 	}, "alice"); edited.Code != http.StatusOK {
 		t.Fatalf("edit the long-named artifact: status=%d body=%.400s", edited.Code, edited.Body.String())
@@ -160,7 +160,7 @@ func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 	if versions != 3 {
 		t.Fatalf("the long-named artifact has %d versions, want 3: the stored one, the upload's and the edit's", versions)
 	}
-	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, "alice"); read.Code != http.StatusOK {
+	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, "alice"); read.Code != http.StatusOK {
 		t.Fatalf("read the long-named artifact: status=%d body=%.400s", read.Code, read.Body.String())
 	}
 }
