@@ -27,9 +27,7 @@ func TestMain(m *testing.M) {
 			return fmt.Errorf("open the template database: %w", err)
 		}
 		defer store.Close()
-		if _, err := store.Migrate(ctx); err != nil {
-			return err
-		}
-		return store.BuildClaimIndexes(ctx)
+		_, err = store.Migrate(ctx)
+		return err
 	}, func() int { return testwait.Run(m) }))
 }
