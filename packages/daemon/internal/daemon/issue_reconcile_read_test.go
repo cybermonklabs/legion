@@ -587,30 +587,50 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 
-	t.Run("the control, the todo's replay with no backlog after it", func(t *testing.T) {
+	drop := func(t *testing.T, rig *issueReconcileRig, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+		t.Helper()
+		given := rig.giveUp(t, event, seq)
+		if given.ID == 0 || !given.Dropped {
+			t.Fatalf("give-up of %s at revision %d = %+v, want the unowned event dropped", event.Key, event.Seq, given)
+		}
+		return given
+	}
+	cannotReplay := func(t *testing.T, rig *issueReconcileRig, given record.IntakeFailure) {
+		t.Helper()
+		answer, err := rig.replayAnswer(t, given, true)
+		if !errors.Is(err, record.ErrIntakeGiveUpNotFound) || len(answer.Replayed) != 0 {
+			t.Fatalf("replay of dropped give-up %d = %+v (%v), want no such give-up and no replay", given.ID, answer, err)
+		}
+	}
+
+	t.Run("the control, a delivered todo with no backlog after it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
 		unrecordedRoot(t, control)
-		given := control.giveUp(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11)
+		current := control.client.move(t, reconcileUnrecorded, "status", todo)
+		given := drop(t, control, current, 11)
 		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
-		control.replay(t, given)
+		cannotReplay(t, control, given)
+		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got != nil {
+			t.Fatalf("%s before delivery = %+v, want it unrecorded after the refused replay", reconcileUnrecorded, got)
+		}
+		control.consume(t, current)
 		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got == nil || got.DispatchStatus != "todo" {
-			t.Fatalf("%s after the control's replay of its todo = %+v, want it recorded at Dispatch's todo: the control cannot fail", reconcileUnrecorded, got)
+			t.Fatalf("%s after delivery of its current todo = %+v, want it recorded at Dispatch's todo", reconcileUnrecorded, got)
 		}
 	})
 
 	rig := newIssueReconcileRig(t)
 	unrecordedRoot(t, rig)
-	given := rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", todo), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", backlog), 12)
+	given := drop(t, rig, rig.client.move(t, reconcileUnrecorded, "status", todo), 11)
+	drop(t, rig, rig.client.move(t, reconcileUnrecorded, "status", backlog), 12)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
 	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
 		t.Fatalf("%s after the give-up's read = %+v, want it unrecorded: Dispatch shows it in backlog", reconcileUnrecorded, got)
 	}
 
-	answer := rig.replay(t, given)
+	cannotReplay(t, rig, given)
 	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
-		t.Fatalf("%s after the replay of its todo's give-up (answered %+v) = %+v, want it unrecorded: Dispatch shows it in backlog",
-			reconcileUnrecorded, answer, got)
+		t.Fatalf("%s after the refused replay of its todo's give-up = %+v, want it unrecorded: Dispatch shows it in backlog", reconcileUnrecorded, got)
 	}
 }
 
