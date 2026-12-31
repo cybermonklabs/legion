@@ -868,6 +868,11 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					if attempt == 1 {
 						booted <- boot.booting.Migrate(running)
 					} else {
+						if attempt == 2 && boot.booting == second {
+							_, err := boot.booting.Pool.Exec(running, "select pg_advisory_xact_lock($1)", migrationLockKey)
+							booted <- err
+							return
+						}
 						booted <- boot.booting.MigrateThrough(running, ownerMigration)
 					}
 				}()
