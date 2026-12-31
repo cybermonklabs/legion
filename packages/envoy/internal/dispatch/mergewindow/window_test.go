@@ -2555,9 +2555,12 @@ func TestTheReplayTriesTheBotsTakeOfALayerWhoseStackIsUnread(t *testing.T) {
 // Under a queue cap the replay tries the bot's answer for a layer whose stack is unread and whose
 // required check still runs: once its stack is read, the bot may let it hold lower work while the
 // check runs. #2's queue place is read, outside the queue, its required check runs at its head
-// under a running-holder limit, and #3's change conflicts with #2's. So #3 is Not judged on the
-// stack of #2 and names #2. Control: #2's required check failed, so it holds nothing and #3 is
-// Free. Without the fix the replay tries no answer of the bot for #2, and #3 is Free.
+// under a running-holder limit, and #3's change conflicts with #2's alone, so #1 is no peer of #3.
+// Where #2's stack reads as #1's stack on main, #2 holds #3 while its check runs, so #3 is Not
+// judged on the stack of #2 and names #2. Control: #2's required check failed, so it holds nothing
+// and #3 is Free. Without either fix (the bot's answer tried for #2, and #1's stack among the stacks
+// the replay tries for #2, which a layer read into a stack shares with each layer below it), #3 is
+// Free.
 func TestTheReplayTriesTheBotsAnswerForARunningLayerWhoseStackIsUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

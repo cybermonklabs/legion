@@ -441,12 +441,25 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	return &v, a
 }
 
+// stackCompletions is the stacks the replay tries for a layer whose stack is unread: each stack on
+// the default branch that is read now of a pull request the replay reads, or of a layer below such
+// a layer, since a layer read into a stack lands only in the stack of each layer below it
+// (stackRun); then count stacks that no pull request is read in.
 func (w *window) stackCompletions(relevant []bool, count int) []StackPlace {
 	var stacks []StackPlace
+	add := func(j int) {
+		if stack, read := w.nativeStack(j); read && stack.Trunk == w.s.DefaultBranch && !slices.Contains(stacks, stack) {
+			stacks = append(stacks, stack)
+		}
+	}
 	for i, needed := range relevant {
-		if needed {
-			if stack, read := w.nativeStack(i); read && stack.Trunk == w.s.DefaultBranch && !slices.Contains(stacks, stack) {
-				stacks = append(stacks, stack)
+		if !needed {
+			continue
+		}
+		add(i)
+		if w.stackFact(i) {
+			for _, layer := range w.chain[i] {
+				add(layer)
 			}
 		}
 	}
