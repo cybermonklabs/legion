@@ -503,6 +503,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
 
+- The keeper saves whole lines only.
+  The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
+  A record's last line without its newline stays there too.
+  A transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
+  A resume restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
+
 - The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
   The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
   A start writes the saved records back where the local file is missing or does not begin with them.
