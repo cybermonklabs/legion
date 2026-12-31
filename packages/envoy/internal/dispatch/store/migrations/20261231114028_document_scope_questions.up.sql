@@ -8,8 +8,8 @@
 --   version    the document's latest version when the worker read its questions. The worker compares
 --              each version after it too: a question can leave and come back between two looks, and a
 --              comment written between them points nowhere.
---   questions  the ask that each question's name led to, {"<block id>": "<ask id>"}. A question whose
---              ask is not there yet has no entry.
+--   questions  the ask that each question's name led to, {"<block id>": "<ask id>"}. The value is empty
+--              while a question has no ask: its ask can come and its name leave before the next look.
 --
 -- A document without a row is indexed whole once, which writes the row. The release before neither reads
 -- nor writes the table, so a scope that it settles leaves the row behind, and the next comparison covers

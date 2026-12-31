@@ -375,6 +375,32 @@ func TestMentionsReadsAWhitespaceReferenceAsWhitespace(t *testing.T) {
 	}
 }
 
+func TestCitesQuestionAsksForEachNameAlone(t *testing.T) {
+	t.Parallel()
+	long, longer := "1a2b3c4d-0001", "1a2b3c4d-0002"
+	for _, row := range []struct {
+		body  string
+		names []string
+		want  bool
+	}{
+		{"See #q1.", []string{"q2", "q1"}, true},
+		{"See #q1_.", []string{"q1"}, true},
+		{"See #q1.", []string{"q"}, false},
+		{"See #q1.", nil, false},
+		{"See #1A2B3C4D.", []string{long}, true},
+		{"See #1a2b3c4d.", []string{long, longer}, true},
+		{"See #1a2b3c4d-0002.", []string{long}, false},
+		{"See #1a2b3c4.", []string{long}, false},
+		{"See `#q1`.", []string{"q1"}, false},
+		{"See `#q1` and #q1.", []string{"q1"}, true},
+		{"See CORE-1 and dispatch://CORE-1/spec#q1.", []string{"q1"}, false},
+	} {
+		if got := CitesQuestion(row.body, text.Origins{}, row.names); got != row.want {
+			t.Errorf("CitesQuestion(%q, %q) = %t, want %t", row.body, row.names, got, row.want)
+		}
+	}
+}
+
 func TestIsIDPrefixReadsShortIDsAndNoWholeUUID(t *testing.T) {
 	for value, want := range map[string]bool{
 		"2a7f1c90":                             true,

@@ -1,6 +1,7 @@
 package mentions
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -83,6 +84,28 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	}
 	merged = append(merged, located...)
 	return append(merged, resolved...), nil
+}
+
+// CitesQuestion says whether body writes a `#id`, outside code, that leads to one of the questions names,
+// or would if that question had no other beside it: a short name that two of them begin with counts,
+// though it leads to neither.
+func CitesQuestion(body string, origins text.Origins, names []string) bool {
+	if len(names) == 0 {
+		return false
+	}
+	spans := text.ReferenceSpans(body)
+	candidates, _, _ := bareCandidates(body, spans)
+	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
+		return !slices.ContainsFunc(names, func(name string) bool {
+			_, leads := questionRef(map[string]text.Ref{name: {}}, item.id)
+			return leads
+		})
+	})
+	if len(cited) == 0 {
+		return false
+	}
+	_, code := text.ExtractSpans(body, origins, spans, true)
+	return slices.ContainsFunc(cited, func(item bareMention) bool { return !text.InCode(code, item.offset) })
 }
 
 type bareMention struct {

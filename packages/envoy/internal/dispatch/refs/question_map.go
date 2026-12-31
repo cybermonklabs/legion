@@ -128,6 +128,7 @@ type QuestionMapMeta struct {
 
 	document      string
 	version       int
+	declared      []pmdoc.QuestionBlock
 	pendingCopies []pendingCopy
 }
 
@@ -370,6 +371,7 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 			return meta, nil
 		}
 	}
+	meta.declared = blocks
 	questions := map[string]text.Ref{}
 	if stored {
 		declared := make(map[string]struct{}, len(blocks))

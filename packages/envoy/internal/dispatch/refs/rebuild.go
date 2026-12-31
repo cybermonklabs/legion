@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -603,8 +601,8 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 }
 
 func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), kind, id string, origins text.Origins, change ScopeChange) (bool, error) {
-	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
-	if err != nil || !found || !change.Reaches(unlocked, origins) {
+	reached, err := change.Reaches(ctx, pool, kind, id, origins)
+	if err != nil || !reached {
 		return false, err
 	}
 	read, err := sourceRead(kind, id)
@@ -619,12 +617,12 @@ func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(cont
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
+	found, err := readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
 	if err != nil || !found {
 		return false, err
 	}
-	if !change.Reaches(body, origins) {
-		return false, nil
+	if reached, err = change.Reaches(ctx, tx, kind, id, origins); err != nil || !reached {
+		return false, err
 	}
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {
@@ -637,10 +635,6 @@ func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(cont
 		return false, fmt.Errorf("re-index %s %s against the questions of its document: %w", kind, id, err)
 	}
 	return true, tx.Commit(ctx)
-}
-
-func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
-	return sourceText(ctx, q, kind, id)
 }
 
 func holdsQuestionCandidate(body string, origins text.Origins) bool {
@@ -670,52 +664,3 @@ func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 }
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
-
-// CitesQuestions says whether body names one of the questions blocks, or can: a short name that two of
-// them begin with counts, though it leads to neither while both are there.
-func CitesQuestions(body string, origins text.Origins, blocks []string) bool {
-	for _, named := range questionsApart(blocks) {
-		located, _ := mentions.Mentions(body, origins, citedQuestions{named: named})
-		if slices.ContainsFunc(located, func(mention text.Located) bool {
-			return mention.Kind == citedQuestionKind && !mention.InCode
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
-// questionsApart divides blocks into sets in which no two can share a short name (mentions.IsIDPrefix).
-// Blocks seldom share one, so there is almost always one set.
-func questionsApart(blocks []string) []map[string]text.Ref {
-	var sets []map[string]text.Ref
-	begun := map[string]int{}
-	for _, block := range blocks {
-		at := 0
-		if len(block) >= shortestIDPrefix {
-			start := strings.ToLower(block[:shortestIDPrefix])
-			at = begun[start]
-			begun[start]++
-		}
-		if at == len(sets) {
-			sets = append(sets, map[string]text.Ref{})
-		}
-		sets[at][block] = text.Ref{Kind: citedQuestionKind, ID: block}
-	}
-	return sets
-}
-
-// shortestIDPrefix is the least length of a name that mentions.IsIDPrefix takes for a short one.
-const shortestIDPrefix = 8
-
-const citedQuestionKind = "cited question"
-
-type citedQuestions struct {
-	named map[string]text.Ref
-}
-
-func (c citedQuestions) Issues([]string) (map[string]bool, error) { return nil, nil }
-
-func (c citedQuestions) Questions() (map[string]text.Ref, error) { return c.named, nil }
-
-func (c citedQuestions) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scopeRig is a spec of CORE-1 whose scope the worker has settled at version 1. Its service sends
-// every statement through tracer and counts in registry.
 type scopeRig struct {
 	t        *testing.T
 	database *store.Store
@@ -45,10 +43,10 @@ func specWith(ids ...string) string {
 	return markdown.String() + "The end.\n"
 }
 
-// newScopeRig stores the spec with the questions ids, each with its ask, and settles its scope.
 func newScopeRig(t *testing.T, ids ...string) (*scopeRig, map[string]string) {
 	t.Helper()
-	database, _ := blockIndexService(t)
+	database := storetest.Open(t)
+	seedBlockIndexProject(t, database)
 	rig := &scopeRig{t: t, database: database, tracer: &statementTracer{}, registry: metrics.New(), version: 1}
 	rig.service = New(Deps{
 		Store: storetest.TracedStore(t, database, rig.tracer), Events: events.NewBroker(), Origins: testOrigins,
@@ -78,7 +76,7 @@ func (r *scopeRig) writeVersion(markdown string) {
 	}
 }
 
-// comment stores a comment on CORE-1 and indexes it at once, as the request that writes one does.
+// comment indexes at once, as the request that writes a comment does.
 func (r *scopeRig) comment(body string) string {
 	r.t.Helper()
 	id := createRawComment(r.t, r.database, body)
@@ -113,7 +111,6 @@ func (r *scopeRig) mark() (refs.Owed, bool) {
 	return refs.Owed{}, false
 }
 
-// takeMark has the worker take the scope's mark, and returns the statements that it sent.
 func (r *scopeRig) takeMark() []string {
 	r.t.Helper()
 	source, owed := r.mark()
@@ -133,8 +130,28 @@ func (r *scopeRig) takeMark() []string {
 	return sent
 }
 
-// takeMarkAsTheReleaseBefore indexes every source of the scope that writes a `#id` and settles the
-// mark, which is all that a server of the release before does.
+func (r *scopeRig) owe(kind string, ids ...string) {
+	r.t.Helper()
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into refs_grammar_owed (kind, id) select $1, unnest($2::uuid[]) on conflict (kind, id) do nothing`, kind, ids); err != nil {
+		r.t.Fatalf("owe %s %v: %v", kind, ids, err)
+	}
+}
+
+func (r *scopeRig) takeEveryMark() {
+	r.t.Helper()
+	ctx := context.Background()
+	owed, err := refs.ListOwed(ctx, r.database.Pool, refs.RefsGrammarOwed, 100)
+	if err != nil {
+		r.t.Fatalf("list the owed texts: %v", err)
+	}
+	for _, source := range owed {
+		if _, err := r.service.reindexOwedText(ctx, source); err != nil {
+			r.t.Fatalf("take the mark of %s %s: %v", source.Kind, source.ID, err)
+		}
+	}
+}
+
 func (r *scopeRig) takeMarkAsTheReleaseBefore() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -142,22 +159,12 @@ func (r *scopeRig) takeMarkAsTheReleaseBefore() {
 	if !owed {
 		r.t.Fatal("the spec's scope is not owed, want a mark for the release before to take")
 	}
-	if _, err := r.database.Pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'comment'`); err != nil {
-		r.t.Fatalf("clear the comments' own marks: %v", err)
-	}
-	sources, err := refs.ScopeSources(ctx, r.database.Pool, r.spec)
-	if err != nil {
-		r.t.Fatalf("list the scope: %v", err)
-	}
-	for _, item := range sources {
-		if item.Kind != "comment" {
-			continue
-		}
-		if _, err := r.database.Pool.Exec(ctx, `
-			insert into refs_grammar_owed (kind, id) values ('comment', $1::uuid)`, item.ID); err != nil {
-			r.t.Fatalf("mark comment %s: %v", item.ID, err)
-		}
-		r.indexItem("comment", item.ID)
+	counters := r.service.scopes
+	r.service.scopes = scopeMetrics{}
+	defer func() { r.service.scopes = counters }()
+	overtaken, err := r.service.reindexScope(ctx, r.spec, refs.ScopeChange{WholeBecause: "the release before always does"})
+	if err != nil || overtaken {
+		r.t.Fatalf("index the scope as the release before = %v, %v", overtaken, err)
 	}
 	if settled, err := refs.SettleOwed(ctx, r.database.Pool, source); err != nil || !settled {
 		r.t.Fatalf("settle the mark as the release before = %v, %v", settled, err)
@@ -313,6 +320,69 @@ func TestAQuestionThatCameAndLeftIsNoLongerNamed(t *testing.T) {
 	rig.wantNoAsk(comment, "once the question is gone")
 }
 
+func TestAQuestionThatLeftAfterItsAskCameIsNoLongerNamed(t *testing.T) {
+	t.Parallel()
+	for _, later := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d versions later", later), func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newScopeRig(t, "q1")
+			rig.writeVersion(specWith("q1", "q2"))
+			rig.takeMark()
+			ask := settleQuestion(t, rig.database, rig.spec, "q2", "Ship it?")
+			comment := rig.comment("Answered by #q2.")
+			rig.wantAsk(comment, ask, "while the spec holds the question")
+
+			for n := range later {
+				rig.writeVersion(specWith("q1") + strings.Repeat("\nOne more line.\n", n))
+			}
+			rig.takeMark()
+
+			rig.wantNoAsk(comment, "once the question is gone")
+		})
+	}
+}
+
+// TestAThreadOfAMovedAskIsReadInItsNewScope moves an ask of another document into the spec, as
+// issueRestore.moveRows does. Its thread names a question of each document. Where the spec holds a copy
+// of the ask, the ask's name leads to it before and after, so no question of the spec changes.
+func TestAThreadOfAMovedAskIsReadInItsNewScope(t *testing.T) {
+	t.Parallel()
+	for _, copied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("copied %t", copied), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, asks := newScopeRig(t, "q1")
+			notes := createOwedDocument(t, rig.database, rig.service, "CORE-1", "", "notes", specWith("moved", "q9"), "")
+			moved := settleQuestion(t, rig.database, notes, "moved", "Ship it?")
+			other := settleQuestion(t, rig.database, notes, "q9", "Ship it?")
+			if copied {
+				rig.writeVersion(fmt.Sprintf(":::ask{#moved urgency=\"med\" multiple=\"false\" state=\"open\" copied_from=%q}\nShip it?\n:::\n\n", moved) + specWith("q1"))
+			}
+			thread := rig.comment("See #q1 and #q9.")
+			reply := rig.comment("As #q1 and #q9 say.")
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update comments set ask_id = case when id = $1::uuid then $3::uuid end, reply_to = case when id = $2::uuid then $1::uuid end
+				where id in ($1::uuid, $2::uuid)`, thread, reply, moved); err != nil {
+				t.Fatalf("put the comments in the ask's thread: %v", err)
+			}
+			rig.owe("comment", thread, reply)
+			rig.takeEveryMark()
+			rig.wantAsk(thread, other, "while the ask is in the other document")
+			rig.wantAsk(reply, other, "while the ask is in the other document")
+
+			if _, err := rig.database.Pool.Exec(ctx, `update asks set block_id = 'moved', block_artifact_id = $2::uuid where id = $1::uuid`,
+				moved, rig.spec); err != nil {
+				t.Fatalf("move the ask into the spec: %v", err)
+			}
+			rig.writeVersion(specWith("moved", "q1"))
+			rig.takeEveryMark()
+
+			rig.wantAsk(thread, asks["q1"], "once the ask is in the spec")
+			rig.wantAsk(reply, asks["q1"], "once the ask is in the spec")
+		})
+	}
+}
+
 func TestAShortNameOfTwoChangedQuestionsIsReadAgain(t *testing.T) {
 	t.Parallel()
 	first, second := "1a2b3c4d-0001", "1a2b3c4d-0002"
@@ -362,9 +432,7 @@ func TestMoreVersionsThanTheBoundIndexTheWholeScopeOnce(t *testing.T) {
 	rig.wantCounted(0, 0, 1, 1)
 }
 
-// demote stores version number of the spec as a delta on the version after it, as the version pass
-// does, with sum as the text's recorded SHA-256.
-func (r *scopeRig) demote(number int, text string, sum [32]byte) {
+func (r *scopeRig) demote(number int, text, next string, sum [32]byte) {
 	r.t.Helper()
 	var id string
 	if err := r.database.Pool.QueryRow(context.Background(),
@@ -372,7 +440,7 @@ func (r *scopeRig) demote(number int, text string, sum [32]byte) {
 		r.t.Fatalf("read version %d: %v", number, err)
 	}
 	if tag, err := r.database.Pool.Exec(context.Background(), versions.DemoteStatement,
-		id, number+1, fmt.Sprintf("[%q]", text), sum[:], len(text)); err != nil || tag.RowsAffected() != 1 {
+		id, number+1, string(versions.Encode(next, text)), sum[:], len(text)); err != nil || tag.RowsAffected() != 1 {
 		r.t.Fatalf("demote version %d = %v, %v", number, tag, err)
 	}
 }
@@ -395,11 +463,64 @@ func TestAPackedVersionBetweenIsCompared(t *testing.T) {
 			comment := rig.comment("Answered by #q2.")
 			rig.comment("Answered by #q1.")
 			rig.writeVersion(specWith("q1", "q2"))
-			rig.demote(2, without, stored.sum)
+			rig.demote(2, without, specWith("q1", "q2"), stored.sum)
 			rig.takeMark()
 
 			rig.wantAsk(comment, asks["q2"], "once the question is back")
 			rig.wantCounted(0, stored.changed, stored.whole, stored.sources)
+		})
+	}
+}
+
+func TestAnAskWhoseOptionOrAnswerNamesAChangedQuestionIsReadAgain(t *testing.T) {
+	t.Parallel()
+	const answer = `{"user":"alice","at":"2026-12-31T10:00:00Z","text":"Follow #q2.","selected":[]}`
+	for _, row := range []struct {
+		name, options string
+		answer        *string
+		held          bool
+	}{
+		{name: "an option", options: `[{"label":"Follow #q2"},{"label":"Wait"}]`},
+		{name: "an answer", options: `[]`, answer: new(answer)},
+		{name: "an answer to a question of the document", options: `[]`, answer: new(answer), held: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, asks := newScopeRig(t, "q1", "q2")
+			var block, document *string
+			kept := []string{"q1"}
+			if row.held {
+				kept = append(kept, "q3")
+				rig.writeVersion(specWith("q1", "q3", "q2"))
+				block, document = new("q3"), &rig.spec
+			}
+			var ask string
+			if err := rig.database.Pool.QueryRow(ctx, `
+				insert into asks (issue_key, author, question, block_id, block_artifact_id, options, answer, state)
+				values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?', $1, $2::uuid, $3::jsonb, $4::jsonb,
+					case when $4::jsonb is null then 'open' else 'answered' end)
+				returning id::text`, block, document, row.options, row.answer).Scan(&ask); err != nil {
+				t.Fatalf("store the ask: %v", err)
+			}
+			reconcileBlockIndex(t, rig.service, "")
+			linked := func() (to []string) {
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select coalesce(array_agg(to_id), '{}') from ask_block_refs where ask_id = $1::uuid and to_kind = 'ask'`, ask).Scan(&to); err != nil {
+					t.Fatalf("read the links of the ask's parts: %v", err)
+				}
+				return to
+			}
+			if to := linked(); !slices.Equal(to, []string{asks["q2"]}) {
+				t.Fatalf("the ask's parts lead to %v while the spec holds q2, want %s", to, asks["q2"])
+			}
+
+			rig.writeVersion(specWith(kept...))
+			rig.takeMark()
+
+			if to := linked(); len(to) != 0 {
+				t.Fatalf("the ask's parts lead to %v once q2 is gone, want nowhere", to)
+			}
 		})
 	}
 }
@@ -418,7 +539,7 @@ func TestAnAskOfASettledQuestionReachesItsComment(t *testing.T) {
 
 	rig.wantAsk(comment, ask, "once the question has its ask")
 	rig.wantAsk(kept, asks["q1"], "once the other question has its ask")
-	rig.wantCounted(1, 1, 0, 1)
+	rig.wantCounted(0, 2, 0, 2)
 }
 
 func TestACopiedQuestionReachesTheCommentsThatNameIt(t *testing.T) {
