@@ -9,7 +9,14 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export LEGION_TEST_PG_DSN=postgres://replay.invalid/unused
 export CHECKER_CALLS=$work/checker-calls
 export RECORDED=packages/daemon/internal/store/migrations/20990101000000_recorded.up.sql
-mkdir -p "$work/bin"
+mkdir -p "$work/bin" "$work/tmp" "$work/rm-fails"
+# On PATH for one case at a time (RM_FAILS): an rm that removes nothing.
+cat > "$work/rm-fails/rm" <<'SH'
+#!/usr/bin/env bash
+echo "rm stub: cannot remove $*" >&2
+exit 1
+SH
+chmod +x "$work/rm-fails/rm"
 cat > "$work/bin/go" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -19,7 +26,7 @@ if [[ $# -ne 6 || $1 != -C || $3 != build || $4 != -o || $6 != ./packages/daemon
 fi
 if [[ -n ${GO_BUILD_FAILS:-} ]]; then
   echo 'go stub: the build failed' >&2
-  exit 1
+  exit "$GO_BUILD_FAILS"
 fi
 cat > "$5" <<'CHECKER'
 #!/usr/bin/env bash
@@ -56,13 +63,21 @@ g tag legion-v1.0.0
 
 failures=0
 no_verdict='Daemon rollback check gave no verdict: '
-expect() {
-  local name=$1 want_status=$2 want_output=$3 want_calls=$4 reserved=${5:-} status=0 candidate
-  candidate=$(g rev-parse HEAD)
+# Runs the check with the arguments in the repository. The check's TMPDIR is emptied after each run.
+run_check() {
+  local path=$PATH
+  [[ -z ${RM_FAILS:-} ]] || path=$work/rm-fails:$PATH
+  status=0
   : > "$CHECKER_CALLS"
-  (cd "$repo" && bash "$script" 1.0.0 "$candidate" "$reserved") > "$work/output" 2>&1 || status=$?
+  (cd "$repo" && PATH=$path TMPDIR=$work/tmp bash "$script" "$@") > "$work/output" 2>&1 || status=$?
+  rm -rf -- "$work/tmp" && mkdir "$work/tmp"
+}
+expect() {
+  local name=$1 want_status=$2 want_output=$3 want_calls=$4 reserved=${5:-} candidate
+  candidate=$(g rev-parse HEAD)
+  run_check 1.0.0 "$candidate" "$reserved"
   local calls=${want_calls//CANDIDATE/$candidate}
-  if [[ $want_status == 0 && $status != 0 || $want_status != 0 && $status == 0 ]]; then
+  if [[ $status != "$want_status" ]]; then
     printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
@@ -102,12 +117,11 @@ REPLAY_REFUSES=1 expect 'a new migration that the replay refuses' 1 'fail on the
   $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
 expect_no_verdict() {
-  local name=$1 reason=$2 status=0
-  shift 2
-  : > "$CHECKER_CALLS"
-  (cd "$repo" && bash "$script" "$@") > "$work/output" 2>&1 || status=$?
-  if [[ $status != 1 ]]; then
-    printf 'FAIL %s: the wrapper exited %s, want 1\n%s\n' "$name" "$status" "$(<"$work/output")"
+  local name=$1 want_status=$2 reason=$3
+  shift 3
+  run_check "$@"
+  if [[ $status != "$want_status" ]]; then
+    printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
   if ! grep -F -- "$no_verdict" "$work/output" | grep -v '^::error::' | grep -F -- "$reason" > /dev/null; then
@@ -126,18 +140,32 @@ expect_no_verdict() {
   fi
 }
 head=$(g rev-parse HEAD)
-expect_no_verdict 'a missing previous version' 'previous published Legion version'
-expect_no_verdict 'an empty previous version' 'previous published Legion version' '' "$head" ''
-expect_no_verdict 'an empty candidate' 'candidate commit' 1.0.0 '' ''
-expect_no_verdict 'a candidate that is not a full commit id' '[[ $# -le 3 && $candidate =~' 1.0.0 main ''
-expect_no_verdict 'a previous version that is not a version' '[[ $version =~' 1.0 "$head" ''
-expect_no_verdict 'a checkout that is not the candidate' \
+expect_no_verdict 'a missing previous version' 1 'previous published Legion version'
+expect_no_verdict 'an empty previous version' 1 'previous published Legion version' '' "$head" ''
+expect_no_verdict 'an empty candidate' 1 'candidate commit' 1.0.0 '' ''
+expect_no_verdict 'a candidate that is not a full commit id' 1 '[[ $# -le 3 && $candidate =~' 1.0.0 main ''
+expect_no_verdict 'a previous version that is not a version' 1 '[[ $version =~' 1.0 "$head" ''
+expect_no_verdict 'a checkout that is not the candidate' 1 \
   'The daemon rollback check did not receive the selected image commit.' 1.0.0 "$(g rev-parse legion-v1.0.0)" ''
-expect_no_verdict 'a reserved tag at another commit' "Reserved daemon tag legion-v1.0.2 is not at $head." \
+expect_no_verdict 'a reserved tag at another commit' 1 "Reserved daemon tag legion-v1.0.2 is not at $head." \
   1.0.0 "$head" legion-v1.0.2
-expect_no_verdict 'an image commit without the previous release' \
+expect_no_verdict 'an image commit without the previous release' 1 \
   "Image commit $head does not contain the published daemon release legion-v1.0.2" 1.0.2 "$head" ''
-GO_BUILD_FAILS=1 expect_no_verdict 'a checker build that fails' 'go -C "$root" build -o' 1.0.0 "$head" ''
+GO_BUILD_FAILS=1 expect_no_verdict 'a checker build that fails' 1 'go -C "$root" build -o' 1.0.0 "$head" ''
+
+# A failure in the check's own cleanup or output keeps the status.
+RM_FAILS=1 expect 'a pass whose scratch directory rm cannot remove' 0 '' \
+  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+RM_FAILS=1 GO_BUILD_FAILS=7 expect_no_verdict 'a checker build that fails with status 7, and an rm that fails' 7 \
+  'go -C "$root" build -o' 1.0.0 "$head" ''
+status=0
+(cd "$repo" && GO_BUILD_FAILS=7 TMPDIR=$work/tmp bash "$script" 1.0.0 "$head" '' >&-) 2> "$work/output" || status=$?
+rm -rf -- "$work/tmp" && mkdir "$work/tmp"
+if [[ $status != 7 ]]; then
+  printf 'FAIL a checker build that fails with status 7, with standard output closed: the wrapper exited %s, want 7\n%s\n' \
+    "$status" "$(<"$work/output")"
+  failures=$((failures + 1))
+fi
 
 if ((failures > 0)); then
   echo "$failures failures"
