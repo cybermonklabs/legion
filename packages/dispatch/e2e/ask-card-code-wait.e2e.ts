@@ -194,11 +194,12 @@ test("a card's script that does not load hides no text, and the block's Retry dr
   const code = await cardCode(page, true);
   await page.goto(`/issues/${issueKey}/spec`);
 
-  const block = documentEditor(page).locator('[data-proof-block-type="ask"]');
-  await expect(block.getByText("Could not load this question's card.")).toBeVisible();
+  await code.requested;
   await expect(paragraph(page, ABOVE)).toBeVisible();
   await expect(paragraph(page, BELOW)).toBeVisible();
   await expect(rows(page)).toHaveCount(0);
+  const block = documentEditor(page).locator('[data-proof-block-type="ask"]');
+  await expect(block.getByText("Could not load this question's card.")).toBeVisible();
 
   code.release();
   await block.getByRole("button", { name: "Retry" }).click();
@@ -314,7 +315,7 @@ test("every block that draws the card waits, an answered one too, and an older v
   await expect(paragraph(page, ABOVE)).toBeVisible();
   await expect(paragraph(page, BELOW)).toBeHidden();
 
-  await page.goto(`/issues/${issueKey}/spec?v=1`);
+  await page.goto(`/issues/${issueKey}/artifacts/spec?v=1`);
   await expect(page.getByTestId("version-view").getByText(BELOW)).toBeVisible();
   await page.getByRole("button", { name: "Diff vs current" }).click();
   await expect(page.getByRole("button", { name: "Show version" })).toBeVisible();
@@ -489,4 +490,20 @@ test("probe: Back to a document scrolled far down", async ({ page }) => {
   await expect(page.getByRole("heading", { name: FAR_HEADING })).toBeAttached();
   await page.waitForTimeout(1500);
   console.log(`PROBE back left=${JSON.stringify(left)} back=${JSON.stringify(await where())}`);
+});
+
+test("probe: the margin's scrolls on a comment link with the card's script loaded", async ({
+  page,
+}) => {
+  const { issueKey } = await seed();
+  await indexedBlockAsk(issueKey, QUESTION_BLOCK);
+  const comment = await createComment(issueKey, {
+    anchor: { artifact: "spec", quote: "far heading's own text" },
+    body: "A comment far below the question.",
+  });
+  await watchWaits(page);
+  await page.goto(`/issues/${issueKey}/spec?comment=${comment.id}`);
+  await expect(paragraph(page, "The far heading's own text.")).toBeInViewport();
+  await page.waitForTimeout(1500);
+  console.log(`PROBE comment link scrolls ${JSON.stringify((await waits(page)).scrolls)}`);
 });
