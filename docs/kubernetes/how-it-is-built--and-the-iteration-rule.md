@@ -70,6 +70,7 @@ It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag a
 
 For a test image, [run the release workflow from `main` and pass the source commit](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
+It signs Dispatch's two images with [a statement of the commit they were built from](../deployment.md).
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the three Oh My Pi plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `plugins/pi-dispatch/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`, with `scripts/plugin-skills.ts`, which reads which plugins ship each skill);

@@ -23,10 +23,12 @@ from release_workflows_test import (
     check_test_image_tags,
     check_worker_notice_bazel,
     check_worker_notice_recipes,
+    eval_expr,
     expected_effects,
     load_workflow,
     rendered,
     string,
+    truthy,
     version_args,
 )
 
@@ -169,9 +171,42 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
 
+    def test_a_dispatch_run_builds_its_two_images_alone(self):
+        world = self.world("manual-dispatch")
+        run = WorkflowRun("dispatch", world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+        run.assert_published()
+        reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+        self.assertEqual(reached, dict.fromkeys(("image_source", "envoy_image_test", "merge_window_docker"), "success"))
+        self.assertEqual(set(run.artifacts), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"})
+        for row in run.ledger("image-input"):
+            self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
+
+    def test_signed_test_images_name_the_commit_they_were_built_from(self):
+        jobs = load_workflow("release-envoy-listener.yaml")["jobs"]
+        job = jobs["sign_test_images"]
+        built = {"commit": "a" * 40, "envoy": "sha256:" + "1" * 64, "merge_window": "sha256:" + "2" * 64}
+        self.assertEqual(set(jobs["publish_test_images"]["outputs"]), set(built))
+        context = {"github": {"repository": "example/project", "sha": "b" * 40, "event": {"workflow_run": {
+                       "html_url": "https://github.example.invalid/example/project/actions/runs/123", "run_attempt": 2}}},
+                   "needs": {"publish_test_images": {"result": "success", "outputs": built}}}
+        context["env"] = {key: rendered(value, context) for key, value in job["env"].items()}
+        signed = {}
+        for step in job["steps"]:
+            inputs = {key: rendered(value, context) for key, value in step["with"].items()}
+            self.assertEqual(inputs["predicate-type"], "https://github.com/example/project/test-image/v1")
+            self.assertEqual(json.loads(inputs["predicate"]), {
+                "source": {"repository": "example/project", "commit": "a" * 40},
+                "build": "https://github.example.invalid/example/project/actions/runs/123/attempts/2"})
+            signed[inputs["subject-name"]] = inputs["subject-digest"]
+        self.assertEqual(signed, {"ghcr.io/example/project/envoy": built["envoy"],
+                                  "ghcr.io/example/project/envoy-merge-window": built["merge_window"]})
+
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
         step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
+        for images, required in (("all", True), ("", True), ("dispatch", False)):
+            _, value = eval_expr(step["if"], {"steps": {"source": {"outputs": {"images": images}}}})
+            self.assertEqual(truthy(value), required, images)
         bin_dir = self.work / "rollback-bin"
         bin_dir.mkdir()
         gh = bin_dir / "gh"

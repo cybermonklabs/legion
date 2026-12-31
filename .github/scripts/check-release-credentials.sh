@@ -83,6 +83,10 @@
 #    term list; a local action this check cannot read is refused.
 # 9. The test image publisher only consumes archives of a successful manual release build
 #    from main in this repository. It cannot check out code or read release secrets.
+#    The job that signs Dispatch's two test images holds the signing scopes alone. GitHub's
+#    certificate names the commit of main that the run started from, so the job signs a statement
+#    that names the commit the image was built from. The statement has a type of its own, so
+#    `gh attestation verify` never takes a test image for a build of main.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -175,6 +179,8 @@ INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
 PROVIDER = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
+SIGN_TEST_IMAGES = "sign_test_images"
+TEST_IMAGE_STATEMENT = "https://github.com/${{ github.repository }}/test-image/v1"
 PRODUCTION = "github.event_name == 'push'"
 MANUAL_BACKFILL = "github.event_name == 'workflow_dispatch'"
 PRODUCTION_QUEUE = {"group": "release-production", "cancel-in-progress": False, "queue": "max"}
@@ -293,6 +299,7 @@ CREDENTIALED_USES = {
     "actions/checkout",
     "actions/download-artifact",
     "actions/setup-node",
+    "actions/attest",
     "actions/attest-build-provenance",
     "docker/login-action",
 }
@@ -919,8 +926,23 @@ def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
         if isinstance(step, Mapping) and is_checkout(step):
             problem(LISTENER, line_of(step, line), f"job '{TEST_IMAGES}' may not check out a tree")
     check_job_guard(LISTENER, TEST_IMAGES, job, line, required)
+    signer = required_job(LISTENER, SIGN_TEST_IMAGES, "signs the Dispatch images of manual release builds")
+    if signer is not None:
+        job, line = signer
+        if job.get("permissions") != {"attestations": "write", "id-token": "write"} or "environment" in job or any(
+            OTHER_SECRET.search(text) for _, _, text in texts_of(job)
+        ):
+            problem(LISTENER, line, f"job '{SIGN_TEST_IMAGES}' must hold the signing scopes only, with no release environment or secret")
+        steps = [step for step in job.get("steps") or [] if isinstance(step, Mapping)]
+        if (job.get("env") or {}).get("STATEMENT_TYPE") != TEST_IMAGE_STATEMENT or not steps or any(
+            str(step.get("uses")).split("@")[0] != "actions/attest"
+            or (step.get("with") or {}).get("predicate-type") != "${{ env.STATEMENT_TYPE }}"
+            for step in steps
+        ):
+            problem(LISTENER, line, f"job '{SIGN_TEST_IMAGES}' may only sign a statement of the type {TEST_IMAGE_STATEMENT}")
+        check_job_guard(LISTENER, SIGN_TEST_IMAGES, job, line, required)
     for name, other in jobs.items():
-        if name != TEST_IMAGES and isinstance(other, Mapping) and write_scopes(other, doc):
+        if name not in (TEST_IMAGES, SIGN_TEST_IMAGES) and isinstance(other, Mapping) and write_scopes(other, doc):
             check_job_guard(LISTENER, name, other, jobs.lines.get(name, 1), (PRODUCTION,))
 
 
