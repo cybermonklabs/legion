@@ -2766,7 +2766,7 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 
 func (m *sessionRelays) withholds(sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
 	place := storedMessagePlace{streamID: streamID, seq: msg.StreamSeq}
-	covered := m.repositories == nil || m.entries.cover(place)
+	covered := m.entries.cover(place)
 	verdict := m.edgeCheckedWithholds(sessionID, msg, checked)
 	if covered || checked.Refusal() != "" || verdict.action != frameDrop && verdict.action != frameAnswerUnknown {
 		return verdict

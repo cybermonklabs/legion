@@ -1467,11 +1467,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While that record cannot be read, a registration that leaves out a private project of the entry is answered 503 until the entry's `UpdatedAt`, which neither that refusal nor a repair of the session's consumer moves, is two hours old, and is then admitted with a warning.
   An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, the broker-token mark, the projects, the refused projects, the time of the check and the `NarrowedUntil` its first read found, so a registration admitted since, or a role claim's credential recorded since, keeps its own token's.
 
-- An edge ends a frame only once it has read that its copy of the session entries holds everything stored there before the frame (`storedEntries`, `cmd/listener/stored_entries.go`).
-  A session can register through another listener, and until this one's copy has that entry, the copy and the admission still agree on the earlier projects, so nothing else here tells that the session may have the frame.
+- A listener ends a frame that a session may not have only once it has read that its copy of the session entries holds everything stored there before the frame (`storedEntries`, `cmd/listener/stored_entries.go`).
+  A session can register through another edge, or another replica of an ordinary listener, and until this one's copy has that entry, it names the earlier projects, and at an edge the admission agrees with it, so nothing else here tells that the session may have the frame.
   A read takes the last sequence of the notification stream first, and then waits until the copy has caught up with the leader of the entries' bucket.
   A frame at or below that sequence was stored before the read, so each registration that was stored before the frame is in the copy, and no clock is compared.
   One read places the frames of every session, so a listener makes one at a time, and no more than one a second.
+  A session that follows every project on an ordinary listener has every private project's frames in its consumer, those it may not have included.
+  The server hands the listener each of these again until a read places it, and until then the frame holds one of the consumer's 1,024 places for messages that wait for an answer, which is why the wait stays short.
   A frame that no read places yet goes back and is judged again at its next delivery, and so does each frame while a read fails.
   A read names the stream it was made on, and it places no frame that a pull begun after the stream was made anew brings, since a sequence of the earlier stream says nothing of the new one.
   The list of expired messages needs no such read, since a message that the session may not have stays on its record and is told once the session may.

@@ -105,7 +105,7 @@ func (e *storedEntries) noteLocked(caughtUp bool, err error) {
 	case caughtUp:
 		e.failing = false
 		if failing {
-			e.logger.Info("edge listener reads again how far its copy of the session entries reaches; it ends the messages it withholds")
+			e.logger.Info("listener reads again how far its copy of the session entries reaches; it ends the messages it withholds")
 		}
 	case !failing && e.ctx.Err() == nil:
 		e.failing = true
@@ -113,7 +113,7 @@ func (e *storedEntries) noteLocked(caughtUp bool, err error) {
 		if err != nil {
 			reason = err.Error()
 		}
-		e.logger.Warn("edge listener could not read how far its copy of the session entries reaches; it gives back each message it would withhold, and logs again once a read answers",
+		e.logger.Warn("listener could not read how far its copy of the session entries reaches; it gives back each message it would withhold, and logs again once a read answers",
 			slog.String("error", reason))
 	}
 }

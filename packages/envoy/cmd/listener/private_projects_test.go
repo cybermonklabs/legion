@@ -172,6 +172,14 @@ func (p *privateRig) withheld(t *testing.T, reason string) int64 {
 	return counterValue(t, recorder.Body.String(), `envoy_private_frames_withheld_total{reason="`+reason+`"}`)
 }
 
+func (p *privateRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("envoy_private_frames_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
+		got := p.withheld(t, reason)
+		return got, got == want
+	})
+}
+
 func (p *privateRig) makePrivate(t *testing.T, project string) {
 	t.Helper()
 	if _, err := p.bucket.Put(project, []byte("private")); err != nil {

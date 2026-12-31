@@ -3741,9 +3741,13 @@ why. It gives every other such frame back, and neither logs nor counts it as wit
 one, it reads the identity and the last sequence of `ENVOY_NOTIFICATIONS`, and then waits up to 1 s
 until its copy has caught up with the leader of `envoy_sessions`. It makes one such read at a time and
 at most one a second, for all its sessions together, and none while it withholds nothing. When a read
-fails or the copy does not catch up, it logs `edge listener could not read how far its copy of the
-session entries reaches` once, and once more when a read answers again. Until then it ends no frame
-that it would withhold, so such frames stay in their sessions' relay windows of 16.
+fails or the copy does not catch up, it logs `listener could not read how far its copy of the session
+entries reaches` once, and once more when a read answers again. Until then it ends no frame that it
+would withhold, so such frames stay in their sessions' relay windows of 16.
+
+An ordinary listener follows the same rule where it withholds a frame of a private project
+(`sessionRelays.withholds`). Until a read places such frames, they stay in their session's
+consumer, which holds up to 1,024 messages that wait for an answer.
 
 An edge listener's relay socket follows the same rule, with the session's entry beside the token that
 opened it (`relaySocket.byStoredEntry`). Where the entry permits a frame that the token does not, the

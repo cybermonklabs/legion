@@ -185,6 +185,92 @@ func TestAnEventBehindABurstThatAnEdgeWithholdsArrives(t *testing.T) {
 	}
 }
 
+// TestAListenerKeepsAPrivateRecordThatItsCopyOfTheSessionsEntryIsTooOldToJudge: a session registers
+// with INFRA alone, and then with INFRA and PRIV through another replica. A record of the private
+// project PRIV reaches the replica that relays the session while that one's copy of the entry still
+// names INFRA alone. It waits, and the session gets it once the copy has followed.
+func TestAListenerKeepsAPrivateRecordThatItsCopyOfTheSessionsEntryIsTooOldToJudge(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		behind func(*entryCopy, *testing.T) func()
+	}{
+		{"the copy does not catch up", (*entryCopy).hold},
+		{"the leader of the session bucket does not answer", (*entryCopy).refuse},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			copied := &entryCopy{}
+			c := newSharedCase(t, copied, 20*time.Millisecond)
+			records := contracts.DispatchRecordTopicPrefix + ">"
+			c.register(t, http.StatusOK, c.token("INFRA"), records)
+			c.requireNone(t)
+			replica, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open the other replica's session registry: %v", err)
+			}
+			t.Cleanup(replica.StopWatch)
+
+			follow, before := row.behind(copied, t), copied.reads.Load()
+			c.registerElsewhere(t, replica, http.StatusOK, c.token("INFRA", "PRIV"), records)
+			stored := c.awaitWaiting(t, func() contracts.Envelope { return c.record(t, "PRIV", true) })
+			if entry, err := c.rig.deps.sessions.Get(accessSession); err != nil || !slices.Equal(entry.Projects, []string{"INFRA"}) {
+				t.Fatalf("UNKNOWN: the relaying listener's copy of the entry names %v, %v, want INFRA alone: it followed the registration", entry.Projects, err)
+			}
+			testwait.Eventually(t, "the listener to read a second time how far its copy reaches", func() bool { return copied.reads.Load() > before+1 })
+			follow()
+			requireFrames(t, c.standIn.receive(t, 1), stored)
+			c.requireNone(t)
+		})
+	}
+}
+
+// TestAnEventBehindABurstThatAListenerWithholdsArrives: 1,500 records of a private project that the
+// session's token does not name, more than its consumer has waiting at one time, stand before one it
+// may read, and the session follows the records of every project. The last one arrives. The listener
+// ends each of the others at its second delivery, or its third where the read of its copy that places
+// it began a second after the first, by no more than one read of the session bucket a second.
+func TestAnEventBehindABurstThatAListenerWithholdsArrives(t *testing.T) {
+	t.Parallel()
+	copied := &entryCopy{}
+	c := newSharedCase(t, copied, relayNakDelay)
+	c.register(t, http.StatusOK, c.token("INFRA"), contracts.DispatchRecordTopicPrefix+">")
+	c.requireNone(t)
+	c.awaitEnded(t)
+
+	const burst = bus.SessionConsumerMaxAckPending * 3 / 2
+	delivered, before, began := c.consumer(t).Delivered.Consumer, copied.reads.Load(), time.Now()
+	for range burst {
+		c.record(t, "PRIV", true)
+	}
+	stored := time.Since(began)
+	last := c.record(t, "INFRA", true)
+	requireFrames(t, c.standIn.receive(t, 1), last)
+	arrived := time.Since(began)
+	c.awaitEnded(t)
+	took, reads, deliveries := time.Since(began), copied.reads.Load()-before, int(c.consumer(t).Delivered.Consumer-delivered)-1
+	t.Logf("the event behind %d withheld ones, which took %s to store, arrived after %s; all had ended after %s, by %d deliveries and %d reads of the session bucket",
+		burst, stored.Round(time.Millisecond), arrived.Round(time.Millisecond), took.Round(time.Millisecond), deliveries, reads)
+	if most := readsAtMost(took); reads < 1 || reads > most {
+		t.Errorf("the listener read the session bucket's stream %d times in %s, want 1 to %d", reads, took, most)
+	}
+	if deliveries > 3*burst {
+		t.Errorf("the %d withheld records were delivered %d times, want 3 times each at most", burst, deliveries)
+	}
+	if got := c.private.withheld(t, withheldPrivateProject); got != burst {
+		t.Errorf("the listener ended %d records as of a private project the session's token does not name, want %d", got, burst)
+	}
+}
+
+func newSharedCase(t *testing.T, copied *entryCopy, nakDelay time.Duration) *accessCase {
+	t.Helper()
+	url := testnats.URL(t)
+	private := newPrivateRigWith(t, privateRigOptions{nakDelay: nakDelay,
+		relay: newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax, nil, session.WithSessionBucketWrap(copied.wrap))})
+	private.makePrivate(t, "PRIV")
+	return &accessCase{private: private, rig: private.edgeRig, standIn: startSessionStandIn(t, private.url, accessSession, answerDone)}
+}
+
 func (r *edgeRig) storeOn(t *testing.T, subject, topic string) {
 	t.Helper()
 	if _, err := r.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(topic, "edge-stored-"+topic))); err != nil {

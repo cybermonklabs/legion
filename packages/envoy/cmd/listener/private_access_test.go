@@ -144,6 +144,9 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 		{name: "the next registration gains it, and a record withheld before stays withheld", start: own, has: true, change: func(t *testing.T, c *accessCase) {
 			c.record(t, "PRIV", true)
 			c.requireNone(t)
+			if c.broad {
+				c.private.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's record before the registration")
+			}
 			c.register(t, http.StatusOK, c.token(both...), c.topics("INFRA", "PRIV", "OSS")...)
 		}},
 		{name: "a registration that lost it is refused", start: both, change: func(t *testing.T, c *accessCase) {
