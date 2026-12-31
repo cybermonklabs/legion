@@ -221,7 +221,7 @@ func TestStalledPredecessorLeavesTimeToDownloadFromOtherRegion(t *testing.T) {
 	}
 	scratch := t.TempDir()
 	engineStore := filepath.Join(scratch, "store")
-	parent, bytes, err := installParent(ctx, store, req, scratch, engineStore)
+	parent, _, bytes, err := installParent(ctx, store, req, scratch, engineStore)
 	if err != nil {
 		t.Fatalf("stalled predecessor prevented fallback after %v: %v", attempts, err)
 	}

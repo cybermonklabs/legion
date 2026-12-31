@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,9 +100,11 @@ func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writ
 		runErr = task.run(ctx, backend.operations(kind, generation, result.Job, result.PodUID))
 	}
 	runErr = errors.Join(roleErr, runErr)
+	reasons := slices.Clone(task.indexReasons)
 	if runErr != nil {
-		result.Reason = runErr.Error()
+		reasons = append(reasons, runErr.Error())
 	}
+	result.Reason = strings.Join(reasons, "\n")
 	return errors.Join(runErr, task.saveReceipts(ctx, generation, store, report, stderr))
 }
 
@@ -177,6 +181,7 @@ type buildJob struct {
 	receipts         *phaseRecorder
 	receiptBuckets   [2]string
 	sourceResolution *SourceResolution
+	indexReasons     []string
 }
 
 type jobOperations struct {

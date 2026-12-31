@@ -122,7 +122,7 @@ func TestInstallParentHonoursWithdrawalFromEveryIndex(t *testing.T) {
 				Predecessor: tc.predecessor,
 			}
 			scratch, engineStore := t.TempDir(), t.TempDir()
-			parent, bytes, err := installParent(t.Context(), store, req, scratch, engineStore)
+			parent, _, bytes, err := installParent(t.Context(), store, req, scratch, engineStore)
 			if tc.want == "" {
 				var failure *stageFailure
 				if parent != nil || bytes != 0 || !errors.As(err, &failure) || failure.outcome != "parent-missing" {
@@ -187,8 +187,7 @@ func TestInstallParentReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 		return fmt.Errorf("read gs://%s/%s: %s: %s", bucket, indexName, plantedPath, plantedLine)
 	}
 	install := func(t *testing.T, store parentStore, req Request) (*codegraphbases.RunParent, []string, int64, error) {
-		parent, bytes, err := installParent(t.Context(), store, req, t.TempDir(), t.TempDir())
-		return parent, nil, bytes, err
+		return installParent(t.Context(), store, req, t.TempDir(), t.TempDir())
 	}
 	type indexRead struct {
 		index codegraphbases.Index
