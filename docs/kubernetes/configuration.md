@@ -924,7 +924,9 @@ Each failed pass in a sequence doubles this time, up to one minute.
 A pass that has not ended one minute after it started fails, and counts as a failed pass.
 Thus a request that hangs cannot hold back the writes for as long as the 3 minutes for which the gateway counts the record ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
 The pass reads the callers from the runtime's watch cache.
-After a watch breaks, the cache keeps its last state until a new list ends, and a pass in that time writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
+After a watch breaks, the cache keeps its last state until a new list returns.
+While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
+If the list or the watch call fails, the pass fails and writes nothing.
 No running caller gets a class that it should not have: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
 
 The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
