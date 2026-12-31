@@ -48,6 +48,7 @@ It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the h
 Every one of them serves on a port the kernel picks.
 NATS (`-p -1`) listens on a loopback address natsd claims for itself, never 127.0.0.1 on Linux, and logs that address and its port, which the script reads back and dials with [`lib/rig.sh`](./lib/rig.md#librigsh)'s `report_address`.
 Dispatch makes no stream and no listener makes a bucket it copies, so the run's own server is provisioned as a deployment's is: natsd makes `ENVOY_NOTIFICATIONS` (`-envoy-stream`), and `internal/testnats/cmd/fixturebuckets` makes the buckets a listener copies, among them the CI record's bucket the check states settler reads.
+One part is not as a deployment's: `provision_fixture_buckets` also makes the `envoy_private_projects` bucket and writes in it a finished list that names no private project (`-private-projects-synced`, which it gives a rig that names neither private-projects flag), where a deployment's bucket waits for Dispatch's first write.
 The two fakes, whose `FAKE_ENVOY_PORT` and `FAKE_GITHUB_PORT` the sweep above drops, bind port 0 on 127.0.0.1 themselves and log the port they got, which the script reads back with `report_port`.
 The server serves on a socket the script holds from the kernel's pick until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
 The App key is what makes the delivery intake run at all, and every GitHub call the server makes goes to the fake.

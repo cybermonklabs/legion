@@ -966,8 +966,8 @@ nats_provision() {
   # shellcheck disable=SC2016 # expanded by the NATS machine's sh
   on_vm "$vm" sh -c 'i=0; until "$1" -url "$2" -private-projects; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
     sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" >/dev/null ||
-    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies"
-  note "NATS on the $vm VM holds the buckets a listener copies (fixturebuckets)"
+    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies and the private-projects bucket"
+  note "NATS on the $vm VM holds the buckets a listener copies and the private-projects bucket, which Dispatch fills (fixturebuckets)"
 }
 
 
