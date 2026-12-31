@@ -568,6 +568,8 @@ var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveCon
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
+type KeySettlementForTest = keySettlement
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
