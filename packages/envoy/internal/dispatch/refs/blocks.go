@@ -2164,6 +2164,7 @@ func ReadableIssues(ctx context.Context, q store.Queryer, actor model.Actor, iss
 	if len(issues) == 0 || actor.Credential == nil {
 		return nil, nil
 	}
+	defer access.Span(ctx)()
 	viewer, err := access.Resolve(ctx, q, actor)
 	if err != nil {
 		return nil, err

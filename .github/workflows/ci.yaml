@@ -962,7 +962,7 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
-          exit "$result"
+          ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
 
