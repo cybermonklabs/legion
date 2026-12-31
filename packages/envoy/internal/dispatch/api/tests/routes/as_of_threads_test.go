@@ -33,7 +33,7 @@ import (
 func requireNamedAbsent(t *testing.T, place string, object map[string]any, absent []string, members ...string) {
 	t.Helper()
 	for _, member := range members {
-		if value, held := memberOf(object, strings.Split(member, "/")...); held {
+		if value, held := apitest.MemberOf(object, strings.Split(member, "/")...); held {
 			t.Errorf("%s/%s at the cut is %s, which no record at the cut gives: the answer leaves it out", place, member, apitest.AbbreviateValue(value))
 		}
 		if !apitest.NamedAbsent(absent, place+"/"+member) {

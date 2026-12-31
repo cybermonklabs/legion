@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -98,6 +100,7 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 		if err != nil {
 			return unknown(err)
 		}
+		subscribes.Subscribe = []string{bus.DeliverSubject(session), contracts.AgentStreamControlSubject(session)}
 		subscribes.PublishDeny = []string{">"}
 		return subscribes, nil
 	case admission.Path == sessionpath.Legacy:
