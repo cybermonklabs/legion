@@ -542,6 +542,7 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 
 	holder := login.session(t, old, "fence-holder")
 	held := old.ask(t, holder, "FENCE_AUTO", nil).granted(t, "the old process's automatic grant of FENCE_AUTO before the activation")
+	fresh := login.session(t, old, "fence-fresh")
 	toApprove := old.ask(t, login.session(t, old, "fence-approve"), "FENCE_PAGE", nil)
 	approveRecord := toApprove.pending(t, "an ask of FENCE_PAGE before the activation")
 	toDeny := old.ask(t, login.session(t, old, "fence-deny"), "FENCE_PAGE", nil)
@@ -580,7 +581,7 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	if answer := browser.decide(t, denyRecord, false); !answer.stale() {
 		t.Errorf("ada's denial of %s on the old process answered %d %q %s; want 503 POLICY_STALE", denyRecord, answer.status, answer.location, answer.text)
 	}
-	if answer := old.ask(t, login.session(t, old, "fence-fresh"), "FENCE_AUTO", nil); !policyStale(answer.Status, answer.Code) {
+	if answer := old.ask(t, fresh, "FENCE_AUTO", nil); !policyStale(answer.Status, answer.Code) {
 		t.Errorf("a fresh session's ask of FENCE_AUTO at the old process = %d %s; want 503 POLICY_STALE, never the wide profile's grant", answer.Status, answer.Body)
 	}
 	if answer := old.ask(t, holder, "FENCE_AUTO", nil); !policyStale(answer.Status, answer.Code) {
