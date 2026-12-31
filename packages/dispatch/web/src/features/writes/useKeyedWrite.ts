@@ -23,6 +23,7 @@ import {
 import {
   apiErrorMessage,
   NETWORK_ERROR_MESSAGE,
+  type SentRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -221,6 +222,7 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   ) => KeyedPress<TVariables> | undefined;
   readonly again: (press: KeyedPress<TVariables>) => boolean;
   readonly method: WriteMethod | undefined;
+  readonly underKey?: true;
   readonly owns: (key: string) => boolean;
 } & SubjectWrites;
 
@@ -246,10 +248,18 @@ export function endedStopped<
 }
 
 export function stoppedNote<
-  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
+  W extends {
+    readonly error: unknown;
+    readonly method: WriteMethod | undefined;
+    readonly underKey?: true;
+  },
 >(write: W, what: string, made: string): string | undefined {
   return endedStopped(write)
-    ? stoppedWriteNote(what, made, { method: write.method, stopped: write.error })
+    ? stoppedWriteNote(what, made, {
+        method: write.method,
+        stopped: write.error,
+        underKey: write.underKey,
+      })
     : undefined;
 }
 
@@ -361,12 +371,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     undefined
   );
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
-  const methodOf = (variables: TVariables): WriteMethod =>
+  const sentAs = (variables: TVariables): SentRequest =>
     request !== undefined
-      ? request(variables).method
-      : typeof method === "function"
-        ? method(variables)
-        : method;
+      ? request(variables)
+      : { method: typeof method === "function" ? method(variables) : method };
   const mutationOptions = useStableMutationOptions<
     TData | null,
     DefaultError,
@@ -415,7 +423,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           write: write === undefined ? undefined : (bounds) => write(variables, bounds),
         });
       } else {
-        const builtMethod = methodOf(variables);
+        const { method: builtMethod } = sentAs(variables);
         replaceStoppedRow();
         started = writes.run({
           ...spec,
@@ -549,9 +557,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     [makePress]
   );
   const newest = mutation.variables;
-  const newestMethod =
+  const newestSent =
     newest !== undefined && mutation.error instanceof SendStoppedError
-      ? methodOf(newest.variables)
+      ? sentAs(newest.variables)
       : undefined;
   const newestEnding = mutation.error;
   const anew = useCallback(
@@ -593,13 +601,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     again,
     anew,
     forgetUnanswered,
-    method: newestMethod,
+    method: newestSent?.method,
     mutate,
     mutateAsync,
     owns,
     retry,
     stopped,
     unanswered,
+    underKey: newestSent?.underKey,
     variables: newest?.variables,
   } as KeyedWriteResult<TData, TVariables, TContext>;
 }

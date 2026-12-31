@@ -183,6 +183,34 @@ test("an open suggestion offers Accept and Reject in place of Resolve, and each 
   expect([accept.mock.calls[0]?.[0], reject.mock.calls[0]?.[0]]).toEqual([ROOT.id, ROOT.id]);
 });
 
+test.each([
+  [
+    "Resolve",
+    { ...ANCHORED, anchor: { ...ANCHORED.anchor, orphaned: true } } as Comment,
+    "resolveComment",
+    [],
+  ],
+  ["Accept suggestion", ANCHORED, "acceptComment", ["This suggestion was already decided.Discard"]],
+] as const)(
+  "%s of a suggestion that somebody else decided reads the thread again",
+  async (name, root, write, said) => {
+    const user = userEvent.setup();
+    const client = seeded(root);
+    const pressed = spyOn(api, write).mockRejectedValue(
+      new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+    );
+    const { container } = drawActions(client, turnOf(root));
+    const stale = () => client.getQueryState(commentQuery(ROOT.id).queryKey)?.isInvalidated;
+    expect(stale()).toBe(false);
+    await user.click(screen.getByRole("button", { name }));
+    await waitFor(() => expect(stale()).toBe(true));
+    await act(async () => {});
+    expect(pressed).toHaveBeenCalledTimes(1);
+    const notes = [...container.querySelectorAll("[data-inbox-turn-refusal]")];
+    expect(notes.map((note) => note.textContent)).toEqual([...said]);
+  }
+);
+
 test("Discard puts a failed Resolve's words away, and the next failure shows its own", async () => {
   const user = userEvent.setup();
   spyOn(api, "resolveComment")

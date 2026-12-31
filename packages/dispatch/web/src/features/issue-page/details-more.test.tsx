@@ -1765,6 +1765,11 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
 
 const REPLACED = { accepted: null, replace_with: "the drafts store" };
 
+const DECIDED = new ApiError(409, {
+  code: "ALREADY_ACTIONED",
+  error: "suggestion has already been actioned",
+});
+
 test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
   const suggestion = bobsComment("comment-7", {
     anchor: HELD_ANCHOR,
@@ -1772,9 +1777,7 @@ test("an Accept refused because the suggestion was already decided takes Accept,
   });
   const reread = Promise.withResolvers<Comment[]>();
   const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
-  );
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(DECIDED);
   const facts = drawCommentFacts(suggestion);
   try {
     await facts.landed();
@@ -1797,6 +1800,42 @@ test("an Accept refused because the suggestion was already decided takes Accept,
     facts.unmount();
     listComments.mockRestore();
     acceptComment.mockRestore();
+  }
+});
+
+test("a Resolve of a suggestion that somebody else decided stays pending until a new read shows the decision, and says no failure", async () => {
+  const suggestion = bobsComment("comment-7", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const reread = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
+  const resolveComment = spyOn(api, "resolveComment").mockRejectedValue(DECIDED);
+  const facts = drawCommentFacts(suggestion);
+  const failure = () => screen.queryByText(/already (been )?(decided|actioned)/u);
+  try {
+    await facts.landed();
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.resolve }));
+    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(failure()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.resolve }));
+    expect(resolveComment, "a press while the read is out").toHaveBeenCalledTimes(1);
+
+    await act(async () =>
+      reread.resolve([
+        { ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } },
+      ])
+    );
+    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
+    expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+    expect(failure()).toBeNull();
+    expect(resolveComment).toHaveBeenCalledTimes(1);
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    resolveComment.mockRestore();
   }
 });
 

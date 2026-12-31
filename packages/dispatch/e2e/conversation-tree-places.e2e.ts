@@ -277,7 +277,7 @@ test("tree-line-refused-edit: an edit of a saved row that the server refuses is 
   const key = (await createIssue({ project: "PLACE", title: "One send" })).key;
   const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
   let edits = 0;
-  await page.route("**/api/v1/comments/*", async (route) => {
+  await page.route("**/api/v2/comments/*", async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     edits += 1;
     await route.fulfill({

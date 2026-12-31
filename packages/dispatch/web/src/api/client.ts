@@ -666,7 +666,10 @@ export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/a
   return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
 }
 
-function commentStateRequest(id: string, state: "open" | "resolved" | "accepted" | "rejected") {
+export function commentStateRequest(
+  id: string,
+  state: "open" | "resolved" | "accepted" | "rejected"
+) {
   return {
     ...writeRequest("put", "/api/v2/comments/{id}/state", { id }, { state }),
     underKey: true,

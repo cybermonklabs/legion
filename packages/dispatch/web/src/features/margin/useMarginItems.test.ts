@@ -26,7 +26,6 @@ import type {
 } from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
@@ -1248,10 +1247,10 @@ test("an action the reader stopped says Retry makes it again, not that it failed
     await stopTheLateWrite(queryClient);
 
     expect(actionFailureShown()).toEqual({
-      message: stoppedWriteNote("this action", "saved", {
-        method: "PUT",
-        stopped: new SendStoppedError(),
-      }),
+      message:
+        "Dispatch has not confirmed this action: it may have been saved. Retry sends it again. " +
+        "If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 " +
+        "hours, a Retry is a new write, and it can be saved twice.",
       retryable: true,
     });
   } finally {

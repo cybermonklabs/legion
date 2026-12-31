@@ -674,7 +674,7 @@ export function useMarginItems(
     onError: (_error, _input, context) => {
       const key = context?.key ?? commentsQueryKey;
       queryClient.setQueryData(key, context?.previous);
-      void queryClient.invalidateQueries({ queryKey: key });
+      return queryClient.invalidateQueries({ queryKey: key });
     },
     onMutate: async ({ id, kind }) => {
       const key = commentsQueryKey;

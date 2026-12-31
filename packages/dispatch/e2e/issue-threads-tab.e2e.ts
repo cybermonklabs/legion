@@ -2666,6 +2666,11 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
   }
 });
 
+function asksForState(route: Route, state: "accepted" | "resolved"): boolean {
+  const request = route.request();
+  return request.method() === "PUT" && request.postDataJSON().state === state;
+}
+
 // SLOW(>=2s): one comment opened at two widths, its Resolve refused twice and then sent again.
 test("a refused Resolve in the Threads tab says why under its line at 1440 and 390 px, moves nothing, leaves Resolve to the press, and goes with a Discard that gives the focus back to Resolve or a Retry that lands", async ({
   browser,
@@ -2684,9 +2689,11 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       const comment = await createComment(issue.key, {
         body: `Mirror ${width} caught up after the restart, and its first checkpoint matched the ledger.`,
       });
-      const resolve = `**/api/v1/comments/${comment.id}/resolve`;
-      await page.route(resolve, (route) =>
-        route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+      const state = `**/api/v2/comments/${comment.id}/state`;
+      await page.route(state, (route) =>
+        asksForState(route, "resolved")
+          ? route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+          : route.fallback()
       );
       await page.setViewportSize({ height, width });
       await page.goto(threadsAt(issue.key, comment.id));
@@ -2725,7 +2732,7 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       await expect(press, `Discard gives the focus back to Resolve at ${width} px`).toBeFocused();
       await press.click();
       await expect(note.getByRole("alert")).toHaveText(reason);
-      await page.unroute(resolve);
+      await page.unroute(state);
       await note.getByRole("button", { exact: true, name: "Retry" }).click();
       await expect(pane(page).getByRole("button", { exact: true, name: "Reopen" })).toBeVisible();
       await expect(note).toHaveCount(0);
@@ -2748,8 +2755,10 @@ test("a refused Resolve's reason of one unbroken word of 120 letters breaks insi
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.route(`**/api/v1/comments/${comment.id}/resolve`, (route) =>
-      route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+    await page.route(`**/api/v2/comments/${comment.id}/state`, (route) =>
+      asksForState(route, "resolved")
+        ? route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+        : route.fallback()
     );
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(threadsAt(issue.key, comment.id));
@@ -2867,9 +2876,14 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
         ? route.fulfill({ json: { error: "not found" }, status: 404 })
         : route.continue()
     );
-    const accept = "**/api/v2/comments/*/state";
-    await page.route(accept, (route) =>
-      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+    const state = "**/api/v2/comments/*/state";
+    await page.route(state, (route) =>
+      asksForState(route, "accepted")
+        ? route.fulfill({
+            json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL },
+            status: 403,
+          })
+        : route.fallback()
     );
     await page.goto(threadsAt(issue.key, first.id));
     const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
@@ -2885,8 +2899,9 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     await card.getByRole("button", { name: "Accept suggestion" }).click();
     await expect(card.getByText(PLAN_REFUSAL, { exact: true })).toBeVisible();
 
-    await page.unroute(accept);
-    await page.route(accept, async (route) => {
+    await page.unroute(state);
+    await page.route(state, async (route) => {
+      if (!asksForState(route, "accepted")) return route.fallback();
       const response = await route.fetch();
       await route.fulfill({ json: { ...(await response.json()), lost: true }, response });
     });
