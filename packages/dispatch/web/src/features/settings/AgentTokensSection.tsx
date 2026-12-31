@@ -554,7 +554,7 @@ export function AgentTokensSection(): ReactNode {
                   revoking them.
                 </p>
               ) : null}
-              <ul className="space-y-2 xl:any-pointer-coarse:space-y-4">
+              <ul className="space-y-2 xl:any-pointer-coarse:space-y-6">
                 {replaceable.map((token) => {
                   const made = new Date(token.created_at).toLocaleString();
                   return (
