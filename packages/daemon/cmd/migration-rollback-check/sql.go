@@ -232,9 +232,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			if unsettled == "" {
 				unsettled = "the refused statement " + finding
 			}
-			if result.lasting == "" {
-				result.lasting = "the refused statement " + finding
-			}
 		}
 		if settle {
 			risk := fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)
