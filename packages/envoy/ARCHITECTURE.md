@@ -1333,8 +1333,6 @@ The four share one module, which pins their dependency versions, and one image; 
   A shorter idle limit in the client does not prevent that, because the server's clock starts before the client has read the answer.
   ClickHouse answers a statement before it logs the statement's end and takes it off `system.processes`, so the next statement, on its new connection, can find the one before it still running.
   A reader of `system.processes` or `system.query_log` therefore waits until that statement has left: `endEarlierStatements` in `cmd/event-jobs` reads again after its kill, and the tests flush the logs through `telemetrytest.Store.FlushLogs`.
-  `TestEachLaterMigrationRunsAgainOverWhatItMade` and `TestEachNewestMigrationRunsAgainOverWhatItMade` send each migration from `laterMigrationsStart` on a second time, each in its own target: the first those before `newestMigrationsStart`, the second those from it on.
-  When the second takes more than 15 s on the build service, move its start forward: give the target a prepared state of its own with a later cutoff, and set `newestMigrationsStart` to that cutoff.
   Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
   On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
   The server still checks its executable, and the read and restore count against the test's time limit.
@@ -2063,8 +2061,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
-
-- A record on a private subject is the exception to that cut (`frameprojects.Text.Cut`): `privateRecordVerdict` (`cmd/listener/private_frames.go`) judges it, since that rule compares the subject with the text and the reader.
 
 - A notice to agents is cut before Dispatch sends it: while a project is private, an agent that a record places in a private project (`access.HiddenSessionClause`) leaves without its `origin` for every reader, a member of that project too (`access.NoticesWithoutHiddenOrigins`).
   The event's own project and those that the agent's entry names do not count there: the listener judges an agent by them for each reader, and for every other project only Dispatch's records say where the agent works.
