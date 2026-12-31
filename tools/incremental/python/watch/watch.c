@@ -870,6 +870,21 @@ static int is_plain_shell(void) {
     return name && (!strcmp(name, "sh") || !strcmp(name, "dash"));
 }
 
+// What a call that failed leaves, whatever the error: s where nothing is at the path, l where something is, also what leads
+// nowhere, has not what was asked for, or needs more room for its answer. 0 where the kernel cannot read the path, and
+// where it may not search a directory on the way, for which closed_above leaves a note.
+static char at_the_path(int dir, const char *path) {
+    struct stat s;
+    long there = path ? K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) : -EFAULT;
+    return !there ? 'l' : there == -EFAULT || there == -EBADF || there == -EACCES ? 0 : 's';
+}
+
+// After such a call: its note.
+static void note_failed(int error, unsigned what, int dir, const char *path, const void *from) {
+    char kind = closed_above(error, what, dir, path, from) ? 0 : at_the_path(dir, path);
+    if (kind) note_at(kind, what, dir, path, from);
+}
+
 // After a look: s where it found nothing, l where it found something. A program that looks for another one by its name takes
 // the mode of a file too, and goes on to the next place where it may not be run: so that is noted beside.
 static _Atomic uint64_t looks;
@@ -883,7 +898,7 @@ static long looked(long answer, int dir, const char *path, const void *from) {
             && !K4(SYS_newfstatat, dir, path, &s, 0) && S_ISREG(s.st_mode))
             note_rights(X_OK, K4(SYS_faccessat, dir, path, X_OK, 0) == 0, 0, LOOKS, dir, path, from);
     } else if (error == ENOENT || error == ENOTDIR) note_at('s', LOOKS, dir, path, from);
-    else closed_above(error, LOOKS, dir, path, from);
+    else note_failed(error, LOOKS, dir, path, from);
     look_is_over(from);
     errno = error;
     return answer;
@@ -1016,7 +1031,7 @@ static long looked_stat(long answer, mode_t mode, int dir, const char *path, con
 static long answered(int worked, int dir, const char *path, const void *from) {
     if (worked) note_at('l', LOOKS, dir, path, from);
     else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
-    else closed_above(errno, LOOKS, dir, path, from);
+    else note_failed(errno, LOOKS, dir, path, from);
     look_is_over(from);
     return worked;
 }
@@ -1024,16 +1039,14 @@ static long answered(int worked, int dir, const char *path, const void *from) {
 // After a call that failed to make, change or take away a name: what the failure depended on. ENOENT and ENOTDIR can be
 // about another part of the path or the other name, so an s only where nothing is there when this looks, else an l. An
 // l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`, an
-// o for a directory on the way that may not be searched. Nothing where the arguments were bad.
+// o for a directory on the way that may not be searched, and for each other error what is at the path.
 static void failed_at(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
     char kind = 0;
     if (error == ENOENT || error == ENOTDIR) {
-        struct stat s;
-        long there = path ? K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) : -EFAULT;
-        kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';
+        kind = at_the_path(dir, path) == 'l' ? 'l' : path ? 's' : 0;
     } else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';
     else if (error == ENOTEMPTY) kind = 'd';
-    if (!(what & OPENS)) closed_above(error, what, dir, path, from);
+    else if (what & OPENS || !closed_above(error, what, dir, path, from)) kind = at_the_path(dir, path);
     if (kind) note_at(kind, what, dir, path, from);
 }
 
@@ -2227,8 +2240,8 @@ static void look_before_load(const char *file) {
     if (!listening() || !file || !strchr(file, '/') || strchr(file, '$')) return;
     struct stat s;
     long there = K4(SYS_newfstatat, AT_FDCWD, file, &s, 0);
-    if (there == -ENOENT || there == -ENOTDIR) failed_at((int)-there, 0, 0, AT_FDCWD, file, NULL);
-    else if (!there && !installed(file)) note_at('r', 0, AT_FDCWD, file, NULL);
+    if (there) failed_at((int)-there, 0, 0, AT_FDCWD, file, NULL);
+    else if (!installed(file)) note_at('r', 0, AT_FDCWD, file, NULL);
 }
 
 // Where to go on, or NULL and then the answer.
@@ -2487,6 +2500,7 @@ static int walk_new(const char *path, const struct stat *s, int flag, struct FTW
     int answer = real_(path_, __VA_ARGS__); \
     walking = before; \
     if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL); \
+    else note_at('l', LOOKS, AT_FDCWD, path_, NULL); \
     return answer
 #define AS(type, function) ((type)(void (*)(void))function)
 OUT int ftw(const char *p, __ftw_func_t f, int n) {
@@ -2517,12 +2531,14 @@ FIRST(nftw);
 FIRST(nftw64);
 
 // fts: a directory that it is about to read, by the path from the directory where fts is then; an entry that it could not
-// look at (FTS_NS), what that depended on.
+// look at (FTS_NS), what that depended on; and an l for a path that was given and is no directory.
+static int is_given(int level, int info) { return level == FTS_ROOTLEVEL && info != FTS_DP; }
 OUT FTSENT *fts_read(FTS *f) {
     REAL(fts_read, NULL);
     FTSENT *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && e->fts_info == FTS_NS) failed_at(e->fts_errno, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
+    else if (e && is_given(e->fts_level, e->fts_info)) note_at('l', LOOKS, AT_FDCWD, e->fts_accpath, NULL);
     return e;
 }
 OUT FTSENT64 *fts64_read(FTS64 *f) {
@@ -2530,6 +2546,7 @@ OUT FTSENT64 *fts64_read(FTS64 *f) {
     FTSENT64 *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && e->fts_info == FTS_NS) failed_at(e->fts_errno, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
+    else if (e && is_given(e->fts_level, e->fts_info)) note_at('l', LOOKS, AT_FDCWD, e->fts_accpath, NULL);
     return e;
 }
 

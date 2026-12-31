@@ -73,7 +73,8 @@ Nothing names these:
   `os.stat("tool").st_mode`, when a `chmod` follows. What `os.access` says is compared;
 - that a directory on the way can be searched, where it was: `open("data/words.txt")`, when a
   `chmod a-x data` follows. The stage would fail, or do without the file;
-- the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
+- the extended attributes of a file: `os.getxattr("words.txt", "user.note")`. The record says that
+  the file was looked at. A stage whose result depends on an attribute takes it as a parameter;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - where the host gave `install` no library: a look past `os`, or by a name that was taken from it
   before that, `posix.stat("maybe.txt")`; and what the C code of Python itself asks, as `ctypes`,
