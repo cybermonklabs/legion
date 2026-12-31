@@ -3964,7 +3964,7 @@ func (r *outbox) startsSeen(row record.OutboxRow, payload record.SuperviseReques
 	if machine, found := r.supervisor.Machine(token); found {
 		seen = machine.Starts()
 	}
-	return &seen, nil
+	return nil, nil
 }
 
 func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, starts *uint64) error {
