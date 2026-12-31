@@ -60,10 +60,12 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       "two sessions acting as one role's holder",
 		NamedOutcomeSource: "dispatch://INFRA-7052/spec#b-storage-expect-empty",
+		ControlsShow:       "two_holders",
 		NoRead:             noRead,
 		Account:            "$G",
 		Stream:             "KV_" + bus.RoleClaimBucket,
-		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
+		Subject:            claimSubject,
+		Reads:              []string{claimSubject},
 		Shape:              shape,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
@@ -94,11 +96,23 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	}
 }
 
+const claimSubject = "$KV." + bus.RoleClaimBucket + "." + faultRole
+
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"two_holders", "lost"}},
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
-			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+			None:       "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+			EveryBuild: true,
 		},
+	},
+	lastseqfault.BeforeLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {Harms: []string{"two_holders", "lost"}},
 	},
 }
 

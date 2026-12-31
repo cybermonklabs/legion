@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, `/priorities` and a priority's history give no key, title or count of that project's issues to a person who does not see the project.
+  They gave them to every full member.
+time: 2026-12-31T02:45:00Z
+custom:
+  Issue: INFRA-10020

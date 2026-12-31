@@ -93,7 +93,7 @@ func publicEventsUseSharedRead(t *testing.T) {
 	for id := head - 5; id <= head; id++ {
 		a, event := testserver.NextEvent(t, alice, "events")
 		b := testserver.EventFeedEvent(t, bob, "events")
-		if event.ID != id || event.Type != "seeded" || event.IssueKey == nil || *event.IssueKey != issue {
+		if event.ID != id || event.Type != "decision.kept" || event.IssueKey == nil || *event.IssueKey != issue {
 			t.Fatalf("live event = %+v, want seeded event %d of %s", event, id, issue)
 		}
 		if !reflect.DeepEqual(a, b) {

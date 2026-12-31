@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -21,9 +22,9 @@ import (
 func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	serve := func(token claim.Token, hello shimwire.LauncherHello) (*launcherSession, net.Conn) {
+	serve := func(token claim.Token, hello shimwire.LauncherHello) (*launcherconn.Session, net.Conn) {
 		t.Helper()
-		session := launchers.accept(token, testTree, time.Time{}, hello)
+		session := launchers.Accept(token, testTree, time.Time{}, hello)
 		server, peer := net.Pipe()
 		t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 		go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -37,7 +38,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	serve(claim.Token("legion-legion-legion-208-architect"), shimwire.LauncherHello{PodUID: "pod-b", LauncherID: "other-pod", ReadsWorkspace: true})
 	session, peer := serve(reader, shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 
-	chosen := testwait.Until(t, "a launcher of pod-a that says it reads a workspace", func() (*launcherSession, bool) {
+	chosen := testwait.Until(t, "a launcher of pod-a that says it reads a workspace", func() (*launcherconn.Session, bool) {
 		s, _ := launchers.podLaunchers(testTree, "pod-a")
 		return s, s != nil
 	})
@@ -45,7 +46,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 		t.Fatalf("the launcher asked to read pod-a's workspace = %v, want the one of pod-a that said it reads one (%s)", chosen, reader)
 	}
 	if none, _ := launchers.podLaunchers(testTree, "pod-c"); none != nil {
-		t.Fatalf("a pod with no launcher was given launcher %s to read through", none.token)
+		t.Fatalf("a pod with no launcher was given launcher %s to read through", none.Token)
 	}
 
 	answered := make(chan error, 1)
@@ -70,7 +71,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 			Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Count: 0, SideHeads: true})
 	}()
 	ctx := testwait.Context(t)
-	answer, _, err := launchers.requestSession(ctx, chosen, shimwire.WorkspaceWork{ID: "read-1", Issue: testTree, TimeoutMs: 1000}, "read-1")
+	answer, _, err := launchers.RequestSession(ctx, chosen, shimwire.WorkspaceWork{ID: "read-1", Issue: testTree, TimeoutMs: 1000}, "read-1")
 	if err != nil {
 		t.Fatalf("the read through the launcher: %v", err)
 	}
@@ -85,7 +86,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, budget ...time.Duration) (runtime.WorkspaceWork, time.Duration, error) {
 	t.Helper()
 	launchers := testLaunchers()
-	session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
+	session := launchers.Accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
 		shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
@@ -234,7 +235,7 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			launchers := testLaunchers()
-			session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
+			session := launchers.Accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
 				shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 			server, peer := net.Pipe()
 			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
@@ -351,7 +352,7 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 
 func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *atomic.Int32 {
 	t.Helper()
-	session := g.r.launchers.accept(token, testTree, time.Time{},
+	session := g.r.launchers.Accept(token, testTree, time.Time{},
 		shimwire.LauncherHello{LauncherID: "reader-" + string(token), PodUID: podUID, ReadsWorkspace: true})
 	server, client := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = client.Close() })
@@ -415,7 +416,7 @@ func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testi
 	}
 
 	for _, token := range []claim.Token{workerToken, otherToken} {
-		launcherSessionOf(g, token).close()
+		launcherSessionOf(g, token).Close()
 	}
 	work, err = g.r.PodWorkspaceWork(g.ctx, testTree, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") || work.PodUID != pod {
