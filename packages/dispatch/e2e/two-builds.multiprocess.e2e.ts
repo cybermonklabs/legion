@@ -770,7 +770,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         ]
       : []),
     {
-      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
