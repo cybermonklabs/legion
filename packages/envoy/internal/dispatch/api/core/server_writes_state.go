@@ -16,9 +16,11 @@ type ServerWriteState struct {
 	RequestKeyLease, RequestKeyRenewal, RequestKeyRunLimit time.Duration                         `json:"-" dispatch:"private"`
 	Receiving                                              ReceivingBodies                       `json:"-" dispatch:"private"`
 	RepeatFoundInFlight                                    func()                                `json:"-" dispatch:"private"`
+	NameSteps                                              NameSteps                             `json:"-" dispatch:"private"`
 	StatusChangeAfterStep                                  func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
 	DecodedWriteStepped                                    func()                                `json:"-" dispatch:"private"`
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
 	TreeLocks                                              TreeLockSeries                        `json:"-" dispatch:"private"`
+	LockBackOffs                                           LockBackOffSeries                     `json:"-" dispatch:"private"`
 }
