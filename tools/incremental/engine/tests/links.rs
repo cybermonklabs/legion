@@ -752,3 +752,29 @@ fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_made() {
     let ends = scratch.drive(&mut plugin);
     assert_eq!(scratch.read("r.out"), at(&scratch, "link"), "{ends:?}");
 }
+
+/// What the engine reads counts as what a host read before only where nobody wrote there since. The engine has a look at the path,
+/// somebody writes the file, and only then the engine reads it: the host read what was there before that. Where nothing was
+/// written, each path is looked at once, also a directory that many of the files are in.
+#[test]
+fn what_a_host_read_is_not_what_somebody_wrote_after_the_look_at_it() {
+    let scratch = Scratch::new();
+    let paths = ["a/in", "a/more", "b/in", "b/more"];
+    paths.iter().for_each(|path| scratch.write(path, "1"));
+    sleep(Duration::from_millis(60));
+    let (then, at) = (Instant::now(), SystemTime::now());
+    let engine = scratch.engine_of_host();
+    engine.share_looks();
+    let read = engine.as_read(then, at, paths.map(file).to_vec()).unwrap();
+    assert!(read.iter().all(|(_, answer)| answer.is_some()), "nobody wrote anything: {read:?}");
+    assert_eq!(engine.looked_again(), 0, "looks at a path that was looked at before");
+
+    let engine = scratch.engine_of_host();
+    engine.share_looks();
+    let link = engine.as_read(then, at, vec![Question::Link("a/in".to_owned())]).unwrap();
+    assert!(link[0].1.is_some(), "UNKNOWN: it changed before the write, so this shows nothing: {link:?}");
+    sleep(Duration::from_millis(60));
+    scratch.write("a/in", "2");
+    let read = engine.as_read(then, at, vec![file("a/in")]).unwrap();
+    assert_eq!(read[0].1, None, "the host read \"1\"");
+}
