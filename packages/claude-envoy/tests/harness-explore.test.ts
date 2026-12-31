@@ -205,6 +205,7 @@ function openRun(run: number): ExploreRun {
       session: host.claude.session(),
       saves: savedLists(records(sessionID)).length,
       topics,
+      named: [topic],
       at: process.now(),
       calls: model.log().length,
       outcome: "pending",
@@ -251,6 +252,7 @@ function openRun(run: number): ExploreRun {
       session: sessionID,
       saves: savedLists(records(sessionID)).length,
       topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
+      named: [ISSUE],
       at: process.now(),
       calls: model.log().length,
     })
@@ -479,8 +481,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     ["p1:dispatch-removal:between-follows", "p1:unfollow:base"],
     ["p1:dispatch-removal:between-follows", "p1:stop"],
     ["p1:reconnect", "p1:dispatch-removal:between-follows"],
+    ["p1:follow:base", "p1:unfollow:issue"],
+    ["p1:follow:base", "p1:unfollow:twin"],
+    ["p1:follow:base", "p1:dispatch-removal"],
   ])(
-    "a removal between two follows is judged by what was asked for last: %s %s",
+    "a removal beside or between follows is judged by what was asked for last: %s %s",
     async (...steps) => {
       expect(
         await playSteps(

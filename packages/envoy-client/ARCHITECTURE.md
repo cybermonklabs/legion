@@ -1292,6 +1292,8 @@ Every other unsubscribe has the 12 seconds under both.
 `createListenerModel({ age })` sets the rule for one row, and `HARNESS_LISTENER=older` sets it for each row and search that names none.
 The judge (`test/harness-invariants.ts`) sees what the user did, the listener's row, what each host shows and what it saved, and nothing of how a host orders its calls.
 A crash or a stop can cut an act off, and the judge then settles it by what was saved when the next process started, or at that end where none did.
+Each follow, unfollow and removal in its schedule carries the names it was asked for (`named`).
+So a removal of a wide form ends its base topic in the judge's reading only where nobody asked for that topic by its own name.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

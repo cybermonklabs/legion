@@ -51,6 +51,7 @@ export type ScheduleEntry =
       readonly session?: string;
       readonly saves?: number;
       readonly topics: readonly string[];
+      readonly named?: readonly string[];
       readonly at: number;
       readonly calls: number;
       readonly outcome: ActOutcome;
@@ -61,6 +62,7 @@ export type ScheduleEntry =
       readonly session?: string;
       readonly saves?: number;
       readonly topics: readonly string[];
+      readonly named?: readonly string[];
       readonly at: number;
       readonly calls: number;
     };
@@ -239,8 +241,48 @@ function opOf(act: Act | Removal): "subscribe" | "unsubscribe" {
   return act.kind === "follow" ? "subscribe" : "unsubscribe";
 }
 
-function placedActs(schedule: readonly ScheduleEntry[], log: readonly Arrival[]): Placed[] {
-  const acts = schedule.flatMap((entry, position) => (isAct(entry) ? [{ entry, position }] : []));
+function endedTopics(
+  acts: readonly (Act | Removal)[],
+  lives: ReadonlyMap<string, Life>
+): readonly (readonly string[])[] {
+  const asked = new Set<string>();
+  return acts.map((act) => {
+    if (act.kind !== "removal" && changedNothing(act)) return act.topics;
+    const isNamed = (topic: string) => holds(act.named, topicIdentity(topic));
+    const isFollow = act.kind === "follow";
+    const topics = act.topics.filter(
+      (topic) =>
+        isFollow || act.named === undefined || isNamed(topic) || !asked.has(topicIdentity(topic))
+    );
+    const life = isPending(act) ? lives.get(act.process) : undefined;
+    const cutOff = life?.end === undefined || isPending(life.end) ? undefined : life;
+    const saved = cutOff === undefined ? undefined : (cutOff.savedAtNextStart ?? cutOff.end?.saved);
+    for (const topic of isFollow ? topics.filter(isNamed) : topics) {
+      const identity = topicIdentity(topic);
+      const isAsked = cutOff === undefined ? isFollow : holds(saved?.asked, identity);
+      if (isAsked) asked.add(identity);
+      else asked.delete(identity);
+    }
+    return topics;
+  });
+}
+
+function placedActs(
+  schedule: readonly ScheduleEntry[],
+  log: readonly Arrival[],
+  lives: ReadonlyMap<string, Life>
+): Placed[] {
+  const entries = schedule.flatMap((entry, position) =>
+    isAct(entry) ? [{ entry, position }] : []
+  );
+  const ended = endedTopics(
+    entries.map(({ entry }) => entry),
+    lives
+  );
+  const acts = entries.map(({ entry, position }, at) => ({
+    entry: { ...entry, topics: ended[at] ?? [] },
+    position,
+  }));
   return acts.map(({ entry, position }, at): Placed => {
     if (entry.kind !== "removal") {
       return { ...entry, position, owed: entry.kind === "unfollow" && entry.outcome === "owed" };
@@ -292,8 +334,8 @@ function livesOf(schedule: readonly ScheduleEntry[]): Map<string, Life> {
 }
 
 function reading({ schedule, log }: Observation) {
-  const acts = placedActs(schedule, log);
   const lives = livesOf(schedule);
+  const acts = placedActs(schedule, log, lives);
   const forever: Life = { from: 0, until: Number.POSITIVE_INFINITY };
   const concurrent = (one: string, other: string): boolean => {
     const first = lives.get(one) ?? forever;
