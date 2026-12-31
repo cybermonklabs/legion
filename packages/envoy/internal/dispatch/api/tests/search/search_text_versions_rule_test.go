@@ -410,11 +410,14 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	built := time.Since(began)
 
 	trace := &testserver.SpeedTrace{Settings: true}
-	tracedB := *b
-	tracedB.Pool = storetest.Traced(t, b.Pool, trace, nil)
+	tracedB := &store.Store{Pool: storetest.Traced(t, b.Pool, trace, nil)}
+	tracedB.FileSearch = b.FileSearch
+	tracedB.TextVersionsReachMargin = b.TextVersionsReachMargin
+	servedB := r3Served(t, tracedB)
+	servedB.database = b
 	databases := []r3Database{
 		{"A (filled, no sweep)", r3Served(t, a)},
-		{"B (filled and swept)", r3Served(t, &tracedB)},
+		{"B (filled and swept)", servedB},
 		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
 		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
 	}
