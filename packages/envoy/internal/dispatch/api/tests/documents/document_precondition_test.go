@@ -515,7 +515,7 @@ func TestAMarkerDeleteUnderNoGuardRemovesTheWholeItem(t *testing.T) {
 	handler, _, _ := testserver.PreconditionTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Marker delete unguarded", "- Parent\n  - Child\n- Other\n")
 	artifact := issue.PrimaryArtifactID
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "delete", "find": "- Parent"}},
 	}, "alice")
 	if response.Code != http.StatusOK {
