@@ -351,6 +351,11 @@ func stCheck(c stCase) stOutcome {
 	}
 	published := mergewindow.Evaluate(s, a)
 	judged := mergewindow.EvaluateJudged(js, ja)
+	if recordEvaluations {
+		recordEvaluation("st-answers", o.key, a)
+		recordEvaluation("st-published", o.key, published)
+		recordEvaluation("st-judged", o.key, judged)
+	}
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {
