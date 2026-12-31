@@ -4,9 +4,11 @@ package apitest
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -67,4 +69,20 @@ func (f *FakeListener) UnsubscribeCalls() []UnsubscribeCall {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return append([]UnsubscribeCall(nil), f.Calls...)
+}
+
+func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
+	t.Helper()
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	answer := DecodeBody[map[string]struct {
+		EventIDs []int64 `json:"event_ids"`
+	}](t, response)
+	named := answer["write_recipients"].EventIDs
+	if len(answer) != 1 || len(named) != 1 {
+		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, body)
+	}
+	return named[0]
 }

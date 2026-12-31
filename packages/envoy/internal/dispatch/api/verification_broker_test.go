@@ -56,10 +56,11 @@ func TestDispatchRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
 			})
 			broker.Says(token, answer)
 			request := key.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
-			if _, _, err := deps.BrokerTokens.LiveKeptUntil(t.Context(), request); err != nil {
+			_, deadline, err := deps.BrokerTokens.LiveKeptUntil(t.Context(), request)
+			if err != nil {
 				t.Fatal(err)
 			}
-			clk.Advance(time.Duration(*answer.ValidFor)*time.Second - time.Millisecond)
+			clk.Advance(deadline.Sub(clk.Now()) - time.Millisecond)
 			response := httpServe(handler, request)
 			if response.Code != row.want || (row.held && gateRefusalOf(response).Code != apicode.MembershipHeld.V1Name()) {
 				t.Fatalf("after proof recording crossed the deadline: status %d %s; want status %d", response.Code, response.Body.String(), row.want)

@@ -37,5 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.CIVerificationQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.CIVerificationNotFound, Code: apicode.NotFound},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

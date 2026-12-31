@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -145,6 +146,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if len(results.NoBranchNoResult) > 0 {
+		pullHeads, err := g.pullHeadsOf(ctx, row)
+		if err != nil {
+			return mergebot.IssueResults{}, err
+		}
+		results.NoBranchNoResult = withoutNewestFailures(atHead, results.NoBranchNoResult, pullHeads)
+	}
 	results.Failing = append(results.Failing, taskResult.failing...)
 	results.MissingEvidence, results.EvidenceHead = taskResult.missing, taskResult.evidenceHead
 	if failed := mergebot.WindowCheckFailuresAt(ctx, repo, head); len(failed) > 0 {
@@ -191,6 +199,26 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	return results, nil
+}
+
+func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
+	if err := g.faults["former heads"]; err != nil {
+		return nil, err
+	}
+	rows, err := g.s.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
+		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
+	}
+	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
+	}
+	heads := map[string]bool{strings.ToLower(row.HeadSHA): true}
+	for _, sha := range former {
+		heads[strings.ToLower(sha)] = true
+	}
+	return heads, nil
 }
 
 func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, head, from string, checks []displaymodel.CheckBlock, applicable []string) error {
@@ -456,4 +484,26 @@ const gateReadAtHead = "at head"
 
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
+}
+
+func withoutNewestFailures(checks []displaymodel.CheckBlock, waived []string, pullHeads map[string]bool) []string {
+	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
+		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })
+		return at >= 0 && newestResultFailed(checks[at], pullHeads)
+	})
+}
+
+func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool) bool {
+	var newest *displaymodel.CheckResult
+	for i := range check.Results {
+		result := &check.Results[i]
+		if result.Retracted != nil || result.NotCounted != "" || !pullHeads[strings.ToLower(result.CommitSHA)] {
+			continue
+		}
+		if newest == nil || result.OrderTime().After(newest.OrderTime()) ||
+			result.OrderTime().Equal(newest.OrderTime()) && result.ID > newest.ID {
+			newest = result
+		}
+	}
+	return newest != nil && newest.Verdict == "fail"
 }

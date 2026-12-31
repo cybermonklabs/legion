@@ -64,6 +64,7 @@ export function useThreadActions(
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
   const queue = useCommentActionQueue({
+    comments: undefined,
     issue: issueKey,
     onSuccess: async ({ id: done }) => {
       await Promise.all([

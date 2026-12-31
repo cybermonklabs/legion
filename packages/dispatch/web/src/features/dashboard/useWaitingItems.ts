@@ -213,17 +213,16 @@ export interface WaitingView {
 }
 
 export interface WaitingOptions {
-  readonly fullIssue?: boolean;
   readonly trees?: boolean;
 }
 
 export function useWaitingItems(
   issueKey: string,
-  { fullIssue = false, trees = false }: WaitingOptions = {}
+  { trees = false }: WaitingOptions = {}
 ): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
+  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(

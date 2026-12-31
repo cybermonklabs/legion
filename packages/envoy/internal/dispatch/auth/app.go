@@ -51,11 +51,6 @@ func ReadApp(path string) (*AppConfig, error) {
 }
 
 func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error) {
-	clientID := getenv("DISPATCH_APP_CLIENT_ID")
-	if clientID == "" {
-		return nil, nil
-	}
-
 	pem := ""
 	if value := getenv("DISPATCH_APP_PEM_B64"); value != "" {
 		var err error
@@ -67,7 +62,7 @@ func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error)
 		ID:       appID,
 		Slug:     getenv("DISPATCH_APP_SLUG"),
 		Name:     getenv("DISPATCH_APP_NAME"),
-		ClientID: clientID,
+		ClientID: getenv("DISPATCH_APP_CLIENT_ID"),
 		PEM:      pem,
 	}, nil
 }

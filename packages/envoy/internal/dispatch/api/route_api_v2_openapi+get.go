@@ -53,6 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OpaqueContentTypes: []string{"application/json"},
 			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceTokenOffRouteRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceTokenOffRouteRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

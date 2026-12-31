@@ -18,9 +18,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"only named it. " + core.EventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + core.LimitedEventAudience + childEventFeedDescription,
 		Handler:  (&server{Server: s}).listIssueEventsV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: core.SeqPosition,
-		Query:    core.OwnerEventsV2Query{},
-		List:     core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
-		Refusals: core.ListRefusals(core.PositionRefusal, core.IssueMissingRefusal),
+		Query:       core.OwnerEventsV2Query{},
+		List:        core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
+		Refusals:    core.ListRefusals(core.PositionRefusal, core.IssueMissingRefusal, core.EventIDsPastCapRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

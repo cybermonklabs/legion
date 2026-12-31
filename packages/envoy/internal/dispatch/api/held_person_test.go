@@ -619,7 +619,10 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 	t.Run("a broker token's socket, held through introspection alone", func(t *testing.T) {
 		t.Parallel()
 		answer := liveNamedTokenAt("", time.Now())
-		heartbeat := time.Duration(*answer.ValidFor) * time.Second
+		heartbeat, err := ciphertoken.ValidFor(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		broker := ciphertokentest.NewStubBroker(t)

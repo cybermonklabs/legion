@@ -20,10 +20,11 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
+// Credential is a process's NATS credential as its settings give it. It holds a seed only where
+// SeedVariable names the variable the seed came from: Seed alone is no credential.
 type Credential struct {
 	Seed         string
 	SeedVariable string
-	SeedSet      bool
 
 	ServiceTokenFile    string
 	ServiceTokenFileSet bool
@@ -34,10 +35,6 @@ type Credential struct {
 	seedFile string
 }
 
-func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
-	return EnvironmentCredential(lookup).Option()
-}
-
 // EnvironmentCredential is the Credential that lookup's four credential variables name: the seed's
 // variable is NATS_NKEY_SEED_FILE when it is set, the file winning over NATS_NKEY_SEED as it
 // always has. It opens no file.
@@ -46,9 +43,9 @@ func EnvironmentCredential(lookup func(string) (string, bool)) Credential {
 	c.ServiceTokenFile, c.ServiceTokenFileSet = lookup(ServiceTokenFileEnvVar)
 	c.ServiceGoogleAudience, c.ServiceGoogleAudienceSet = lookup(ServiceGoogleAudienceEnvVar)
 	if file, set := lookup(NkeySeedFileEnvVar); set {
-		c.SeedVariable, c.SeedSet, c.seedFile = NkeySeedFileEnvVar, true, file
+		c.SeedVariable, c.seedFile = NkeySeedFileEnvVar, file
 	} else if seed, set := lookup(NkeySeedEnvVar); set {
-		c.Seed, c.SeedVariable, c.SeedSet = seed, NkeySeedEnvVar, true
+		c.Seed, c.SeedVariable = seed, NkeySeedEnvVar
 	}
 	return c
 }
@@ -85,7 +82,7 @@ func (c Credential) Option() (nats.Option, Keeper, error) {
 		}
 		option, keeper := Service(ServiceGoogle(audience, ServiceGoogleAudienceEnvVar))
 		return option, keeper, nil
-	case c.SeedSet:
+	case c.SeedVariable != "":
 		option, err := c.nkey()
 		return option, nil, err
 	}
@@ -93,7 +90,7 @@ func (c Credential) Option() (nats.Option, Keeper, error) {
 }
 
 func (c Credential) StaticUser() bool {
-	return c.SeedSet && !c.ServiceTokenFileSet && !c.ServiceGoogleAudienceSet
+	return c.SeedVariable != "" && !c.ServiceTokenFileSet && !c.ServiceGoogleAudienceSet
 }
 
 func (c Credential) variables() []string {
@@ -104,17 +101,10 @@ func (c Credential) variables() []string {
 	if c.ServiceGoogleAudienceSet {
 		named = append(named, ServiceGoogleAudienceEnvVar)
 	}
-	if c.SeedSet {
-		named = append(named, c.seedVariable())
+	if c.SeedVariable != "" {
+		named = append(named, c.SeedVariable)
 	}
 	return named
-}
-
-func (c Credential) seedVariable() string {
-	if c.SeedVariable == "" {
-		return NkeySeedEnvVar
-	}
-	return c.SeedVariable
 }
 
 // String names the variables c was read from, as "NATS credential from NATS_NKEY_SEED_FILE", or
@@ -147,23 +137,22 @@ func (c Credential) MarshalJSON() ([]byte, error) {
 }
 
 func (c Credential) nkey() (nats.Option, error) {
-	variable := c.seedVariable()
 	if c.seedFile == "" {
 		seed := strings.TrimSpace(c.Seed)
 		if seed == "" {
-			return nil, fmt.Errorf("%s is set but empty", variable)
+			return nil, fmt.Errorf("%s is set but empty", c.SeedVariable)
 		}
-		return nkeyOption(seed, variable)
+		return nkeyOption(seed, c.SeedVariable)
 	}
 	contents, err := os.ReadFile(c.seedFile)
 	if err != nil {
-		return nil, fmt.Errorf("%s names a file that could not be read: %w", variable, redact.File(err))
+		return nil, fmt.Errorf("%s names a file that could not be read: %w", c.SeedVariable, redact.File(err))
 	}
 	seed := strings.TrimSpace(string(contents))
 	if seed == "" {
-		return nil, fmt.Errorf("%s names %s, which is empty", variable, c.seedFile)
+		return nil, fmt.Errorf("%s names %s, which is empty", c.SeedVariable, c.seedFile)
 	}
-	return nkeyOption(seed, fmt.Sprintf("%s (%s)", variable, c.seedFile))
+	return nkeyOption(seed, fmt.Sprintf("%s (%s)", c.SeedVariable, c.seedFile))
 }
 
 func nkeyOption(seed, source string) (nats.Option, error) {

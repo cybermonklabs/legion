@@ -2,7 +2,6 @@ package textversions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -56,38 +56,25 @@ var versionRules = map[string]rule{
 
 var errUnreadablePayload = errors.New("the keyword rules cannot read this event's payload")
 
-type issuePayload struct {
-	Key               *string `json:"key"`
-	Title             *string `json:"title"`
-	PrimaryArtifactID *string `json:"primary_artifact_id"`
-}
-
-type artifactVersionPayload struct {
-	ArtifactID *string `json:"artifact_id"`
-	Version    *struct {
-		Number *int32 `json:"number"`
-		Size   int64  `json:"size"`
-	} `json:"version"`
-}
-
 type postPayload struct {
-	ID            *string `json:"id"`
-	IssueKey      *string `json:"issue_key"`
-	Body          *string `json:"body"`
-	BodyTruncated bool    `json:"body_truncated"`
+	ID            string
+	IssueKey      *string
+	Body          string
+	NoBody        bool
+	BodyTruncated bool
 }
 
-type askPayload struct {
-	ID       *string `json:"id"`
-	IssueKey *string `json:"issue_key"`
-	Question *string `json:"question"`
-}
-
-func decodePayload(e event, payload any) error {
-	if err := json.Unmarshal(e.Payload, payload); err != nil {
-		return fmt.Errorf("%w: %v", errUnreadablePayload, err)
+func declaredPayload[T any](e event) (T, error) {
+	var zero T
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return zero, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	return nil
+	payload, ok := model.DecodedEventPayload(model.Event{Payload: stored}).(T)
+	if !ok {
+		return zero, fmt.Errorf("%w: a %s holds no %T", errUnreadablePayload, e.Type, zero)
+	}
+	return payload, nil
 }
 
 func missing(field string) error {
@@ -118,36 +105,36 @@ func newVersion(e event, kind, id string, issueKey *string) (version, error) {
 	}, nil
 }
 
-func issueKeyOf(e event, p issuePayload) (string, error) {
+func issueKeyOf(e event, p model.IssueEventPayload) (string, error) {
 	switch {
-	case p.Key != nil && *p.Key != "":
-		return *p.Key, nil
+	case p.Key != "":
+		return p.Key, nil
 	case e.IssueKey != nil && *e.IssueKey != "":
 		return *e.IssueKey, nil
 	}
 	return "", missing("key")
 }
 
-func primaryDocumentOf(p issuePayload) (*string, error) {
+func primaryDocumentOf(p model.IssueEventPayload) (*string, error) {
 	switch {
-	case p.PrimaryArtifactID == nil || *p.PrimaryArtifactID == "":
+	case p.PrimaryArtifactID == "":
 		return nil, nil
-	case !isUUID(*p.PrimaryArtifactID):
+	case !isUUID(p.PrimaryArtifactID):
 		return nil, notUUID("primary_artifact_id")
 	}
-	return p.PrimaryArtifactID, nil
+	return &p.PrimaryArtifactID, nil
 }
 
 func issueCreated(e event, _ latestVersion) (version, bool, error) {
-	var p issuePayload
-	if err := decodePayload(e, &p); err != nil {
+	p, err := declaredPayload[model.IssueEventPayload](e)
+	if err != nil {
 		return version{}, false, err
 	}
 	key, err := issueKeyOf(e, p)
 	if err != nil {
 		return version{}, false, err
 	}
-	if p.Title == nil {
+	if p.NoTitle {
 		return version{}, false, missing("title")
 	}
 	primary, err := primaryDocumentOf(p)
@@ -158,7 +145,7 @@ func issueCreated(e event, _ latestVersion) (version, bool, error) {
 	if err != nil {
 		return version{}, false, err
 	}
-	v.Body = *p.Title
+	v.Body = p.Title
 	if primary != nil {
 		first := int32(1)
 		v.SpecArtifactID, v.SpecVersion = primary, &first
@@ -167,15 +154,15 @@ func issueCreated(e event, _ latestVersion) (version, bool, error) {
 }
 
 func issueRetitled(e event, latest latestVersion) (version, bool, error) {
-	var p issuePayload
-	if err := decodePayload(e, &p); err != nil {
+	p, err := declaredPayload[model.IssueEventPayload](e)
+	if err != nil {
 		return version{}, false, err
 	}
 	key, err := issueKeyOf(e, p)
 	if err != nil {
 		return version{}, false, err
 	}
-	if p.Title == nil {
+	if p.NoTitle {
 		return version{}, false, missing("title")
 	}
 	primary, err := primaryDocumentOf(p)
@@ -183,14 +170,14 @@ func issueRetitled(e event, latest latestVersion) (version, bool, error) {
 		return version{}, false, err
 	}
 	prior := latest(kindIssue, key)
-	if prior != nil && prior.Body == *p.Title {
+	if prior != nil && prior.Body == p.Title {
 		return version{}, false, nil
 	}
 	v, err := newVersion(e, kindIssue, key, &key)
 	if err != nil {
 		return version{}, false, err
 	}
-	v.Body = *p.Title
+	v.Body = p.Title
 	v.SpecArtifactID = primary
 	if prior != nil && prior.SpecArtifactID != nil {
 		v.SpecArtifactID, v.SpecVersion = prior.SpecArtifactID, prior.SpecVersion
@@ -202,29 +189,33 @@ func primaryDocumentVersion(e event, latest latestVersion) (version, bool, error
 	if e.IssueKey == nil {
 		return version{}, false, nil
 	}
-	var p artifactVersionPayload
-	if err := decodePayload(e, &p); err != nil {
+	p, err := declaredPayload[model.ArtifactVersionEventPayload](e)
+	if err != nil {
 		return version{}, false, err
 	}
-	if p.ArtifactID == nil {
+	if p.NoArtifactID {
 		return version{}, false, missing("artifact_id")
 	}
-	if !isUUID(*p.ArtifactID) {
+	if !isUUID(p.ArtifactID) {
 		return version{}, false, notUUID("artifact_id")
 	}
-	if p.Version == nil || p.Version.Number == nil {
+	if p.NoVersionNumber {
 		return version{}, false, missing("version.number")
+	}
+	number := int32(p.Version.Number)
+	if int(number) != p.Version.Number {
+		return version{}, false, fmt.Errorf("%w: its version.number %d is out of range", errUnreadablePayload, p.Version.Number)
 	}
 	key := *e.IssueKey
 	prior := latest(kindIssue, key)
-	if prior != nil && prior.SpecArtifactID != nil && *prior.SpecArtifactID != *p.ArtifactID {
+	if prior != nil && prior.SpecArtifactID != nil && *prior.SpecArtifactID != p.ArtifactID {
 		return version{}, false, nil
 	}
 	v, err := newVersion(e, kindIssue, key, &key)
 	if err != nil {
 		return version{}, false, err
 	}
-	v.SpecArtifactID, v.SpecVersion = p.ArtifactID, p.Version.Number
+	v.SpecArtifactID, v.SpecVersion = &p.ArtifactID, &number
 	if prior != nil {
 		v.Body, v.BodyFrom = prior.Body, prior.BodyFrom
 	}
@@ -237,22 +228,22 @@ func postVersion(kind string, onlyWhenChanged bool) rule {
 		if err != nil || !ok {
 			return version{}, false, err
 		}
-		if p.Body == nil {
+		if p.NoBody {
 			return version{}, false, missing("body")
 		}
-		if p.BodyTruncated && !isUUID(*p.ID) {
+		if p.BodyTruncated && !isUUID(p.ID) {
 			return version{}, false, notUUID("id")
 		}
 		if onlyWhenChanged && !p.BodyTruncated {
-			if prior := latest(kind, *p.ID); prior != nil && prior.Body == *p.Body {
+			if prior := latest(kind, p.ID); prior != nil && prior.Body == p.Body {
 				return version{}, false, nil
 			}
 		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
+		v, err := newVersion(e, kind, p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
-		v.Body, v.BodyTruncated = *p.Body, p.BodyTruncated
+		v.Body, v.BodyTruncated = p.Body, p.BodyTruncated
 		return v, true, nil
 	}
 }
@@ -263,10 +254,10 @@ func deletedPostVersion(kind string) rule {
 		if err != nil || !ok {
 			return version{}, false, err
 		}
-		if prior := latest(kind, *p.ID); prior != nil && prior.Body == "" {
+		if prior := latest(kind, p.ID); prior != nil && prior.Body == "" {
 			return version{}, false, nil
 		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
+		v, err := newVersion(e, kind, p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
@@ -275,11 +266,20 @@ func deletedPostVersion(kind string) rule {
 }
 
 func decodePost(e event, kind string) (postPayload, *string, bool, error) {
-	var p postPayload
-	if err := decodePayload(e, &p); err != nil {
-		return postPayload{}, nil, false, err
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return postPayload{}, nil, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	if p.ID == nil || *p.ID == "" {
+	var p postPayload
+	switch post := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
+	case model.CommentEventPayload:
+		p = postPayload{ID: post.ID, IssueKey: post.IssueKey, Body: post.Body, NoBody: post.NoBody, BodyTruncated: post.BodyTruncated}
+	case model.MessageEventPayload:
+		p = postPayload{ID: post.ID, IssueKey: post.IssueKey, Body: post.Body, NoBody: post.NoBody, BodyTruncated: post.BodyTruncated}
+	default:
+		return postPayload{}, nil, false, fmt.Errorf("the keyword rules read no post from a %s event's %T", e.Type, post)
+	}
+	if p.ID == "" {
 		return postPayload{}, nil, false, missing("id")
 	}
 	issueKey := p.IssueKey
@@ -291,27 +291,39 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {
-	var p askPayload
-	if err := decodePayload(e, &p); err != nil {
-		return version{}, false, err
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return version{}, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	if p.ID == nil || *p.ID == "" {
+	var ask model.Ask
+	var noQuestion bool
+	switch payload := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
+	case model.AskEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskAnsweredEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskEditEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	default:
+		return version{}, false, fmt.Errorf("the keyword rules read no ask from a %s event's %T", e.Type, payload)
+	}
+	if ask.ID == "" {
 		return version{}, false, missing("id")
 	}
-	if p.Question == nil {
+	if noQuestion {
 		return version{}, false, missing("question")
 	}
 	if e.AskBody == nil {
-		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", *p.ID)
+		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (AskBodySQL): a bug of the fill, not of the payload", ask.ID)
 	}
-	if prior := latest(kindAsk, *p.ID); prior != nil && prior.Body == *e.AskBody {
+	if prior := latest(kindAsk, ask.ID); prior != nil && prior.Body == *e.AskBody {
 		return version{}, false, nil
 	}
-	issueKey := p.IssueKey
+	issueKey := ask.IssueKey
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	v, err := newVersion(e, kindAsk, *p.ID, issueKey)
+	v, err := newVersion(e, kindAsk, ask.ID, issueKey)
 	if err != nil {
 		return version{}, false, err
 	}
