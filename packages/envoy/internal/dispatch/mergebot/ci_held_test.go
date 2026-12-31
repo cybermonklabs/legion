@@ -107,13 +107,37 @@ func stagingDepartures(t *testing.T, pool *store.Pool, repo string, id uuid.UUID
 	return numbers
 }
 
-// ageStagingCompletion moves the completion of staging id's pushes past the staging stall bound
-// (mergebot.StagingStallAfter), as a run that ended longer ago than that bound.
-func ageStagingCompletion(t *testing.T, pool *store.Pool, id uuid.UUID) {
+func startStagingOfFour(t *testing.T, r *stagingRig) mergebot.Staging {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=completed_at-$2::bigint*interval '1 microsecond' where staging=$1`,
-		id, (mergebot.StagingStallAfter + mergebot.StagingStallAfter/30).Microseconds()); err != nil {
-		t.Fatal(err)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	started := r.first(t)
+	if len(started.Members) != 4 || len(started.Pushes) != 1 || started.Verdict != "" {
+		t.Fatalf("the ready group did not start one staging of its four members: %+v", started)
+	}
+	return started
+}
+
+func requireLandingWaits(t *testing.T, r *stagingRig, g *landingGitHub, passed mergebot.Staging, step string) {
+	t.Helper()
+	got := r.first(t)
+	if got.ID != passed.ID || got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() || !sameMembers(got.Members, passed.Members) || len(r.all(t)) != 1 {
+		t.Fatalf("%s: the stagings are %+v; want only staging %s, passed and in flight to land its four members; logs %s",
+			step, r.all(t), passed.ID, r.logs.String())
+	}
+	if failure := landingFailure(t, r); failure != "" {
+		t.Fatalf("%s: the landing failed: %s", step, failure)
+	}
+	if merges := g.merges(); len(merges) != 0 {
+		t.Fatalf("%s: the bot merged %v while the window had not read the checks", step, merges)
+	}
+	for _, m := range passed.Members {
+		if posted := g.check(m.Head); posted != "" {
+			t.Fatalf("%s: the bot posted merge-bot %s on #%d", step, posted, m.Number)
+		}
+	}
+	if left := stagingDepartures(t, r.p, stagingRepo, passed.ID); len(left) != 0 {
+		t.Fatalf("%s: the bot sent %v back from the landing; want none", step, left)
 	}
 }
 
@@ -166,18 +190,18 @@ func startNewWindowPass(t *testing.T, pool *store.Pool, repo string) (end func()
 // group's completed run and its landing, splits nothing, sends no member back, and counts no part
 // of the wait against a member. Once the window reads the checks again, the same staging goes on.
 // The wait has a bound (TestAMemberWhoseChecksTheWindowHasNotReadLeavesAfterTheBound): these cases
-// stay within it, or the bot cannot judge readiness at their steps.
+// stay within it, or the bot cannot judge readiness at their steps. While the window publishes no
+// evaluation of its current input, as while GitHub refuses its Checks-write token, the bot cannot
+// judge readiness, and a staging that waits records the wait from its first step, so the window's
+// own fault counts against no member (window_unpublished). A check that the window did read, and
+// found failed or missing, still sends its member back at the end of the run (read_failed,
+// read_missing).
 func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.T) {
 	t.Parallel()
 	t.Run("conclusion", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
-		r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-		r.step(t)
-		started := r.first(t)
-		if len(started.Members) != 4 || len(started.Pushes) != 1 || started.Verdict != "" {
-			t.Fatalf("the ready group did not start one staging of its four members: %+v", started)
-		}
+		started := startStagingOfFour(t, r)
 		lift := holdEveryHeadsChecks(r)
 		r.g.jobs[100] = greenStagingJobs()
 		r.step(t)
@@ -188,16 +212,9 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		ageStagingRunEnd(t, r.p, started.ID, checksUnreadBound-time.Minute)
 		r.step(t)
 		requireStagingWaits(t, "a minute before the bound for unread checks", r.p, r.first(t), started, r.all(t))
-		// Past the staging stall bound from the run's end, a step that cannot judge readiness keeps
-		// waiting: the verdict budget counts from the bot's latest recorded wait.
-		ageStagingCompletion(t, r.p, started.ID)
-		endPass := startNewWindowPass(t, r.p, stagingRepo)
-		r.step(t)
-		requireStagingWaits(t, "a new window pass has not published its evaluation past the stall bound from the run's end", r.p, r.first(t), started, r.all(t))
-		endPass()
 		r.g.jobsErr = errors.New("GitHub did not answer the read of the run's jobs")
 		r.step(t)
-		requireStagingWaits(t, "a read of the run's jobs fails past the stall bound from the run's end", r.p, r.first(t), started, r.all(t))
+		requireStagingWaits(t, "a read of the run's jobs fails while the bot waits", r.p, r.first(t), started, r.all(t))
 
 		lift()
 		r.step(t)
@@ -217,9 +234,7 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 	t.Run("read_errors", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
-		r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-		r.step(t)
-		started := r.first(t)
+		started := startStagingOfFour(t, r)
 		holdEveryHeadsChecks(r)
 		r.g.jobs[100] = greenStagingJobs()
 		r.step(t)
@@ -237,16 +252,10 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 				got, started.ID, r.logs.String())
 		}
 	})
-	// The window can go on without publishing an evaluation of its current input for longer than the
-	// stall bound, as while GitHub refuses its Checks-write token with a retry an hour later. The bot
-	// then cannot judge readiness. A staging that waits for the window keeps waiting and records the
-	// wait, from the first step of the wait on, so the window's own fault counts against no member.
 	t.Run("window_unpublished", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
-		r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-		r.step(t)
-		started := r.first(t)
+		started := startStagingOfFour(t, r)
 		lift := holdEveryHeadsChecks(r)
 		r.g.jobs[100] = greenStagingJobs()
 		r.step(t)
@@ -279,29 +288,10 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		r, g := newLandingRig(t)
 		passed := r.first(t)
 		lift := holdEveryHeadsChecks(r)
-		// The window can also hold no read of #2's checks at all, or one at an older head.
 		r.readiness.Snapshot.PullRequests[1].ChecksHead = ""
 		for step := range 2 {
 			r.step(t)
-			got := r.first(t)
-			if got.ID != passed.ID || got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() || !sameMembers(got.Members, passed.Members) {
-				t.Fatalf("step %d of the hold: the staging is %+v; want staging %s passed and in flight to land its four members; logs %s",
-					step+1, got, passed.ID, r.logs.String())
-			}
-			if failure := landingFailure(t, r); failure != "" {
-				t.Fatalf("step %d of the hold: the landing failed: %s", step+1, failure)
-			}
-			if merges := g.merges(); len(merges) != 0 {
-				t.Fatalf("step %d of the hold: the bot merged %v while the window had not read the checks", step+1, merges)
-			}
-			for _, m := range passed.Members {
-				if posted := g.check(m.Head); posted != "" {
-					t.Fatalf("step %d of the hold: the bot posted merge-bot %s on #%d", step+1, posted, m.Number)
-				}
-			}
-			if left := stagingDepartures(t, r.p, stagingRepo, passed.ID); len(left) != 0 {
-				t.Fatalf("step %d of the hold: the bot sent %v back from the landing; want none", step+1, left)
-			}
+			requireLandingWaits(t, r, g, passed, fmt.Sprintf("step %d of the hold", step+1))
 		}
 
 		lift()
@@ -315,8 +305,6 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 			t.Fatalf("the bot sent %v back after the hold; want none", left)
 		}
 	})
-	// The wait is for checks the window has not read. A check that the window did read, and found
-	// failed or missing, still sends its member back at the end of the run, as before the hold.
 	for _, read := range []struct {
 		name   string
 		change func(*mergewindow.PullRequest)
@@ -341,9 +329,7 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		t.Run(read.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
-			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-			r.step(t)
-			started := r.first(t)
+			started := startStagingOfFour(t, r)
 			lift := holdEveryHeadsChecks(r)
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
@@ -369,49 +355,141 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 // After a loss of CI messages, Dispatch proves the heads one at a time, so the window can read one
 // member of the half as ready while it still reads another member's checks as unread. The half
 // then does not match the group: the bot starts no part of it, sends no member back and does not
-// consume it, as for a half the group does not hold. Once the window reads the checks, the half
-// selects both members.
+// consume it, as for a half the group does not hold, and it stages the latest group. Once the
+// window reads the checks, the half selects both members. Where the half then selects the members
+// the bot tested last at this base, as when the window reads the other member's checks as failed
+// or that member gets a new head, the bot consumes the half, with that member's departure, and
+// stages the latest group.
 func TestStagingHalfWaitsForAMemberWhoseChecksTheWindowHasNotRead(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
-	in := omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #2 at head-2"))
-	in.Snapshot.PullRequests = slices.Clone(in.Snapshot.PullRequests)
-	pr := &in.Snapshot.PullRequests[slices.IndexFunc(in.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
-	pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadChecks)
-	pr.UnreadCauses = map[string]string{mergewindow.UnreadChecks: ciHeldCause}
-	if !recordBuiltGroup(t, r, in) {
-		t.Fatal("the group without #2 was not recorded")
-	}
-	half := mergebot.StagingHalfMembers(split.Members, []int{1, 2})
-	if got := mergebot.SelectStagingCandidates(half, r.group, nil, nil); got.Matched || len(got.Members) != 0 || len(got.Drops) != 0 {
-		t.Fatalf("while the window has not read #2's checks, the half [1 2] selects %+v; want no match, no member and no drop", got)
-	}
-	for step := range 2 {
-		r.step(t)
-		for _, s := range r.all(t) {
-			if s.ID == split.ID {
-				continue
+	t.Run("selection", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+		in := omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #2 at head-2"))
+		in.Snapshot.PullRequests = slices.Clone(in.Snapshot.PullRequests)
+		pr := &in.Snapshot.PullRequests[slices.IndexFunc(in.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+		pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadChecks)
+		pr.UnreadCauses = map[string]string{mergewindow.UnreadChecks: ciHeldCause}
+		if !recordBuiltGroup(t, r, in) {
+			t.Fatal("the group without #2 was not recorded")
+		}
+		half := mergebot.StagingHalfMembers(split.Members, []int{1, 2})
+		if got := mergebot.SelectStagingCandidates(half, r.group, nil, nil); got.Matched || len(got.Members) != 0 || len(got.Drops) != 0 {
+			t.Fatalf("while the window has not read #2's checks, the half [1 2] selects %+v; want no match, no member and no drop", got)
+		}
+		for step := range 2 {
+			r.step(t)
+			for _, s := range r.all(t) {
+				if s.ID == split.ID {
+					continue
+				}
+				if s.HalfOf == split.ID && slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 1 }) ||
+					slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
+					t.Fatalf("step %d: the bot started %v (half of %s: %s) while the window had not read #2's checks; %s",
+						step+1, stagingNumbers(s.Members), split.ID, s.HalfOf, r.logs.String())
+				}
 			}
-			if s.HalfOf == split.ID && slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 1 }) ||
-				slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
-				t.Fatalf("step %d: the bot started %v (half of %s: %s) while the window had not read #2's checks; %s",
-					step+1, stagingNumbers(s.Members), split.ID, s.HalfOf, r.logs.String())
+			if d := readHalfDeparture(t, r, split.ID, 2); d.found {
+				t.Fatalf("step %d: split %s recorded %+v for #2 while the window had not read its checks; want no departure", step+1, split.ID, d)
 			}
 		}
-		if d := readHalfDeparture(t, r, split.ID, 2); d.found {
-			t.Fatalf("step %d: split %s recorded %+v for #2 while the window had not read its checks; want no departure", step+1, split.ID, d)
-		}
-	}
 
-	lifted := r.readiness
-	lifted.Repo, lifted.ID, lifted.Mode, lifted.Size, lifted.EvidenceFor = stagingRepo, uuid.Must(uuid.NewV7()), mergebot.ModeStage, 4, []int{1, 2, 3, 4}
-	lifted.Results = map[int]mergebot.IssueResults{}
-	for _, a := range lifted.Evaluation.Admissions {
-		lifted.Results[a.Number] = mergebot.IssueResults{Read: true}
-	}
-	if got := mergebot.SelectStagingCandidates(half, mergebot.Build(lifted), nil, nil); !got.Matched || !slices.Equal(stagingNumbers(got.Members), []int{1, 2}) || len(got.Drops) != 0 {
-		t.Fatalf("after the window read #2's checks, the half [1 2] selects %+v; want both members and no drop", got)
+		lifted := r.readiness
+		lifted.Repo, lifted.ID, lifted.Mode, lifted.Size, lifted.EvidenceFor = stagingRepo, uuid.Must(uuid.NewV7()), mergebot.ModeStage, 4, []int{1, 2, 3, 4}
+		lifted.Results = map[int]mergebot.IssueResults{}
+		for _, a := range lifted.Evaluation.Admissions {
+			lifted.Results[a.Number] = mergebot.IssueResults{Read: true}
+		}
+		if got := mergebot.SelectStagingCandidates(half, mergebot.Build(lifted), nil, nil); !got.Matched || !slices.Equal(stagingNumbers(got.Members), []int{1, 2}) || len(got.Drops) != 0 {
+			t.Fatalf("after the window read #2's checks, the half [1 2] selects %+v; want both members and no drop", got)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		leave func(two *mergewindow.PullRequest, verdict *mergewindow.HeadVerdict)
+	}{
+		{"checks_read_failed", func(two *mergewindow.PullRequest, verdict *mergewindow.HeadVerdict) {
+			two.Unread, two.UnreadCauses, two.FailedChecks = nil, nil, []string{botRequired[0]}
+			verdict.PullRequests[0].Line = notJudgedLine("the mergeability of #2 at head-2")
+		}},
+		{"new_head", func(two *mergewindow.PullRequest, verdict *mergewindow.HeadVerdict) {
+			two.Head, two.FactsHead, two.ChecksHead = "head-2b", "head-2b", "head-2b"
+			two.Approvals = slices.Clone(two.Approvals)
+			two.Approvals[0].Commit = "head-2b"
+			verdict.Head = "head-2b"
+			verdict.PullRequests[0].Line = notJudgedLine("the checks of #2 at head-2b")
+		}},
+		{"checks_stay_unread", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+			if ok, err := r.s.ConsumeStagingHalf(t.Context(), stagingRepo, split.ID, []int{3, 4}, nil); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			r.readiness.Snapshot.PullRequests = slices.DeleteFunc(slices.Clone(r.readiness.Snapshot.PullRequests), func(p mergewindow.PullRequest) bool { return p.Number > 2 })
+			r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(r.readiness.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number > 2 })
+			in := omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #2 at head-2"))
+			in.Snapshot.PullRequests = slices.Clone(in.Snapshot.PullRequests)
+			in.Evaluation.Heads = slices.Clone(in.Evaluation.Heads)
+			in.Evaluation.Heads[0].PullRequests = slices.Clone(in.Evaluation.Heads[0].PullRequests)
+			two := &in.Snapshot.PullRequests[slices.IndexFunc(in.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+			two.Unread = append(slices.Clone(two.Unread), mergewindow.UnreadChecks)
+			two.UnreadCauses = map[string]string{mergewindow.UnreadChecks: ciHeldCause}
+			if !recordBuiltGroup(t, r, in) {
+				t.Fatal("the group [1] was not recorded")
+			}
+			r.readiness = in
+			r.g.jobs[100] = greenStagingJobs()
+			for range 3 {
+				r.step(t)
+			}
+			tested := slices.DeleteFunc(r.all(t), func(s mergebot.Staging) bool { return s.ID == split.ID })
+			if len(tested) != 1 || !slices.Equal(stagingNumbers(tested[0].Members), []int{1}) || tested[0].HalfOf != uuid.Nil || tested[0].Verdict != mergebot.StagingPassed {
+				t.Fatalf("while the window has not read #2's checks, the stagings besides split %s are %+v; want one staging of the latest group [1] that passed; %s",
+					split.ID, tested, r.logs.String())
+			}
+			if consumed := consumedHalves(t, r, split.ID); !slices.Equal(consumed, []int{2}) {
+				t.Fatalf("while the window has not read #2's checks, split %s consumed halves %v; want the half [1 2] pending", split.ID, consumed)
+			}
+
+			if tc.leave != nil {
+				tc.leave(two, &in.Evaluation.Heads[0])
+			}
+			five := readyPull(5, 1)
+			five.Head, five.FactsHead, five.ChecksHead = "head-5", "head-5", "head-5"
+			five.Approvals = slices.Clone(five.Approvals)
+			five.Approvals[0].Commit = "head-5"
+			five.Rank.HasIssue = false
+			in.Snapshot.PullRequests = append(in.Snapshot.PullRequests, five)
+			in.Evaluation.Admissions = append(slices.Clone(in.Evaluation.Admissions), mergewindow.Admission{Number: 5, Head: "head-5", Kind: mergewindow.Free})
+			if !recordBuiltGroup(t, r, in) {
+				t.Fatal("the group [1 5] was not recorded")
+			}
+			r.readiness = in
+			for range 6 {
+				r.step(t)
+			}
+			next := slices.IndexFunc(r.all(t), func(s mergebot.Staging) bool { return slices.Equal(stagingNumbers(s.Members), []int{1, 5}) })
+			if next < 0 || r.all(t)[next].HalfOf != uuid.Nil {
+				t.Fatalf("%s: six steps after #5 became ready, the stagings are %+v; want a staging of the latest group [1 5]; %s",
+					tc.name, r.all(t), r.logs.String())
+			}
+			consumed := consumedHalves(t, r, split.ID)
+			slices.Sort(consumed)
+			d := readHalfDeparture(t, r, split.ID, 2)
+			if tc.leave == nil {
+				if !slices.Equal(consumed, []int{2}) || d.found {
+					t.Fatalf("while #2's checks stay unread, split %s consumed halves %v and recorded %+v for #2; want the half [1 2] pending and no departure", split.ID, consumed, d)
+				}
+				return
+			}
+			if !slices.Equal(consumed, []int{1, 2}) || !d.found || d.reason != mergebot.LeftNotReady {
+				t.Fatalf("%s: split %s consumed halves %v and recorded %+v for #2; want the half [1 2] consumed with #2's not_ready departure", tc.name, split.ID, consumed, d)
+			}
+		})
 	}
 }
 
@@ -551,14 +629,8 @@ func TestAMemberWhoseChecksTheWindowHasNotReadLeavesAfterTheBound(t *testing.T) 
 		t.Parallel()
 		r := newStagingRig(t)
 		four := slices.Clone(r.group.Members)
-		r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-		r.step(t)
-		started := r.first(t)
-		if len(started.Members) != 4 || len(started.Pushes) != 1 || started.Verdict != "" {
-			t.Fatalf("the ready group did not start one staging of its four members: %+v", started)
-		}
+		started := startStagingOfFour(t, r)
 		lift := holdChecksOf(r, 2)
-		// The window's group leaves out #2 while it has not read #2's checks.
 		r.group.Members = slices.DeleteFunc(slices.Clone(four), func(m mergebot.Member) bool { return m.Number == 2 })
 		r.recordGroup(t)
 		r.g.jobs[100] = greenStagingJobs()
@@ -605,104 +677,118 @@ func TestAMemberWhoseChecksTheWindowHasNotReadLeavesAfterTheBound(t *testing.T) 
 		r, g := newLandingRig(t)
 		passed := r.first(t)
 		four := slices.Clone(r.group.Members)
-		holdChecksOf(r, 2)
-		r.group.Members = slices.DeleteFunc(slices.Clone(four), func(m mergebot.Member) bool { return m.Number == 2 })
+		holdChecksOf(r, 2, 3)
+		r.group.Members = slices.DeleteFunc(slices.Clone(four), func(m mergebot.Member) bool { return m.Number == 2 || m.Number == 3 })
 		r.recordGroup(t)
-		requireLandingWaits := func(step string) {
-			t.Helper()
-			got := r.first(t)
-			if got.ID != passed.ID || got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() || !sameMembers(got.Members, passed.Members) || len(r.all(t)) != 1 {
-				t.Fatalf("%s: the stagings are %+v; want only staging %s, passed and in flight to land its four members; logs %s",
-					step, r.all(t), passed.ID, r.logs.String())
-			}
-			if failure := landingFailure(t, r); failure != "" {
-				t.Fatalf("%s: the landing failed: %s", step, failure)
-			}
-			if merges := g.merges(); len(merges) != 0 {
-				t.Fatalf("%s: the bot merged %v while the window had not read #2's checks", step, merges)
-			}
-			if left := stagingDepartures(t, r.p, stagingRepo, passed.ID); len(left) != 0 {
-				t.Fatalf("%s: the bot sent %v back from the landing; want none", step, left)
-			}
-		}
 		r.step(t)
-		requireLandingWaits("the first step while the window has not read #2's checks")
+		requireLandingWaits(t, r, g, passed, "the first step while the window has not read the checks of #2 and #3")
 		ageStagingRunEnd(t, r.p, passed.ID, checksUnreadBound-time.Minute)
 		r.step(t)
-		requireLandingWaits("a minute before the bound for unread checks")
+		requireLandingWaits(t, r, g, passed, "a minute before the bound for unread checks")
 
 		ageStagingRunEnd(t, r.p, passed.ID, checksUnreadBound+time.Minute)
 		r.step(t)
 		ended, found, err := r.s.Staging(t.Context(), stagingRepo, passed.ID)
 		left := departures(t, r, passed.ID)
-		if err != nil || !found || ended.Verdict != mergebot.StagingNotReady || ended.EndedAt.IsZero() || len(left) != 1 || left[2].reason != mergebot.LeftNotReady ||
+		if err != nil || !found || ended.Verdict != mergebot.StagingNotReady || ended.EndedAt.IsZero() || left[2].reason != mergebot.LeftNotReady ||
 			!strings.Contains(left[2].test, "fact_not_read: checks") || len(g.merges()) != 0 {
-			t.Fatalf("a minute past the bound for unread checks, staging %s is %+v (found %t, %v), its departures %+v and the merges %v; want the landing ended with no merge and #2 alone sent back as not ready on its unread checks; logs %s",
+			t.Fatalf("a minute past the bound for unread checks, staging %s is %+v (found %t, %v), its departures %+v and the merges %v; want the landing ended with no merge and #2 sent back as not ready on its unread checks; logs %s",
 				passed.ID, ended, found, err, left, g.merges(), r.logs.String())
 		}
+		if three, gone := left[3]; len(left) != 2 || !gone || three.reason != mergebot.LeftNotReady || !strings.Contains(three.test, "fact_not_read: checks") {
+			t.Fatalf("a minute past the bound, the landing of staging %s recorded the departures %+v; want #3, whose checks are unread too, sent back on its own departure beside #2", passed.ID, left)
+		}
 		requireNoFailureNorCooldown(t, r, ended, 2)
+		requireNoFailureNorCooldown(t, r, ended, 3)
 
 		g.members = len(r.group.Members)
 		r.step(t)
 		next := latestStaging(t, r)
 		if next.ID == passed.ID || !sameMembers(next.Members, r.group.Members) {
-			t.Fatalf("after #2 left, the latest staging is %+v; want a new staging of #1, #3 and #4; logs %s", next, r.logs.String())
+			t.Fatalf("after #2 and #3 left, the latest staging is %+v; want a new staging of #1 and #4; logs %s", next, r.logs.String())
 		}
 		r.finish(next, nil)
 		r.step(t)
 		r.step(t)
-		want := []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}
+		want := []string{"merge #1 head-1", "merge #4 head-4"}
 		got, _, err := r.s.Staging(t.Context(), stagingRepo, next.ID)
 		if merges := g.merges(); err != nil || !slices.Equal(merges, want) || got.Verdict != mergebot.StagingPassed || got.EndedAt.IsZero() {
-			t.Fatalf("after #2 left, the merges are %v and staging %s is %+v (%v); want %v and that staging landed; logs %s",
+			t.Fatalf("after #2 and #3 left, the merges are %v and staging %s is %+v (%v); want %v and that staging landed; logs %s",
 				merges, next.ID, got, err, want, r.logs.String())
 		}
 	})
 }
 
-// A member whose checks the window has not read, and whose issue the bot reads as failed, leaves
-// at the run's conclusion at once: the bot waits for the checks, and no read of them can make the
-// member ready.
+func linkIssueOfTwo(t *testing.T, r *stagingRig, read func() (mergebot.IssueResults, error)) {
+	t.Helper()
+	publishOpenGate(t, r, "TEST-2")
+	pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-2"
+	r.b.Results = func(_ context.Context, issue, _, _, _ string, number int) (mergebot.IssueResults, error) {
+		if issue != "TEST-2" || number != 2 {
+			t.Errorf("the bot read %s for #%d, want TEST-2 for #2", issue, number)
+		}
+		return read()
+	}
+}
+
+func judgeTwoAt(kind mergewindow.VerdictKind, line string) func(*stagingRig) {
+	return func(r *stagingRig) {
+		for _, h := range r.readiness.Evaluation.Heads {
+			if h.Head == "head-2" {
+				h.PullRequests[0].Kind, h.PullRequests[0].Line = kind, line
+			}
+		}
+	}
+}
+
+// A member whose checks the window has not read leaves at the run's conclusion at once where a
+// fact that no read of the checks can change keeps it from being ready: a failed issue fact that
+// does not rest on CI (failed_verification, failed_check_beside_one_on_ci), a design gate that is
+// not open, or the window's own hold of the member at its head (window_holds,
+// conflicts_with_base).
 func TestAMemberWithUnreadChecksAndAFailedIssueFactLeavesAtOnce(t *testing.T) {
 	t.Parallel()
+	failing := func(results mergebot.IssueResults) func(*testing.T, *stagingRig) {
+		return func(t *testing.T, r *stagingRig) {
+			linkIssueOfTwo(t, r, func() (mergebot.IssueResults, error) { return results, nil })
+		}
+	}
 	for _, tc := range []struct {
 		name, fact string
 		fail       func(*testing.T, *stagingRig)
+		judge      func(*stagingRig)
 	}{
-		{"failed_verification", string(mergebot.LeftOutIssueResultsNotPassed), func(t *testing.T, r *stagingRig) {
-			publishOpenGate(t, r, "TEST-2")
-			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
-			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-2"
-			r.b.Results = func(_ context.Context, issue, _, _, _ string, number int) (mergebot.IssueResults, error) {
-				if issue != "TEST-2" || number != 2 {
-					t.Errorf("the bot read %s for #%d, want TEST-2 for #2", issue, number)
-				}
-				return mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}, nil
-			}
-		}},
+		{"failed_verification", string(mergebot.LeftOutIssueResultsNotPassed),
+			failing(mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}), nil},
+		{"failed_check_beside_one_on_ci", string(mergebot.LeftOutIssueResultsNotPassed),
+			failing(mergebot.IssueResults{Read: true, DependsOnCI: true, RestOnCI: []string{"ci_check"}, Failing: []string{"manual_check"}}), nil},
 		{"design_gate_not_open", string(mergebot.LeftOutDesignGateNotOpen), func(t *testing.T, r *stagingRig) {
 			linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
-		}},
+		}, nil},
+		{"window_holds", string(mergebot.LeftOutHeld), nil, judgeTwoAt(mergewindow.Held, "#2 is held by #1.")},
+		{"conflicts_with_base", "no merge window admission at this head", nil,
+			judgeTwoAt(mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
-			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-			r.step(t)
-			started := r.first(t)
-			if len(started.Members) != 4 || len(started.Pushes) != 1 || started.Verdict != "" {
-				t.Fatalf("the ready group did not start one staging of its four members: %+v", started)
+			started := startStagingOfFour(t, r)
+			if tc.fail != nil {
+				tc.fail(t, r)
 			}
-			tc.fail(t, r)
 			holdChecksOf(r, 2)
+			if tc.judge != nil {
+				tc.judge(r)
+			}
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 			got, found, err := r.s.Staging(t.Context(), stagingRepo, started.ID)
 			left := departures(t, r, started.ID)
 			if err != nil || !found || got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || len(left) != 1 ||
 				left[2].reason != mergebot.LeftNotReady || left[2].test != tc.fact || left[2].run != 100 {
-				t.Fatalf("at the end of the run, with #2's checks unread and its %s, staging %s is %+v (found %t, %v) and its departures %+v; want it ended not_ready on run 100 at once, with #2 alone sent back for %s; logs %s",
+				t.Fatalf("at the end of the run, with #2's checks unread and %s, staging %s is %+v (found %t, %v) and its departures %+v; want it ended not_ready on run 100 at once, with #2 alone sent back for %s; logs %s",
 					tc.name, started.ID, got, found, err, left, tc.fact, r.logs.String())
 			}
 		})
@@ -711,7 +797,8 @@ func TestAMemberWithUnreadChecksAndAFailedIssueFactLeavesAtOnce(t *testing.T) {
 
 // While the window has not read a member's checks, an issue fact that was not read and failed does
 // not send the member back: a before_merge check that rests on CI can read as failed or unread for
-// the same lost CI messages as the checks, and an issue the bot could not read is no failure. The
+// the same lost CI messages as the checks, an issue the bot could not read is no failure, and an
+// answer for a head the gate has not stored yet (stale_head) is no answer for this head. The
 // member waits with its checks, and goes on once the window reads them.
 func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *testing.T) {
 	t.Parallel()
@@ -720,24 +807,18 @@ func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *tes
 		results mergebot.IssueResults
 		err     error
 	}{
-		{"failing_check_rests_on_ci", mergebot.IssueResults{Read: true, DependsOnCI: true, Failing: []string{"before_merge"}}, nil},
+		{"failing_check_rests_on_ci", mergebot.IssueResults{Read: true, DependsOnCI: true, RestOnCI: []string{"before_merge"}, Failing: []string{"before_merge"}}, nil},
 		{"results_unread", mergebot.IssueResults{Failing: []string{"before_merge"}}, nil},
 		{"read_fails", mergebot.IssueResults{}, errors.New("the gate could not read the CI record that before_merge rests on")},
+		{"stale_head", mergebot.IssueResults{Read: true, StaleHead: &mergebot.StaleHead{Stored: "head-2-before", Asked: "head-2"}, Failing: []string{"before_merge"}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
-			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-			r.step(t)
-			started := r.first(t)
-			publishOpenGate(t, r, "TEST-2")
-			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
-			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-2"
+			started := startStagingOfFour(t, r)
 			results, readErr := tc.results, tc.err
-			r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-				return results, readErr
-			}
+			linkIssueOfTwo(t, r, func() (mergebot.IssueResults, error) { return results, readErr })
 			lift := holdChecksOf(r, 2)
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)

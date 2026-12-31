@@ -877,6 +877,9 @@ func TestTheGatesAnswerRestsOnCIWhereAnotherRepositoryAtTheCommitPassed(t *testi
 	if err != nil || !got.Read || !got.DependsOnCI {
 		t.Fatalf("the gate at #70's head: %+v (%v); want read, resting on CI", got, err)
 	}
+	if !slices.Equal(got.RestOnCI, []string{block}) {
+		t.Fatalf("the gate at #70's head names %v as the checks that rest on CI; want [%s]", got.RestOnCI, block)
+	}
 }
 
 // TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead holds the gate closed for a check
