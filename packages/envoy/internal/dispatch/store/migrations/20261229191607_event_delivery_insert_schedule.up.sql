@@ -1,9 +1,5 @@
 -- 20261229191607_event_delivery_insert_schedule.up.sql
--- Queue an inserted event from the row its trigger holds, so scheduling does not read it back: neither for a build
--- that writes no delivery state, whose state row the trigger writes, nor for one whose append writes the state row in
--- its own statement, which stands before the trigger runs. event_delivery_schedule runs for an insert only where the
--- trigger wrote no queue row (a pending or a published event, or a queue row of that id from before) or where the
--- standing state row says something else than the event.
+-- Queue an inserted event from the row its trigger holds, so scheduling does not read it back.
 
 create or replace function event_delivery_changed() returns trigger language plpgsql as $$
 begin
@@ -19,8 +15,6 @@ end
 $$;
 
 create or replace function event_delivery_from_legacy() returns trigger language plpgsql as $$
-declare
-    queued boolean := false;
 begin
     if tg_op = 'UPDATE' and not (select legacy_writes from public.event_delivery_rollout where one) then
         if (new.published_at, new.attempt_count, new.next_attempt_at, new.published_destinations,
@@ -54,7 +48,6 @@ begin
         values (new.id, coalesce(new.issue_key, new.artifact_id::text, new.project_key), new.type = 'controller.feed',
                 new.created_at, new.next_attempt_at)
         on conflict (id) do nothing;
-        queued := found;
     end if;
     insert into public.event_delivery_state
         (id, published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq)
@@ -63,14 +56,6 @@ begin
     on conflict (id) do nothing;
     if tg_op = 'INSERT' and found then
         return null;
-    end if;
-    if queued then
-        perform from public.event_delivery_state stored
-        where stored.id = new.id and stored.published_at is null
-          and stored.next_attempt_at is not distinct from new.next_attempt_at;
-        if found then
-            return null;
-        end if;
     end if;
     if tg_op = 'UPDATE' then
         perform from public.event_delivery_state where id = new.id for no key update;
