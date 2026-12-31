@@ -23,6 +23,7 @@ const (
 	standsForNone standsBy = iota
 	standsByPlace
 	standsByWords
+	standsUnchanged
 )
 
 type alikeBlocks struct {
@@ -57,7 +58,9 @@ func newAlikeBlocks(u uploadAnchors) *alikeBlocks {
 		stand, stands := blocks[u.stands[live.Node]]
 		switch {
 		case !stands:
-		case stand.text == live.text || alike.moreThanHalf(live, stand):
+		case stand.text == live.text:
+			alike.standing[stand.Node] = standsUnchanged
+		case alike.moreThanHalf(live, stand):
 			alike.standing[stand.Node] = standsByWords
 		default:
 			alike.standing[stand.Node] = standsByPlace
@@ -72,13 +75,14 @@ func (a *alikeBlocks) countsFor(own, uploaded alikeBlock, markType string) bool 
 }
 
 func (a *alikeBlocks) keepsItsPlace(block, stand *pmdoc.Node, markType, quote string) bool {
-	if a.standing[stand] == standsByWords {
+	if a.standing[stand] >= standsByWords {
 		return true
 	}
 	own := a.live[a.liveAt[block]]
 	return a.left > 0 && !slices.ContainsFunc(a.uploaded, func(uploaded alikeBlock) bool {
 		a.left -= len(uploaded.words)
-		return strings.Contains(uploaded.text, quote) && a.countsFor(own, uploaded, markType) && a.moreThanHalf(own, uploaded)
+		return strings.Contains(uploaded.text, quote) && a.standing[uploaded.Node] != standsUnchanged &&
+			a.countsFor(own, uploaded, markType) && a.moreThanHalf(own, uploaded)
 	})
 }
 
@@ -94,7 +98,7 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 		if !strings.Contains(uploaded.text, quote) || !a.countsFor(own, uploaded, markType) {
 			continue
 		}
-		if stands := a.standing[uploaded.Node]; stands == standsByWords || (stands == standsByPlace && !a.moreThanHalf(own, uploaded)) {
+		if stands := a.standing[uploaded.Node]; stands >= standsByWords || (stands == standsByPlace && !a.moreThanHalf(own, uploaded)) {
 			continue
 		}
 		if next >= 0 {
@@ -115,7 +119,7 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 		return a.shared(one, other, needed) >= needed
 	}
 	for index, uploaded := range a.uploaded {
-		if index != next && a.standing[uploaded.Node] != standsByWords && a.countsFor(own, uploaded, markType) && asAlike(own, uploaded) {
+		if index != next && a.standing[uploaded.Node] < standsByWords && a.countsFor(own, uploaded, markType) && asAlike(own, uploaded) {
 			return pmdoc.BlockSpan{}, false
 		}
 	}
