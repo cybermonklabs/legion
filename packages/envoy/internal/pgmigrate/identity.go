@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -253,7 +252,9 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 	byVersion := migrationsByVersion(migrations)
 	check := &VersionCheck{Recorded: len(recorded)}
 	for _, row := range recorded {
-		check.judgeRow(byVersion, row)
+		if check.judgeRow(byVersion, row) {
+			check.Matching++
+		}
 	}
 	return check
 }
@@ -266,7 +267,7 @@ func migrationsByVersion(migrations []Migration) map[int]*Migration {
 	return byVersion
 }
 
-func (check *VersionCheck) judgeRow(byVersion map[int]*Migration, row Recorded) {
+func (check *VersionCheck) judgeRow(byVersion map[int]*Migration, row Recorded) bool {
 	migration, ok := byVersion[row.Version]
 	switch {
 	case !ok:
@@ -278,88 +279,36 @@ func (check *VersionCheck) judgeRow(byVersion map[int]*Migration, row Recorded) 
 	case row.Applied != "" && !migration.acceptsText(row.Applied):
 		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
 	case row.Identity == migration.RecordedIdentity():
-		check.Matching++
+		return true
 	default:
 		check.Replaced = append(check.Replaced, row)
 	}
+	return false
 }
 
 func recheckAll(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Fix, error) {
-	rows, err := q.Query(ctx, "select version, "+strings.Join(IdentityColumnNames, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", table, err)
-	}
-	defer rows.Close()
-	judgeRaw := len(rows.FieldDescriptions()) == 1+len(IdentityColumnNames)
-	for i, field := range rows.FieldDescriptions() {
-		types := rawIdentityTypes
-		if i == 0 {
-			types = rawVersionTypes
-		}
-		judgeRaw = judgeRaw && field.Format == pgx.TextFormatCode && slices.Contains(types, field.DataTypeOID)
-	}
 	byVersion := migrationsByVersion(migrations)
-	check := &VersionCheck{}
-	for rows.Next() {
-		check.Recorded++
-		if raw := rows.RawValues(); judgeRaw && len(raw) == 1+len(IdentityColumnNames) && raw[1] != nil {
-			if version, ok := rawVersion(raw[0]); ok {
-				if migration, ok := byVersion[version]; ok && matchesRecorded(migration, raw[1], raw[2], raw[3]) {
-					check.Matching++
-					continue
-				}
-			}
-		}
-		var version int
-		var name, checksum, applied *string
-		if err := rows.Scan(&version, &name, &checksum, &applied); err != nil {
-			return nil, fmt.Errorf("read %s: %w", table, err)
-		}
-		check.judgeRow(byVersion, recordedRow(version, name, checksum, applied))
+	var check VersionCheck
+	judge := func(row Recorded) {
+		check.judgeRow(byVersion, row)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %s: %w", table, err)
+	matchesWrite := func(version int, name, checksum, applied []byte) bool {
+		migration := byVersion[version]
+		if migration == nil || name == nil || checksum == nil || applied == nil {
+			return false
+		}
+		identity := migration.RecordedIdentity()
+		return string(name) == identity.Name && string(checksum) == identity.Checksum &&
+			string(applied) == migration.AppliedChecksum() &&
+			(len(applied) == 0 || migration.acceptsText(string(applied)))
 	}
-	rows.Close()
+	if err := walkRecorded(ctx, q, table, IdentityColumnNames, judge, matchesWrite); err != nil {
+		return nil, err
+	}
 	if len(check.Refusals) > 0 {
 		return nil, errors.Join(check.Refusals...)
 	}
 	return check.Backfills, writeFixes(ctx, q, table, check.Backfills)
-}
-
-var (
-	rawVersionTypes  = []uint32{pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID}
-	rawIdentityTypes = []uint32{pgtype.TextOID, pgtype.VarcharOID}
-)
-
-func rawVersion(raw []byte) (int, bool) {
-	if len(raw) == 0 {
-		return 0, false
-	}
-	version := 0
-	for _, c := range raw {
-		if c < '0' || c > '9' || version > (math.MaxInt-int(c-'0'))/10 {
-			return 0, false
-		}
-		version = version*10 + int(c-'0')
-	}
-	return version, true
-}
-
-func matchesRecorded(migration *Migration, name, checksum, applied []byte) bool {
-	recorded := migration.RecordedIdentity()
-	if string(name) != recorded.Name || string(checksum) != recorded.Checksum {
-		return false
-	}
-	if len(applied) == 0 || string(applied) == migration.Checksum {
-		return true
-	}
-	for _, replaced := range migration.Replaces {
-		if string(applied) == replaced.Checksum {
-			return true
-		}
-	}
-	return false
 }
 
 type Refusal struct {
@@ -435,22 +384,60 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 }
 
 func readRecorded(ctx context.Context, q Querier, table string, selected []string) ([]Recorded, error) {
-	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
+	recorded := []Recorded{}
+	err := walkRecorded(ctx, q, table, selected, func(row Recorded) {
+		recorded = append(recorded, row)
+	}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", table, err)
-	}
-	recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Recorded, error) {
-		var version int
-		var name, checksum, applied *string
-		if err := row.Scan(&version, &name, &checksum, &applied); err != nil {
-			return Recorded{}, err
-		}
-		return recordedRow(version, name, checksum, applied), nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", table, err)
+		return nil, err
 	}
 	return recorded, nil
+}
+
+func walkRecorded(ctx context.Context, q Querier, table string, selected []string, visit func(Recorded), matchesWrite func(int, []byte, []byte, []byte) bool) error {
+	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", table, err)
+	}
+	defer rows.Close()
+
+	fields := rows.FieldDescriptions()
+	borrowText := len(fields) == 4
+	if borrowText {
+		for _, field := range fields[1:] {
+			borrowText = borrowText && field.Format == pgx.TextFormatCode &&
+				(field.DataTypeOID == pgtype.TextOID || field.DataTypeOID == pgtype.VarcharOID)
+		}
+	}
+	var version int
+	var name, checksum, applied *string
+	var rawName, rawChecksum, rawApplied pgtype.DriverBytes
+	dest := [4]any{&version, &name, &checksum, &applied}
+	if borrowText {
+		dest = [4]any{&version, &rawName, &rawChecksum, &rawApplied}
+	}
+	for rows.Next() {
+		if err := rows.Scan(dest[:]...); err != nil {
+			return fmt.Errorf("read %s: %w", table, err)
+		}
+		if !borrowText {
+			visit(recordedRow(version, name, checksum, applied))
+			continue
+		}
+		if matchesWrite != nil && matchesWrite(version, rawName, rawChecksum, rawApplied) {
+			continue
+		}
+		visit(Recorded{
+			Version:  version,
+			Identity: Identity{Name: string(rawName), Checksum: string(rawChecksum)},
+			Unnamed:  rawName == nil,
+			Applied:  string(rawApplied),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read %s: %w", table, err)
+	}
+	return nil
 }
 
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {

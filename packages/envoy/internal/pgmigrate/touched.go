@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"regexp/syntax"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -22,22 +21,27 @@ const (
 )
 
 var touchedTablePatterns = []struct {
-	pattern   *regexp.Regexp
+	pattern   keyedPattern
 	writes    rowWrite
 	skipFirst []string
 	only      bool
 }{
-	{pattern: regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`)},
-	{pattern: regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), writes: dropsTable},
-	{pattern: regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`), skipFirst: []string{"on", "or"}},
-	{pattern: regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`)},
-	{pattern: regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`)},
-	{pattern: regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writes: writesRows},
-	{pattern: regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writes: writesRows},
-	{pattern: regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writes: writesRows},
-	{pattern: regexp.MustCompile(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`)},
-	{pattern: regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`)},
-	{pattern: regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), only: true},
+	{pattern: newKeyedPattern(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`, "create")},
+	{pattern: newKeyedPattern(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`, "drop"), writes: dropsTable},
+	{pattern: newKeyedPattern(`(?is)\btruncate\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`, "truncate"), skipFirst: []string{"on", "or"}},
+	{pattern: createTriggerPattern},
+	{pattern: newKeyedPattern(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`, "drop")},
+	{pattern: newKeyedPattern(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`, "update"), writes: writesRows},
+	{pattern: newKeyedPattern(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`, "delete"), writes: writesRows},
+	{pattern: newKeyedPattern(`(?is)\binsert\s+into\s+([\w."]+)`, "insert"), writes: writesRows},
+	{pattern: newKeyedPattern(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`, "lock")},
+	{pattern: newKeyedPattern(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`, "references")},
+	{pattern: newKeyedPattern(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`, "create", "alter", "drop"), only: true},
+}
+
+var createTriggerPattern = keyedPattern{
+	whole:    regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`),
+	keywords: []string{"create"},
 }
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
@@ -97,9 +101,9 @@ func readLockName(r *headReader) string {
 	return ""
 }
 
-var touchedIndexPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
-	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
+var touchedIndexPatterns = []keyedPattern{
+	newKeyedPattern(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`, "drop"),
+	newKeyedPattern(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`, "alter"),
 }
 
 func TouchedTables(sql string) []string {
@@ -143,7 +147,7 @@ func indexMatches(code string) []string {
 
 var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
 
-func matchedNames(code matchText, pattern *regexp.Regexp, skipFirst []string) []touch {
+func matchedNames(code matchText, pattern keyedPattern, skipFirst []string) []touch {
 	var names []touch
 	for _, match := range code.findAllSubmatch(pattern) {
 		raws := strings.Split(match[1], ",")
@@ -176,96 +180,39 @@ func keyedMatchText(code string) matchText {
 }
 
 type keyedPattern struct {
+	whole    *regexp.Regexp
 	anchored *regexp.Regexp
 	keywords []string
 }
 
-var keyedPatterns = func() map[*regexp.Regexp]keyedPattern {
-	keyed := map[*regexp.Regexp]keyedPattern{}
-	patterns := slices.Clone(touchedIndexPatterns)
-	for _, form := range touchedTablePatterns {
-		patterns = append(patterns, form.pattern)
+func newKeyedPattern(expr string, keywords ...string) keyedPattern {
+	return keyedPattern{
+		whole:    regexp.MustCompile(expr),
+		anchored: regexp.MustCompile(`\A(?:` + expr + `)`),
+		keywords: keywords,
 	}
-	for _, pattern := range patterns {
-		if key, ok := keyPattern(pattern); ok {
-			keyed[pattern] = key
-		}
-	}
-	return keyed
-}()
-
-func keyPattern(pattern *regexp.Regexp) (keyedPattern, bool) {
-	tree, err := syntax.Parse(pattern.String(), syntax.Perl)
-	if err != nil || tree.Op != syntax.OpConcat || len(tree.Sub) < 2 || tree.Sub[0].Op != syntax.OpWordBoundary {
-		return keyedPattern{}, false
-	}
-	keywords, ok := literalWords(tree.Sub[1])
-	if !ok {
-		return keyedPattern{}, false
-	}
-	for i, keyword := range keywords {
-		if keyword == "" || !isASCIIWordByte(keyword[0]) {
-			return keyedPattern{}, false
-		}
-		keywords[i] = strings.ToLower(keyword)
-	}
-	return keyedPattern{anchored: regexp.MustCompile(`\A(?:` + pattern.String() + `)`), keywords: keywords}, true
 }
 
-func literalWords(tree *syntax.Regexp) ([]string, bool) {
-	switch tree.Op {
-	case syntax.OpEmptyMatch:
-		return []string{""}, true
-	case syntax.OpLiteral:
-		for _, r := range tree.Rune {
-			if r >= utf8.RuneSelf {
-				return nil, false
-			}
-		}
-		return []string{string(tree.Rune)}, true
-	case syntax.OpAlternate:
-		var words []string
-		for _, sub := range tree.Sub {
-			subWords, ok := literalWords(sub)
-			if !ok {
-				return nil, false
-			}
-			words = append(words, subWords...)
-		}
-		return words, true
-	case syntax.OpConcat:
-		words := []string{""}
-		for _, sub := range tree.Sub {
-			subWords, ok := literalWords(sub)
-			if !ok {
-				return nil, false
-			}
-			var joined []string
-			for _, word := range words {
-				for _, subWord := range subWords {
-					joined = append(joined, word+subWord)
-				}
-			}
-			words = joined
-		}
-		return words, true
+func (t matchText) findAllSubmatch(pattern keyedPattern) [][]string {
+	if !t.ascii {
+		return pattern.whole.FindAllStringSubmatch(t.code, -1)
 	}
-	return nil, false
-}
-
-func (t matchText) findAllSubmatch(pattern *regexp.Regexp) [][]string {
-	keyed, ok := keyedPatterns[pattern]
-	if !t.ascii || !ok {
-		return pattern.FindAllStringSubmatch(t.code, -1)
+	if pattern.anchored == nil {
+		for _, keyword := range pattern.keywords {
+			if t.keywordFrom(0, keyword) >= 0 {
+				return pattern.whole.FindAllStringSubmatch(t.code, -1)
+			}
+		}
+		return nil
 	}
 	var out [][]string
-	next := make([]int, len(keyed.keywords))
-	for i := range next {
-		next[i] = t.keywordFrom(0, keyed.keywords[i])
+	next := make([]int, len(pattern.keywords))
+	for i, keyword := range pattern.keywords {
+		next[i] = t.keywordFrom(0, keyword)
 	}
 	for at := 0; at < len(t.code); {
 		start := -1
-		for i, keyword := range keyed.keywords {
+		for i, keyword := range pattern.keywords {
 			if next[i] >= 0 && next[i] < at {
 				next[i] = t.keywordFrom(at, keyword)
 			}
@@ -276,7 +223,7 @@ func (t matchText) findAllSubmatch(pattern *regexp.Regexp) [][]string {
 		if start < 0 {
 			break
 		}
-		loc := keyed.anchored.FindStringSubmatchIndex(t.code[start:])
+		loc := pattern.anchored.FindStringSubmatchIndex(t.code[start:])
 		if loc == nil {
 			at = start + 1
 			continue

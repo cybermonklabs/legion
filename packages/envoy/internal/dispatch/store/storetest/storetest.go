@@ -245,7 +245,7 @@ func migrateWithThisTree(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		lockTimeout, statementTimeout := templateBounds(end, bounded)
 		c := templateClock(end, bounded)
-		if err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout, openMigrated); err != nil {
+		if err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
 		if _, err := database.BuildSearchIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
@@ -322,19 +322,13 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 }
 
 // migrateTemplate runs this tree's migrations on c, lockTimeout and statementTimeout
-// (store.Store.MigrateOn), then migrated where it is not nil, and then each of templateSteps, in
-// order (runTemplateSteps).
-func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout, statementTimeout time.Duration, migrated func(context.Context, *store.Store)) error {
+// (store.Store.MigrateOn), and then each of templateSteps, in order (runTemplateSteps).
+func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
 	if err := database.MigrateOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 		return err
 	}
-	if migrated != nil {
-		migrated(ctx, database)
-	}
 	return runTemplateSteps(ctx, database)
 }
-
-var openMigrated func(ctx context.Context, database *store.Store)
 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
