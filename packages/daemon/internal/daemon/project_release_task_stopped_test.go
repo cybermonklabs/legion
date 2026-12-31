@@ -891,3 +891,54 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 		}
 	}
 }
+
+// A forecast that cannot read one released root architect's start, as where Dispatch has not caught up with its issue,
+// says of that architect alone that whether the next boot starts it is not known, with the reason, and still says
+// whether the next boot starts each other claim.
+func TestAReleaseForecastThatCannotReadOneRootArchitectStillForecastsTheOthers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newReleaseDeliveryRig(t)
+	board := releaseBootDispatch{
+		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
+	}
+	rig.runner.dispatch = &board
+	tokens := map[string]claim.Token{}
+	var stop []store.ProjectReleaseClaim
+	for i, key := range []string{"LEGION-208", "LEGION-209"} {
+		root := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "Implementing root", Repo: "acme/widgets",
+			GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			Rank: "U", HandedOver: true}
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := seedIssueAt(ctx, tx, rig.records, root, root.Phase); err != nil {
+				return err
+			}
+			return rig.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: i, AdmittedAt: rig.clock.Now()})
+		}); err != nil {
+			t.Fatalf("seed %s: %v", key, err)
+		}
+		openTree(t, rig.pool, root.Project, key)
+		board.shown[key] = dispatch.Issue{Key: key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
+		owner := stoppedByRelease(t, claim.RoleArchitect)
+		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, key, claim.RoleArchitect), key, key
+		if _, err := rig.st.PutClaim(ctx, owner); err != nil {
+			t.Fatalf("store %s as the release left it: %v", owner.Token, err)
+		}
+		tokens[key] = owner.Token
+		stop = append(stop, store.ProjectReleaseClaim{Token: owner.Token, Tree: owner.Tree, Issue: owner.Issue,
+			Role: owner.Role, Session: owner.Session, State: supervise.StateWorking})
+	}
+	if _, err := rig.pool.Exec(ctx, `update issues set last_dispatch_seq = 2 where key = 'LEGION-209'`); err != nil {
+		t.Fatalf("record a change of LEGION-209 that Dispatch's answer has not caught up with: %v", err)
+	}
+	forecast, err := rig.runner.bootLeaves(ctx, stop)
+	if err != nil {
+		t.Fatalf("the forecast = %v, want one that says which start it could not read", err)
+	}
+	if starts, why := forecast.starts(tokens["LEGION-208"]); !starts || why != "" {
+		t.Errorf("the forecast of LEGION-208's architect = %t (%q), want the next boot to start it", starts, why)
+	}
+	if starts, why := forecast.starts(tokens["LEGION-209"]); starts || !strings.Contains(why, "current Dispatch status") {
+		t.Errorf("the forecast of LEGION-209's architect = %t (%q), want not known, for its current Dispatch status", starts, why)
+	}
+}
