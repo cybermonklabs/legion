@@ -274,8 +274,11 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if named && keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(),
-			route.ReadsRow != nil && !readChecked.Load(), outsideMayStand.Load())
+		s.settleRequestKey(detached, r, claim, answer, keySettlement{
+			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load(),
+			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load(),
+			OutsideMayStand:         outsideMayStand.Load(),
+		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
@@ -1295,11 +1298,14 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
+type keySettlement struct {
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
+}
+
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
-	keepsAnswer, answeredBeforeReadCheck, outsideMayStand bool,
+	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement keySettlement,
 ) {
-	if !storedAnswer(answer) || !keepsAnswer {
+	if !storedAnswer(answer) || !settlement.KeepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
@@ -1346,7 +1352,7 @@ func (s *server) settleRequestKey(
 		       recovery = case when recovery ? '`+pointOutside+`' and ($4 between 200 and 299
 		           or not $10 and recovery->'`+pointOutside+`' = to_jsonb(attempt)) then null else recovery end
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt, outsideMayStand); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
