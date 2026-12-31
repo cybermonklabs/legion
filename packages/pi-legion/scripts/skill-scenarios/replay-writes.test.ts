@@ -568,11 +568,15 @@ test("the document reads and writes of /api/v2 answer from the capture of /api/v
     { ...specArtifact, id: "art-22", name: "notes.md", primary: false, slug: "notes-md" },
   ];
   const comments = [{ id: "c-1", body: "A remark." }];
+  const events = Array.from({ length: 60 }, (_, index) => ({ seq: index + 3 }));
+  const versionWithBlocks = { number: 1, markdown: "# Spec\n", blocks: [{ id: "h-1" }] };
   const reads = [
     ...capture.filter(({ path }) => path !== "/api/v1/issues/DEMO-21/artifacts"),
     capturedAnswer("/api/v1/issues/DEMO-21/artifacts", listed),
     capturedAnswer("/api/v1/artifacts/art-21", specArtifact),
     capturedAnswer("/api/v1/artifacts/art-21/comments", comments),
+    capturedAnswer("/api/v1/artifacts/art-21/events?after=2&limit=60", events),
+    capturedAnswer("/api/v1/artifacts/art-22/versions/1?blocks=true", versionWithBlocks),
     {
       ...capturedAnswer("/api/v1/issues/DEMO-21/artifacts/missing-md", { error: "not found" }),
       status: 404,
@@ -620,6 +624,14 @@ test("the document reads and writes of /api/v2 answer from the capture of /api/v
     expect(await ask("/api/v2/artifacts/art-21/comments?limit=200&offset=0")).toEqual({
       status: 200,
       body: { items: comments, limit: 200, offset: 0, total: 1 },
+    });
+    expect(await ask("/api/v2/artifacts/art-21/events?after=2&limit=60")).toEqual({
+      status: 200,
+      body: { items: events, limit: 60, offset: 0, total: 60 },
+    });
+    expect(await ask("/api/v2/artifacts/art-22/versions/1?include=blocks")).toEqual({
+      status: 200,
+      body: versionWithBlocks,
     });
     expect(await ask("/api/v2/issues/DEMO-21/artifacts?limit=1&offset=1")).toEqual({
       status: 200,
