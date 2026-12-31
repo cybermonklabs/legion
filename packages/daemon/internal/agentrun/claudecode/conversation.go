@@ -203,11 +203,18 @@ func (r row) is(sought agentrun.Sought) bool {
 	held, before := r.content(), beforeAnother(want)
 	for first := range len(held) - len(want) + 1 {
 		end := first + len(want)
-		if reflect.DeepEqual(held[first:end], want) || end < len(held) && reflect.DeepEqual(held[first:end], before) {
+		if slices.EqualFunc(held[first:end], want, same) || end < len(held) && slices.EqualFunc(held[first:end], before, same) {
 			return true
 		}
 	}
 	return false
+}
+
+// same says whether a block of a row is this block of a message, or the text in the place of its picture.
+func same(held, want any) bool {
+	block, _ := held.(map[string]any)
+	words, _ := block["text"].(string)
+	return reflect.DeepEqual(held, want) || reflect.DeepEqual(want, picture) && strings.HasPrefix(words, lostPicture)
 }
 
 // beforeAnother gives the message as it is in a row that another one follows in.
@@ -238,8 +245,7 @@ func (r row) content() []any {
 		return []any{text(content)}
 	case []any:
 		for i, block := range content {
-			block, _ := block.(map[string]any)
-			if words, _ := block["text"].(string); block["type"] == "image" || strings.HasPrefix(words, lostPicture) {
+			if block, _ := block.(map[string]any); block["type"] == "image" {
 				content[i] = picture
 			}
 		}

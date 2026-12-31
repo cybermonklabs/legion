@@ -507,6 +507,7 @@ func TestPlaceOfAMessage(t *testing.T) {
 		"its row before a compaction":         {later: []string{compact}, sought: agentrun.Sought{ID: "r1"}},
 		"a picture that it cannot use":        {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Row: "r6"}},
 		"a text in the place of its text":     {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.TextBlock("And here.")}}},
+		"a text like that of a lost picture":  {later: []string{row("r6", `[{"type":"text","text":"[Image could not be processed: why?"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("[Image could not be processed: why?")}}, want: agentrun.Place{Row: "r6"}},
 		"the first message of a row":          {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("More of it.")}}, want: agentrun.Place{Row: "j1"}},
 		"the last message of a row":           {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Two.")}}, want: agentrun.Place{Row: "j1"}},
 		"a message with one line break less":  {later: []string{row("r6", `[{"type":"text","text":"Stop it.\n"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Row: "r3", Later: 3}},
