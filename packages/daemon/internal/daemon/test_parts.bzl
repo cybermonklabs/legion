@@ -73,6 +73,10 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "unplanned-takeover",
         "subset",
         "outside-verified-close",
+        "review-pass-first",
+        "review-pass-merge-only",
+        "review-pass-ci-ok",
+        "review-pass-ci-ok-after-merge",
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     for name, rows in [
