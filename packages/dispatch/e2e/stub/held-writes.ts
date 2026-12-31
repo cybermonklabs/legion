@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from "@playwright/test";
 
-export const HELD_WRITES = ["**/api/v1/me/threads/*/read", "**/api/v1/me/agents/*/state"] as const;
+const HELD_WRITES = ["**/api/v1/me/threads/*/read", "**/api/v1/me/agents/*/state"] as const;
 
 export const HELD_WRITE = /^.*\/api\/v1\/me\/(?:threads\/[^/]*\/read|agents\/[^/]*\/state)$/;
 

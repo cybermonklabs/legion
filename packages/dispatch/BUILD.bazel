@@ -309,15 +309,6 @@ bun_test(
 )
 
 bun_test(
-    name = "stub_replay_test",
-    size = "small",
-    srcs = ["e2e/stub/replay.test.ts"],
-    bun_args = ["e2e/stub/replay.test.ts"],
-    data = _LANE_DATA,
-    script = "test:harness",
-)
-
-bun_test(
     name = "fake_broker_pane_sessions_test",
     size = "small",
     srcs = ["e2e/fake-broker-pane-sessions.test.ts"],

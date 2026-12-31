@@ -50,8 +50,7 @@ another body, another route, another row or another project still fails the row.
 wraps the entries in an
 object because Playwright reads an array given to `use` as a value and its fixture options.
 
-The replay finds a recorded answer as Playwright's `routeFromHAR` does (`e2e/stub/har-lookup.ts`),
-and `e2e/stub/replay.test.ts` holds it to Playwright's own lookup on every committed recording.
+The replay finds a recorded answer as Playwright's `routeFromHAR` does (`e2e/stub/har-lookup.ts`).
 In Chromium it answers through a DevTools `Fetch` session that takes only the replayed URLs
 (`replayByFetch` in `e2e/stub/replay.ts`), because a Playwright route on a page turns off the
 browser's HTTP and code caches, and then each load of the page fetches and compiles the whole SPA

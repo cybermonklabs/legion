@@ -16,18 +16,18 @@ import {
   recordedWrite,
 } from "./recording";
 
-export const BUILD_POLL = /^(.*\/)api\/v1\/dashboard\/builds$/;
+const BUILD_POLL = /^(.*\/)api\/v1\/dashboard\/builds$/;
 
-export const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
+const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
 
-export interface Fulfilment {
+interface Fulfilment {
   readonly body: Buffer | string;
   readonly contentType?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly status?: number;
 }
 
-export type Replayed =
+type Replayed =
   | { readonly kind: "build-poll" }
   | { readonly kind: "continue" }
   | { readonly kind: "fulfil"; readonly fulfilment: Fulfilment }
@@ -59,7 +59,7 @@ function recordedAnswer(found: Extract<HarLookup, { action: "fulfill" }>): Repla
   return { fulfilment: { body: found.body, headers, status: found.status }, kind: "fulfil" };
 }
 
-export function replayedAnswer(har: Har, request: LookedUp, held = false): Replayed {
+function replayedAnswer(har: Har, request: LookedUp, held = false): Replayed {
   const { method, url } = request;
   if (held && method !== "GET" && HELD_WRITE.test(url)) {
     return { fulfilment: HELD_ANSWER, kind: "fulfil" };
@@ -114,14 +114,14 @@ function phraseOf(status: number): string {
   return phrase ?? "Unknown";
 }
 
-export interface FetchFulfilment {
+interface FetchFulfilment {
   readonly body: string;
   readonly responseCode: number;
   readonly responseHeaders: HarHeader[];
   readonly responsePhrase: string;
 }
 
-export function fetchFulfilment(
+function fetchFulfilment(
   fulfilment: Fulfilment,
   request: Pick<LookedUp, "headers" | "url">
 ): FetchFulfilment {
