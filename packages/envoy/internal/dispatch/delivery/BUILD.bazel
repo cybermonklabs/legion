@@ -13,6 +13,9 @@ WALL_CLOCK = [
     "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
 ]
 
+# keep
+WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
+
 # gazelle:build_tags testhooks
 
 go_library(
@@ -417,7 +420,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WALL_CLOCK),
+        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -568,6 +571,21 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "delivery_window_census_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(WINDOW_CENSUS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
 )
 
 # keep
