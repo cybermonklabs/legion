@@ -277,9 +277,11 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 
 	database := storetest.Open(t)
+	sent := &storetest.SentStatements{}
+	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	seedStarted := time.Now()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
+	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
 	}
 
@@ -301,18 +303,16 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	seeded := make([]seededCostIssue, len(shapes))
 	byName := map[string]seededCostIssue{}
 	for index, shape := range shapes {
-		seeded[index] = seedCostShape(t, database.Pool, shape, specMarkdown, specUpdate)
+		seeded[index] = seedCostShape(t, single.Pool, shape, specMarkdown, specUpdate)
 		byName[shape.name] = seeded[index]
 	}
-	raceIssue := seedCostShape(t, database.Pool, raceShape, specMarkdown, specUpdate)
+	raceIssue := seedCostShape(t, single.Pool, raceShape, specMarkdown, specUpdate)
 
-	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
 	t.Logf("seeded and analyzed the six issue shapes in %s", time.Since(seedStarted))
 
-	sent := &storetest.SentStatements{}
-	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:         single,
 		DocumentClock: clocktest.Held(),
