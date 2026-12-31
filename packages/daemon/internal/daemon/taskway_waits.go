@@ -83,9 +83,9 @@ type waitPoint struct {
 }
 
 type waitLook struct {
-	at   waitPoint
-	next time.Time
-	done bool
+	at          waitPoint
+	since, next time.Time
+	done        bool
 }
 
 func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, open []store.SavedTaskLaunch, rest agentRest, seen time.Time) error {
@@ -96,18 +96,18 @@ func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, ope
 	at := waitPoint{generation: rest.state.Generation, turn: rest.state.Turn, ended: rest.end.Turn, launches: len(open), news: n.news[token]}
 	look := n.waits[token]
 	if look.at != at {
-		look = waitLook{at: at, next: seen.Add(taskNoticePace)}
+		look = waitLook{at: at, since: seen, next: seen.Add(taskNoticePace)}
 		n.waits[token] = look
 	}
 	n.mu.Unlock()
 	if look.done || seen.Before(look.next) {
 		return nil
 	}
-	ownJob, err := n.endPassedWaits(ctx, token, open, rest)
-	if err == nil && rest.state.Turn == "" {
+	ownJob, all, err := n.endPassedWaits(ctx, token, open, rest, seen.Sub(look.since))
+	if err == nil && all && rest.state.Turn == "" {
 		err = n.restsWith(ctx, token, rest, ownJob, seen)
 	}
-	look.done, look.next = err == nil, seen.Add(taskNoticeFirstRepeat)
+	look.done, look.next = err == nil && all, seen.Add(taskNoticeFirstRepeat)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.waits[token] = look
@@ -126,18 +126,19 @@ func (n *taskwayNotices) restsWith(ctx context.Context, token claim.Token, rest 
 	return err
 }
 
-func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, open []store.SavedTaskLaunch, rest agentRest) (ownJob bool, err error) {
+func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, open []store.SavedTaskLaunch, rest agentRest, since time.Duration) (ownJob, all bool, err error) {
 	taken, err := n.idle.ends.TakenWaits(ctx, rest.state.Session)
 	if err != nil || len(taken) == 0 {
-		return false, err
+		return false, err == nil, err
 	}
+	all = true
 	for _, row := range open {
 		snapshot, err := n.idle.snapshot(ctx, row.Issue)
 		if dispatch.Missing(err) {
 			continue
 		}
 		if err != nil {
-			return false, fmt.Errorf("read the waits of %s: %w", token, err)
+			return false, false, fmt.Errorf("read the waits of %s: %w", token, err)
 		}
 		for _, wait := range snapshot.TaskWaits() {
 			mine, saved := taken[wait.ID]
@@ -145,25 +146,29 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 				continue
 			}
 			cause := "a turn began after it"
-			switch {
-			case mine.OwnJob && mine.Generation != rest.state.Generation:
+			if rest.state.Turn == "" && mine.Turn == rest.end.Turn {
+				if !mine.OwnJob || mine.Generation == rest.state.Generation {
+					ownJob = ownJob || mine.OwnJob
+					continue
+				}
+				if since < idleBeforeQuestion {
+					all = false
+					continue
+				}
 				cause = "the process that ran its job is gone"
 				if err := n.tellOfGoneJob(ctx, row, wait); err != nil {
-					return false, err
+					return false, false, err
 				}
-			case rest.state.Turn == "" && mine.Turn == rest.end.Turn:
-				ownJob = ownJob || mine.OwnJob
-				continue
 			}
 			if _, err := n.idle.endWait(ctx, row.Issue, wait.ID, row.TaskWaitProof()); err != nil {
-				return false, fmt.Errorf("end the wait %s of %s: %w", wait.ID, token, err)
+				return false, false, fmt.Errorf("end the wait %s of %s: %w", wait.ID, token, err)
 			}
 			if n.log != nil {
 				n.log.Info("the wait of an agent ended", "claim", token, "issue", row.Issue, "attempt", row.Attempt, "wait", wait.ID, "cause", cause)
 			}
 		}
 	}
-	return ownJob, nil
+	return ownJob, all, nil
 }
 
 func (n *taskwayNotices) tellOfGoneJob(ctx context.Context, row store.SavedTaskLaunch, wait report.TaskWait) error {
