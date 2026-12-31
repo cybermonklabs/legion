@@ -337,11 +337,10 @@ func TestWorstCaseCountsOnlyDeclaringScriptedFaultFiles(t *testing.T) {
 }
 
 func TestFitPublishOrder(t *testing.T) {
-	got := Fit(fitCatalogModel(t, "publish-order"), "deep", "", HostedRunner)
-	if !got.Fits || got.Jobs != 4 {
-		t.Fatalf("publish-order Fit = %+v, want a fit at --jobs 4", got)
+	want := FitResult{Jobs: 4, WorstMinutes: (217*time.Minute + 5*time.Second).Minutes(), HeapGiB: 6.25, Fits: true}
+	if got := Fit(fitCatalogModel(t, "publish-order"), "deep", "", HostedRunner); got != want {
+		t.Fatalf("publish-order Fit = %+v, want %+v", got, want)
 	}
-	t.Logf("publish-order Fit = %+v", got)
 }
 
 // A fault gets its own transpile and runs a bounded git apply before searching that copy.

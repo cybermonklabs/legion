@@ -984,10 +984,31 @@ func (r *orderModelReplay) compareRow(now orderModelState, event int) error {
 // outbox's own take, read, sends and record on a real Postgres. The stream is a stand-in that gives
 // the model's answers. The outbox must hand off what the model hands off, alone or in one batch,
 // and leave the rows and its memory of what it sent as the model has them.
+// modelTraces runs quint for the runs side by side, since each start of it takes seconds, and answers
+// the traces of each module.
+func modelTraces(t *testing.T, runs []modelreplay.RunOptions) map[string][]modelreplay.Trace {
+	t.Helper()
+	quint, traces := modelreplay.Quint(t), map[string][]modelreplay.Trace{}
+	var mu sync.Mutex
+	if !t.Run("traces", func(t *testing.T) {
+		for _, run := range runs {
+			t.Run(run.Module, func(t *testing.T) {
+				t.Parallel()
+				got := quint.Run(t, run)
+				mu.Lock()
+				defer mu.Unlock()
+				traces[run.Module] = got
+			})
+		}
+	}) {
+		t.FailNow()
+	}
+	return traces
+}
+
 func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 	t.Parallel()
-	quint := modelreplay.Quint(t)
-	seen := map[string]int{}
+	var runs []modelreplay.RunOptions
 	for _, run := range []struct {
 		module, seed string
 		traces       int
@@ -998,12 +1019,15 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 		{module: "publish_order_stop_replay", seed: "0x717a", traces: 3},
 		{module: "publish_order_deadline_replay", seed: "0x717e", traces: 3},
 	} {
-		traces := quint.Run(t, modelreplay.RunOptions{
+		runs = append(runs, modelreplay.RunOptions{
 			Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt",
 			Module: run.module, Seed: run.seed, Traces: run.traces, Samples: run.traces, Steps: 50,
 		})
-		for index, trace := range traces {
-			if !t.Run(run.module+"/"+trace.Name, func(t *testing.T) {
+	}
+	traces, seen := modelTraces(t, runs), map[string]int{}
+	for _, run := range runs {
+		for index, trace := range traces[run.Module] {
+			if !t.Run(run.Module+"/"+trace.Name, func(t *testing.T) {
 				modes := deliveryWriteModes()
 				replay := newOrderModelReplay(t, seen, modes[index%len(modes)], index/len(modes)%2 == 0)
 				defer replay.close()

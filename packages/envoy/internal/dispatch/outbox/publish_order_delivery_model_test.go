@@ -1015,41 +1015,23 @@ func deliveryModelModule(mode string) string {
 	return mode
 }
 
-// deliveryModelTraces runs quint once for each module, since a start of it takes most of a replay's time.
-func deliveryModelTraces(t *testing.T, quint modelreplay.QuintRunner) map[string][]modelreplay.Trace {
-	t.Helper()
-	traces := map[string][]modelreplay.Trace{}
-	var mu sync.Mutex
-	if !t.Run("traces", func(t *testing.T) {
-		for _, module := range []string{"owners", "forward", "kept_handover", "refusal", "http", "record", "controller", "wake", "mailbox"} {
-			t.Run(module, func(t *testing.T) {
-				t.Parallel()
-				steps := 20
-				if module == "mailbox" {
-					steps = 24
-				}
-				got := quint.Run(t, modelreplay.RunOptions{
-					Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt",
-					Module: "publish_order_delivery_" + module + "_replay", Seed: "0x717b", Traces: 1, Samples: 1, Steps: steps,
-				})
-				mu.Lock()
-				defer mu.Unlock()
-				traces[module] = got
-			})
-		}
-	}) {
-		t.FailNow()
-	}
-	return traces
-}
-
 func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 	t.Parallel()
-	quint := modelreplay.Quint(t)
-	traces, seen := deliveryModelTraces(t, quint), map[string]int{}
+	var runs []modelreplay.RunOptions
+	for _, module := range []string{"owners", "forward", "kept_handover", "refusal", "http", "record", "controller", "wake", "mailbox"} {
+		steps := 20
+		if module == "mailbox" {
+			steps = 24
+		}
+		runs = append(runs, modelreplay.RunOptions{
+			Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt",
+			Module: "publish_order_delivery_" + module + "_replay", Seed: "0x717b", Traces: 1, Samples: 1, Steps: steps,
+		})
+	}
+	traces, seen := modelTraces(t, runs), map[string]int{}
 	for _, mode := range []string{"owners", "forward", "kept", "refusal", "http", "project", "document", "record", "controller", "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined", "mailbox"} {
 		if !t.Run(mode, func(t *testing.T) {
-			for _, trace := range traces[deliveryModelModule(mode)] {
+			for _, trace := range traces["publish_order_delivery_"+deliveryModelModule(mode)+"_replay"] {
 				if mode == "http" {
 					replayDeliveryHTTP(t, trace)
 					seen["HTTP intent retry"]++
