@@ -195,6 +195,8 @@ type Fake struct {
 	tokenApps      map[string]string
 	apps           map[string]int
 	graphQLPricing GraphQLPricing
+	repositories   map[string]int
+	commits        map[string]int
 }
 
 type budgets map[string]*budget
@@ -256,6 +258,8 @@ func New(options Options) (*Fake, error) {
 		users:        map[string]budgets{},
 		tokenApps:    map[string]string{},
 		apps:         map[string]int{},
+		repositories: map[string]int{},
+		commits:      map[string]int{},
 		graphQLCosts: map[string][]GraphQLCost{},
 		graphQLPricing: GraphQLPricing{
 			TableSHA256: tableHash, Formula: GraphQLFormula, Priced: map[string]int{}, Unpriced: map[string]int{},
@@ -370,9 +374,52 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if app != "" {
 		f.apps[app]++
 	}
+	f.logRequestLocked(r, matched.pattern, params, answer.status, token)
 	f.mu.Unlock()
 	f.wait(r.Context(), matched.sample)
 	writeAnswer(w, answer)
+}
+
+func (f *Fake) logRequestLocked(r *http.Request, pattern string, params map[string]string, status int, token string) {
+	repository, held := "", false
+	if params["owner"] != "" && params["repo"] != "" {
+		repository = strings.ToLower(params["owner"] + "/" + params["repo"])
+		if served := f.byOwner[strings.ToLower(params["owner"])]; served != nil {
+			held = slices.ContainsFunc(served.repositories, func(name string) bool { return strings.EqualFold(name, repository) })
+		}
+	}
+	commit := cmp.Or(params["sha"], params["ref"])
+	if base, head, compared := strings.Cut(params["basehead"], "..."); compared {
+		pattern = strings.Replace(pattern, "{basehead}", refKind(base)+"..."+refKind(head), 1)
+		commit = head
+	}
+	if !wholeSHA.MatchString(commit) {
+		commit = ""
+	}
+	_, _ = fmt.Fprintf(f.log, "githubfake: request %s %s %s %s %d %s repository=%d held=%t commit=%d\n",
+		time.Now().UTC().Format(time.RFC3339Nano), r.RemoteAddr, r.Method, pattern, status, token,
+		numberOf(f.repositories, repository), held, numberOf(f.commits, commit))
+}
+
+func refKind(ref string) string {
+	switch {
+	case wholeSHA.MatchString(ref):
+		return "{sha}"
+	case ref == defaultBranch:
+		return "{default_branch}"
+	default:
+		return "{branch}"
+	}
+}
+
+func numberOf(numbers map[string]int, value string) int {
+	if value == "" {
+		return 0
+	}
+	if numbers[value] == 0 {
+		numbers[value] = len(numbers) + 1
+	}
+	return numbers[value]
 }
 
 func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
