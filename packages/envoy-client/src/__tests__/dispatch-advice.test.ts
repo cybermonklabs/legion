@@ -1943,7 +1943,7 @@ describe("dispatch_related", () => {
       const target = new URL(String(url));
       requests.push({
         method: init?.method ?? "GET",
-        path: target.pathname,
+        path: `${target.pathname}${target.search}`,
         body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
       return response(answer);
@@ -1983,7 +1983,7 @@ describe("dispatch_related", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects/DSP/related",
+        path: "/api/v2/projects/DSP/related-searches?include=other_projects",
         body: {
           title: "Retry failed webhook deliveries",
           text: "Back off exponentially.",

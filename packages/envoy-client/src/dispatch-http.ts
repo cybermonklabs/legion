@@ -11,7 +11,6 @@ import type {
   ArchitectureSource,
   Artifact,
   ArtifactBlock,
-  ArtifactReferences,
   ArtifactReview,
   ArtifactReviewRead,
   ArtifactText,
@@ -28,6 +27,7 @@ import type {
   ClaimedIssue,
   Comment,
   CommentRead,
+  CommentThreadFollower,
   CommentThreadFollowers,
   CommentWriteResponse,
   ConstraintInput,
@@ -1838,9 +1838,10 @@ export class DispatchClient {
 
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
     return this.#writingNothing(
-      ["api", "v1", "projects", project, "related"],
+      ["api", "v2", "projects", project, "related-searches"],
       WRITE_ROWS.related,
-      input
+      input,
+      { include: "other_projects" }
     );
   }
 
@@ -2803,10 +2804,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "artifacts", id, "reviews"]);
   }
 
-  async getArtifactReferences(id: string): Promise<ArtifactReferences> {
-    return this.#json("GET", ["api", "v1", "artifacts", id, "references"]);
-  }
-
   async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {
     return this.#read(["api", "v1", "asks", id], undefined, read);
   }
@@ -2849,17 +2846,8 @@ export class DispatchClient {
     id: string,
     sessionId: string,
     actor: Actor
-  ): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
-      "PUT",
-      ["api", "v1", "comments", id, "followers", sessionId],
-      { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
-    );
-    return answer === "" ? undefined : answer;
+  ): Promise<WithWriteRecipients<CommentThreadFollower>> {
+    return this.#json("PUT", ["api", "v2", "comments", id, "followers", sessionId], { actor });
   }
 
   async unfollowCommentThread(
@@ -2869,7 +2857,7 @@ export class DispatchClient {
   ): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
-      ["api", "v1", "comments", id, "followers", sessionId],
+      ["api", "v2", "comments", id, "followers", sessionId],
       { actor },
       undefined,
       undefined,
@@ -3639,10 +3627,15 @@ export class DispatchClient {
     return this.#writePayload<T>("POST", url, answer, write);
   }
 
-  async #writingNothing<T>(path: readonly string[], row: WriteRow, body: unknown): Promise<T> {
+  async #writingNothing<T>(
+    path: readonly string[],
+    row: WriteRow,
+    body: unknown,
+    query?: object
+  ): Promise<T> {
     for (let keys = 1; ; keys++) {
       try {
-        return await this.#write<T>("POST", path, row, body);
+        return await this.#write<T>("POST", path, row, body, { query });
       } catch (error) {
         if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
       }

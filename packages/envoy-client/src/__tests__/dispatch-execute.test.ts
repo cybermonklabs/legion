@@ -16863,7 +16863,7 @@ describe("executeDispatchTool", () => {
 
     expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
     expect(failure instanceof Error ? failure.message : String(failure)).toBe(
-      "POST http://dispatch.test/api/v1/projects/ACME/related answered 200 without the answer it asks for (ANSWER_LOST); it stores nothing, so nothing was made, and asking again is safe."
+      "POST http://dispatch.test/api/v2/projects/ACME/related-searches?include=other_projects answered 200 without the answer it asks for (ANSWER_LOST); it stores nothing, so nothing was made, and asking again is safe."
     );
   });
 
@@ -18174,8 +18174,10 @@ describe("executeDispatchTool", () => {
         ) {
           return response({ comment: { id: commentUuid, issue_key: "DSP-42" }, replies: [] });
         }
-        if (pathname === `/api/v1/comments/${commentUuid}/followers/session-7`) {
-          return new Response(null, { status: 204 });
+        if (pathname === `/api/v2/comments/${commentUuid}/followers/session-7`) {
+          return tool === "dispatch_follow"
+            ? response({ session_id: "session-7", title: "Watch the thread", how: "explicit" })
+            : new Response(null, { status: 204 });
         }
         throw new Error(`unexpected request: ${pathname}`);
       };
@@ -18194,7 +18196,7 @@ describe("executeDispatchTool", () => {
 
       expect(requests.map((request) => `${request.method} ${request.pathname}`)).toEqual([
         ...reads,
-        `${method} /api/v1/comments/${commentUuid}/followers/session-7`,
+        `${method} /api/v2/comments/${commentUuid}/followers/session-7`,
       ]);
       expect(requests.at(-1)?.body).toEqual({
         actor: expect.objectContaining({ kind: "session", id: "session-7" }),
@@ -18208,6 +18210,92 @@ describe("executeDispatchTool", () => {
       );
     }
   );
+
+  test.each([
+    ["dispatch_follow", "PUT"],
+    ["dispatch_unfollow", "DELETE"],
+  ] as const)(
+    "%s --comment names the recipients that the answer to its %s names",
+    async (tool, method) => {
+      const comment = "cccccccc-0000-4000-8000-000000000042";
+      const write_recipients = {
+        known: true,
+        items: [{ kind: "session", id: "session-9", state: "subscribed" }],
+        event_ids: [7],
+      };
+      const sent: string[] = [];
+      const result = await executeDispatchTool({
+        tool,
+        args: { comment },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-7",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+          sent.push(`${init?.method} ${new URL(String(url)).pathname}`);
+          return response(
+            tool === "dispatch_follow"
+              ? { session_id: "session-7", title: "", how: "explicit", write_recipients }
+              : { value: null, write_recipients }
+          );
+        }) as typeof fetch,
+      });
+
+      expect(sent).toEqual([`${method} /api/v2/comments/${comment}/followers/session-7`]);
+      expect(result.text.split("\n").at(-1)).toBe("Recipients: session:session-9 (subscribed).");
+      expect(result.details).toEqual({ comment, write_recipients });
+    }
+  );
+
+  test.each(
+    (["dispatch_follow", "dispatch_unfollow"] as const).flatMap((tool) => [
+      {
+        tool,
+        status: 404,
+        code: "COMMENT_NOT_FOUND",
+        error: "no comment has the id cccccccc-0000-4000-8000-000000000042",
+        told: {
+          code: "NOT_FOUND",
+          message:
+            "NOT_FOUND: not found; this Dispatch holds no comment cccccccc-0000-4000-8000-000000000042",
+        },
+      },
+      {
+        tool,
+        status: 409,
+        code: "THREAD_ROOTLESS",
+        error:
+          "comment cccccccc-0000-4000-8000-000000000042's thread has no root comment within 32 replies above it",
+        told: {
+          code: "THREAD_ROOTLESS",
+          message:
+            "comment cccccccc-0000-4000-8000-000000000042's thread has no root comment within 32 replies above it",
+        },
+      },
+    ])
+  )("$tool --comment refused with $status $code says why", async (row) => {
+    const refused = await executeDispatchTool({
+      tool: row.tool,
+      args: { comment: "cccccccc-0000-4000-8000-000000000042" },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-7",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: (async (url: RequestInfo | URL) =>
+        new URL(String(url)).pathname.startsWith("/api/v2/")
+          ? Response.json({ code: row.code, error: row.error }, { status: row.status })
+          : new Response(null, { status: 204 })) as typeof fetch,
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+
+    expect(refused).toMatchObject({ name: "DispatchServiceError", ...row.told });
+  });
 
   test("a bare comment prefix Dispatch holds no comment for is refused by that prefix, and nothing is written", async () => {
     const writes: string[] = [];

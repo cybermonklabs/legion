@@ -100,7 +100,7 @@ test("a write that a command covers names the command at the API version the com
     ["POST", "/api/v2/messages/m-1/replies", ["message"]],
     ["POST", "/api/v2/artifacts/d-1/reviews", ["review"]],
     ["PUT", "/api/v2/results/r-1/state", ["result"]],
-    ["POST", "/api/v2/projects/CORE/related-searches", ["related"]],
+    ["POST", "/api/v1/projects/CORE/related", ["related"]],
     ["POST", "/api/v2/projects/CORE/architecture-syncs", ["architecture-sync"]],
     ["POST", "/api/v2/markdown-round-trips", ["artifact"]],
     ["POST", "/api/v2/markdown-file-round-trips", ["artifact"]],

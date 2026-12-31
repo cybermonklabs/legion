@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch follow --comment`, `dispatch unfollow --comment` and `dispatch related` call Dispatch's
+  `/api/v2` routes. For a comment whose thread reaches no first comment, follow and unfollow print
+  the code `THREAD_ROOTLESS` in place of `INVALID_COMMENT`.
+time: 2026-12-31T08:10:00Z
+custom:
+  Issue: INFRA-10465
