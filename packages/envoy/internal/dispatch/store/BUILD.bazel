@@ -141,6 +141,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/internal/functionlist",

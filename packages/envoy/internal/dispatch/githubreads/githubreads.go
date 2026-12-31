@@ -24,10 +24,6 @@ const (
 	CIReconcile        Read = "ci_reconcile"
 )
 
-func Reads() []Read {
-	return []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile, CIReconcile}
-}
-
 const CauseLimit = 1024
 
 const Channel = "dispatch_github_read_attempts"

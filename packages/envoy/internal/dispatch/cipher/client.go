@@ -31,22 +31,12 @@ type Client struct {
 	metadata brokerMetadata
 }
 
-type Option func(*Client)
-
-func WithTimeout(timeout time.Duration) Option {
-	return func(c *Client) { c.HTTP.Timeout = timeout }
-}
-
-func New(baseURL, tokenFile string, options ...Option) *Client {
-	client := &Client{
+func New(baseURL, tokenFile string) *Client {
+	return &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
 		HTTP:    &http.Client{Timeout: CallTimeout},
 	}
-	for _, option := range options {
-		option(client)
-	}
-	return client
 }
 
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"

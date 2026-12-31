@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -157,7 +158,7 @@ func TestAFailedPreparationHoldsBackItsOwnProjectAlone(t *testing.T) {
 }
 
 func TestAFailedPreparationBesideARefusedKeyReadsAsNoRefusedList(t *testing.T) {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	r := newRig(t, grant)
 	r.fillPublic(t)
@@ -359,7 +360,7 @@ func TestAPassWhoseWriteTheGrantRefusesIsFollowedByTheUsualWait(t *testing.T) {
 		{"one key, and NATS answers slowly", 1, 300 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			grant := natsgrant.Dispatch("example-dispatch")
+			grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 			grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 			r := newRig(t, grant)
 			r.fillPublic(t)
