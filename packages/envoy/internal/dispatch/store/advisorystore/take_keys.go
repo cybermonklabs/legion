@@ -220,7 +220,7 @@ func keysRow(keys []TakeKey) *Row {
 	}
 	row := keyFamily(keys[0].row)
 	for _, key := range keys[1:] {
-		if key.row != keys[0].row {
+		if keyFamily(key.row) != row {
 			panic("advisorystore: a statement over keys of " + keys[0].row.Name + " and " + key.row.Name + ", which share no key form")
 		}
 	}
@@ -396,7 +396,7 @@ func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 		mode = Tried
 	}
 	a.attempt = attempt{
-		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes, owners: s.row == &OwnerIssue},
+		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes},
 		metrics: activeMetrics.Load(),
 		site:    s.site,
 		keys:    a,
