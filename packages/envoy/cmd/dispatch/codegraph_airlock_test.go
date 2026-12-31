@@ -36,7 +36,7 @@ const (
 	airlockTestProfileB  = "EXAMPLE_PARTNER_GITHUB_READ"
 	airlockTestProfiles  = "example=" + airlockTestProfile + ",other=" + airlockTestProfile + ",partner=" + airlockTestProfileB
 	airlockTestService   = "example-scheduler"
-	airlockTestAPIHost   = "api.github.test"
+	airlockTestAPIHost   = "localhost"
 	airlockTestGitHost   = "github.com"
 	airlockTestListed    = "github.com/example/sandbox"
 	airlockTestHidden    = "github.com/example/hidden"
@@ -54,6 +54,7 @@ type airlockRig struct {
 	ca                              string
 	authority                       *ciphertest.ProxyAuthority
 	broker, proxy, direct           *httptest.Server
+	directPort                      string
 	origin                          string
 	pinned, parent                  string
 
@@ -70,6 +71,28 @@ type airlockRig struct {
 	gitHub        []string
 	bearers       []string
 	gitBasics     []string
+	directDials   int
+}
+
+type airlockDialCount struct {
+	net.Listener
+	rig *airlockRig
+}
+
+func (l airlockDialCount) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.rig.mu.Lock()
+		l.rig.directDials++
+		l.rig.mu.Unlock()
+	}
+	return conn, err
+}
+
+func (r *airlockRig) dials() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.directDials
 }
 
 type airlockLog struct {
@@ -109,8 +132,12 @@ func newAirlockRig(t *testing.T) *airlockRig {
 		t.Fatal(err)
 	}
 	r.direct = httptest.NewUnstartedServer(http.HandlerFunc(r.serveGitHub))
+	r.direct.Listener = airlockDialCount{Listener: r.direct.Listener, rig: r}
 	r.direct.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
 	r.direct.StartTLS()
+	if _, r.directPort, err = net.SplitHostPort(r.direct.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(r.direct.Close)
 	return r
 }
@@ -133,7 +160,7 @@ func (r *airlockRig) settings(t *testing.T) map[string]string {
 	settings["DISPATCH_BROKER_URL"] = r.broker.URL
 	settings["DISPATCH_BROKER_PROXY_URL"] = r.proxy.URL
 	settings["DISPATCH_BROKER_CA_FILE"] = r.ca
-	settings["DISPATCH_GITHUB_API_BASE"] = "https://" + airlockTestAPIHost
+	settings["DISPATCH_GITHUB_API_BASE"] = "https://" + net.JoinHostPort(airlockTestAPIHost, r.directPort)
 	return settings
 }
 
@@ -148,6 +175,11 @@ func (r *airlockRig) backend(t *testing.T, settings map[string]string) *codegrap
 	if reads.app != nil {
 		t.Fatal("the scheduler with read profiles built a GitHub App client")
 	}
+	t.Cleanup(func() {
+		if dials := r.dials(); dials != 0 {
+			t.Errorf("the scheduler dialed GitHub's API %d times around the airlock", dials)
+		}
+	})
 	return &codegraphBackend{config: boot.Codegraph, github: reads.app, airlock: reads.airlock, githubURL: boot.GitHubAPIBase}
 }
 
@@ -170,7 +202,7 @@ func (r *airlockRig) directReader(base string, tokens func(context.Context, stri
 	direct := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: r.authority.Pool(), MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address != airlockTestAPIHost+":443" {
+			if address != net.JoinHostPort(airlockTestAPIHost, r.directPort) {
 				return nil, fmt.Errorf("the direct reader dialed %s", address)
 			}
 			return dialer.DialContext(ctx, network, r.direct.Listener.Addr().String())
@@ -266,7 +298,7 @@ func (r *airlockRig) serveProxy(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	host, port, err := net.SplitHostPort(req.Host)
-	if err != nil || port != "443" || (host != airlockTestAPIHost && host != airlockTestGitHost) {
+	if err != nil || !(host == airlockTestAPIHost && port == r.directPort || host == airlockTestGitHost && port == "443") {
 		http.Error(w, "this proxy carries no request for "+req.Host, http.StatusForbidden)
 		return
 	}
@@ -307,8 +339,12 @@ func (r *airlockRig) serveProxy(w http.ResponseWriter, req *http.Request) {
 // grant opened the tunnel, swaps that grant's placeholder for the profile's token, and hands it to
 // the host's upstream.
 func (r *airlockRig) carry(w http.ResponseWriter, inner *http.Request, host, sni, profile string) {
+	hostHeader := inner.Host
+	if host == airlockTestAPIHost {
+		hostHeader = strings.TrimSuffix(hostHeader, ":"+r.directPort)
+	}
 	request := &proxyrules.Request{
-		ConnectHost: host, ConnectPort: 443, SNI: sni, HostHeader: inner.Host, Method: inner.Method,
+		ConnectHost: host, ConnectPort: 443, SNI: sni, HostHeader: hostHeader, Method: inner.Method,
 		Path: inner.URL.Path, RawPath: inner.URL.EscapedPath(), Query: inner.URL.RawQuery,
 	}
 	for name, values := range inner.Header {
@@ -693,8 +729,8 @@ func TestCodegraphSchedulerReadsNoRepositoryWithoutAnInstallation(t *testing.T) 
 			if _, err := backend.readLag(t.Context(), public, rig.parent, airlockLagAt); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
 				t.Fatalf("readLag of a repository the App cannot read: %v; want source-unreadable", err)
 			}
-			if _, _, _, gitHub, _, _, _ := rig.snapshot(); len(gitHub) != 0 {
-				t.Fatalf("GitHub saw %q with no installation token, want no call", gitHub)
+			if _, _, _, gitHub, _, _, _ := rig.snapshot(); len(gitHub) != 0 || rig.dials() != 0 {
+				t.Fatalf("GitHub saw %q over %d connections with no installation token, want no call", gitHub, rig.dials())
 			}
 		})
 	}
