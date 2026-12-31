@@ -3,9 +3,9 @@
 //! The first line has the format and the SHA-256 of all that follows. Then come numbers, seven bits to a byte with the
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
 
-use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
+use crate::facts::{AnswerParts, Facts, Map, Note, NoteNo, NoteParts, Notes, QuestionNo};
 use crate::hidden::{is_hidden, name_of};
-use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
+use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question, QuestionParts};
 use crate::place::{Below, ROOT};
 use crate::reason::{Gap, Missing};
 use crate::store::{Maker, Record, Sees};
@@ -137,33 +137,10 @@ impl Writer {
             self.count(names.len());
             return names.iter().for_each(|name| self.text(name));
         }
-        let (kind, texts): (u8, [&str; 2]) = match question {
-            Question::DirWithout(..) | Question::OthersIn(..) => return,
-            Question::Link(path) => (11, [path, ""]),
-            Question::File(path) => (0, [path, ""]),
-            Question::Dir(path) => (1, [path, ""]),
-            Question::Tree(path) => (2, [path, ""]),
-            Question::Variable(name) => (3, [name, ""]),
-            Question::Program(name) => (4, [name, ""]),
-            Question::Output(unit, name) => (5, [unit, name]),
-            Question::Units(None) => (6, ["", ""]),
-            Question::Units(Some(unit)) => (7, [unit, ""]),
-            Question::Asks(unit) => (8, [unit, ""]),
-            Question::MayKeep(unit) => (9, [unit, ""]),
-            Question::Own(kind, of) => (10, [kind, of]),
-            Question::Made(()) => (13, ["", ""]),
-            Question::Host(name) => (14, [name, ""]),
-            Question::Accepted(what) => (15, [what, ""]),
-            Question::Variables(()) => (17, ["", ""]),
-            Question::Arguments(()) => (18, ["", ""]),
-            Question::Place(name) => (19, [name, ""]),
-            Question::Load(name) => (20, [name, ""]),
-            Question::View(name) => (21, [name, ""]),
-            Question::OnPath(name) => (22, [name, ""]),
-            Question::May(path, what) => (23, [path, what]),
-        };
+        let Some((kind, first, second)) = question.parts() else { return };
         self.0.push(kind);
-        texts.into_iter().for_each(|text| self.text(text));
+        self.bytes(first);
+        self.bytes(second);
     }
 
     fn maker(&mut self, maker: &Maker) {
@@ -371,8 +348,8 @@ impl<'a> Reader<'a> {
 
     fn outputs(&mut self) -> Option<BTreeMap<String, Kept>> {
         let outputs = self.all(|from| {
-            let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
-            Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(read(&path), content))))
+            let (name, path, content) = (from.string()?, from.maybe(Reader::text)?, from.string()?);
+            Some((name, if let Some(path) = path { Kept::Path(read(path), content) } else { Kept::Text(content) }))
         })?;
         Some(outputs.into_iter().collect())
     }
@@ -388,6 +365,26 @@ impl<'a> Reader<'a> {
             2 => Some(Answer::Found(self.string()?)),
             _ => None,
         }
+    }
+
+    /// What this reads, or nothing where that is `None`: then the same bytes come next as before.
+    fn if_known<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let mut from = Reader(self.0);
+        let known = read(&mut from)?;
+        *self = from;
+        Some(known)
+    }
+
+    /// The parts of the question that comes next ([`Question::parts`]). No question has those that are read of one with a list. `None`
+    /// for what the version before wrote, as that has other numbers for some kinds.
+    fn question_parts(&mut self, form: Form) -> Option<QuestionParts<'a>> {
+        let kind = self.byte().filter(|_| form == Form::This)?;
+        Some((kind, self.bytes()?, self.bytes()?))
+    }
+
+    fn answer_parts(&mut self) -> Option<AnswerParts<'a>> {
+        let kind = self.byte()?;
+        Some((kind, if kind == 2 { self.bytes()? } else { &[] }))
     }
 
     fn question(&mut self, form: Form) -> Option<Question> {
@@ -509,12 +506,22 @@ impl<'a> Table<'a> {
 
     fn read(from: &mut Reader, facts: &mut Facts, form: Form) -> Option<(Vec<QuestionNo>, Vec<NoteNo>)> {
         facts.questions.reserve(from.ahead()?);
-        let questions = from.all(|from| from.question(form).map(|one| facts.questions.number(one)))?;
+        // Most of what a file has is in others too. So it is looked for by its bytes first, and becomes texts only where it is new.
+        let questions = from.all(|from| {
+            let known = from.if_known(|from| facts.known_question(from.question_parts(form)?));
+            known.or_else(|| from.question(form).map(|one| facts.questions.number(one)))
+        })?;
         facts.notes.reserve(from.ahead()?);
         let notes = from.all(|from| {
             let question = from.one_of(&questions)?;
-            let note = Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? };
-            Some(facts.notes.number(note))
+            let known = from.if_known(|from| {
+                let (answer, for_all) = (from.answer_parts()?, from.maybe(Reader::answer_parts)?);
+                facts.known_note(&NoteParts { question, answer, for_all })
+            });
+            known.or_else(|| {
+                let note = Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? };
+                Some(facts.notes.number(note))
+            })
         })?;
         Some((questions, notes))
     }
@@ -1131,4 +1138,109 @@ fn read_stamp(from: &mut Reader) -> Option<(PathBuf, Stamp)> {
     let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
     let (changed, modified) = (time()?, time()?);
     Some((path, Stamp { file, size, mode, changed, modified }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Some of each kind, among them such as differ from another one in their kind alone, or in where a text ends.
+    fn questions() -> Vec<Question> {
+        let texts = ["", "a", "b", "ab"].map(str::to_owned);
+        let of_one: [fn(String) -> Question; 14] = [
+            Question::File,
+            Question::Link,
+            Question::Dir,
+            Question::Tree,
+            Question::Variable,
+            Question::Host,
+            Question::Accepted,
+            Question::Program,
+            Question::OnPath,
+            Question::Place,
+            Question::Asks,
+            Question::MayKeep,
+            Question::Load,
+            Question::View,
+        ];
+        let of_two: [fn(String, String) -> Question; 3] = [Question::May, Question::Output, Question::Own];
+        let of_list: [fn(String, Vec<String>) -> Question; 2] = [Question::DirWithout, Question::OthersIn];
+        let mut all = vec![Question::Variables(()), Question::Arguments(()), Question::Made(()), Question::Units(None)];
+        for text in &texts {
+            all.push(Question::Units(Some(text.clone())));
+            all.extend(of_one.map(|of| of(text.clone())));
+            for other in &texts {
+                all.extend(of_two.map(|of| of(text.clone(), other.clone())));
+                all.extend(of_list.map(|of| of(text.clone(), vec![other.clone()])));
+            }
+            all.extend(of_list.map(|of| of(text.clone(), Vec::new())));
+            all.extend(of_list.map(|of| of(text.clone(), texts[1..].to_vec())));
+        }
+        all
+    }
+
+    /// Each of these questions with each answer, and with each answer for all.
+    fn notes(facts: &mut Facts, questions: &[Question]) -> Vec<NoteNo> {
+        let found = ["", "a", "ab"].map(|text| Answer::Found(text.to_owned()));
+        let answers: Vec<Answer> = [Answer::Unknown, Answer::Absent].into_iter().chain(found).collect();
+        let mut all = Vec::new();
+        for question in questions {
+            // What a variable says goes into no file.
+            let may = |answer: &&Answer| name_of(question).is_none() || is_hidden(answer);
+            let answers: Vec<&Answer> = answers.iter().filter(may).collect();
+            let question = facts.questions.number_of(question);
+            for answer in &answers {
+                for for_all in std::iter::once(None).chain(answers.iter().copied().cloned().map(Some)) {
+                    all.push(facts.notes.number(Note { question, answer: Answer::clone(answer), for_all }));
+                }
+            }
+        }
+        all
+    }
+
+    /// What a file has is the same question and the same note whether nobody met it before, all of it was met, or some of it, in
+    /// another order. What was met gets no second number.
+    #[test]
+    fn what_a_file_has_gets_the_number_that_it_has_already() {
+        let mut from = Facts::default();
+        let all = questions();
+        let of_from = notes(&mut from, &all);
+        assert!(
+            from.questions.len() == all.len() && from.notes.len() == of_from.len() && of_from.len() > all.len() * 25
+        );
+        let mut to = Writer::default();
+        Table::new(&from, of_from.iter().copied()).write(&mut to);
+        for known in [0, 1, all.len() / 2, all.len()] {
+            let mut facts = Facts::default();
+            let some: Vec<Question> = all.iter().rev().take(known).cloned().collect();
+            notes(&mut facts, &some);
+            for round in 0..2 {
+                let (questions, notes) = Table::read(&mut Reader(&to.0), &mut facts, Form::This).unwrap();
+                assert_eq!((facts.questions.len(), facts.notes.len()), (all.len(), of_from.len()), "{known} {round}");
+                let is = questions.iter().map(|question| facts.questions.get(*question));
+                assert!(is.eq(all.iter()), "{known} {round}");
+                let is = |(one, other): (&NoteNo, &NoteNo)| {
+                    let (one, other) = (facts.notes.get(*one), from.notes.get(*other));
+                    let of = (facts.questions.get(one.question), from.questions.get(other.question));
+                    of.0 == of.1 && one.answer == other.answer && one.for_all == other.for_all
+                };
+                assert!(notes.len() == of_from.len() && notes.iter().zip(&of_from).all(is), "{known} {round}");
+            }
+        }
+    }
+
+    /// The version before gave another number to some kinds. What it wrote is none of the questions of now by its bytes.
+    #[test]
+    fn a_question_of_the_version_before_is_not_found_by_its_bytes() {
+        let mut facts = Facts::default();
+        let view = facts.questions.number(Question::View("a".to_owned()));
+        let mut to = Writer::default();
+        to.count(1);
+        to.question(&Question::View("a".to_owned()));
+        to.count(0);
+        let read = |facts: &mut Facts, form| Table::read(&mut Reader(&to.0), facts, form).unwrap().0[0];
+        assert_eq!(read(&mut facts, Form::This), view);
+        let before = read(&mut facts, Form::Before);
+        assert_eq!(*facts.questions.get(before), Question::OnPath("a".to_owned()));
+    }
 }

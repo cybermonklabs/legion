@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -112,7 +113,7 @@ impl<'de> Deserialize<'de> for Complete {
 
 /// Something that can be looked up today, named by what it asks. Paths are relative to the root in which the work is done,
 /// or absolute.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Question {
     /// `{"file": "path"}`: the content of a file, and whether it may be executed. For what is no regular file, it is what is
@@ -189,6 +190,51 @@ pub enum Question {
     /// list has. What is known of a unit before it runs can rest on a list that the unit sees: such an answer holds while
     /// each question of the list has the answer that it had, in the same order. The engine answers it.
     View(String),
+}
+
+/// A question as a file has it, where it names no list: a number for its kind, and two texts, of which most kinds have only one.
+pub type QuestionParts<'a> = (u8, &'a [u8], &'a [u8]);
+
+impl Question {
+    /// What a file has of it, or `None` where it names a list. Two questions with the same parts are the same.
+    pub fn parts(&self) -> Option<QuestionParts<'_>> {
+        let (kind, [first, second]): (u8, [&str; 2]) = match self {
+            Self::DirWithout(..) | Self::OthersIn(..) => return None,
+            Self::File(path) => (0, [path, ""]),
+            Self::Dir(path) => (1, [path, ""]),
+            Self::Tree(path) => (2, [path, ""]),
+            Self::Variable(name) => (3, [name, ""]),
+            Self::Program(name) => (4, [name, ""]),
+            Self::Output(unit, name) => (5, [unit, name]),
+            Self::Units(None) => (6, ["", ""]),
+            Self::Units(Some(unit)) => (7, [unit, ""]),
+            Self::Asks(unit) => (8, [unit, ""]),
+            Self::MayKeep(unit) => (9, [unit, ""]),
+            Self::Own(kind, of) => (10, [kind, of]),
+            Self::Link(path) => (11, [path, ""]),
+            Self::Made(()) => (13, ["", ""]),
+            Self::Host(name) => (14, [name, ""]),
+            Self::Accepted(what) => (15, [what, ""]),
+            Self::Variables(()) => (17, ["", ""]),
+            Self::Arguments(()) => (18, ["", ""]),
+            Self::Place(name) => (19, [name, ""]),
+            Self::Load(name) => (20, [name, ""]),
+            Self::View(name) => (21, [name, ""]),
+            Self::OnPath(name) => (22, [name, ""]),
+            Self::May(path, what) => (23, [path, what]),
+        };
+        Some((kind, first.as_bytes(), second.as_bytes()))
+    }
+}
+
+/// By its parts, so that one is found by the bytes of a file too ([`Facts::known_question`](crate::facts::Facts::known_question)).
+impl Hash for Question {
+    fn hash<H: Hasher>(&self, to: &mut H) {
+        match self {
+            Self::DirWithout(path, names) | Self::OthersIn(path, names) => (path, names).hash(to),
+            _ => self.parts().into_iter().for_each(|parts| parts.hash(to)),
+        }
+    }
 }
 
 /// An entry of a list of what a unit sees and uses in part ([`Unit::sees`]).
