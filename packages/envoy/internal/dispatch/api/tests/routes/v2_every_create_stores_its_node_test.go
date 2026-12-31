@@ -153,6 +153,25 @@ var v2CreateCalls = map[string]createCall{
 			}, "alice")
 		},
 	},
+	"POST /api/v2/check-ins/{id}/reminders": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			remark := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+fixture.issue+"/comments",
+				map[string]any{"body": "Report here on what moved."}, "alice")
+			apitest.RequireTaken(t, "write the thread a check-in reminds", remark, http.StatusCreated)
+			thread := apitest.DecodeBody[model.Comment](t, remark).ID
+			apitest.RequireTaken(t, "turn on the check-in", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
+				"/api/v2/comments/"+thread+"/check-in", map[string]any{"session_id": "s1"}, "alice"), http.StatusCreated)
+			var checkIn string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `update check_ins set anchor_at = anchor_at - interval '1 day'
+				where thread_id = $1::uuid and state = 'active' returning id::text`, thread).Scan(&checkIn); err != nil {
+				t.Fatalf("bring the check-in of thread %s due: %v", thread, err)
+			}
+			return apitest.BearerRequest(t, rig.Handler, method, strings.Replace(pattern, "{id}", checkIn, 1),
+				map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
+		},
+	},
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":                      {postCall: noObject},
 	"POST /api/v2/search-records/{id}/opened-hits":                     {postCall: noObject},
