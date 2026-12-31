@@ -68,17 +68,6 @@ func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
 	return d.config, nil
 }
 
-func (d *DeviceFlow) deviceConfig(ctx context.Context) (*oauth2.Config, error) {
-	config, err := d.discover(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if config.Endpoint.DeviceAuthURL == "" {
-		return nil, fmt.Errorf("%s names no device_authorization_endpoint, so it serves no device sign-in", d.issuer())
-	}
-	return config, nil
-}
-
 func (d *DeviceFlow) issuer() string {
 	return "the sign-in issuer (" + SignInIssuerVar + " names " + redact.URL(d.Issuer) + ")"
 }
@@ -91,9 +80,12 @@ func (d *DeviceFlow) context(ctx context.Context) context.Context {
 }
 
 func (d *DeviceFlow) Start(ctx context.Context) (*oauth2.DeviceAuthResponse, error) {
-	config, err := d.deviceConfig(ctx)
+	config, err := d.discover(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if config.Endpoint.DeviceAuthURL == "" {
+		return nil, fmt.Errorf("%s names no device_authorization_endpoint, so it serves no device sign-in", d.issuer())
 	}
 	answer, err := config.DeviceAuth(d.context(ctx))
 	if err != nil {
@@ -106,7 +98,7 @@ func (d *DeviceFlow) Start(ctx context.Context) (*oauth2.DeviceAuthResponse, err
 }
 
 func (d *DeviceFlow) Wait(ctx context.Context, authorization *oauth2.DeviceAuthResponse) (*SignIn, error) {
-	config, err := d.deviceConfig(ctx)
+	config, err := d.discover(ctx)
 	if err != nil {
 		return nil, err
 	}
