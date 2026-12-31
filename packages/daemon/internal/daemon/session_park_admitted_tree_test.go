@@ -1767,6 +1767,28 @@ func (p *admittedParkRig) taskClaimOf(key string) api.OperatorClaim {
 	return api.OperatorClaim{}
 }
 
+func (p *admittedParkRig) scratchDump(t *testing.T, keys ...string) {
+	data, err := os.ReadFile(p.daemonLog.Name())
+	if err != nil {
+		return
+	}
+	seen := map[string]int{}
+	for _, line := range strings.Split(string(data), "\n") {
+		for _, key := range keys {
+			if strings.Contains(line, key) && !strings.Contains(line, "cannot take") {
+				msg := line
+				if i := strings.Index(line, "\"msg\""); i >= 0 {
+					msg = line[i:min(len(line), i+90)]
+				}
+				if seen[msg]++ < 3 {
+					t.Log(line)
+				}
+				break
+			}
+		}
+	}
+}
+
 func (p *admittedParkRig) tasksRun(t *testing.T) {
 	t.Helper()
 	for _, tree := range p.trees {
@@ -1775,10 +1797,12 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 			root, team = p.taskClaimOf(tree.root), p.taskClaimOf(tree.outside)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
+			p.scratchDump(t, strings.ToLower(tree.root)+"-task-", "\""+tree.root+"\"", strings.ToLower(tree.outside)+"-task-")
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
 				tree.root, root.Token, root.State, root.Generation, root.LastStartFailure, root.UpdateRound, tree.outside, team.Token)
 		}
 		if !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil || team.Budgets.LaunchFailures != 0 || team.LastStartFailure != "" {
+			p.scratchDump(t, strings.ToLower(tree.outside)+"-task-", "\""+tree.outside+"\"")
 			t.Fatalf("the outside team %s's own task claim %s is %s at generation %d with %d launch failures, last start failure %q and process %+v; want it queued, uncharged, while round %s of its pod waits for the outside task processes",
 				tree.outside, team.Token, team.State, team.Generation, team.Budgets.LaunchFailures, team.LastStartFailure, team.Locator, team.UpdateRound)
 		}
