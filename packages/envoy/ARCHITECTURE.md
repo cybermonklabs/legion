@@ -793,7 +793,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Everything from outside the document, such as a lock, a database error or a pending settlement, is tried again and holds completion back.
 
 - A block can get its ID, or another one, while its document's text stays the same, and then no new version has the windows written again.
-  So each write of a document that ends without a new version marks the document's windows as owed, in the function that also refreshes its anchors (`refreshAnchorsOf` in `internal/dispatch/docs/anchor_refresh.go`): a settlement, the backfill of block IDs, and a rebuild from a text that the latest version holds.
+  So a settlement, a backfill of block IDs and a rebuild each mark the document's windows as owed where they end without a new version, in the function that then refreshes its anchors (`endWithoutVersion` in `internal/dispatch/docs/anchor_refresh.go`).
   A full document, whose settlement is refused and comes again every ten minutes (`fullDocumentResumeWait`), is marked by each of them.
   A window pass whose document was replaced between its read and its lock writes nothing and leaves the document owed, because it would clear the mark of a write that it did not read.
   A pass whose read is ahead of the latest version is the exception: it writes the windows of that version and clears the mark, because typing would otherwise hold them back for as long as it goes on.
