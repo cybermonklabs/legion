@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 
@@ -104,6 +105,28 @@ func TestAKeyPastTheLimitIsRefusedAndAHeldKeyIsNot(t *testing.T) {
 		kept := queue.Put("one more", []int{0})
 		return kept, kept
 	})
+}
+
+func TestAQueueWithTheLargestLimitRunsEachKeyItTakes(t *testing.T) {
+	t.Parallel()
+	const keys = 12
+	queue := runHeldQueue(t, math.MaxInt)
+	for i := range keys {
+		queue.requireKept(t, fmt.Sprint(i), i)
+	}
+	queue.endRuns(t, keys)
+	ran := map[string]bool{}
+	for range keys {
+		run := testwait.Receive(t, "each key of the queue to run", queue.started)
+		if want := "[" + run.key + "]"; ran[run.key] || fmt.Sprint(run.work) != want {
+			t.Fatalf("%s ran with %v, want one run with %s", run.key, run.work, want)
+		}
+		ran[run.key] = true
+	}
+	queue.requireKept(t, "later", keys)
+	if run := testwait.Receive(t, "a key put once the others have run", queue.started); run.key != "later" || !slices.Equal(run.work, []int{keys}) {
+		t.Fatalf("the run after the others is %s with %v, want later with [%d]", run.key, run.work, keys)
+	}
 }
 
 func TestTheQueueStopsWithWorkStillHeld(t *testing.T) {

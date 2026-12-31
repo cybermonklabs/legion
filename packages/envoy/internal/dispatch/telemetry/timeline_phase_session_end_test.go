@@ -71,7 +71,7 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 		}
 	}
 
-	restore := changedView(t, store, "stage_visits",
+	restore := changedView(t, store, "stage_visit_lists",
 		"arrayFlatten(arrayMap(x -> arrayMap(s -> CAST((s, assumeNotNull(x.ended_at)), session_at_row), x.sessions),\n"+
 			"                                arrayFilter(x -> notEmpty(x.sessions) AND x.ended_at IS NOT NULL, record_rows))),",
 		"arrayMap(x -> CAST((x.session, assumeNotNull(x.ended_at)), session_at_row), arrayFilter(x -> x.session != '' AND x.ended_at IS NOT NULL, record_rows)),")

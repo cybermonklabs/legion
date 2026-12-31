@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -38,6 +39,8 @@ type Store struct {
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
 	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
 	system                     *Store
 	owable                     struct {
 		once    sync.Once
@@ -55,6 +58,7 @@ type storeSettings struct {
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
@@ -297,27 +301,38 @@ func applySessionSettings(config *pgx.ConnConfig) {
 }
 
 // PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
-// starts with jit off. Where the client of a request ends it while one of the request's statements
-// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
-// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
-// The health, room-appends, listen and lease pools keep pgx's close.
+// starts with jit off. Each connection carries the lock registry's tracer and write clock
+// (advisorystore.TracePool), which time each take through the registry on it, and records its
+// session's default statement_timeout as it connects (recordDefaultStatementTimeout). Where the
+// client of a request ends it while one of the request's statements runs (accesslog.ClientEnded),
+// each connection cancels that statement and keeps the connection by the rule of
+// AbortedStatementBound; any other ended context closes the connection, as pgx does. The health,
+// room-appends, listen and lease pools keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	cancelOnRequestAbort(config)
 	return config, nil
 }
 
+// ConnConfig is the configuration of one connection to Dispatch's database at databaseURL. The
+// connection carries the lock registry's tracer and write clock (advisorystore.TraceConn), which
+// time each take through the registry on it, and records its session's default
+// statement_timeout as it connects (recordDefaultStatementTimeout).
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -605,6 +620,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
+	}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
+		}
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {

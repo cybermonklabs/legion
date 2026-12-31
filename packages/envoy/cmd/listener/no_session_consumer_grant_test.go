@@ -258,7 +258,19 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					return fmt.Sprintf("%d refused, %d before the start", refused, listed), refused > listed
 				})
 			}
-			lists("the ClickHouse durable's create", func() {
+			learns := func(what string, ask func()) {
+				refusedUntil := func() time.Time {
+					l.deps.consumers.grantMu.Lock()
+					defer l.deps.consumers.grantMu.Unlock()
+					return l.deps.consumers.noGrantUntil
+				}
+				before := refusedUntil()
+				ask()
+				if after := refusedUntil(); !noGrant && !after.After(before) {
+					t.Fatalf("%s left the listener refused until %s, as before; want it to ask the server and learn the refusal again", what, after)
+				}
+			}
+			learns("the ClickHouse durable's create", func() {
 				if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, l.deps.consumers.holdsConsumerGrant, l.deps.client); asked || unread {
 					t.Errorf("the ClickHouse durable's create asked %t, read no grant %t; want neither", asked, unread)
 				}
@@ -333,11 +345,14 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			for _, caller := range callers {
 				backoff.advance(noGrantBackoff)
 				name := caller.name + " after the refusal backoff"
-				if caller.probes || caller.lists {
+				switch {
+				case caller.probes:
+					learns(name, func() { caller.ask(name) })
+				case caller.lists:
 					lists(name, func() { caller.ask(name) })
-					continue
+				default:
+					caller.ask(name)
 				}
-				caller.ask(name)
 			}
 
 			hooked, connected := l.deps.client.HookedConnectionEvents(), sessionConsumersConnections(t, granted)

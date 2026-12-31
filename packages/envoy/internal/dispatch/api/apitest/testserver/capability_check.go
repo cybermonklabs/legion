@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,12 +19,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -33,7 +36,31 @@ var sessionMoveStatement = sync.OnceValue(func() string {
 	return apitest.NormalizedStatement(sent.sql)
 })
 
-type statementRecorder struct{ sql string }
+var sessionTieLocks = sync.OnceValue(func() []recordedStatement {
+	var sent statementRecorder
+	_ = access.LockSessionTieForTest(context.Background(), &sent, recordedSession, recordedPerson)
+	return sent.batch
+})
+
+var liftedPrepares = sync.OnceValue(func() []string {
+	statements := make([]string, 0, len(advisorystore.LiftedPrepareStatementsForTest))
+	for _, statement := range advisorystore.LiftedPrepareStatementsForTest {
+		statements = append(statements, apitest.NormalizedStatement(statement))
+	}
+	return statements
+})
+
+const recordedSession, recordedPerson, recordedProject = "recorded session", "recorded person", "recorded project"
+
+type recordedStatement struct {
+	sql  string
+	args []any
+}
+
+type statementRecorder struct {
+	sql   string
+	batch []recordedStatement
+}
 
 func (sent *statementRecorder) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	sent.sql = sql
@@ -45,7 +72,10 @@ func (sent *statementRecorder) QueryRow(_ context.Context, sql string, _ ...any)
 	return *core.NewRefusedRowForTest(core.RefusedRowFieldsForTest{Err: pgx.ErrNoRows})
 }
 
-func (*statementRecorder) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+func (sent *statementRecorder) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		sent.batch = append(sent.batch, recordedStatement{apitest.NormalizedStatement(queued.SQL), queued.Arguments})
+	}
 	return apitest.ErrorBatch{Err: pgx.ErrNoRows}
 }
 
@@ -138,26 +168,27 @@ func capabilityRequestCaller(t *testing.T, rig *BrokerTokenRig, database *store.
 	return caller
 }
 
+func bound(statement storetest.SentStatement, index int, want string) bool {
+	got, ok := statement.Text(index)
+	return ok && want != "" && got == want
+}
+
 func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
-	bound := func(index int, want string) bool {
-		got, ok := statement.Text(index)
-		return ok && want != "" && got == want
-	}
 	sql := apitest.NormalizedStatement(statement.SQL)
 	switch {
 	case sql == apitest.CallerSessionStatement:
-		return caller.cookie && bound(0, caller.person)
+		return caller.cookie && bound(statement, 0, caller.person)
 	case sql == sessionMoveStatement():
-		return caller.pod && bound(0, caller.session)
+		return caller.pod && bound(statement, 0, caller.session)
 	case sql == apitest.FenceReadStatement:
-		return bound(0, caller.borrowingProject)
+		return bound(statement, 0, caller.borrowingProject)
 	case sql == apitest.CallerProofStatement:
-		return bound(0, caller.proofID) && bound(1, caller.proofTarget)
+		return bound(statement, 0, caller.proofID) && bound(statement, 1, caller.proofTarget)
 	case sql == apitest.CallerTokenStatement || caller.tokenTable != "" && sql == apitest.NormalizedStatement("update "+caller.tokenTable+" "+core.AgentTokenUseForTest):
 		hash, ok := statement.Text(0)
 		return ok && caller.tokenHash != "" && (hash == caller.tokenHash || hash == fmt.Sprintf("\\x%x", caller.tokenHash))
 	case apitest.PersonRecordStatement.MatchString(statement.SQL):
-		return caller.recordPerson && bound(0, caller.person)
+		return caller.recordPerson && bound(statement, 0, caller.person)
 	default:
 		return false
 	}
@@ -172,68 +203,68 @@ func (caller capabilityCaller) markCallerStatements(statements []apitest.Request
 			fenceRead = true
 		}
 	}
-	caller.markSessionTie(statements, sent)
+	if caller.session == "" {
+		return
+	}
+	limit, known, record := store.SessionUseStatementsForTest()
+	caller.markRecord(statements, sent, []recordedStatement{
+		{apitest.NormalizedStatement(limit), nil},
+		{apitest.NormalizedStatement(known), []any{recordedSession}},
+		{apitest.NormalizedStatement(record), []any{recordedSession}},
+	})
+	if caller.tieSession && caller.person != "" {
+		caller.markRecord(statements, sent, append(slices.Clone(sessionTieLocks()),
+			recordedStatement{apitest.SessionTieWriteStatement, []any{recordedSession, recordedPerson}}))
+	}
 }
 
-func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
-	if !caller.tieSession || caller.session == "" || caller.person == "" {
+func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement, record []recordedStatement) {
+	begin, first := apitest.NormalizedStatement(core.SessionUseBeginForTest), apitest.CheckBegins(statements)
+	if first < 0 || apitest.NormalizedStatement(statements[first].Sql) != begin {
 		return
 	}
-	expected := []string{
-		"begin isolation level read committed",
-		apitest.NormalizedStatement(store.SaveStatementTimeout),
-		apitest.NormalizedStatement(store.LiftDefaultStatementTimeout),
-		apitest.SessionTieLockStatement,
-		apitest.NormalizedStatement(store.RestoreStatementTimeout),
-		apitest.SessionTieWriteStatement,
-	}
+	expected := append([]recordedStatement{{sql: begin}}, record...)
 	if caller.borrowingProject != "" {
 		expected = append(expected,
-			apitest.NormalizedStatement(store.SaveStatementTimeout),
-			apitest.NormalizedStatement(store.LiftDefaultStatementTimeout),
-			apitest.FenceStepGateStatement,
-			apitest.NormalizedStatement(store.RestoreStatementTimeout),
-			apitest.FenceStepReadStatement,
+			recordedStatement{sql: apitest.NormalizedStatement(store.SaveStatementTimeout)},
+			recordedStatement{sql: apitest.NormalizedStatement(store.LiftDefaultStatementTimeout)},
+			recordedStatement{apitest.FenceStepGateStatement, []any{nil, recordedProject}},
+			recordedStatement{sql: apitest.NormalizedStatement(store.RestoreStatementTimeout)},
+			recordedStatement{apitest.FenceStepReadStatement, []any{recordedProject}},
 		)
 	}
-	expected = append(expected, "commit")
-	i := apitest.CheckBegins(statements)
-	if i < 0 || i+len(expected) > len(statements) {
-		return
-	}
-	for j, sql := range expected {
-		statement := statements[i+j]
-		before, after := byte('T'), byte('T')
-		if j == 0 {
-			before = 'I'
-		} else if j == len(expected)-1 {
-			after = 'I'
-		}
-		if apitest.NormalizedStatement(statement.Sql) != sql || statement.Connection != statements[i].Connection ||
-			!statement.Traced || statement.Failed || statement.Before != before || statement.After != after {
+	expected = append(expected, recordedStatement{sql: "commit"})
+	next, previous := 0, ""
+	for i := first; i < len(statements); i++ {
+		sql := apitest.NormalizedStatement(statements[i].Sql)
+		if statements[i].Connection != statements[first].Connection || statements[i].Failed {
 			return
 		}
-		if j == 3 || j == 5 {
-			session, sessionOK := sent[i+j].Text(0)
-			person, personOK := sent[i+j].Text(1)
-			if !sessionOK || !personOK || session != caller.session || person != caller.person {
-				return
-			}
+		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous {
+			continue
 		}
-		if j == 3 {
-			lock, ok := sent[i+j].Text(2)
-			if !ok || lock != store.SessionOwnerLock {
-				return
-			}
+		if !statements[i].Traced || sql != expected[next].sql || !caller.binds(sent[i], expected[next].args) {
+			return
 		}
-		if index, fenced := map[string]int{apitest.FenceStepGateStatement: 1, apitest.FenceStepReadStatement: 0}[sql]; fenced {
-			if project, ok := sent[i+j].Text(index); !ok || project != caller.borrowingProject {
-				return
-			}
+		previous = sql
+		if next++; next < len(expected) {
+			continue
+		}
+		for j := first; j <= i; j++ {
+			statements[j].CallerResolution, statements[j].CallerTransaction = true, true
+			statements[j].LiftedPrepare = slices.Contains(liftedPrepares(), apitest.NormalizedStatement(statements[j].Sql))
+			statements[j].Traced = statements[j].Traced || !statements[j].LiftedPrepare
+		}
+		return
+	}
+}
+
+func (caller capabilityCaller) binds(statement storetest.SentStatement, recorded []any) bool {
+	of := map[any]string{recordedSession: caller.session, recordedPerson: caller.person, recordedProject: caller.borrowingProject}
+	for index, argument := range recorded {
+		if want, named := of[argument]; named && !bound(statement, index, want) {
+			return false
 		}
 	}
-	for j := range expected {
-		statements[i+j].CallerResolution = true
-		statements[i+j].CallerTransaction = true
-	}
+	return true
 }

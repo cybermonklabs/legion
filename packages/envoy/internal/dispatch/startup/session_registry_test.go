@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -59,7 +60,7 @@ func TestPublisherSessionExcludesAnnouncersWithoutATransactionAndMarksOnItsOwnin
 			from pg_stat_activity a join pg_locks l using (pid)
 			where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 1
 			and l.classid::bigint = (($1::bigint >> 32) & 4294967295)
-			and l.objid::bigint = ($1::bigint & 4294967295)`, announceLock).
+			and l.objid::bigint = ($1::bigint & 4294967295)`, advisorystore.BuildAnnounceKey).
 			Scan(&owner, &state, &noTransaction); err != nil {
 			return err
 		}
@@ -100,7 +101,7 @@ func TestPublisherSessionExcludesAnnouncersWithoutATransactionAndMarksOnItsOwnin
 	}
 	defer func() { _ = blocker.Rollback(context.Background()) }()
 	var granted bool
-	if err := blocker.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+	if err := blocker.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey).Scan(&granted); err != nil || !granted {
 		t.Fatalf("take the announcement transaction key: %t, %v", granted, err)
 	}
 	if held, err := announcer.publish(ctx); err != nil || held || len(publisher.items) != 1 {
@@ -160,7 +161,7 @@ func TestPublisherFailedUnlockDestroysItsSessionInsteadOfReusingIt(t *testing.T)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var granted bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey).Scan(&granted); err != nil || !granted {
 		t.Fatalf("the announcement key after destruction: %t, %v", granted, err)
 	}
 }
@@ -218,7 +219,7 @@ func TestPublisherFailedTryDestroysTheSessionThatMayHoldItsLock(t *testing.T) {
 		return alive, !alive
 	})
 	var granted bool
-	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey).Scan(&granted); err != nil || !granted {
 		t.Fatalf("the announcement key after the failed try's destruction: %t, %v", granted, err)
 	}
 }
