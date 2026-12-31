@@ -82,6 +82,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		return
 	}
 	b.forgetRules(repo)
+	if seen, judged := b.latest[repo]; judged && b.Rules != nil {
+		b.currentRules(ctx, repo, seen)
+	}
 	if records, ok := b.Stagings.(LandStore); ok {
 		defer func() {
 			if err := b.advanceMainBuild(ctx, records, repo); err != nil {
