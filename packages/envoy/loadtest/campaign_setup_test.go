@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,11 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
+		{"no log view", func(c *testCampaign) { c.start = dropFlags(c.start, "-log-view") }, "-log-view is required"},
+		{"a log view that is no view's name", func(c *testCampaign) { c.start = append(c.start, "-log-view", "example-view") }, `-log-view: -view "example-view" is not projects/`},
+		{"no issue", func(c *testCampaign) { c.start = dropFlags(c.start, "-issue") }, "-issue is required"},
+		{"an issue of no key", func(c *testCampaign) { c.start = append(c.start, "-issue", "EXAMPLE") }, `-issue "EXAMPLE" is not`},
+		{"an issue over four digits", func(c *testCampaign) { c.start = append(c.start, "-issue", "EXAMPLE-10000") }, `-issue "EXAMPLE-10000" is not`},
 		{"no list of the title check's columns", func(c *testCampaign) { c.start = dropFlags(c.start, "-title-check-accept") }, "-title-check-accept is required"},
 		{"an empty list of the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "" }, "names no column"},
 		{"a pattern for the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "comments.*" }, "no table.column"},
@@ -658,5 +664,41 @@ func TestCampaignImageDigestClassifiesRegistryFailures(t *testing.T) {
 				t.Errorf("registry %d returned %v; not-found classification %t", status, err, errors.Is(err, os.ErrNotExist))
 			}
 		})
+	}
+}
+
+func TestCampaignNumbersEachRun(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashAt = 6
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the pod's loss; it printed:\n%s", err, &tc.out)
+	}
+	tc.cluster.crashAt = 0
+	if err := tc.run("-state", tc.state, "-resume"); err != nil {
+		t.Fatalf("the resumed campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	number := regexp.MustCompile(`^i0002-[0-9]{1,6}$`)
+	held := map[string]string{}
+	counted := 0
+	for _, j := range tc.stateNow().Jobs {
+		made := tc.cluster.jobs[j.Name]
+		if made != nil && made.logRun != j.LogRun {
+			t.Errorf("the %s Job %s was made with the number %q, and the state records %q", j.Role, j.Name, made.logRun, j.LogRun)
+		}
+		if !slices.Contains([]string{campaignRolePrepare, campaignRoleDerive, campaignRoleShape}, j.Role) {
+			if j.LogRun != "" {
+				t.Errorf("the %s Job %s has the number %q", j.Role, j.Name, j.LogRun)
+			}
+			continue
+		}
+		counted++
+		if other, twice := held[j.LogRun]; twice || !number.MatchString(j.LogRun) {
+			t.Errorf("the %s Job %s has the number %q, want one of the form %s that no other Job has (%s)", j.Role, j.Name, j.LogRun, number, other)
+		}
+		held[j.LogRun] = j.Name
+	}
+	if counted < 6 {
+		t.Errorf("the campaign numbered %d Jobs, want each copy and run", counted)
 	}
 }

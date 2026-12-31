@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,7 @@ func (d *campaignDuration) UnmarshalText(b []byte) error {
 type campaignConfig struct {
 	Table               string            `json:"table"`
 	Project             string            `json:"project"`
+	LogView             string            `json:"log_view,omitempty"`
 	ProdInstance        string            `json:"prod_instance"`
 	ProdAddress         string            `json:"prod_address"`
 	InstancePrefix      string            `json:"instance_prefix"`
@@ -221,6 +223,7 @@ type campaignState struct {
 	SwapAgain       []string                 `json:"swap_again,omitempty"`
 	Records         *campaignRecordsClaim    `json:"records,omitempty"`
 	ProductionFlags []campaignFlagsReading   `json:"production_flags,omitempty"`
+	LogRun          int                      `json:"log_run,omitempty"`
 	Dumps           []*campaignDump          `json:"dumps"`
 	Jobs            []*campaignJob           `json:"jobs"`
 	Waves           []*campaignWaveState     `json:"waves"`
@@ -979,6 +982,7 @@ type campaignJob struct {
 	Warmup           *campaignWarmup           `json:"warmup,omitempty"`
 	NoInstance       bool                      `json:"no_instance,omitempty"`
 	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
+	LogRun           string                    `json:"log_run,omitempty"`
 }
 
 type campaignPrewarmSessions struct {
@@ -1100,7 +1104,7 @@ type campaignJobStatus struct {
 }
 
 type campaignCluster interface {
-	Create(ctx context.Context, name string, args []string) error
+	Create(ctx context.Context, name string, args []string, logRun string) error
 	Status(ctx context.Context, name string) (campaignJobStatus, error)
 	Fetch(ctx context.Context, name string, from, to time.Time, dir string) error
 	Yield(ctx context.Context, name string) (string, error)
@@ -1935,7 +1939,7 @@ func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCop
 				return nil, err
 			}
 		}
-		j = &campaignJob{Name: cp.Job, Role: cp.Role, Dump: d.Index, Copy: cp.Key, Args: args, Asks: asks,
+		j = &campaignJob{Name: cp.Job, Role: cp.Role, Dump: d.Index, Copy: cp.Key, Args: args, Asks: asks, LogRun: c.nextLogRun(),
 			Dir: c.path("dumps", strconv.Itoa(d.Index), "copies", cp.Key), State: jobCreating, CreatedAt: c.now()}
 		c.st.Jobs = append(c.st.Jobs, j)
 		if err := c.save(); err != nil {
@@ -2019,6 +2023,17 @@ func (c *campaign) carrierFailure(d *campaignDump, j *campaignJob) string {
 		return ""
 	}
 	return rec.Error
+}
+
+func (c *campaign) nextLogRun() string {
+	c.st.LogRun++
+	_, issue, _ := strings.Cut(c.st.Config.Issue, "-")
+	return fmt.Sprintf("i%04s-%d", issue, c.st.LogRun)
+}
+
+func firstLogRun(id string, at time.Time) int {
+	sum := sha256.Sum256([]byte(id + stampUTC(at)))
+	return int(binary.BigEndian.Uint32(sum[:]) % 900000)
 }
 
 func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
@@ -4393,7 +4408,7 @@ func (c *campaign) create(ctx context.Context, j *campaignJob) error {
 		if err := c.giveProductionFlags(ctx, j); err != nil {
 			return err
 		}
-		if err := c.kube.Create(ctx, j.Name, j.Args); err != nil {
+		if err := c.kube.Create(ctx, j.Name, j.Args, j.LogRun); err != nil {
 			return fmt.Errorf("creating the Job %s (%s): %w", j.Name, j.what(), err)
 		}
 		c.say("created the Job %s: %s", j.Name, j.what())
@@ -5748,7 +5763,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 			return fmt.Errorf("the run %s's instance %s is on tier %q, whose vCPUs the campaign cannot read", j.Name, inst.Name, inst.Tier)
 		}
 		number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-		args := []string{"judge", "-step", j.Dir, "-job", j.Name, "-namespace", cfg.Namespace, "-project", cfg.Project, "-run", j.Name,
+		args := []string{"judge", "-step", j.Dir, "-job", j.Name, "-namespace", cfg.Namespace, "-project", cfg.Project, "-view", cfg.LogView, "-run", j.Name,
 			"-instance", inst.Name, "-vcpus", strconv.Itoa(vcpus), "-from", from, "-to", to,
 			"-read-limit-iops", number(shape.ReadLimitIOPS), "-read-limit-mibps", number(shape.ReadLimitMiBps),
 			"-write-limit-iops", number(shape.WriteLimitIOPS), "-write-limit-mibps", number(shape.WriteLimitMiBps)}
@@ -5765,7 +5780,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 		if code != 0 && code != 1 && code != 2 {
 			return fmt.Errorf("judge -job %s exited %d, judging nothing", j.Name, code)
 		}
-		times := []string{"search-times", "-step", j.Dir, "-project", cfg.Project, "-namespace", cfg.Namespace, "-pod-prefix", j.Name + "-"}
+		times := []string{"search-times", "-step", j.Dir, "-project", cfg.Project, "-view", cfg.LogView, "-namespace", cfg.Namespace, "-pod-prefix", j.Name + "-"}
 		code, err = c.tools.Loadgen(ctx, times)
 		if err := commandFailed("search-times of "+j.Name, code, err); err != nil {
 			c.say("the run %s has no %s, which no verdict reads: %v. Cloud Logging keeps its lines for 30 days: loadgen %s", j.Name, searchTimesFile, err, strings.Join(times, " "))
@@ -6352,7 +6367,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 		shape, _ := c.shapeOf(r.Shape)
 		planned := *r
 		j := &campaignJob{Name: r.Job, Role: campaignRoleShape, Dump: d.Index, Wave: number, Shape: r.Shape,
-			Case: shape.Case, Kind: r.Kind, Fleet: r.Fleet, Dir: c.path("runs", r.Job), State: jobQueued, CreatedAt: c.now(),
+			Case: shape.Case, Kind: r.Kind, Fleet: r.Fleet, Dir: c.path("runs", r.Job), State: jobQueued, CreatedAt: c.now(), LogRun: c.nextLogRun(),
 			PlannedPrewarmS: c.plannedPrewarm(r.Shape).Seconds(), Planned: &planned}
 		if !r.Fits {
 			j.State, j.Late = jobLate, "no place frees in time for its clone and patch within the dump's 24 hours, or for its second run's or control's"
@@ -8156,6 +8171,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	dumpSnapshot := fs.String("dump-snapshot", "", "the dump's snapshot, RFC 3339 (required with -dump-bucket)")
 	seedManifest := fs.String("seed-manifest", "", "with -dry-run, in place of -dump-bucket, -dump-prefix and -dump-snapshot, the named day's replay manifest whose seed (seed.dump_sha256) the dry run's copies restore and copy at multiple 1; the end of its replay window is the dump's snapshot, which bounds no copy")
 	seedIssue := fs.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, which the campaign fetches through Dispatch's API (required with -seed-manifest)")
+	logView := fs.String("log-view", "", "the Cloud Logging view that the campaign reads its Jobs' logs through, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	project := fs.String("project", "", "the Google project whose Cloud Logging and Cloud Monitoring hold the Jobs' logs and the instances' series (required)")
 	prodInstance := fs.String("prod-instance", "", "production's Cloud SQL instance, which must not start with -instance-prefix (required)")
 	prodAddress := fs.String("prod-address", "", "production's Cloud SQL address, which every Job's target guard refuses (required)")
@@ -8175,7 +8191,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	recallLauncher := fs.Bool("recall-launcher", false, "run -recall-command's unchanged stage/build/run launcher with its three original -recall-input files; required with -recall-command, -recall-goarch and -recall-build-lock")
 	recallEvidenceGiB := fs.Int64("recall-evidence-gib", 20, "unmeasured private evidence allowance in GiB per prepared recall attempt; its PVC adds 30% free space, rounded up to GiB")
 	recallRootIssue := fs.String("recall-root-issue", "", "the root issue whose architect records each retained recall attempt's last use across every consumer; recall-dispose refuses an attestation that names another, and a root that Dispatch does not name the top of -issue's tree (required with -recall-launcher)")
-	issue := fs.String("issue", "", "the campaign's own Dispatch issue: recall-dispose reads the top of its tree from Dispatch and refuses a -recall-root-issue that is not that top or is this issue (required with -recall-launcher)")
+	issue := fs.String("issue", "", "the campaign's own Dispatch issue, of a number of at most four digits: each run's number in its servers' log lines begins with it, and recall-dispose reads the top of its tree from Dispatch and refuses a -recall-root-issue that is not that top or is this issue (required)")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
 	dryRunAlone := fs.String("dry-run-alone", "", "the alone half's shapes.json, with its counted ep-32-cache run and report.json (required before runs at ten times)")
@@ -8442,6 +8458,9 @@ A common defect stays held until -first-passed.`)
 		st := c.st
 		if _, err := st.Config.SQLProxy.checked(st.Config.DryRun); err != nil {
 			return fmt.Errorf("-resume of a campaign whose state names no Cloud SQL Auth Proxy as production's: start a new one: %w", err)
+		}
+		if st.Config.LogView == "" || st.LogRun == 0 {
+			return errors.New("-resume of a campaign whose state names no log view or numbers no run: start a new one, with -log-view")
 		}
 		if c.table, err = readShapeTable(st.Config.Table); err != nil {
 			return err
@@ -8748,7 +8767,7 @@ A common defect stays held until -first-passed.`)
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
-			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
+			config: campaignConfig{Project: *project, LogView: *logView, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
@@ -8819,7 +8838,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
-		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept"}
+		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept", "log-view", "issue"}
 	if in.seedManifest == "" {
 		required = append(required, "public-projects")
 	}
@@ -8918,6 +8937,12 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	table, err := readShapeTable(in.table)
 	if err != nil {
 		return err
+	}
+	if err := loggingViewGiven(cfg.LogView); err != nil {
+		return fmt.Errorf("-log-view: %w", err)
+	}
+	if _, number, _ := strings.Cut(cfg.Issue, "-"); !recallDispositionIssue.MatchString(cfg.Issue) || len(number) > 4 {
+		return fmt.Errorf("-issue %q is not an issue key with a number of at most four digits, which each run's number begins with", cfg.Issue)
 	}
 	for _, ref := range []struct{ flag, value string }{{"image", cfg.Image}, {"dispatch-image", cfg.DispatchImage}} {
 		if !campaignDigestRef(ref.value) {
@@ -9288,12 +9313,13 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 	}
-	id := make([]byte, 2)
-	if _, err := rand.Read(id); err != nil {
+	drawn := make([]byte, 2)
+	if _, err := rand.Read(drawn); err != nil {
 		return err
 	}
 	c.table = table
-	c.st = &campaignState{Schema: campaignSchema, ID: "c" + hex.EncodeToString(id), StartedAt: c.now(), Config: cfg, RecallVersions: versions,
+	id, at := "c"+hex.EncodeToString(drawn), c.now()
+	c.st = &campaignState{Schema: campaignSchema, ID: id, StartedAt: at, LogRun: firstLogRun(id, at), Config: cfg, RecallVersions: versions,
 		CatalogPair: pair, Dumps: []*campaignDump{dump}, SecondRun: in.secondRun,
 		FailureStops: map[string]string{}}
 	if cfg.FirstAuto {
@@ -9539,14 +9565,14 @@ type kubeCampaignCluster struct {
 	recallOpen bool
 }
 
-func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []string) error {
+func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []string, logRun string) error {
 	if args[0] == campaignRoleRecall {
 		return k.startRecall(ctx, name, args)
 	}
 	if err := k.createEndRun(ctx, name, args); err != nil {
 		return err
 	}
-	return k.runJob(ctx, name, time.Duration(k.cfg.JobDeadline), []string{"--own-names"}, args)
+	return k.runJob(ctx, name, time.Duration(k.cfg.JobDeadline), []string{"--own-names"}, args, "LOADTEST_LOG_RUN="+logRun)
 }
 
 // campaignEndRunAfter is how long a copy's or a run's pods may outlast its instance's --delete-after,
@@ -9631,11 +9657,11 @@ func (k kubeCampaignCluster) waitEndRun(ctx context.Context, name string, at tim
 		end, want, campaignEndRunWait, name, ready), err)
 }
 
-func (k kubeCampaignCluster) runJob(ctx context.Context, name string, deadline time.Duration, flags, args []string) error {
+func (k kubeCampaignCluster) runJob(ctx context.Context, name string, deadline time.Duration, flags, args []string, env ...string) error {
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, slices.Concat([]string{"run-job", "--create", "--name", name,
 		"--namespace", k.cfg.Namespace, "--image", k.cfg.Image,
 		"--active-deadline-seconds", strconv.FormatInt(int64(deadline.Seconds()), 10)}, flags, []string{"--"}, args)...)
-	cmd.Env = append(os.Environ(), "LOADTEST_CLUSTER_LOADGEN="+k.cfg.HarnessLoadgen)
+	cmd.Env = append(append(os.Environ(), "LOADTEST_CLUSTER_LOADGEN="+k.cfg.HarnessLoadgen), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -9701,8 +9727,12 @@ func (k kubeCampaignCluster) Fetch(ctx context.Context, name string, from, to ti
 		}
 		return k.fetchRecall(name, dir)
 	}
-	return jobFilesFetchCommand(ctx, []string{"-project", k.cfg.Project, "-namespace", k.cfg.Namespace, "-job", name, "-run", name,
-		"-from", stampUTC(from), "-to", stampUTC(to), "-out", dir}, googleTokenSource, loggingQuota)
+	return jobFilesFetchCommand(ctx, k.fetchArgs(name, from, to, dir), googleTokenSource, loggingQuota)
+}
+
+func (k kubeCampaignCluster) fetchArgs(name string, from, to time.Time, dir string) []string {
+	return []string{"-project", k.cfg.Project, "-view", k.cfg.LogView, "-namespace", k.cfg.Namespace, "-job", name, "-run", name,
+		"-from", stampUTC(from), "-to", stampUTC(to), "-out", dir}
 }
 
 func (k kubeCampaignCluster) recallDir(name string) string {

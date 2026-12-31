@@ -354,7 +354,7 @@ func (f *fakeCampaignCluster) paused(j *fakeCampaignJob) bool {
 	return true
 }
 
-func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []string) error {
+func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []string, logRun string) error {
 	if _, ok := f.jobs[name]; ok {
 		return fmt.Errorf("jobs.batch %q already exists", name)
 	}
@@ -401,7 +401,7 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 			}
 		}
 	}
-	j := &fakeCampaignJob{args: slices.Clone(args), role: rec.Role, shape: rec.Shape, kind: rec.Kind, outcome: "pass", createdAt: f.clock.now(),
+	j := &fakeCampaignJob{args: slices.Clone(args), logRun: logRun, role: rec.Role, shape: rec.Shape, kind: rec.Kind, outcome: "pass", createdAt: f.clock.now(),
 		snapshot: st.Dumps[rec.Dump-1].Snapshot, copy: rec.Copy}
 	who := rec.Shape + "/" + string(rec.Kind)
 	switch rec.Role {
@@ -652,8 +652,17 @@ func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRo
 	return room, nil
 }
 
-func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Time, dir string) error {
+func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, from, to time.Time, dir string) error {
 	j := f.jobs[name]
+	if j.role != campaignRoleRecall {
+		st, err := readCampaignState(f.state)
+		if err != nil {
+			return err
+		}
+		if got := argAfter(kubeCampaignCluster{cfg: st.Config}.fetchArgs(name, from, to, dir), "-view"); got != testLogView {
+			f.t.Errorf("the files of the Job %s are read with -view %q, want %q", name, got, testLogView)
+		}
+	}
 	if j.outcome == "job-fails" || j.outcome == "pod-dies" || j.role == campaignRoleDelete || (j.role == campaignRoleShape && !j.ended && !j.measured()) {
 		return nil
 	}
@@ -850,6 +859,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 }
 
 type fakeCampaignJob struct {
+	logRun      string
 	args        []string
 	role        string
 	shape       string
@@ -1202,6 +1212,9 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		if got := argAfter(args, "-named-changes"); got != named {
 			f.cluster.t.Errorf("judge of %s's %s run took -named-changes %q, want %q", job.Shape, job.Kind, got, named)
 		}
+		if got := argAfter(args, "-view"); got != testLogView {
+			f.cluster.t.Errorf("judge of %s's %s run took -view %q, want %q", job.Shape, job.Kind, got, testLogView)
+		}
 		lines := passingLines()
 		switch f.cluster.jobs[argAfter(args, "-job")].outcome {
 		case "fail":
@@ -1234,8 +1247,8 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 	case "search-times":
 		step := argAfter(args, "-step")
 		if _, judged := f.judged[filepath.Base(step)]; !judged || argAfter(args, "-pod-prefix") != filepath.Base(step)+"-" ||
-			argAfter(args, "-project") == "" || argAfter(args, "-namespace") != "example-namespace" {
-			f.cluster.t.Errorf("search-times %v names no judged run, its pods, its project and its namespace", args)
+			argAfter(args, "-project") == "" || argAfter(args, "-view") != testLogView || argAfter(args, "-namespace") != "example-namespace" {
+			f.cluster.t.Errorf("search-times %v names no judged run, its pods, its project, its log view and its namespace", args)
 		}
 		if f.timesFail {
 			return 1, nil
@@ -1453,6 +1466,7 @@ type fakeSeedFetch struct {
 const (
 	testBaseCommit      = "5b1f0c2a9d3e4f6a7b8c9d0e1f2a3b4c5d6e7f80"
 	testOlderMainCommit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+	testLogView         = "projects/example-project/locations/global/buckets/example-bucket/views/example-view"
 )
 
 const (
@@ -1896,7 +1910,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-named-changes", file("named-changes.json", []any{}), "-version-pass", "off", "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
 		"-neighbour-schema-args", file("neighbour-schema-args.json", []string{"-schema-at", testFullServerCommit}),
 		"-recall-launcher", "-recall-goarch", "amd64", "-recall-build-lock", filepath.Join(root, "build.lock"),
-		"-recall-root-issue", "EXAMPLE-1", "-issue", "EXAMPLE-2",
+		"-recall-root-issue", "EXAMPLE-1", "-issue", "EXAMPLE-2", "-log-view", testLogView,
 		"-recall-source", "dispatch://example/artifact/meaning-recall-check-sh@v1", "-recall-commit", testRecallCommit, "-recall-time", "20m",
 		"-neighbour-prefix", "example_neighbour_", "-mark-sql", file("mark-0a.sql", []byte("select 'mark';\n")), "-mark-source", "dispatch://example/artifact/mark@v1",
 		"-guard-sql", file("guard-g1.sql", []byte("select 'guard';\n")), "-guard-source", "dispatch://example/artifact/guard@v1",
@@ -2297,9 +2311,9 @@ type hookedCampaignCluster struct {
 	fetched  func(name, dir string)
 }
 
-func (h *hookedCampaignCluster) Create(ctx context.Context, name string, args []string) error {
+func (h *hookedCampaignCluster) Create(ctx context.Context, name string, args []string, logRun string) error {
 	_, had := h.jobs[name]
-	err := h.fakeCampaignCluster.Create(ctx, name, args)
+	err := h.fakeCampaignCluster.Create(ctx, name, args, logRun)
 	if _, has := h.jobs[name]; has && !had && h.created != nil {
 		h.created(name)
 	}
