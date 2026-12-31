@@ -157,7 +157,7 @@ func (m routeMix) readLaterPages(ctx context.Context, a *api, issues []seedIssue
 
 func (st *step) readLaterPages(ctx context.Context, a *api) error {
 	for _, p := range st.pops {
-		if p.requests <= 0 {
+		if p.requests < 0 {
 			continue
 		}
 		if err := p.routes.readLaterPages(ctx, a, p.sf.Issues); err != nil {

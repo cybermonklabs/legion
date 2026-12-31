@@ -290,7 +290,7 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 			continue
 		}
 		template := "/api/v2" + kind.route
-		path := verdictHole.ReplaceAllLiteralString(template, id) + "?sort=session_id"
+		path := verdictHole.ReplaceAllLiteralString(template, id)
 		type subscriber struct {
 			SessionID string `json:"session_id"`
 		}
