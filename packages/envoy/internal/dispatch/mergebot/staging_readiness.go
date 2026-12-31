@@ -153,7 +153,7 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		} else if r, failed := failedIssueFact(pr.Rank.HasIssue, results); failed {
 			return r, nil, nil
 		}
-		if checksUnreadWaitOver(staging, now) {
+		if false && checksUnreadWaitOver(staging, now) {
 			return notRead(LeftOutFactChecks), nil, nil
 		}
 		return Readiness{}, nil, errPeerReadPending
