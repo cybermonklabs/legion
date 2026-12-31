@@ -43,7 +43,7 @@ type MyAnswerRow struct {
 }
 
 // MyAnswerV2 is what a person said to an ask, as /api/v2 lists it. Each member of its own is left out
-// where the item has none, and Root also where the reader may not see that issue.
+// where the item has none.
 type MyAnswerV2 struct {
 	MyAnswerItem
 	Project         string               `json:"project,omitempty"`

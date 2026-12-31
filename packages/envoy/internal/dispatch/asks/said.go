@@ -39,7 +39,8 @@ type Said struct {
 	Scope    model.TextScope
 	Issue    *SaidIssue
 	Document *model.OpenAskDocument
-	// Root is the topmost issue above the ask's, or "" where there is none that the viewer reads.
+	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
+	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
 }
 
@@ -54,12 +55,14 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-var saidItem = rows.OwnRoute + ` as ref,
+func saidItem(topIssue func(issue string) string) string {
+	return rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
-			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)") + `,
+			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+}
 
 const saidInSession = `(select d.session_id from asks a join artifacts d on d.id = a.artifact_id where a.id = mine.ask_id)`
 
@@ -68,11 +71,11 @@ const saidInSession = `(select d.session_id from asks a join artifacts d on d.id
 // ScopeTokens reads the others.
 func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	seen, under := "", refs.IssuesUnder
+	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
 	if !access.SeesEveryRow(viewer) {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen = " and " + access.OwnedRowClause("mine.project_key", saidInSession, "$5")
-		under = refs.IssuesUnderSeen("$5")
+		under, topIssue = refs.IssuesUnderSeen("$5"), refs.TopIssueSeen("$5")
 	}
 	mine := `
 			from person_answers mine
@@ -104,7 +107,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem+`
+			       `+saidItem(topIssue)+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
@@ -143,10 +146,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
 		}
-		said.Person, said.Scope = nonNil(person), model.ScopeNamed(scope)
-		if root != nil && access.ShowsIssueKey(viewer, *root) {
-			said.Root = *root
-		}
+		said.Person, said.Root, said.Scope = nonNil(person), nonNil(root), model.ScopeNamed(scope)
 		if issueKey != nil {
 			said.Issue = &SaidIssue{Key: *issueKey, Title: *issueTitle, Project: nonNil(issueProject)}
 		} else {

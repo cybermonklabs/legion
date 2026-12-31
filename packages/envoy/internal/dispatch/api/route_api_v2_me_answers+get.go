@@ -21,10 +21,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"comes from an ask.answered event whose actor is the user named in the answer, and restoring an answered block " +
 			"adds no item. An answer carries answer_event_id, the id of that event, and through_token where the person's " +
 			"agent gave it: its session, the token's name and its scopes. waiting_on_person is the person whom the ask " +
-			"waits on. An item of an issue carries project and root, the root of the issue's whole tree also where the " +
-			"root filter names an intermediate issue, and no root where the caller may not read that issue. What stands in " +
-			"a project that the caller may not read is in neither items nor total, and root= of an issue there answers as " +
-			"for an issue that does not exist. " + ownhistory.V2QueryDescription + " limit 1 to 200 (default 50) and " +
+			"waits on. An item of an issue carries project and root: the topmost issue above it before the first one that " +
+			"the caller may not read, and the issue itself where it has no parent that they may read. It is the same where " +
+			"the root filter names an intermediate issue. What stands in a project that the caller may not read is in " +
+			"neither items nor total. The root filter stops at an issue there and leaves out everything below it, and root= " +
+			"of such an issue answers as for an issue that does not exist. " + ownhistory.V2QueryDescription + " limit 1 to 200 (default 50) and " +
 			"offset; {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[ownhistory.V2Query](r))
