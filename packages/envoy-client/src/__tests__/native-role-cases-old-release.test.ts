@@ -253,7 +253,29 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     await bench.run(0.5);
     expect(holdOf(bench)).toBeUndefined();
     bench.service.role("reviewer").restore(before);
-    await bench.run(2 * MINUTE);
+    await runTo(bench, 18 * MINUTE + 1);
+    expect(holdOf(bench)).toBeUndefined();
+  });
+
+  test("rule 8: a heartbeat between the late done and the answer of the look that crossed it takes back no look", async () => {
+    const bench = newBench();
+    bench.start({ roles: [] });
+    await bench.run(88.5);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    const before = holdOf(bench);
+    if (before === undefined) throw new Error("the role is not held");
+    bench.random = 0.999;
+    await runTo(bench, 804);
+    bench.service.plan("release", { answer: { lateBy: 5_300 } });
+    bench.service.plan("read", { answer: { lateBy: 1_500 } });
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(0.5);
+    expect(holdOf(bench)).toBeUndefined();
+    bench.service.role("reviewer").restore(before);
+    await bench.run(0.5);
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(6.5 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
   });
 
