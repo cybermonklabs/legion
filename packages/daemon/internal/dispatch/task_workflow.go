@@ -243,31 +243,32 @@ type WorkflowTaskSlot struct {
 }
 
 type WorkflowAttempt struct {
-	ID                string            `json:"id"`
-	Task              string            `json:"task"`
-	TaskKey           string            `json:"task_key"`
-	TeamRun           string            `json:"team_run"`
-	TeamProject       string            `json:"team_project"`
-	TeamIssue         string            `json:"team_issue,omitempty"`
-	PlanID            string            `json:"plan_id"`
-	PlanVersion       int               `json:"plan_version"`
-	Definition        WorkflowTask      `json:"definition"`
-	RoleType          string            `json:"role_type,omitempty"`
-	Previous          string            `json:"previous_attempt,omitempty"`
-	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
-	FixCheck          string            `json:"fix_check,omitempty"`
-	Inputs            []WorkflowInput   `json:"inputs"`
-	Launches          []WorkflowLaunch  `json:"launches"`
-	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
-	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
-	Report            *report.Receipt   `json:"report,omitempty"`
-	Decision          string            `json:"decision,omitempty"`
-	CheckSerial       int64             `json:"check_serial,omitempty"`
-	Current           bool              `json:"current"`
-	PassStands        bool              `json:"pass_stands"`
-	Delivered         bool              `json:"delivered"`
-	Independent       []string          `json:"independent_for"`
-	Findings          []string          `json:"findings"`
+	ID                string             `json:"id"`
+	Task              string             `json:"task"`
+	TaskKey           string             `json:"task_key"`
+	TeamRun           string             `json:"team_run"`
+	TeamProject       string             `json:"team_project"`
+	TeamIssue         string             `json:"team_issue,omitempty"`
+	PlanID            string             `json:"plan_id"`
+	PlanVersion       int                `json:"plan_version"`
+	Definition        WorkflowTask       `json:"definition"`
+	RoleType          string             `json:"role_type,omitempty"`
+	Previous          string             `json:"previous_attempt,omitempty"`
+	CustodyPrevious   *string            `json:"custody_previous,omitempty"`
+	FixCheck          string             `json:"fix_check,omitempty"`
+	Inputs            []WorkflowInput    `json:"inputs"`
+	Launches          []WorkflowLaunch   `json:"launches"`
+	PreparedPlacement *report.Placement  `json:"prepared_placement,omitempty"`
+	LegacyReviewID    int64              `json:"legacy_review_id,omitempty"`
+	Report            *report.Receipt    `json:"report,omitempty"`
+	Step              *report.StepRecord `json:"step,omitempty"`
+	Decision          string             `json:"decision,omitempty"`
+	CheckSerial       int64              `json:"check_serial,omitempty"`
+	Current           bool               `json:"current"`
+	PassStands        bool               `json:"pass_stands"`
+	Delivered         bool               `json:"delivered"`
+	Independent       []string           `json:"independent_for"`
+	Findings          []string           `json:"findings"`
 }
 
 type WorkflowInput struct {

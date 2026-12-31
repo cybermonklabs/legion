@@ -316,6 +316,9 @@ func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.Step
 func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, dispatch.AttestationWrite) error {
 	return nil
 }
+func (noArtifacts) PutPullRequestAttestation(context.Context, string, dispatch.AttestationKey, dispatch.StepPullRequest, string, dispatch.AttestationWrite) error {
+	return nil
+}
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	t.Parallel()

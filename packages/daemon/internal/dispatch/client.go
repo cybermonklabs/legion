@@ -533,6 +533,17 @@ func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key Attes
 	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
 }
 
+func (c *HTTPClient) PutPullRequestAttestation(ctx context.Context, issue string, key AttestationKey, pull StepPullRequest, requestKey string, write AttestationWrite) error {
+	owner, repo, found := strings.Cut(pull.Repo, "/")
+	if !found || owner == "" || repo == "" || pull.Number < 1 {
+		return fmt.Errorf("write Dispatch attestation of %s: invalid pull request %q #%d", issue, pull.Repo, pull.Number)
+	}
+	path := fmt.Sprintf("/api/v2/issues/%s/pull-request-attestations/%d/%s/%s/%d/%s/%s/%d",
+		url.PathEscape(issue), key.Generation, url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place,
+		url.PathEscape(owner), url.PathEscape(repo), pull.Number)
+	return c.requestKeyed(ctx, http.MethodPut, path, requestKey, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
+}
+
 func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) error {
 	write := daemonWrite{Status: status, ExpectedSequence: issue.LastSeq, Actor: c.actor(issue.Key)}
 	if !issue.HandedOver {
