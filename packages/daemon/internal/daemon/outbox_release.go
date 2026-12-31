@@ -222,7 +222,7 @@ func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.I
 	if !found {
 		r.log.Info("outbox release restart of a claim this daemon does not supervise; finished without acting",
 			"row", id, "issue", issue.Key, "role", payload.Role, "release_generation", generation)
-		return nil, false, nil
+		return nil, true, nil
 	}
 	held := machine.Claim()
 	held.Tree = issue.Tree
