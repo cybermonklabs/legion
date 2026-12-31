@@ -1,0 +1,104 @@
+name: Check Legion CLI packages
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    outputs:
+      sums:
+        value: ${{ jobs.build.outputs.sums }}
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/legion-cli.json
+      - .github/release-version-args.json
+      - .github/actions/setup-bun/**
+      - .github/workflows/release-legion-cli.yaml
+      - .github/workflows/release.yaml
+      - .github/workflows/worker-image.yaml
+      - .github/workflows/dispatch-grant-backfill.yaml
+      - .github/scripts/release-*legion-cli*.sh
+      - .github/scripts/release-push.sh
+      - scripts/go-third-party-notices.sh
+      - tools/pinned/go-licenses/**
+      - go.work
+      - go.work.sum
+      - packages/legion-cli/**
+
+permissions: {}
+
+env:
+  VERSION: ${{ inputs.version || '0.0.0-ci' }}
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    cache-mode: read
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.config.outputs.targets }}
+      sums: ${{ steps.build.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: config
+        run: |
+          targets=$(jq -ce '
+            if (.binaries | type) != "object" then error("binaries must be an object")
+            elif (.binaries | length) == 0 then []
+            else .targets | to_entries | map({platform: .key, runner: .value}) |
+              if length == 0 then error("no targets to check") else . end
+            end' .github/legion-cli.json)
+          printf 'targets=%s\n' "$targets" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.config.outputs.targets != '[]'
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+        if: steps.config.outputs.targets != '[]'
+      - name: Build Legion CLI packages
+        id: build
+        if: steps.config.outputs.targets != '[]'
+        run: |
+          .github/scripts/release-build-legion-cli.sh --version "$VERSION" --out "$RUNNER_TEMP/legion-cli"
+          printf 'sums=%s\n' "$(jq -Rsc . "$RUNNER_TEMP/legion-cli/assets/SHA256SUMS")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.config.outputs.targets != '[]'
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli/assets/
+          if-no-files-found: error
+      - run: .github/scripts/release-push.sh no-credential
+
+  ship_check:
+    needs: build
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.targets != '[]'
+    name: Ship check (${{ matrix.target.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 10
+    cache-mode: read
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli-assets
+      - run: .github/scripts/release-legion-cli-ship-check.sh "$RUNNER_TEMP/legion-cli-assets" "$VERSION"
+      - run: .github/scripts/release-push.sh no-credential

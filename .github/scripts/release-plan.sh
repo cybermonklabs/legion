@@ -21,9 +21,13 @@ fi
 
 bump_args=()
 npm_packages=()
+force_patch=false
+resolve_public_only=false
 while [ "$#" -gt 0 ]; do
   case $1 in
     --npm) npm_packages+=("${2:?npm package name}"); shift 2 ;;
+    --force-patch) force_patch=true; shift ;;
+    --resolve-public-only) resolve_public_only=true; shift ;;
     --patch-path) bump_args+=("$1" "${2:?patch path}"); shift 2 ;;
     --) shift; break ;;
     *) echo "Unknown option $1 before -- in release-plan.sh" >&2; exit 2 ;;
@@ -58,7 +62,7 @@ skip_release() {
   local superseded=$1
   printf 'skip=true\nsuperseded=%s\nversion=\nprevious=%s\nnotes=false\n' "$superseded" "$previous"
   if (( plugin_count )); then
-    if [ "$superseded" = true ]; then
+    if [ "$superseded" = true ] || { $resolve_public_only && [ -z "$base" ]; }; then
       printf 'resolved_version=\n'
     else
       printf 'resolved_version=%s\n' "$previous"
@@ -155,6 +159,9 @@ if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
       version=$(printf '%s\n' "$version" "$bumped" | sort -V | tail -n 1)
     fi
   fi
+fi
+if $force_patch && [ -z "$version" ]; then
+  version=${previous%.*}.$((${previous##*.} + 1))
 fi
 if [ -z "$version" ]; then skip_release false; fi
 [[ $version =~ $semver ]]

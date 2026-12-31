@@ -2,6 +2,8 @@ import json
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
+    CLI_TARGETS,
+    ENVOY_PLUGINS,
     ENVOY_GROUPS,
     FAMILIES,
     LEGION_GROUPS,
@@ -51,6 +53,93 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                 if options.get("deferred"):
                     summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
                     self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
+
+    def test_cli_rollout_switches(self):
+        others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+        for name, plugins in (("empty", None), ("assets", []), ("carry", ENVOY_PLUGINS)):
+            with self.subTest(name=name):
+                world = self.world(name)
+                world.cli = plugins
+                run = WorkflowRun(name, world, skipped=("pi_envoy", "claude_envoy"))
+                plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+                self.assertEqual(plan["legion_cli"]["state"], "skipped" if plugins is None else "reserved")
+                self.assertEqual(run.results["legion_cli_build"]["result"], "skipped" if plugins is None else "success")
+                groups = ("legion_cli",) if plugins is not None else ()
+                run.assert_published(*others, "worker", *LEGION_GROUPS, *groups,
+                                     *(("pi_envoy", *CLAUDE_GROUPS) if plugins else ()))
+                [worker] = run.ledger("worker-input")
+                [dist] = run.ledger("dist-input")
+                for build in (worker, dist):
+                    self.assertIn("LEGION_CLI_VERSION=" + ("88.9.10" if plugins is not None else ""), build)
+                if plugins:
+                    built = run.artifacts["legion-cli-assets"]["SHA256SUMS"].decode().rstrip("\n").replace("\n", " ")
+                    self.assertIn("sjawhar-legion-cli-darwin-arm64-88.9.10.tgz", built)
+                self.assertCountEqual(run.ledger("cli-carry"),
+                                      [("cli-carry", plugin, "88.9.10", built) for plugin in plugins or ()])
+                self.assertEqual(run.ledger("cli-check"), [("cli-check", "pi-envoy", "88.9.10")] if plugins else [])
+                self.assertEqual(run.ledger("cli-sums"), [])
+                self.assertCountEqual(run.ledger("cli-ship"), [
+                    ("cli-ship", runner, "88.9.10") for runner in CLI_TARGETS.values()
+                ] if plugins is not None else [])
+                if plugins:
+                    rows = run.ledger("npm", "release")
+                    released = rows.index(("release", "legion-cli-v88.9.10"))
+                    for _, package, *_ in run.ledger("npm"):
+                        if package.rsplit("/", 1)[-1] in ENVOY_PLUGINS:
+                            self.assertGreater(next(i for i, row in enumerate(rows) if row[:2] == ("npm", package)), released)
+                    self.assertEqual(sum(row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-") for row in rows[:released]), 4)
+
+    def test_cli_carry_uses_only_a_resolved_public_release_on_skip(self):
+        others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+        for name, options, resolved, carried in (
+            ("published", {"skipped": ["legion_cli"]}, "87.8.9", True),
+            ("unchanged", {"skipped": ["legion_cli", "pi_envoy", "claude_envoy"]}, "87.8.9", False),
+            ("unresolved", {"skipped": ["legion_cli"], "cli_previous": ""}, "", False),
+            ("superseded", {"superseded": ["legion_cli"]}, "", False),
+            ("deferred", {"deferred": ["legion_cli"]}, "", False),
+        ):
+            with self.subTest(name=name):
+                world = self.world(name)
+                world.cli = ENVOY_PLUGINS
+                if resolved:
+                    world.set_release("legion-cli-v" + resolved)
+                run = WorkflowRun(name, world, **options)
+                run.assert_published(*others, *(("pi_envoy", *CLAUDE_GROUPS) if carried else ()),
+                                     *(("worker", *LEGION_GROUPS) if resolved else ()))
+                self.assertEqual(run.ledger("cli-build", "cli-ship"), [])
+                self.assertEqual(run.ledger("cli-sums"), [("cli-sums", "legion-cli-v" + resolved)] if resolved else [])
+                self.assertCountEqual(run.ledger("cli-carry"), [
+                    ("cli-carry", plugin, resolved, "published checksums") for plugin in ENVOY_PLUGINS
+                ] if carried else [])
+                self.assertEqual(run.ledger("cli-check"), [("cli-check", "pi-envoy", resolved)] if carried else [])
+
+    def test_cli_missing_npm_or_failed_ship_check_withholds_only_dependents(self):
+        for name, options in (
+            ("npm", {"missing_npm": "@sjawhar/legion-cli-darwin-arm64"}),
+            ("ship", {"failures": ["legion_cli_build/ship_check"]}),
+        ):
+            with self.subTest(name=name):
+                world = self.world(name)
+                world.cli = ENVOY_PLUGINS
+                run = WorkflowRun(name, world, **options)
+                run.assert_published("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+                if name == "npm":
+                    errors = str(run.ledger("failure"))
+                    self.assertIn("@sjawhar/legion-cli-darwin-arm64", errors)
+                    self.assertIn("trusted publisher", errors)
+                    self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
+
+    def test_cli_pull_request_checks_native_packages_without_publishing(self):
+        for name, draft, plugins in (("draft", True, []), ("empty", False, None), ("listed", False, [])):
+            with self.subTest(name=name):
+                world = self.world(name)
+                world.cli = plugins
+                run = WorkflowRun(name, world, workflow_name="release-legion-cli.yaml",
+                                  event="pull_request", draft=draft)
+                run.assert_published()
+                self.assertCountEqual(run.ledger("cli-ship"), [
+                    ("cli-ship", runner, "0.0.0-ci") for runner in CLI_TARGETS.values()
+                ] if name == "listed" else [])
 
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):

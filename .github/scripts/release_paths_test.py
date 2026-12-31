@@ -4,6 +4,7 @@ A commit outside those paths releases nothing. envoy_infra has no list: release-
 asks go for its paths.
 """
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -55,6 +56,21 @@ class ReleasePathsTest(unittest.TestCase):
                 packages = go_packages(family)
                 self.assertGreater(len(packages), 100)
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
+
+    def test_cli_paths_cover_the_programs_declared_for_release(self):
+        programs = ast.literal_eval((ROOT / "BUILD.bazel").read_text().split("_RELEASE_PROGRAMS = ", 1)[1].split("\n}", 1)[0] + "\n}")
+        cli_programs = programs.get("legion_cli")
+        self.assertIsNotNone(cli_programs, "the CLI family needs its own program list")
+        binaries = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["binaries"]
+        self.assertEqual(set(cli_programs), {"//" + entry["package"] for entry in binaries.values()})
+        query = ROOT / "legion_cli_release_packages"
+        if not binaries:
+            self.assertFalse(query.exists())
+            return
+        packages = go_packages("legion_cli")
+        self.assertLessEqual({entry["package"] for entry in binaries.values()}, packages)
+        self.assertEqual(sorted(package for package in packages
+                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
 
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (

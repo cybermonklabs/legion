@@ -207,6 +207,26 @@ superseded_plugin_has_no_resolved_version() {
     fail 'expected unchanged plugin to keep previous as resolved_version'
 }
 
+forced_plugin_patch_without_source_changes() {
+  remote "1.0.1:$older:public" "1.1.0:$next:public"
+  plan_at "$next" --npm example --force-patch
+  outputs skip=false superseded=false version=1.1.1 previous=1.1.0 tag=widget-v1.1.1 notes=false resolved_version=1.1.1 ||
+    fail 'expected a forced patch for the carrying plugin'
+  [ ! -e "$work/notes.md" ] || fail 'a forced patch wrote notes without fragments'
+}
+
+cli_resolves_only_a_public_release() {
+  remote
+  checkout "$initial"
+  plan --npm example --resolve-public-only
+  outputs skip=true superseded=false 'version=' previous=0.0.0 notes=false 'resolved_version=' ||
+    fail 'an unpublished family must have an empty resolved version'
+  remote "0.0.0:$initial:public"
+  plan --npm example --resolve-public-only
+  outputs skip=true superseded=false 'version=' previous=0.0.0 notes=false resolved_version=0.0.0 ||
+    fail 'a published 0.0.0 is a resolvable version'
+}
+
 unrelated_release_reads_are_required() {
   local state
   remote "1.0.1:$older:public" "1.2.0:$side:public"
@@ -440,6 +460,8 @@ if [ "$#" -eq 0 ]; then
     a_test_image_names_its_rollback_target
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
+    forced_plugin_patch_without_source_changes
+    cli_resolves_only_a_public_release
     unrelated_release_reads_are_required
     coalesced_and_reordered_pushes_lose_no_change
     a_reservation_belongs_to_its_source

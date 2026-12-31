@@ -130,7 +130,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Automatic runs of `release.yaml` go one after another in each of two groups, one for pushes whose squash commit message ends with the line `Release-Lane: urgent` and one for every other push, and no newer push stops one that has started.
   `docs/kubernetes/how-it-is-built--and-the-iteration-rule.md` says which run waits meanwhile, which changes it carries, what that costs, and how manual builds stay apart.
   The `plan_and_reserve` job in `.github/workflows/release.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while it calls `.github/workflows/dispatch-grant-backfill.yaml`.
-  The called workflow freezes the seven automatic-version plans in a read-only job and reserves their exact source tags in a dependency-free job.
+  The called workflow freezes the automatic version plans in a read-only job and reserves their exact source tags in a dependency-free job.
   Direct Dispatch grant backfills keep their own queue with one pending run.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
@@ -141,6 +141,15 @@ Each package below belongs to one part or is shared by several; its line names t
   Proven workflow drift defers an automatic family; other reservation refusals fail.
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
   Only the Listener's comparison-pin writer receives the deploy key.
+
+- The `legion-cli-v<version>` release ships self-contained Go commands for Linux and macOS on amd64 and arm64.
+  A credential-free build packs each platform's archive and npm package, and the ship check runs both copies on a native runner.
+  The worker publisher attests the assets, publishes the platform packages through npm trusted publishing, then creates the GitHub release with their `SHA256SUMS`.
+  An empty `binaries` object in `.github/legion-cli.json` skips this release family and omits the commands from the worker image and plugins.
+  A listed command with `plugins: []` ships in the release with no plugin launcher.
+  A command with `image: true` is on the worker image's `PATH`; with `image: false` the image holds it only in its platform package.
+  Plugins listed for a command pin the platform package version when packed.
+  A command with `floating: false` publishes those plugins under the npm dist-tag `held`, so updates that follow `latest` do not take them.
 
 - Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.

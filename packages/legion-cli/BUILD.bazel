@@ -1,0 +1,37 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")
+
+all_files()
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = [
+        "carry.test.ts",
+        "launcher.test.ts",
+        "packed.test.ts",
+    ],
+    data = [
+        "carry.ts",
+        "launcher.js",
+        "//:.github/scripts/release-check-packed-legion-cli.sh",
+        "//:.github/scripts/release-claude-envoy-check-packed.sh",
+        "//:.github/scripts/release-codex-envoy-check-packed.sh",
+        "//:.github/scripts/repo-paths.sh",
+    ],
+    install = False,
+    script = None,
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:public"],
+)
