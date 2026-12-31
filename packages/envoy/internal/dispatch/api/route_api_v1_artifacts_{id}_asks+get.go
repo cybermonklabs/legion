@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -23,6 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/asks"),
 	ID:           &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the document's asks that existed then, each at its newest state event at or before the cut."},
-	Shape:        core.RouteShape{Status: http.StatusOK, Response: []displaymodel.ShapedAsk{}, Params: artifactAsksQuery{}},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: []displaymodel.ShapedAsk{}, Params: documents.ArtifactAsksQuery{}},
 	AbsentFields: asof.AskFields("/*"),
 })
