@@ -3825,6 +3825,7 @@ _CLUSTER_GO_TOOLS = [
 
 # keep
 _CLUSTER_PARTS_WITH_LOADGEN = [
+    "prepare-seed-fields",
     "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-restarts",

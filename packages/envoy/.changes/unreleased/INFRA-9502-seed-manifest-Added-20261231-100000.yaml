@@ -1,0 +1,5 @@
+kind: Added
+body: A load-test seed's manifest may say that its creator event is prepared (`creator_event_prepared`), so its dump may hold several projects, and how many of its documents no server can index (`unindexed_documents`). `cluster.sh prepare` refuses a seed that `loadgen` does not know, and a manifest with an unknown field, before it creates an instance.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-9502

@@ -28,8 +28,10 @@ const (
 type seedManifest struct {
 	Schema *int `json:"schema"`
 	Seed   *struct {
-		DumpSHA256 string     `json:"dump_sha256"`
-		Parts      []seedPart `json:"parts"`
+		DumpSHA256           string     `json:"dump_sha256"`
+		CreatorEventPrepared *bool      `json:"creator_event_prepared"`
+		UnindexedDocuments   *int64     `json:"unindexed_documents"`
+		Parts                []seedPart `json:"parts"`
 	} `json:"seed"`
 	Window struct {
 		To time.Time `json:"to"`
@@ -76,7 +78,7 @@ func readSeedManifest(path string) (*seedManifest, []byte, error) {
 func seedSource(m *seedManifest, raw []byte, name, issue string, start, restored time.Time) copySource {
 	sum := sha256.Sum256(raw)
 	return copySource{Kind: copySourceSeed, SnapshotTime: m.Window.To.UTC(), BuildStartedAt: start.UTC(), ManifestSHA256: hex.EncodeToString(sum[:]),
-		SeedDumpSHA256: m.Seed.DumpSHA256, SeedManifest: name, SeedIssue: issue, RestoredAt: &restored}
+		SeedDumpSHA256: m.Seed.DumpSHA256, SeedManifest: name, SeedIssue: issue, UnindexedDocuments: m.Seed.UnindexedDocuments, RestoredAt: &restored}
 }
 
 type restoreSeedOptions struct {
