@@ -248,20 +248,20 @@ func (b *madeBlock) markdown() string {
 		var parts []string
 		for _, inner := range b.under {
 			parts = append(parts, inner.sentence())
-			parts = append(parts, markdownOf(inner.under)...)
+			parts = append(parts, madeMarkdown(inner.under)...)
 		}
 		return prefixed("> ", "> ", strings.Join(parts, "\n\n"))
 	case "list":
 		var items []string
 		for _, inner := range b.under {
-			items = append(items, prefixed("- ", "  ", strings.Join(append([]string{inner.sentence()}, markdownOf(inner.under)...), "\n\n")))
+			items = append(items, prefixed("- ", "  ", strings.Join(append([]string{inner.sentence()}, madeMarkdown(inner.under)...), "\n\n")))
 		}
 		return strings.Join(items, "\n")
 	}
 	return b.sentence()
 }
 
-func markdownOf(blocks []*madeBlock) (parts []string) {
+func madeMarkdown(blocks []*madeBlock) (parts []string) {
 	for _, block := range blocks {
 		parts = append(parts, block.markdown())
 	}
@@ -270,14 +270,14 @@ func markdownOf(blocks []*madeBlock) (parts []string) {
 
 func optionMarkdown(label string, line *madeBlock, under []*madeBlock) string {
 	if line.kind == "label" {
-		return prefixed("- ", "  ", strings.Join(append([]string{label}, markdownOf(under)...), "\n\n"))
+		return prefixed("- ", "  ", strings.Join(append([]string{label}, madeMarkdown(under)...), "\n\n"))
 	}
 	text := fmt.Sprintf("%s: %s ships on %s and reviews on [%s](https://trains.example/%s).", label, line.tag, line.days[0], line.days[1], line.tag)
-	return prefixed("- ", "  ", strings.Join(append([]string{text}, markdownOf(under)...), "\n\n"))
+	return prefixed("- ", "  ", strings.Join(append([]string{text}, madeMarkdown(under)...), "\n\n"))
 }
 
 func (d *madeDocument) markdown() string {
-	parts := markdownOf(d.before)
+	parts := madeMarkdown(d.before)
 	for index, ask := range d.asks {
 		var asked, options []string
 		for _, paragraph := range ask.question {
@@ -289,7 +289,7 @@ func (d *madeDocument) markdown() string {
 		asked = append(asked, strings.Join(options, "\n"))
 		parts = append(parts, ":::::ask{#"+madeNames[index]+" urgency=\"med\" multiple=\"false\"}\n"+strings.Join(asked, "\n\n")+"\n:::::")
 		if index == 0 {
-			parts = append(append(parts, "Closing words."), markdownOf(d.after)...)
+			parts = append(append(parts, "Closing words."), madeMarkdown(d.after)...)
 		}
 	}
 	return strings.Join(parts, "\n\n") + "\n"
