@@ -4800,8 +4800,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
 
   const isTheSecond = winner !== "the-first-plugin";
   const refusals: string[] = [];
+  let lastMessage = null as string | null;
   /** Dispatch refuses a person's message, or marks it as failed, while the session has no plugin. The person sends it once more then. Gives when it was taken. */
-  let lastMessage: string | null = null;
   const sendsAsAPerson = async (to: string, body: string, isRead: () => boolean | Promise<boolean>, end: number): Promise<number | null> => {
     let takenAt: number | null = null;
     for (; Date.now() < end; await Bun.sleep(1_000)) {
