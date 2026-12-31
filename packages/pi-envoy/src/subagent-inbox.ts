@@ -1,4 +1,3 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type HandledIdentity,
@@ -13,6 +12,7 @@ import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
+import { DuplicateWindow } from "./duplicate-window";
 import {
   CHILD_HAD_MAIL_TWICE,
   CHILD_STOPPED_UNANSWERED,
@@ -103,7 +103,8 @@ export function showSubagentNotice(
 export class SubagentInbox {
   readonly #host: InboxHost;
   readonly #pending = new Map<string, PendingMail>();
-  readonly #handled: { readonly identity: HandledIdentity; readonly at: number }[] = [];
+  readonly #handled = new DuplicateWindow<HandledIdentity>();
+  #handledCount = 0;
   readonly #hold: StoreHold;
   readonly #outage: RecordsOutage;
   readonly #closed = new AbortController();
@@ -127,13 +128,9 @@ export class SubagentInbox {
   ): Promise<void> {
     const key = subagentMailKey(identity);
     if (this.#pending.has(key)) throw new ChildHoldsMailError();
-    this.#forgetHandled();
-    if (
-      this.#handled.some(({ identity: previous }) =>
-        repeats(heldAs(previous, STILL_HELD), identity, 0)
-      )
-    )
-      return;
+    for (const previous of this.#handled.values()) {
+      if (repeats(heldAs(previous, STILL_HELD), identity, 0)) return;
+    }
     const context = this.#host.context();
     if (context === undefined || !this.#host.open()) throw new Error("the task subagent is closed");
     const pending: PendingMail = {
@@ -188,7 +185,7 @@ export class SubagentInbox {
         }
       }
       await pending.settled.promise;
-      this.#handled.push({ identity, at: performance.now() });
+      this.#handled.set(String(this.#handledCount++), identity);
     } finally {
       this.#pending.delete(key);
     }
@@ -251,11 +248,6 @@ export class SubagentInbox {
     this.#host.log(
       "envoy: this Oh My Pi cannot say when a line is saved, so each line of this subagent counts as saved once it is written"
     );
-  }
-
-  #forgetHandled(): void {
-    const passed = performance.now() - DELIVERY_DUPLICATE_WINDOW_MS;
-    while (this.#handled[0] !== undefined && this.#handled[0].at <= passed) this.#handled.shift();
   }
 
   async #save(

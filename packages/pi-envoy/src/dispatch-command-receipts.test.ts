@@ -1,6 +1,7 @@
 import { isRope } from "bun:jsc";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import {
@@ -97,6 +98,36 @@ describe("an older plugin's command receipts", () => {
       expect(older.get(handledAttemptKey("recent", 1))).toBeUndefined();
     } finally {
       elapsed.mockRestore();
+    }
+  });
+
+  test("lets a legacy receipt go when its window ends, though no command looks it up", async () => {
+    const at = Date.UTC(2026, 11, 30, 12);
+    const receipt = (id: string, age: number) => ({
+      ...entry({ ...address(id), state: "answered" }),
+      timestamp: new Date(at - age).toISOString(),
+    });
+    jest.useFakeTimers();
+    try {
+      const older = olderCommandReceipts([receipt("older", 2), receipt("newer", 1)], SESSION, at);
+      const held = (id: string) => {
+        const kept = older.get(handledAttemptKey(id, 1));
+        if (kept === undefined) throw new Error(`no receipt ${id}`);
+        return new WeakRef(kept);
+      };
+      const [first, second] = [held("older"), held("newer")];
+
+      jest.advanceTimersByTime(DELIVERY_DUPLICATE_WINDOW_MS - 2);
+      jest.useRealTimers();
+      await setImmediate();
+      for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
+      await setImmediate();
+
+      expect(first.deref()).toBeUndefined();
+      expect(second.deref()).toBeDefined();
+      expect(older.size).toBe(1);
+    } finally {
+      jest.useRealTimers();
     }
   });
 });

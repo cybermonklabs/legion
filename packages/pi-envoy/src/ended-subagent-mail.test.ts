@@ -188,9 +188,18 @@ test("a message whose card fails after its subagent came back goes to the subage
   }
 });
 
-test("a child save confirmed after relay close protects redelivery for 72 hours from the save", async () => {
+test("a child save confirmed after relay close protects redelivery for 72 hours from the save, and then a timer forgets it unasked", async () => {
   let elapsed = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+  const scheduled: { readonly ms: number | undefined; readonly at: number; run(): void }[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    run: () => void,
+    ms?: number
+  ) => {
+    scheduled.push({ ms, at: elapsed, run });
+    return realSetTimeout(run, ms);
+  }) as unknown as typeof setTimeout);
   const module = new EndedSubagentMail({
     sessionFile: () => undefined,
     tell: async () => false,
@@ -227,15 +236,18 @@ test("a child save confirmed after relay close protects redelivery for 72 hours 
     elapsed = 60_000;
     saving.resolve();
     await delivery;
+    const forgets = scheduled.filter(({ ms }) => ms === DELIVERY_DUPLICATE_WINDOW_MS);
+    expect(forgets.map(({ at }) => at)).toEqual([60_000]);
 
     elapsed += DELIVERY_DUPLICATE_WINDOW_MS - 1;
     module.clear();
     expect(module.writtenAfterClose(message.key)).toBe(true);
-    elapsed += 1;
+    forgets[0]?.run();
     expect(module.writtenAfterClose(message.key)).toBe(false);
   } finally {
     saving.resolve();
     module.forgetWrittenAfterClose(message.key);
+    timers.mockRestore();
     clock.mockRestore();
   }
 });

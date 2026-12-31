@@ -1,4 +1,14 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { DuplicateWindow } from "./duplicate-window";
 
@@ -17,6 +27,18 @@ afterEach(() => {
   restoreClock();
   setSystemTime();
 });
+
+async function collected(): Promise<void> {
+  await setImmediate();
+  for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
+  await setImmediate();
+}
+
+function onFakeTimers(): void {
+  restoreClock();
+  restoreClock = () => jest.useRealTimers();
+  jest.useFakeTimers();
+}
 
 describe("a duplicate window", () => {
   test("knows a key until the duplicate window has passed since it was set", () => {
@@ -92,5 +114,49 @@ describe("a duplicate window", () => {
     expect(window.get("waiting")).toBe(mail);
     elapsed += 1;
     expect(window.get("waiting")).toBeUndefined();
+  });
+
+  test("lets a value go when its window ends, though no key is looked up again", async () => {
+    onFakeTimers();
+    const window = new DuplicateWindow<object>();
+    const set = (key: string): WeakRef<object> => {
+      const value = { key };
+      window.set(key, value);
+      return new WeakRef(value);
+    };
+    const older = set("older");
+    jest.advanceTimersByTime(1);
+    const newer = set("newer");
+
+    jest.advanceTimersByTime(DELIVERY_DUPLICATE_WINDOW_MS - 1);
+    jest.useRealTimers();
+    await collected();
+
+    expect(older.deref()).toBeUndefined();
+    expect(newer.deref()).toBeDefined();
+    expect(window.has("newer")).toBe(true);
+  });
+
+  test("collects when nobody holds it, though its next sweep waits", async () => {
+    const held = (() => {
+      const window = new DuplicateWindow<true>();
+      window.set("key", true);
+      return new WeakRef(window);
+    })();
+    await collected();
+
+    expect(held.deref()).toBeUndefined();
+  });
+
+  test("keeps at most 10,000 keys inside the window, dropping the oldest one that does not last", () => {
+    const window = new DuplicateWindow<{ ended: boolean }>((mail) => !mail.ended);
+    window.set("waiting", { ended: false });
+    for (let index = 0; index < 10_000; index += 1) window.set(`key-${index}`, { ended: true });
+
+    expect(window.size).toBe(10_000);
+    expect(window.has("waiting")).toBe(true);
+    expect(window.has("key-0")).toBe(false);
+    expect(window.has("key-1")).toBe(true);
+    expect(window.has("key-9999")).toBe(true);
   });
 });

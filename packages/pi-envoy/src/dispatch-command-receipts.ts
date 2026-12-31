@@ -6,6 +6,7 @@ import { sessionDirectory } from "@legion/envoy-client/dispatch-session-director
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey, slashCommandFrom } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
+import { sweepAt } from "./duplicate-window";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";
 
@@ -69,16 +70,29 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
+type HeldReceipts = Map<string, { readonly until: number; readonly receipt: OlderCommandReceipt }>;
+
+function forgetReceipts(receipts: HeldReceipts): void {
+  const elapsed = performance.now();
+  for (const [key, { until }] of receipts) {
+    if (until > elapsed) break;
+    receipts.delete(key);
+  }
+}
+
+function sweepReceipts(receipts: HeldReceipts): void {
+  forgetReceipts(receipts);
+  const next = receipts.values().next();
+  if (next.done !== true) sweepAt(receipts, next.value.until, sweepReceipts);
+}
+
 export function olderCommandReceipts(
   entries: readonly unknown[],
   session: string,
   now = Date.now()
 ): Pick<ReadonlyMap<string, OlderCommandReceipt>, "get" | "size"> {
   const restoredAt = performance.now();
-  const current = new Map<
-    string,
-    { readonly until: number; readonly receipt: OlderCommandReceipt }
-  >();
+  const current: HeldReceipts = new Map();
   for (const { key, mark, entry } of journalReceipts(entries, session)) {
     const written =
       "timestamp" in entry && typeof entry.timestamp === "string"
@@ -102,21 +116,15 @@ export function olderCommandReceipts(
       until: restoredAt + DELIVERY_DUPLICATE_WINDOW_MS - age,
     });
   }
-  const receipts = new Map([...current].sort(([, a], [, b]) => a.until - b.until));
-  const forget = (): void => {
-    const elapsed = performance.now();
-    for (const [key, { until }] of receipts) {
-      if (until > elapsed) break;
-      receipts.delete(key);
-    }
-  };
+  const receipts: HeldReceipts = new Map([...current].sort(([, a], [, b]) => a.until - b.until));
+  sweepReceipts(receipts);
   return {
     get size() {
-      forget();
+      forgetReceipts(receipts);
       return receipts.size;
     },
     get(key) {
-      forget();
+      forgetReceipts(receipts);
       return receipts.get(key)?.receipt;
     },
   };

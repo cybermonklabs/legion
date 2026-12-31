@@ -77,7 +77,7 @@ claude-envoy is the same design for Claude Code.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
-  The lookup of older receipts holds only receipts without that mark, each for `DELIVERY_DUPLICATE_WINDOW_MS` after it was written and, for a pending command, without its words, so it does not grow with the commands this plugin ran.
+  The lookup of older receipts holds only receipts without that mark, each for `DELIVERY_DUPLICATE_WINDOW_MS` after it was written, when a timer lets it go, and, for a pending command, without its words, so it does not grow with the commands this plugin ran.
   An older plugin notes an attempt before Dispatch gives it, and its line names the message alone, so a line, a card or a take counts for the oldest attempt that has no end yet, and a Stop for each of them, with all words written before it (`legacyAttempts`).
   A Retry that was only noted then shows, or its sender is told why it does not.
   An imported row keeps the time it was written, since a Retry counts its 72 hours from when the message was shown.
@@ -155,8 +155,13 @@ claude-envoy is the same design for Claude Code.
 - The process keeps its notes about a message beside the journal only for `DELIVERY_DUPLICATE_WINDOW_MS` after it handled the message (`src/duplicate-window.ts`): the attempt that took a typed line, a task subagent's mail once it ended, a subagent's take of a message that came after the parent's relay closed, a settled command answer for a closed relay, and the subagent inbox's handled list.
   No copy of a message can reach the session after that: Envoy's stream keeps a message no longer than that window, and Dispatch sends an attempt only within that window after the attempt opened.
   A command answer that is still being sent stays until it settles, and a subagent's mail until it ends.
+  A timer forgets each note when its window ends, whether or not a later message looks for it.
+  Each list but the take of a late message keeps at most 10,000 notes (`MOST_NOTES`), and past that drops its oldest note that is not still waiting; a list passes that bound only past 10,000 messages in 72 hours, one each 26 seconds for three days, and the message of a dropped note is then checked as after a restart.
   The journal's records do not expire, so they still find a repeat after a restart.
   If the stream keeps messages longer, or Dispatch sends an attempt later, this window must grow with them.
+
+- A notice for the agent waits in memory only until Oh My Pi is settled and takes it, a notice of one loss until its line is written, or until the session changes (`src/unwritten-frames.ts`).
+  The plugin keeps the ids of the notices a session handed only while that session is open, and on a return the session's journal gives them again.
 
 - A typed message's pictures stay in memory only until Oh My Pi takes the input, the input is withdrawn or refused, its relay closes or the session changes, and all the pictures that wait for Oh My Pi to take their input share 16 MiB, counted as their base64 text with the words (`PENDING_PICTURE_BYTES`, `src/typed-pictures.ts`).
   A message that would pass that bound does not run: its person is told that Oh My Pi's picture queue was full, and the agent gets a notice that the message was refused.

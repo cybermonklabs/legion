@@ -1,4 +1,5 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
@@ -149,6 +150,30 @@ test("drops a copy of a message it took for the duplicate window, and after it l
     await host.inbox.close();
   } finally {
     clock.mockRestore();
+  }
+});
+
+test("lets a message it took go when the duplicate window ends, though no copy of it comes", async () => {
+  jest.useFakeTimers();
+  try {
+    const host = fixture();
+    const taken = await (async () => {
+      const mail = { ...identity };
+      await host.inbox.deliver(mail, "first message");
+      return new WeakRef(mail);
+    })();
+    host.entries.length = 0;
+
+    jest.advanceTimersByTime(DELIVERY_DUPLICATE_WINDOW_MS);
+    jest.useRealTimers();
+    await setImmediate();
+    for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
+    await setImmediate();
+
+    expect(taken.deref()).toBeUndefined();
+    await host.inbox.close();
+  } finally {
+    jest.useRealTimers();
   }
 });
 

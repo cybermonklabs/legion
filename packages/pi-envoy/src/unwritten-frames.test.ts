@@ -683,14 +683,18 @@ describe("a replay notice", () => {
   });
 
   test("of one loss whose session was left before its line is handed again on the return, until its line is written", async () => {
-    const { frames, state, notices } = harness();
-    const held = [{ id: LOSS, content: "retention gap", once: true }];
+    const { frames, state, notices, noticeRecords } = harness();
     const leaveAndReturn = () => {
       for (const session of ["s2", "s1"]) {
         state.session = session;
         frames.releaseOtherSessions(session);
       }
-      frames.restoreNotices({ held, handed: new Set() });
+      const records = noticeRecords.filter(({ session }) => session === "s1");
+      const handed = new Set(records.flatMap(({ id, handed }) => (handed ? [id] : [])));
+      const held = records.flatMap(({ id, content, once }) =>
+        content === undefined || handed.has(id) ? [] : [{ id, content, once: once === true }]
+      );
+      frames.restoreNotices({ held, handed });
       frames.handBackWithdrawn();
     };
     frames.sendNotice("retention gap", LOSS);
@@ -702,6 +706,27 @@ describe("a replay notice", () => {
     await frames.written(noticeRow(LOSS));
     leaveAndReturn();
     expect(notices).toEqual(["retention gap", "retention gap"]);
+  });
+
+  test("keeps a handed notice's key only while its session is open, and takes it again from the session's journal on the return", async () => {
+    const { frames, state, notices } = harness();
+    const leaveAndReturn = () => {
+      for (const session of ["s2", "s1"]) {
+        state.session = session;
+        frames.releaseOtherSessions(session);
+      }
+    };
+    frames.sendNotice("retention gap", LOSS);
+    await frames.written(noticeRow(LOSS));
+
+    leaveAndReturn();
+    frames.restoreNotices({ held: [], handed: new Set([LOSS]) });
+    frames.sendNotice("retention gap", LOSS);
+    expect(notices).toEqual(["retention gap"]);
+
+    leaveAndReturn();
+    frames.sendNotice("another word of the loss", LOSS);
+    expect(notices).toEqual(["retention gap", "another word of the loss"]);
   });
 
   test("of one loss that the session file refused is saved at the next word of the loss", () => {

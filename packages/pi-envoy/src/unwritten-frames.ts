@@ -104,7 +104,7 @@ export class UnwrittenFrames {
   readonly #untold = new Set<WithdrawnTurn>();
   readonly #stopReports = new Map<string, Promise<HandledOutcome>>();
   #notices: HeldNotice[] = [];
-  readonly #handedNotices = new Set<string>();
+  readonly #handedNotices = new Map<string, string>();
   readonly #unwrittenNotices = new Set<string>();
   #moments = 0;
 
@@ -163,7 +163,7 @@ export class UnwrittenFrames {
 
   restoreNotices({ held, handed }: ReplayNotices): void {
     const sessionID = this.#host.sessionID();
-    for (const id of handed) this.#handedNotices.add(noticeKey(sessionID, id));
+    for (const id of handed) this.#handedNotices.set(noticeKey(sessionID, id), sessionID);
     for (const { id, content, once } of held) {
       if (this.#handedNotices.has(noticeKey(sessionID, id))) continue;
       if (this.#heldNotice(sessionID, id) !== undefined) continue;
@@ -291,7 +291,7 @@ export class UnwrittenFrames {
     const key = noticeKey(sessionID, id);
     if (!this.#unwrittenNotices.delete(key)) return;
     this.#notices = this.#notices.filter((held) => noticeKey(held.sessionID, held.id) !== key);
-    this.#handedNotices.add(key);
+    this.#handedNotices.set(key, sessionID);
     this.#recordHanded(id);
   }
 
@@ -352,6 +352,9 @@ export class UnwrittenFrames {
       this.#unwrittenNotices.delete(noticeKey(notice.sessionID, notice.id));
     }
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
+    for (const [key, handedIn] of this.#handedNotices) {
+      if (handedIn !== sessionID) this.#handedNotices.delete(key);
+    }
   }
 
   handNotices(): void {
@@ -382,7 +385,7 @@ export class UnwrittenFrames {
       }
       this.#notices.splice(index, 1);
       if (!notice.recorded) continue;
-      this.#handedNotices.add(key);
+      this.#handedNotices.set(key, notice.sessionID);
       this.#recordHanded(notice.id);
     }
   }
