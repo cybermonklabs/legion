@@ -392,7 +392,7 @@ func TestArchitectPersonWait(t *testing.T) {
 		t.Fatalf("premature acknowledgement = %d %s", status, raw)
 	}
 	standing = editAsk(standing, "Which revised release should ship?")
-	rearmed := declare(standing, uuid.NewString(), deadline)
+	rearmed := declare(standing, uuid.NewString(), time.Now().UTC().Add(2*time.Second).Truncate(time.Microsecond))
 	if old = readWait(old.ID); old.Current || old.Acknowledged != nil {
 		t.Fatalf("retired wait still stands: %+v", old)
 	}
@@ -403,6 +403,16 @@ func TestArchitectPersonWait(t *testing.T) {
 	deadlineWoke := func(w dispatch.WorkflowWait) bool {
 		return r.processed("person-wait-reconciliation", fmt.Sprintf("%s/person/%s/%d/deadline/%d", issue, w.ID, w.Declared.EventID, w.Declared.EventID))
 	}
+	testwait.Eventually(t, "let the restored two-second deadline consume the timer before reading its rearm", func() bool {
+		var absent bool
+		if err := r.pool.QueryRow(ctx, `select not exists(select 1 from outbox
+			where issue=$1 and kind='wait_due' and payload->>'id'=$2 and payload->>'declarationEvent'=$3)`,
+			issue, rearmed.ID, fmt.Sprint(rearmed.Declared.EventID)).Scan(&absent); err != nil {
+			t.Fatal(err)
+		}
+		return absent && deadlineWoke(rearmed)
+	})
+	t.Logf("deadline wake for %s consumed the timer before the rearm poll", rearmed.ID)
 	noPrematureWake := func(w dispatch.WorkflowWait) {
 		t.Helper()
 		if deadlineWoke(w) {
