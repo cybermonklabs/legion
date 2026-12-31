@@ -285,7 +285,8 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 // when the merge commit preserves every one of them does it record their carry at that merge
 // commit, under the locks of the decision's owners, and the delivery stands. An input the merge
 // commit lacks, or a merge commit that changed after the read, leaves the delivery held and records
-// nothing.
+// nothing. The read needs the input's commit inside the merge commit's history, so a squash merge,
+// which holds none of the input commits, leaves the delivery held too.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
