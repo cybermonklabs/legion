@@ -1136,6 +1136,8 @@ class ExitTest(LocalBuildStep):
         # Tests that never started were not judged, so the message must not say that the budget ended them.
         self.assertNotIn("timeout: sending signal", ran["no time left for the tests"].stderr)
         self.assertEqual(budget(ran["no time left for the tests"]), ["with no tests judged"])
+        self.assertFalse((self.temp / "no time left for the tests" / "test.args").exists(),
+                         "the tests started with no time left")
 
     def test_an_earlier_failure_outside_the_build_keeps_its_exit(self):
         # Bazel's codes for a failure outside the build, and three that are not. The tests then end on the stand-in's
