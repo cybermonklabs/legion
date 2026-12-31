@@ -2309,21 +2309,6 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	}
 	a.mu.Lock()
 	listings := maps.Clone(a.retainedListings)
-	for key, listing := range listings {
-		held, waiting := a.pending[key]
-		if !waiting {
-			continue
-		}
-		listing.summary.OrdinaryRead = false
-		if listing.summary.Seq > held.summary.Seq ||
-			listing.summary.Seq == held.summary.Seq && listing.stamp > held.stamp && !reflect.DeepEqual(listing.summary, held.summary) {
-			listing.withdrewTodo = held.withdrawnBy(listing.summary)
-			a.pending[key] = listing
-			a.holds++
-		}
-		delete(a.retainedListings, key)
-		delete(listings, key)
-	}
 	a.mu.Unlock()
 	inputs, err := a.reconcileRetainedListings(ctx, tx, listings)
 	if err != nil {
