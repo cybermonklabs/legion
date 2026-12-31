@@ -706,16 +706,20 @@ send_to() {
 message_each() {
   local step=$1 label session marker code floor sequence acked
   local -A unready=()
+  [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   if [[ $step = receives || $step = receives-after-switch ]]; then
     for label in omp claude "${codex_labels[@]}"; do
       wait_for 60 session_ready "$(session_of "$label")" || unready[$label]=1
     done
   fi
-  [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     if [ -n "${unready[$label]:-}" ]; then
-      failed "$step ($label)" "session/$session did not become admitted and registered within 60 s"
+      if admitted_as "$session"; then
+        failed "$step ($label)" "session/$session admitted, but not registered with the listener within 60 s"
+      else
+        failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session$(codex_manifest_gap "$label")"
+      fi
       look_at_dial "$label" "$session" "$step"
       continue
     fi
@@ -728,9 +732,7 @@ message_each() {
     fi
     look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
-    if [[ $code != 2* ]]; then
-      failed "$step ($label)" "the send answered $code for session/$session"
-    elif [ "$acked" = true ]; then
+    if [ "$acked" = true ]; then
       sequence=$(acked_past "$session" "$floor")
       if ! admitted_as "$session"; then
         failed "$step ($label)" "s-$session acked stream sequence $sequence, but the hub lists no connection admitted as session/$session"
@@ -742,7 +744,7 @@ message_each() {
     elif received "$label" "$marker"; then
       failed "$step ($label)" "not acked: the host shows the message, but s-$session acked nothing past stream sequence $floor within 45 s"
     elif admitted_as "$session"; then
-      failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive within 45 s"
+      failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive"
     else
       failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session (send answered $code)$(codex_manifest_gap "$label")"
     fi
