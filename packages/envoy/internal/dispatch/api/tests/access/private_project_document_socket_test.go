@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -60,8 +61,8 @@ func TestADocumentSocketKeepsItsSaveGateAcrossCallerHandoff(t *testing.T) {
 type reissuedDocumentCaller struct{ *docs.Service }
 
 func (socket reissuedDocumentCaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	reader := r.Context().Value(api.DocumentSocketReaderKeyForTest{}).(api.DocumentSocketReaderForTest)
-	socket.Service.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller(api.DocumentSocketReaderActorForTest(&reader).ID))))
+	reader := r.Context().Value(apiMoveDocuments.DocumentSocketReaderKeyForTest{}).(apiMoveDocuments.DocumentSocketReaderForTest)
+	socket.Service.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller(apiMoveDocuments.DocumentSocketReaderActorForTest(&reader).ID))))
 }
 
 func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
@@ -71,7 +72,7 @@ func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
 	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.Private.Document, nil)
 	request.SetPathValue("room", rig.Private.Document)
-	ctx, err := api.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
+	ctx, err := apiMoveDocuments.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
 	if err != nil {
 		t.Fatal(err)
 	}
