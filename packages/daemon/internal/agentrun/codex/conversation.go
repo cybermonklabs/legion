@@ -31,7 +31,9 @@ type row struct {
 			Kinds []string `json:"content_item_kinds"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 		Item struct {
-			ID string `json:"id"`
+			ID      string            `json:"id"`
+			Client  string            `json:"client_id"`
+			Content []json.RawMessage `json:"content"`
 		} `json:"item"`
 	} `json:"payload"`
 }
@@ -45,36 +47,31 @@ type part struct {
 	Text string `json:"text"`
 }
 
-// Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
-func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
+// Shows reads each file of the conversation, because Codex begins a new one when a message is taken back. Codex
+// writes two rows for a message, and only the second one has the ID under which it came.
+func (c *Codex) Shows(id string, sent []string) (agentrun.Shown, error) {
 	files, err := c.files(id)
-	var places []agentrun.Place
-	for _, file := range files {
-		if err != nil {
-			break
-		}
-		before, seen, newest := len(places), len(places), false
-		_, err = rows.Read(file, 0, marks, func(line row) bool {
-			switch {
-			case line.is(sought):
-				places, newest = append(places, line.place(sought)), true
-			case newest && line.Payload.Item.ID != "":
-				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
-			case line.isMessage():
-				newest = false
+	var shown agentrun.Shown
+	for i := 0; i < len(files) && err == nil; i++ {
+		here, before := false, shown.Read
+		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
+			switch item := line.Payload.Item; {
+			case slices.Contains(sent, item.Client):
+				here, before = true, false
+				shown = agentrun.Shown{ID: item.Client, Message: item.ID, Blocks: len(item.Content)}
 			case line.Type == "compacted":
-				seen = before
+				shown.Read = before
 			case line.seen():
-				before, seen = seen, len(places)
+				before, shown.Read = shown.Read, shown.Read || here
 			}
 			return true
 		})
-		if sought.Seen {
-			places = places[:seen]
-		}
 	}
-	return places, err
+	return shown, err
 }
+
+// Size is the number of the blocks: the adapter makes one of each.
+func (*Codex) Size(blocks []acp.ContentBlock) int { return len(blocks) }
 
 // seen says whether the model saw each message that is in the conversation before this row. At the end of a
 // turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
@@ -86,8 +83,7 @@ func (r row) seen() bool {
 }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
-// message, and the runner then gives it the whole message again. When Codex sends the conversation again,
-// it names a message by the ID of the item in the row after the message's own.
+// message, and the runner then gives it the whole message again.
 func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
 	files, err := c.files(id)
 	if err != nil || len(files) == 0 {
@@ -99,9 +95,7 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 		case line.Type == "compacted":
 			place = agentrun.Place{}
 		case line.is(sought):
-			place = line.place(sought)
-		case place.Row != "" && place.Message == "" && place.Later == 0 && line.Payload.Item.ID != "":
-			place.Message = line.Payload.Item.ID
+			place = agentrun.Place{Row: line.Payload.ID}
 		case place.Row != "" && line.isMessage():
 			place.Later++
 		}
@@ -156,30 +150,9 @@ func (r row) is(sought agentrun.Sought) bool {
 		return false
 	case sought.ID != "":
 		return r.Payload.ID == sought.ID
-	case !sought.At(r.Timestamp):
-		return false
 	}
-	want, held := written(sought.Blocks), r.content()
-	return begins(held, want, sought.More) || r.noted() && begins(held[1:], want, sought.More)
-}
-
-func (r row) noted() bool {
-	return len(r.Payload.Content) > 0 && strings.HasPrefix(r.Payload.Content[0].Text, agentrun.StoppedNote)
-}
-
-func (r row) place(sought agentrun.Sought) agentrun.Place {
-	place, want := agentrun.Place{Row: r.Payload.ID}, written(sought.Blocks)
-	if len(want) > 0 && len(r.Payload.Content) > len(want) {
-		place.Blocks = len(want)
-		if r.noted() && !begins(r.content(), want, true) {
-			place.Block = 1
-		}
-	}
-	return place
-}
-
-func begins(held, want []part, more bool) bool {
-	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
+	want := written(sought.Blocks)
+	return len(want) > 0 && sought.At(r.Timestamp) && slices.Equal(r.content(), want)
 }
 
 // heard says of each job, a command that ended, whether the model heard of its end.

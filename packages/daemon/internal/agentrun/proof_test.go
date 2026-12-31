@@ -59,203 +59,115 @@ func (v *viewer) sendOf(method, message string, texts ...string) string {
 	return fmt.Sprint(v.asked)
 }
 
-func readsOne(finish func(*agentruntest.Turn) agentruntest.Outcome) func(*agentruntest.Turn) agentruntest.Outcome {
-	return func(turn *agentruntest.Turn) agentruntest.Outcome {
-		turn.Show()
-		if turn.Text() != "Do it." {
-			return agentruntest.Outcome{}
-		}
-		first := <-turn.Steers()
-		<-turn.Steers()
-		time.Sleep(2 * time.Second)
-		turn.ShowSteered(first)
-		return finish(turn)
-	}
-}
-
-func TestOneRowProvesOneMessage(t *testing.T) {
-	completes := func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
-	t.Run("of two in one turn, which ends", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := steered(t)
-			r.agent.Play = readsOne(completes)
-			a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-			r.turn("m-1", "Do it.").next()
-			a.steer("m-81", "Continue.", legionacp.OutcomeInjected)
-			pass(time.Second)
-			b.steer("m-82", "Continue.", legionacp.OutcomeInjected)
-			pass(time.Hour)
-			wantPrompts(t, r, "Do it.", "Continue.")
-			wantShown(t, r, "Continue.", 2)
-			a.wantStates("m-81", "saved")
-			a.wantStates("m-82", "saved")
-		})
-	})
-	t.Run("of two in one turn, which a person stops", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := steered(t)
-			r.agent.Play = readsOne((*agentruntest.Turn).Hold)
-			a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-			turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-			a.steer("m-81", "Continue.", legionacp.OutcomeInjected)
-			pass(time.Second)
-			b.steer("m-82", "Continue.", legionacp.OutcomeInjected)
-			pass(10 * time.Second)
-			a.stop(turn)
-			pass(time.Hour)
-			wantPrompts(t, r, "Do it.")
-			a.wantStates("m-81", "saved")
-			a.wantStates("m-82", "dropped")
-		})
-	})
-	for name, wrap := range map[string]func(agentrun.Program) agentrun.Program{
-		"of an unread one and a later prompt":                                     nil,
-		"of an unread one and a later prompt, which the program names at its end": func(program agentrun.Program) agentrun.Program { return namesWithTheResult{program} },
-		"of an unread one and a later prompt, which the program does not name":    func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				r.wrap, r.agent.Steering, r.agent.Unshown = wrap, true, true
-				r.launch()
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
-					if turn.Text() == "Do it." {
-						<-turn.Steers()
-						return agentruntest.Outcome{}
-					}
-					time.Sleep(time.Second)
-					return agentruntest.Outcome{}
-				}
-				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-				r.turn("m-1", "Do it.").next()
-				at := time.Now().UnixMilli()
-				a.steer("m-81", "Continue.", legionacp.OutcomeInjected)
-				pass(50 * time.Millisecond)
-				asked := b.prompt("m-82", "Continue.")
-				pass(time.Hour)
-				b.ended(asked, `{"stopReason":"end_turn"}`)
-				wantPrompts(t, r, "Do it.", "Continue.", "Continue.")
-				wantShown(t, r, "Continue.", 2)
-				a.wantStates("m-81", "saved")
-				a.wantStates("m-82", "saved")
-				r.dies()
-				rows := slices.DeleteFunc(r.view("watch").messages(), func(line string) bool { return !strings.Contains(line, "Continue.") })
-				if strings.HasSuffix(name, "does not name") {
-					if len(rows) != 2 || strings.Contains(rows[0], ana) || strings.Contains(rows[1], ben) {
-						t.Fatalf("after a restart the messages of ben and then of ana are %q", rows)
-					}
-					return
-				}
-				wantLines(t, rows, message("m-82", "Continue.", ben, at+50), message("m-81", "Continue.", ana, at))
-			})
-		})
-	}
-	t.Run("of a prompt whose row comes late, and one in the turn after it", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := steered(t)
-			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-				if turn.Text() == "Continue." {
-					time.AfterFunc(500*time.Millisecond, turn.Show)
-					return agentruntest.Outcome{}
-				}
-				turn.Show()
-				<-turn.Steers()
-				return turn.Hold()
-			}
-			a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-			a.prompt("m-81", "Continue.")
-			pass(100 * time.Millisecond)
-			r.turn("m-2", "Do it.").next()
-			b.steer("m-82", "Continue.", legionacp.OutcomeInjected)
-			pass(time.Minute)
-			wantShown(t, r, "Continue.", 1)
-			a.wantStates("m-81", "saved")
-			a.wantStates("m-82")
-		})
-	})
-	t.Run("whose words a longer one in the same turn ends with", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := steered(t)
-			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-				turn.Show()
-				<-turn.Steers()
-				<-turn.Steers()
-				turn.ShowSteered("Do you still want this?", "Yes.")
-				time.Sleep(time.Minute)
-				turn.ShowSteered("Yes.")
-				return agentruntest.Outcome{}
-			}
-			v := r.viewAs(ana, "write")
-			r.turn("m-1", "Do it.").next()
-			v.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-			v.sendOf(legionacp.MethodSteering, "m-82", "Do you still want this?\n", "Yes.")
-			pass(30 * time.Second)
-			v.wantStates("m-81")
-			v.wantStates("m-82", "saved")
-			pass(time.Hour)
-			v.wantStates("m-81", "saved")
-			wantPrompts(t, r, "Do it.")
-		})
-	})
-	for name, finish := range map[string]func(*agentruntest.Turn) agentruntest.Outcome{
-		"whose words another one ends with": (*agentruntest.Turn).Hold, "whose words another one ends with, in a turn that is over at once": completes,
-	} {
+// A person stops a turn, or it ends, and the program wrote only the second of two messages with the same words.
+func TestARowProvesOnlyTheMessageWhoseIDItHas(t *testing.T) {
+	for name, stops := range map[string]bool{"a person stops the turn": true, "the turn ends": false} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := steered(t)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
-					if turn.Text() == "Do it." {
-						<-turn.Steers()
+					if turn.Text() != "Do it." {
+						return agentruntest.Outcome{}
+					}
+					first, second := <-turn.Steers(), <-turn.Steers()
+					turn.Forget(first)
+					turn.ShowSteered(second)
+					if stops {
 						return turn.Hold()
 					}
-					return finish(turn)
+					return agentruntest.Outcome{}
 				}
-				v := r.viewAs(ana, "write")
+				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-				v.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-				v.stop(turn)
-				pass(10 * time.Millisecond)
-				v.promptOf("m-82", "Do you still want this?", "Yes.")
-				pass(time.Minute)
-				wantPrompts(t, r, "Do it.", "Do you still want this?\nYes.")
-				v.wantStates("m-81", "dropped")
-				v.wantStates("m-82", "saved")
+				began := time.Now().UnixMilli()
+				a.steer("m-81", "Continue.", legionacp.OutcomeInjected)
+				pass(time.Second)
+				b.steer("m-82", "Continue.", legionacp.OutcomeInjected)
+				pass(10 * time.Second)
+				want := []string{message("m-82", "Continue.", ben, began+1000)}
+				if stops {
+					a.stop(turn)
+					pass(time.Hour)
+					a.wantStates("m-81", "dropped")
+					wantPrompts(t, r, "Do it.")
+				} else {
+					pass(time.Hour)
+					a.wantStates("m-81", "saved")
+					wantPrompts(t, r, "Do it.", "Continue.")
+					want = append(want, message("m-81", "Continue.", ana, began))
+				}
+				a.wantStates("m-82", "saved")
+				r.dies()
+				wantLines(t, r.view("watch").messages()[1:], want...)
 			})
 		})
 	}
 }
 
-type namesRowsLater struct{ agentrun.Program }
-
-func (p namesRowsLater) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
-	places, err := p.Program.Shows(conversation, sought)
-	if sought.ID == "" {
-		for i := range places {
-			places[i].Message = ""
-		}
-	}
-	return places, err
-}
-
-func TestAMessageHasItsWriterAfterARestartWhenTheNextRowNamesIt(t *testing.T) {
+// The adapter of an image that nobody changed keeps no ID, so the launcher could not see that the program has a message.
+func TestNothingGoesToAnAdapterThatKeepsNoID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.wrap = func(program agentrun.Program) agentrun.Program { return namesRowsLater{namesNoPrompt{program}} }
-		r.agent.Steering, r.agent.Unshown = true, true
-		r.launch()
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
+			return turn.Hold()
+		}
+		r.launch()
+		r.turn("m-1", "Do it.").next()
+		r.crash()
+		before := len(r.agent.Requests())
+		r.agent.Unchanged = true
+		r.launch()
+		if err := r.over(); !errors.Is(err, agentrun.ErrNoMessageID) || !strings.Contains(err.Error(), "agentruntest 1: ") {
+			t.Fatalf("the runner returned %v, want ErrNoMessageID with the name and the version of the adapter", err)
+		}
+		if got := r.agent.Requests()[before:]; len(got) != 1 || got[0].Method != acp.AgentMethodInitialize {
+			t.Fatalf("the launcher owes the interrupted work, and the adapter got %+v, want only initialize", got)
+		}
+	})
+}
+
+// Each try has an ID of its own, and the row of any of them proves the message.
+func TestTheRowOfAnEarlierTryProvesTheMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		lost := ""
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			switch turn.Text() {
+			case "Do it.":
+				turn.Show()
+				lost = <-turn.Steers()
+			case "Use main.":
+				turn.ShowSteered(lost)
+				return turn.Hold()
+			}
 			return agentruntest.Outcome{}
 		}
 		v := r.viewAs(ana, "write")
-		at := time.Now().UnixMilli()
-		v.prompt("m-81", "Use main.")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		pass(time.Minute)
+		wantPrompts(t, r, "Do it.", "Use main.")
 		v.wantStates("m-81", "saved")
-		r.dies()
-		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+		if own := r.running(); own == "" || own == turn {
+			t.Fatalf("the turn %q runs, want the one of the second try, so this test shows nothing", own)
+		}
+		var sent []string
+		for _, request := range r.agent.Requests() {
+			var params struct {
+				Meta map[string]any `json:"_meta"`
+			}
+			if err := json.Unmarshal(request.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			if id, _ := params.Meta[legionacp.KeyMessageID].(string); id != "" {
+				sent = append(sent, id)
+			}
+		}
+		if slices.Sort(sent); len(sent) != 3 || len(slices.Compact(sent)) != 3 {
+			t.Fatalf("a prompt and two tries of a message went in under the IDs %q, want three different ones", sent)
+		}
 	})
 }
 
@@ -283,34 +195,6 @@ func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
 		}
 		pass(time.Minute)
 		v.wantStates("m-81", "saved")
-	})
-}
-
-func TestWordsFromBeforeAMessageProveNothing(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := steered(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if turn.Text() == "Do it." {
-				<-turn.Steers()
-				return turn.Hold()
-			}
-			return agentruntest.Outcome{}
-		}
-		r.turn("m-0", "Use main.").next()
-		pass(time.Minute)
-		if err := os.Remove(filepath.Join(r.dir, "writers.jsonl")); err != nil {
-			t.Fatal(err)
-		}
-		r.dies()
-		v := r.viewAs(ana, "write")
-		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-		pass(time.Minute)
-		v.wantStates("m-81")
-		v.stop(turn)
-		pass(time.Minute)
-		v.wantStates("m-81", "dropped")
 	})
 }
 
@@ -878,16 +762,6 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 	}
 }
 
-type namesWithTheResult struct{ agentrun.Program }
-
-func (p namesWithTheResult) Extension(method string, params json.RawMessage) agentrun.Signal {
-	signal := p.Program.Extension(method, params)
-	if !signal.Result {
-		signal.Took = ""
-	}
-	return signal
-}
-
 func afterRestart(t *testing.T, r *rig) *viewer {
 	t.Helper()
 	r.dies()
@@ -1010,29 +884,6 @@ func TestAMessageWhoseTurnsTheProgramDoesNotSurviveIsRefused(t *testing.T) {
 	})
 }
 
-func TestAStoppedMessageWithAChangedPictureIsSaved(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.agent.Unshown = true
-		r.wrap = func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} }
-		r.launch()
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Prompt[1] = acp.ImageBlock("c21hbGxlcg==", "image/png")
-			turn.Show()
-			return turn.Hold()
-		}
-		v := r.viewAs(ana, "write")
-		params := written(v, "m-81", "Look.", nil)
-		params["prompt"] = []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("bGFyZ2U=", "image/png")}
-		v.asked++
-		v.send(map[string]any{"id": v.asked, "method": acp.AgentMethodSessionPrompt, "params": params})
-		pass(10 * time.Millisecond)
-		v.stop(r.daemon.last().Turn)
-		pass(time.Minute)
-		v.wantStates("m-81", "saved")
-	})
-}
-
 func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 	for name, tc := range map[string]struct {
 		read bool
@@ -1100,7 +951,7 @@ func TestAMessageThatALaterTurnReadGoesInOnceOverARestart(t *testing.T) {
 	})
 }
 
-func TestEqualMessagesHaveNoWriterWhenTheLauncherDiesBeforeItsLook(t *testing.T) {
+func TestEqualMessagesKeepTheirWritersWhenTheLauncherDiesBeforeItsLook(t *testing.T) {
 	ids := map[string]string{ana: "m-81", ben: "m-82"}
 	for name, order := range map[string][]string{"the first one asks first": {ana, ben}, "the second one asks first": {ben, ana}} {
 		t.Run(name, func(t *testing.T) {
@@ -1133,10 +984,9 @@ func TestEqualMessagesHaveNoWriterWhenTheLauncherDiesBeforeItsLook(t *testing.T)
 				}
 				wantShown(t, r, "Yes.", 2)
 				r.dies()
-				for _, line := range r.view("watch").messages() {
-					if strings.Contains(line, "Yes.") && (strings.Contains(line, ana) || strings.Contains(line, ben)) {
-						t.Errorf("a row names a writer that nobody can know: %s", line)
-					}
+				lines := r.view("watch").messages()
+				if len(lines) != 3 || !strings.HasPrefix(lines[1], `"m-81": Yes. by "`+ana) || !strings.HasPrefix(lines[2], `"m-82": Yes. by "`+ben) {
+					t.Errorf("after the restarts the messages are %q, want m-81 by ana and then m-82 by ben", lines)
 				}
 			})
 		})
@@ -1165,40 +1015,6 @@ func TestUnreadMessagesGetTheirTurnsInTheirOrder(t *testing.T) {
 				close(finish)
 				pass(time.Minute)
 				wantPrompts(t, r, "Do it.", "First.", "Second.")
-			})
-		})
-	}
-}
-
-func TestEqualMessagesOfTheSameInstantAreBothSaved(t *testing.T) {
-	for written, prompts := range map[int][]string{1: {"Do it.", "Yes."}, 2: {"Do it."}} {
-		t.Run(fmt.Sprintf("the turn writes %d of them", written), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := steered(t)
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if turn.Text() != "Do it." {
-						return turn.Reply("Done.")
-					}
-					turn.Show()
-					for went := range 2 {
-						if text := <-turn.Steers(); went < written {
-							turn.ShowSteered(text)
-						}
-						time.Sleep(time.Millisecond)
-					}
-					turn.Say("Done.")
-					return agentruntest.Outcome{}
-				}
-				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-				r.turn("m-1", "Do it.").next()
-				pass(time.Second)
-				a.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-				b.steer("m-82", "Yes.", legionacp.OutcomeInjected)
-				pass(time.Minute)
-				a.wantStates("m-81", "saved")
-				b.wantStates("m-82", "saved")
-				wantShown(t, r, "Yes.", 2)
-				wantPrompts(t, r, prompts...)
 			})
 		})
 	}

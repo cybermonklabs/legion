@@ -57,9 +57,16 @@ func (r *rig) reopen() {
 
 func (r *rig) begin(message string) string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindWork, message, "", "")
+	turn, err := r.BeginTurn(KindWork, message, "", 0)
 	r.must(err)
 	return turn.ID
+}
+
+func (r *rig) steer(message, actor string) string {
+	r.t.Helper()
+	sent, err := r.Steer(message, actor, 2)
+	r.must(err)
+	return sent
 }
 
 func (r *rig) busy(message string) {
@@ -86,15 +93,15 @@ func (r *rig) wantMessage(when, message string, want Message) {
 	r.t.Helper()
 	stateOf := func(j *Journal) Message {
 		got := j.Message(message)
-		got.Window, got.Dropped, got.Went = Window{}, false, time.Time{}
+		got.Sent, got.Conversation, got.Dropped, got.Went = nil, "", false, time.Time{}
 		return got
 	}
-	if got := stateOf(r.Journal); got != want {
+	if got := stateOf(r.Journal); !reflect.DeepEqual(got, want) {
 		r.t.Errorf("%s: %s is %+v, want %+v", when, message, got, want)
 	}
 	reopened, err := Open(copyOf(r.t, r.dir), func() time.Time { return r.at })
 	r.must(err)
-	if got := stateOf(reopened); got != want {
+	if got := stateOf(reopened); !reflect.DeepEqual(got, want) {
 		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
 	}
 	r.must(reopened.Close())
@@ -174,7 +181,7 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	r := newRig(t)
 	r.must(r.NewRun("run-1"))
 	r.must(r.SetLaunch(launch(3)))
-	begun, err := r.BeginTurn(KindWork, "message-1", "", "")
+	begun, err := r.BeginTurn(KindWork, "message-1", "", 0)
 	r.must(err)
 	r.busy("message-2")
 	r.reopen()
@@ -285,7 +292,7 @@ func TestOneOfManyTurnsStarts(t *testing.T) {
 	errs := make([]error, requests)
 	var asked sync.WaitGroup
 	for i := range requests {
-		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i), "", "") })
+		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i), "", 0) })
 	}
 	asked.Wait()
 	started := 0
@@ -312,7 +319,7 @@ func TestATurnNeedsAConversation(t *testing.T) {
 	t.Parallel()
 	r := &rig{t: t, dir: t.TempDir(), at: start}
 	r.reopen()
-	if _, err := r.BeginTurn(KindWork, "message-1", "", ""); !errors.Is(err, ErrNoConversation) {
+	if _, err := r.BeginTurn(KindWork, "message-1", "", 0); !errors.Is(err, ErrNoConversation) {
 		t.Errorf("BeginTurn = %v, want ErrNoConversation", err)
 	}
 }
@@ -435,7 +442,7 @@ func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
 
 func (r *rig) beginForClient(message string) string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindWork, message, "", "words")
+	turn, err := r.BeginTurn(KindWork, message, "", 2)
 	r.must(err)
 	return turn.ID
 }
@@ -463,7 +470,7 @@ func TestTheEndOfATurnDecidesOnTheMessagesOfClients(t *testing.T) {
 			r.wantMessage("after the end", "order", want[2])
 
 			turn := r.beginForClient("own")
-			r.must(r.Steer("inside", "", "words"))
+			r.steer("inside", "")
 			end(turn)
 			want[0].Turn, want[1].Turn = turn, turn
 			r.wantMessage("after the end", "own", want[0])
@@ -480,42 +487,13 @@ func TestTheTurnsThatAMessageLostAreCounted(t *testing.T) {
 		r.wantMessage("in a new turn", "message-1", Message{State: MessageOwed, Turn: turn, Lost: lost})
 		r.end(turn, launcherwire.EndReasonInterrupted)
 		other := r.begin("")
-		r.must(r.Steer("message-1", "", "words"))
+		r.steer("message-1", "")
 		r.must(r.Stop(other))
 		r.end(other, launcherwire.EndReasonStopped)
 	}
 	if got := r.Message("message-1").Lost; got != 3 {
 		t.Errorf("the message lost %d turns, want 3", got)
 	}
-}
-
-func TestMessagesWithTheSameWordsAreUnsureAfterAStart(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	turn := r.beginForClient("own")
-	r.must(r.Steer("equal", "", "words"))
-	r.must(r.Steer("other", "", "other words"))
-	r.must(r.Steer("proven", "", "words"))
-	r.must(r.Shown(turn, "proven"))
-	want := func(when string, unsure ...string) {
-		t.Helper()
-		var got []string
-		for _, id := range []string{"own", "equal", "other", "proven"} {
-			if r.Message(id).Unsure {
-				got = append(got, id)
-			}
-		}
-		if !slices.Equal(got, unsure) {
-			t.Errorf("%s, %q are unsure, want %q", when, got, unsure)
-		}
-	}
-	want("in the same run")
-	r.must(r.NewRun("run-2"))
-	want("in a new run", "own", "equal")
-	r.end(turn, launcherwire.EndReasonInterrupted)
-	r.begin("")
-	r.must(r.Steer("equal", "", "words"))
-	want("when one went in again", "own")
 }
 
 func TestAMessageInsideATurnIsUnreadUntilTheModelHadIt(t *testing.T) {
@@ -528,7 +506,7 @@ func TestAMessageInsideATurnIsUnreadUntilTheModelHadIt(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			turn := r.begin("own")
-			r.must(r.Steer("inside", "", "words"))
+			r.steer("inside", "")
 			r.must(r.Shown(turn, "own"))
 			r.must(r.Shown(turn, "inside"))
 			r.end(turn, launcherwire.EndReasonCompleted)
@@ -565,7 +543,7 @@ func TestAStartedMessageStaysStarted(t *testing.T) {
 	r.wantMessage("after two stops", "message-2", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
 	r.wantMessage("read before the stop, and known after it", "message-3", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
 	r.end(second, launcherwire.EndReasonStopped)
-	if _, err := r.BeginTurn(KindWork, "message-2", "", ""); !errors.Is(err, ErrStarted) {
+	if _, err := r.BeginTurn(KindWork, "message-2", "", 0); !errors.Is(err, ErrStarted) {
 		t.Errorf("BeginTurn for a started message = %v, want ErrStarted", err)
 	}
 }
@@ -959,51 +937,39 @@ func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	}
 }
 
-func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
+func TestEachTryOfAMessageHasItsID(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	at := func(minutes time.Duration) time.Time { return start.Add(minutes * time.Minute) }
-	want := func(when, message string, want Window) {
+	want := func(when, conversation string, blocks int, sent ...string) {
 		t.Helper()
 		r.reopen()
-		if got := r.Message(message).Window; got != want {
-			t.Errorf("%s: the window of %s is %+v, want %+v", when, message, got, want)
+		if got := r.Message("message-1"); !slices.Equal(got.Sent, sent) || got.Conversation != conversation {
+			t.Errorf("%s: the message went into %q under %q, want into %q under %q", when, got.Conversation, got.Sent, conversation, sent)
+		}
+		for _, id := range sent {
+			if got := r.Blocks(id); got != blocks {
+				t.Errorf("%s: the message that went in under %s has %d blocks, want %d", when, id, got, blocks)
+			}
 		}
 	}
-	first := r.begin("message-1")
-	r.busy("message-2")
-	r.at = at(1)
-	r.end(first, launcherwire.EndReasonInterrupted)
-	r.must(r.NewRun("run-2"))
-	want("before a later turn", "message-1", Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond)})
-	r.at = at(2)
-	own, err := r.BeginTurn(KindProgram, "", "", "")
-	r.must(err)
-	closed := Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond), Until: at(2)}
-	want("in a turn of the program", "message-1", closed)
-	want("without a turn of its own", "message-2", Window{})
+	first := r.begin("another")
 	r.busy("message-1")
-	r.at = at(3)
-	r.end(own.ID, launcherwire.EndReasonCompleted)
-	r.at = at(4)
-	second := r.begin("message-2")
-	want("after busy and a third turn", "message-1", closed)
-	want("in its own turn", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
-	r.must(r.Stop(second))
-	want("after a stop", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
-	r.must(r.Shown(second, "message-2"))
-	want("with its proof", "message-2", Window{})
-	r.end(second, launcherwire.EndReasonStopped)
-	r.must(r.Confirm(second))
+	want("while it waits", "", 0)
+	steered := r.steer("message-1", "")
+	want("in a turn", "conversation-1", 2, steered)
+	r.end(first, launcherwire.EndReasonCompleted)
 	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
-	r.must(r.NewRun("run-3"))
-	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
-	if last, known := r.LastEnd(); known {
-		t.Fatalf("the journal still has the end %+v, so the next check shows nothing", last)
+	own := r.begin("message-1")
+	want("in its own turn, in a new conversation", "conversation-2", 2, steered, own)
+	if own == steered || r.Message("message-1").Turn != own {
+		t.Errorf("the tries have the IDs %q and %q, want two, and the second one is that of the turn", steered, own)
 	}
-	r.at = at(5)
-	r.begin("message-3")
-	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5).Add(-time.Millisecond)})
+	r.must(r.Shown(own, "message-1"))
+	want("with its proof", "conversation-2", 2, steered, own)
+	r.end(own, launcherwire.EndReasonCompleted)
+	if got := r.Blocks(first); got != 0 {
+		t.Errorf("a message that is of no client has %d blocks, want none", got)
+	}
 }
 
 func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
@@ -1050,19 +1016,19 @@ func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
 			}
 			turn := r.begin("message-2")
 			r.must(r.Shown(turn, "message-2"))
-			r.must(r.Steer("message-1", "", "words"))
+			r.steer("message-1", "")
 			want("in the turn", false)
 			tc.first(r, turn)
 			want("after the turn", tc.after)
 			if tc.then != nil {
 				turn = r.begin("message-3")
-				r.must(r.Steer("message-1", "", "words"))
+				r.steer("message-1", "")
 				want("in the next turn", tc.after)
 				tc.then(r, turn)
 			}
 			want("at the end", tc.last)
 			turn = r.begin("message-4")
-			r.must(r.Steer("message-1", "", "words"))
+			r.steer("message-1", "")
 			r.must(r.Stop(turn))
 			want("in a turn that is stopped", true)
 			r.end(turn, launcherwire.EndReasonStopped)
@@ -1117,12 +1083,12 @@ func TestAMessageKeepsItsActor(t *testing.T) {
 			t.Errorf("%s: %s is from %q, want %q", when, message, got, actor)
 		}
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com", "")
+	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com", 0)
 	r.must(err)
-	r.must(r.Steer("message-2", "person:ben@example.com", "words"))
+	r.steer("message-2", "person:ben@example.com")
 	want("in the turn", "message-1", "person:ana@example.com")
 	want("in the turn", "message-2", "person:ben@example.com")
-	r.must(r.Steer("message-2", "", "words"))
+	r.steer("message-2", "")
 	want("after a second steer without an actor", "message-2", "person:ben@example.com")
 	r.must(r.Stop(turn.ID))
 	want("after a stop", "message-1", "person:ana@example.com")
@@ -1142,7 +1108,7 @@ func TestADroppedMessageGoesInAtANewTime(t *testing.T) {
 	} {
 		r := newRig(t)
 		turn := r.begin("message-1")
-		r.must(r.Steer("message-2", "", "words"))
+		r.steer("message-2", "")
 		if tc.stops {
 			r.must(r.Stop(turn))
 		}
@@ -1374,7 +1340,7 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			r := newRig(t)
 			turns := map[string]string{"": ""}
 			end := func(name string, kind Kind, ending Ending, keys []string) {
-				turn, err := r.BeginTurn(kind, "", "", "")
+				turn, err := r.BeginTurn(kind, "", "", 0)
 				r.must(err)
 				turns[name] = turn.ID
 				_, err = r.EndTurn(turn.ID, ending, keys, call...)
@@ -1411,7 +1377,7 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 		t.Fatal("back in the first conversation, nothing is owed")
 	}
 	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
-	own, err := r.BeginTurn(KindProgram, "", "", "")
+	own, err := r.BeginTurn(KindProgram, "", "", 0)
 	r.must(err)
 	r.fail(own.ID, start.Add(time.Minute))
 	if debt, _ := r.Owed(); debt.End.Turn != own.ID {

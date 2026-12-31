@@ -32,8 +32,8 @@ type jobs struct {
 // says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
 // is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
 // message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
-// jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look for
-// the result that asks for no request after it lasts until slow is closed.
+// jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look that
+// finds an unseen message lasts until slow is closed.
 type script struct {
 	slow   chan struct{}
 	took   []agentrun.Job
@@ -128,17 +128,18 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 	}
 }
 
-func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+func (p jobs) Shows(conversation string, sent []string) (agentrun.Shown, error) {
 	if p.unread.Load() {
-		return nil, errors.New("the disk is away")
+		return agentrun.Shown{}, errors.New("the disk is away")
 	}
-	if sought.Seen && p.unseen.Load() {
-		return nil, nil
+	shown, err := p.Program.Shows(conversation, sent)
+	if p.unseen.Load() {
+		shown.Read = false
+		if p.slow != nil && shown.ID != "" {
+			<-p.slow
+		}
 	}
-	if p.slow != nil && !sought.Seen && len(sought.Blocks) == 1 && sought.Blocks[0].Text.Text == result {
-		<-p.slow
-	}
-	return p.Program.Shows(conversation, sought)
+	return shown, err
 }
 
 func (r *rig) sendJob(job map[string]any) {
@@ -757,7 +758,6 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, s := scripted(t)
 		s.slow = make(chan struct{})
-		s.unseen.Store(true)
 		r.agent.Steering = true
 		r.launch()
 		finish := make(chan struct{})
@@ -772,6 +772,7 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 			return agentruntest.Outcome{}
 		}
 		r.turn("m-1", "Do it.").next()
+		s.unseen.Store(true)
 		r.jobEnds("job:call_1", result)
 		close(finish)
 		pass(time.Minute)

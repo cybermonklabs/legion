@@ -52,12 +52,12 @@ func savesTheEnd() bool {
 	}
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+func (p *slowEnd) Shows(conversation string, sent []string) (agentrun.Shown, error) {
 	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
-	return p.Program.Shows(conversation, sought)
+	return p.Program.Shows(conversation, sent)
 }
 
 func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {

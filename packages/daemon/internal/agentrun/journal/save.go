@@ -47,23 +47,23 @@ type state struct {
 }
 
 type entry struct {
-	Turn      string             `json:"turn,omitempty"`
-	Actor     string             `json:"actor,omitempty"`
-	Words     string             `json:"words,omitempty"`
-	Unsure    bool               `json:"unsure,omitempty"`
-	Proof     launcherwire.Proof `json:"proof,omitempty"`
-	ProofTurn string             `json:"proof_turn,omitempty"`
-	Deferred  bool               `json:"deferred,omitempty"`
-	Stopped   bool               `json:"stopped,omitempty"`
-	Dropped   bool               `json:"dropped,omitempty"`
-	Own       bool               `json:"own,omitempty"`
-	Inside    bool               `json:"inside,omitempty"`
-	Alone     bool               `json:"alone,omitempty"`
-	Lost      int                `json:"lost,omitempty"`
-	Since     time.Time          `json:"since,omitzero"`
-	Went      time.Time          `json:"went,omitzero"`
-	Window    Window             `json:"window,omitzero"`
-	At        time.Time          `json:"at"`
+	Turn         string             `json:"turn,omitempty"`
+	Sent         []string           `json:"sent,omitempty"`
+	Conversation string             `json:"conversation,omitempty"`
+	Actor        string             `json:"actor,omitempty"`
+	Blocks       int                `json:"blocks,omitempty"`
+	Proof        launcherwire.Proof `json:"proof,omitempty"`
+	ProofTurn    string             `json:"proof_turn,omitempty"`
+	Deferred     bool               `json:"deferred,omitempty"`
+	Stopped      bool               `json:"stopped,omitempty"`
+	Dropped      bool               `json:"dropped,omitempty"`
+	Own          bool               `json:"own,omitempty"`
+	Inside       bool               `json:"inside,omitempty"`
+	Alone        bool               `json:"alone,omitempty"`
+	Lost         int                `json:"lost,omitempty"`
+	Since        time.Time          `json:"since,omitzero"`
+	Went         time.Time          `json:"went,omitzero"`
+	At           time.Time          `json:"at"`
 }
 
 func (m entry) went(now time.Time) time.Time {
@@ -77,14 +77,14 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
 	}
 }
 
 func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
 	for id, m := range s.Messages {
-		if m.Turn != open.ID || m.Proof != "" || m.Words == "" {
+		if m.Turn != open.ID || m.Proof != "" || m.Blocks == 0 {
 			continue
 		}
 		switch own := id == open.Message; {
@@ -96,21 +96,6 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 			m.Alone = true
 		}
 		s.Messages[id] = m
-	}
-}
-
-func (s *state) doubt() {
-	same := map[string]int{}
-	for _, m := range s.Messages {
-		if m.Proof == "" && m.Words != "" {
-			same[m.Words]++
-		}
-	}
-	for id, m := range s.Messages {
-		if m.Proof == "" && same[m.Words] > 1 {
-			m.Unsure = true
-			s.Messages[id] = m
-		}
 	}
 }
 
@@ -128,14 +113,6 @@ func (s *state) lastEnd() (End, bool) {
 		}
 	}
 	return End{}, false
-}
-
-func (s *state) window(start time.Time) Window {
-	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
-	if before, known := s.lastEnd(); known {
-		window.Since = before.At
-	}
-	return window
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {

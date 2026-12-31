@@ -288,16 +288,17 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	words := ""
+	blocks := 0
 	if m := r.messages[t.message]; m != nil {
-		words = wordsOf(m.blocks)
+		blocks = r.program.Size(m.blocks)
 	}
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), words)
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), blocks)
 	if err := r.failure(err); err != nil {
 		return err
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
+	r.steps++
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
@@ -328,7 +329,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	r.ended = append(r.ended, end)
 	r.turn = nil
-	r.past++
+	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}

@@ -49,7 +49,7 @@ func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
 
-func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing.T) {
+func TestTwoEqualMessagesThatAreReadTogetherKeepTheirWritersOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -66,7 +66,8 @@ func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing
 		b.steer("m-3", "Yes.", legionacp.OutcomeInjected)
 		pass(time.Minute)
 		r.dies()
-		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("", "Yes.\n", "", 0), message("", "Yes.", "", 0))
+		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began),
+			message("m-2", "Yes.\n", ana, began+1000), message("m-3", "Yes.", ben, began+1000))
 	})
 }
 
@@ -118,8 +119,8 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				if tc.together {
-					went("m-2", "Use main.\n", ben)
-					want = append(want, message("", "By nobody.\n", "", 0))
+					// Nobody knows how long the text of the program is, so the message before it has no writer.
+					want = append(want, message("", "Use main.\n", "", 0), message("", "By nobody.\n", "", 0))
 				} else {
 					went("m-2", "Use main.", ben)
 				}

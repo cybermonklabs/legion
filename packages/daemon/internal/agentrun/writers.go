@@ -5,27 +5,27 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
 
 type part struct {
-	Message string
-	Block   int
+	Message string `json:"message,omitempty"`
+	Block   int    `json:"block,omitempty"`
 }
 
+// written is a line of the file of writers: who wrote the Blocks blocks from this one on, or all of them to the
+// end of the row when Blocks is 0. A line without a Message says only that this one is saved.
 type written struct {
-	Place
+	part
+	Blocks   int       `json:"blocks,omitempty"`
 	Delivery string    `json:"delivery"`
 	Actor    string    `json:"actor,omitempty"`
-	Unsure   bool      `json:"unsure,omitempty"`
 	At       time.Time `json:"at,omitzero"`
 }
 
@@ -45,11 +45,8 @@ func (r *runner) readWriters() {
 
 func (r *runner) remember(line written) {
 	r.saved[line.Delivery] = true
-	if line.Row != "" {
-		r.claims[line.Row] = append(slices.DeleteFunc(r.claims[line.Row], func(other written) bool { return other.Block == line.Block }), line)
-	}
 	if line.Message != "" {
-		r.writers[part{line.Message, line.Block}] = line
+		r.writers[line.part] = line
 	}
 }
 
@@ -69,26 +66,6 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
-func (r *runner) unclaimed(id string, place Place) bool {
-	return !slices.ContainsFunc(r.claims[place.Row], func(line written) bool { return line.Delivery != id && line.touches(place) })
-}
-
-func (r *runner) nameRow(conversation string, line written) {
-	if backoff.Sleep(r.life, firstLook) != nil {
-		return
-	}
-	places, err := r.program.Shows(conversation, Sought{ID: line.Row})
-	if err == nil && len(places) > 0 && places[0].Message != "" {
-		line.Message = places[0].Message
-		r.mu.Lock()
-		err = r.claim(line)
-		r.mu.Unlock()
-	}
-	if err != nil {
-		r.log.Error("after a new start the clients do not see who wrote a message", "message", line.Delivery, "error", err)
-	}
-}
-
 func (r *runner) again(update acpclient.Update) bool {
 	if update.Typed == nil || update.Typed.Update.UserMessageChunk == nil || update.Typed.Update.UserMessageChunk.MessageId == nil {
 		return false
@@ -101,7 +78,7 @@ func (r *runner) again(update acpclient.Update) bool {
 		r.played = part{Message: id}
 	}
 	known := r.wrote(r.played)
-	if r.session != nil || known.Delivery == "" || known.Unsure {
+	if r.session != nil || known.Delivery == "" {
 		return false
 	}
 	r.hub.Again(update.Raw, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)

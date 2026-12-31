@@ -20,13 +20,14 @@ import (
 type conversation struct {
 	path    string
 	read    int64
-	prompts map[string]bool
+	prompts map[string]agentrun.Shown
 }
 
 type row struct {
 	Type      string    `json:"type"`
 	Subtype   string    `json:"subtype"`
 	ID        string    `json:"uuid"`
+	Merged    []string  `json:"mergedSendUuids"`
 	Timestamp time.Time `json:"timestamp"`
 	Hidden    bool      `json:"isMeta"`
 	Origin    origin    `json:"origin"`
@@ -49,35 +50,58 @@ type queued struct {
 	Origin  origin          `json:"origin"`
 }
 
-// Shows reads the file in which Claude Code keeps the conversation. The ID that Claude Code gave to
-// a prompt is the ID of the row, or stands in the row of a prompt that went into a running turn.
-func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
+// Shows reads the file in which Claude Code keeps the conversation. A prompt has its ID in its row, and one that
+// went into a running turn in the attachment. Of several prompts in one row, Claude Code 2.1.355 gives the row
+// the ID of the last one, and the others stand in Merged, in their order. It writes the row after it began the
+// request to the model.
+func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
-		return nil, err
+		return agentrun.Shown{}, err
 	}
-	if sought.ID != "" {
-		if took, err := c.took(path, sought.ID); !took || err != nil {
-			return nil, err
-		}
+	c.reading.Lock()
+	defer c.reading.Unlock()
+	if c.kept.path != path {
+		c.kept = conversation{path: path, prompts: make(map[string]agentrun.Shown)}
 	}
-	var places []agentrun.Place
-	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		prompt := line.prompt()
-		if prompt == "" || sought.ID != "" && prompt != sought.ID {
+	c.kept.read, err = rows.Read(path, c.kept.read, marks, func(line row) bool {
+		last := line.prompt()
+		if last == "" {
 			return true
 		}
-		held := line.places(sought)
-		if len(held) == 0 && sought.ID != "" {
-			held = []agentrun.Place{{Row: line.ID, Message: prompt}}
+		ids := append(slices.Clone(line.Merged), last)
+		for i, prompt := range ids {
+			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: len(line.content()), After: ids[i+1:], Read: true}
 		}
-		places = append(places, held...)
 		return true
 	})
-	return places, err
+	if err != nil {
+		return agentrun.Shown{}, err
+	}
+	for _, prompt := range slices.Backward(sent) {
+		if shown, there := c.kept.prompts[prompt]; there {
+			return shown, nil
+		}
+	}
+	return agentrun.Shown{}, nil
 }
 
-// Place looks for the newest such row after the last compaction, because the model sees no older one.
+// Size counts two blocks for a file: the adapter makes a link and its content of it. It leaves out a picture
+// that has neither its data nor an address on the web.
+func (*Claude) Size(blocks []acp.ContentBlock) int {
+	size := 0
+	for _, block := range blocks {
+		switch {
+		case block.Resource != nil:
+			size += 2
+		case block.Image == nil || block.Image.Data != "" || block.Image.Uri != nil && strings.HasPrefix(*block.Image.Uri, "http"):
+			size++
+		}
+	}
+	return size
+}
+
+// Place looks for the newest row after the last compaction, because the model sees no older one.
 func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
@@ -85,15 +109,11 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 	}
 	var place agentrun.Place
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		held := line.places(sought)
 		switch {
 		case line.Subtype == "compact_boundary":
 			place = agentrun.Place{}
-		case len(held) > 0:
-			place = held[0]
-		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID):
+		case line.is(sought):
 			place = agentrun.Place{Row: line.ID}
-			place.Message, _ = line.message()
 		case place.Row != "":
 			if _, from := line.message(); from.Kind == "human" || from.AsUser {
 				place.Later++
@@ -109,22 +129,6 @@ func (c *Claude) path(id string) (string, error) {
 		return "", fmt.Errorf("%q is no ID of a Claude Code conversation", id)
 	}
 	return rolefile.FindBelow(filepath.Join(c.settings.ConfigDir, "projects"), id+".jsonl")
-}
-
-func (c *Claude) took(path, id string) (bool, error) {
-	c.reading.Lock()
-	defer c.reading.Unlock()
-	if c.kept.path != path {
-		c.kept = conversation{path: path, prompts: make(map[string]bool)}
-	}
-	read, err := rows.Read(path, c.kept.read, marks, func(line row) bool {
-		if prompt := line.prompt(); prompt != "" {
-			c.kept.prompts[prompt] = true
-		}
-		return true
-	})
-	c.kept.read = read
-	return c.kept.prompts[id], err
 }
 
 func (c *Claude) cost(id string) (float64, error) {
@@ -164,40 +168,12 @@ func (r row) prompt() string {
 	return ""
 }
 
-func (r row) places(sought agentrun.Sought) (places []agentrun.Place) {
+func (r row) is(sought agentrun.Sought) bool {
+	if sought.ID != "" {
+		return r.ID == sought.ID || r.prompt() == sought.ID
+	}
 	want, whole := written(sought.Blocks)
-	if !whole || !sought.At(r.Timestamp) {
-		return nil
-	}
-	place := agentrun.Place{Row: r.ID}
-	place.Message, _ = r.message()
-	held, before := r.content(), beforeAnother(want)
-	for first := range len(held) - len(want) + 1 {
-		end := first + len(want)
-		if shown := held[first:end]; !slices.EqualFunc(shown, want, shows) && (end == len(held) || !slices.EqualFunc(shown, before, shows)) {
-			continue
-		}
-		if len(held) > len(want) {
-			place.Block, place.Blocks = first, len(want)
-		}
-		places = append(places, place)
-	}
-	return places
-}
-
-func shows(held, wanted any) bool {
-	block, _ := held.(map[string]any)
-	words, _ := block["text"].(string)
-	return reflect.DeepEqual(held, wanted) || strings.HasPrefix(words, lostPicture) && reflect.DeepEqual(wanted, picture)
-}
-
-func beforeAnother(message []any) []any {
-	last, _ := message[len(message)-1].(map[string]any)
-	words, ends := last["text"].(string)
-	if !ends {
-		return message
-	}
-	return append(slices.Clone(message[:len(message)-1]), text(words+"\n"))
+	return whole && sought.At(r.Timestamp) && reflect.DeepEqual(r.content(), want)
 }
 
 func (r row) content() []any {
@@ -229,9 +205,6 @@ func (r row) content() []any {
 }
 
 var picture any = map[string]any{"type": "image"}
-
-// lostPicture begins the text that Claude Code 2.1.355 writes in the place of a picture that it cannot use.
-const lostPicture = "[Image could not be processed: "
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }
 
