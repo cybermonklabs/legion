@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -65,10 +67,11 @@ type parentWaitsLive struct {
 }
 
 // TestParentWaitsOnTheOlderWireLive keeps the phase-era scenario on the older wire: Dispatch serves the
-// root a plan whose tasks name no role, as it serves an imported plan. Under R20 and R31 a conversion
-// invents no wait from a missing role and keeps a wait that already stands. The architect's release
-// of a child that no task binds leaves the implementing root in its slot, with its implementer still
-// working its turn, and a second root that already waits on its open child keeps that wait.
+// root a plan whose tasks name no role, as it serves an imported plan, and admission judges the root's
+// waits on its open children as without the task workflow (Admission.usesLegacyChildWaits). The
+// architect's release of a child moves the implementing root to awaiting_children, and its worker and
+// architect are told; the implementer's completion after the release is refused and changes nothing;
+// and a second root that already waits on its open child keeps that wait.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
 func TestParentWaitsOnTheOlderWireLive(t *testing.T) {
@@ -77,8 +80,9 @@ func TestParentWaitsOnTheOlderWireLive(t *testing.T) {
 		r.servedPositionalPlan()
 		r.rootHoldsASlot()
 	})
-	r.step("step2-a-released-child-leaves-the-root-implementing-in-its-slot", r.releaseKeepsTheRoot)
-	r.step("step3-a-wait-that-stood-before-the-conversion-still-stands", r.standingWaitKept)
+	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
+	r.step("step3-the-implementers-completion-after-the-release-is-refused-and-changes-nothing", r.completionRefused)
+	r.step("step4-a-wait-that-stood-before-the-conversion-still-stands", r.standingWaitKept)
 }
 
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
@@ -257,39 +261,97 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 		root.Architect.State, r.arch.session)
 }
 
-func (r *parentWaitsLive) releaseKeepsTheRoot() {
+func (r *parentWaitsLive) implementerTopic() string {
+	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
+}
+
+func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
 	r.publishIssueBy(r.child, "todo", r.key, map[string]string{"kind": "session", "id": r.arch.session})
-	r.waitForState(r.child+" recorded in the tree of "+r.key, func(state api.State) bool {
-		child, recorded := state.Issues[r.child]
-		return recorded && child.Tree == r.key
+
+	topic := r.implementerTopic()
+	var told []listenerPublish
+	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after Dispatch todo for %s", r.key, topic, r.child), func() bool {
+		told = r.notices.acceptedOn(topic)
+		return len(told) > 0
 	})
+	message := told[0].Message
+	for _, want := range []string{
+		r.key + ": the daemon ended your implementing phase, and the issue is in awaiting_children now",
+		r.child + " (todo)",
+		"A completion of implementing is refused.",
+		"The daemon gives the issue its next task once its children are finished.",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("the implementer was told %q on %s, want it to say %q", message, topic, want)
+		}
+	}
+	r.note("read back: a message on %s — %s", topic, message)
+
+	state := r.waitForState(r.key+" in awaiting_children, blocked on "+r.child, func(state api.State) bool {
+		return state.Issues[r.key].Phase == phase.AwaitingChildren && slices.Contains(blockedBy(state, r.key), r.child)
+	})
+	root := state.Issues[r.key]
+	if root.Slot != nil || slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
+		t.Fatalf("%s holds slot %s, admission.active %v, admission.waiting %v; want no slot and in neither list while it waits on %s",
+			r.key, slotOf(root), state.Admission.Active, state.Admission.Waiting, r.child)
+	}
+	if child := state.Issues[r.child]; child.Tree != r.key {
+		t.Fatalf("%s is recorded in the tree of %q, want %s's", r.child, child.Tree, r.key)
+	}
+	r.note("read back: %s in %s, status %s, no slot, in admission.blocked waiting on %v, in neither admission.active %v nor admission.waiting %v",
+		r.key, root.Phase, root.Status, blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
+
+	notices := r.waitArchitectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind), 1)
+	for _, want := range []string{r.key + " is in awaiting_children, holding the start of implementing", r.child + " (todo)"} {
+		if !strings.Contains(notices[0].Payload, want) {
+			t.Fatalf("the architect's %s notice = %q, want it to say %q", workflow.AwaitingChildrenNoticeKind, notices[0].Payload, want)
+		}
+	}
+	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
+
 	var broken string
-	if testwait.Holds(time.Second, 100*time.Millisecond, func() bool {
-		state := r.d.state()
-		root := state.Issues[r.key]
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		messages, noticed := r.notices.acceptedOn(topic), r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind))
 		working := r.d.claim(r.imp.token)
-		held := slices.ContainsFunc(state.Admission.Held, func(issue api.HeldIssue) bool { return issue.Issue == r.key })
 		switch {
-		case root.Phase != phase.Implementing || root.Slot == nil || !slices.Contains(state.Admission.Active, r.key):
-			broken = fmt.Sprintf("%s is %s holding slot %s, admission.active %v; want it implementing in its slot: no task binds %s, so nothing waits on it",
-				r.key, root.Phase, slotOf(root), state.Admission.Active, r.child)
-		case held:
-			broken = fmt.Sprintf("admission holds %s after the release of %s", r.key, r.child)
+		case len(messages) != 1:
+			broken = fmt.Sprintf("%s took %d messages over %s, want the one", topic, len(messages), liveSettle)
+		case len(noticed) != 1:
+			broken = fmt.Sprintf("the architect took %d %s notices over %s, want the one", len(noticed), workflow.AwaitingChildrenNoticeKind, liveSettle)
 		case !claimHeldIn(working, supervise.StateWorking, nil):
-			broken = fmt.Sprintf("the implementer's claim is %s (inTurn %v) after the release, want it still working the turn it began", working.State, working.InTurn)
-		case outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindPhaseEnded) != 0 ||
-			len(writtenNotices(t, r.st.Pool(), r.key, workflow.AwaitingChildrenNoticeKind)) != 0:
-			broken = fmt.Sprintf("the daemon queued a phase end or an %s notice for %s after the release of %s", workflow.AwaitingChildrenNoticeKind, r.key, r.child)
+			broken = fmt.Sprintf("the implementer's claim is %s (inTurn %t) after the move, want it still working the turn it began", working.State, working.InTurn)
 		}
 		return broken != ""
 	}) {
-		r.quoted("the state when the root was moved")
 		t.Fatal(broken)
 	}
-	r.quoted("1s after " + r.child + " was recorded")
-	r.note("read back over 1s: %s implementing in its slot with its implementer working its turn, not held or blocked, and no phase end or %s notice queued",
-		r.key, workflow.AwaitingChildrenNoticeKind)
+	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
+		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
+}
+
+func (r *parentWaitsLive) completionRefused() {
+	t := r.t
+	// The claim serves no imported launch, so the route refuses its completion whatever its phase
+	// (api/handoff.go); this step checks that the refusal leaves the parent in awaiting_children.
+	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
+	if status != http.StatusConflict || failure.Code != "HANDOFF_NO_RUN" || !strings.Contains(failure.Error, "does not serve an imported launch") {
+		t.Fatalf("the implementer's completion at %s with its report = %d %s %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch",
+			parentWaitsHead, status, failure.Code, failure.Error)
+	}
+	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",
+		parentWaitsHead, status, failure.Code, failure.Error)
+	r.imp.endTurn()
+	r.note("drove the implementer's agent_end: its claim is idle")
+	var root api.Issue
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		root = r.issue(r.key)
+		return root.Phase != phase.AwaitingChildren || root.Slot != nil
+	}) {
+		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+	}
+	r.quoted(fmt.Sprintf("after %s", liveSettle))
+	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
 }
 
 func (r *parentWaitsLive) standingWaitKept() {

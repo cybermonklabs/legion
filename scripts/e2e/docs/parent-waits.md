@@ -25,7 +25,7 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 | `released-and-closed` | `TestParentWaitsLive` | On a default plan with a preceding task, a task bound to the child and a tester that needs the child's result, the architect's todo releases the child and the child's task starts once. Only the tester waits: the parent keeps its slot and preceding attempt, a later owner plan's independent reviewer starts while the child is open, and the daemon never asks to take the tester before Dispatch makes it ready. Dispatch refuses the architect's close over the open child. The child's verified close starts the tester once and then the parent's own close at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other, and no effect happens twice (see below). |
 | `released-and-closed` | `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` | A person's move of a closed child that was a tree of its own to `in_progress` without a Legion label leaves the parent's work and durable outbox history undisturbed before and after the child's event. |
 | `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other. |
-| `older-wire` | `TestParentWaitsOnTheOlderWireLive` | Dispatch serves a plan whose tasks name no role (`PositionalPlan`). The release of a child that no task binds leaves the implementing root in its slot with its implementer working, and a root that already waited on its open child before the conversion keeps that wait (R20, R31). |
+| `older-wire` | `TestParentWaitsOnTheOlderWireLive` | Dispatch serves a plan whose tasks name no role (`PositionalPlan`), so admission judges the root's waits on its open children as without the task workflow. The release of a child moves the implementing root to `awaiting_children` with no slot, and its implementer and architect are told; the implementer's completion after the release is refused and changes nothing; and a root that already waited on its open child before the conversion keeps that wait. |
 | `held-boot` | `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` | An already-applied `todo` at the same sequence in the boot listing cannot replace the child's recorded close or disturb the parent's work. |
 | `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Order rows 1 and 2, below. |
 | `restart-orders` | `TestTheParentsWorkThroughARestartAroundItsChildsCloseLive` | Order rows 4 to 7, below. |
@@ -99,10 +99,10 @@ A control must reach its named assertion and exit nonzero there.
   `TestParentWaitsLive` gives up at step 4 waiting for the `CLOSE_CHILD_OPEN` answer to the architect's close.
 
 - In the unbound todo path of `task_reconcile.go`, take a session's `todo` only where the snapshot names a parent task, and drop the check that a later event superseded it.
-  `TestParentWaitsOnTheOlderWireLive` gives up at step 2 waiting for the child in the root's tree.
+  `TestParentWaitsOnTheOlderWireLive` gives up at step 2 waiting for a message on the implementer's role topic.
 
-- Restore `usesLegacyChildWaits` in `admit.go` to the older-wire test, so admission invents a child wait from a plan that names no role.
-  `TestParentWaitsOnTheOlderWireLive` fails at step 2: the root is in `awaiting_children` with no slot.
+- In `admit.go`, let `usesLegacyChildWaits` keep the child waits only on a Dispatch without the workflow route (`dispatch.NoRouteAtV2`), so admission drops the child wait of a plan that names no role.
+  `TestParentWaitsOnTheOlderWireLive` gives up at step 2 waiting for a message on the implementer's role topic.
 
 - Treat every task with no attempt and no bound child as ready, in `taskGraphInputs` and in `launchSelectedTask`.
   `TestParentWaitsLive` fails at step 1: the daemon asked to take `waiting` while it was not ready.
