@@ -346,6 +346,97 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		layout.Do(layout.Issue, "git", "rev-parse", "HEAD") != sharedHead || err != nil || string(data) != dirty {
 		t.Errorf("shared checkout changed: branch %q, base.txt %q (%v), want operator-branch at %s with %q", branch, data, err, sharedHead, dirty)
 	}
+	t.Run("restart-overlapping-copy", func(t *testing.T) {
+		checkRestartedOverlappingTaskCopy(t, processes, r.project, layout, ghrepo.MustParse(repo), headA)
+	})
+}
+
+func checkRestartedOverlappingTaskCopy(t *testing.T, processes runtime.Runtime, project string,
+	layout *fixturegit.IssueLayout, repo ghrepo.Repository, revision string,
+) {
+	t.Helper()
+	ctx := t.Context()
+	const agent = "overlapping-task"
+	token, err := claim.AgentToken(project, custodyTestIssue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := workspace.Location(filepath.Join(layout.Root, "state"), repo, custodyTestIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue.DefaultBranch = "main"
+	name := workspace.NativeTaskWorktree(custodyTestIssue, custodyTestIssue+"/"+agent)
+	run := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, layout.Root).Env, workspace.CommandTimeout,
+		map[string]string{"jj": layout.JJ, "git": fixturegit.CompiledGit(t)})
+	reopen := func() workspace.Workspace {
+		t.Helper()
+		copy, err := workspace.ProvisionTaskAt(ctx, run, issue, name, revision, func(line string) { t.Log(line) }, nil, workspace.ReviewOrigin{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return copy
+	}
+	copy := reopen()
+	layout.Do(copy.Dir, layout.JJ, "commit", "-m", "unpushed task work")
+	parent := layout.Do(copy.Dir, layout.JJ, "--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	writer := filepath.Join(layout.Root, "overlap-parent-writer")
+	layout.Do(copy.Dir, layout.JJ, "workspace", "add", "--name", "overlap-parent-writer", "-r", parent, writer)
+	layout.Do(writer, layout.JJ, "edit", parent)
+	write := func(dir, name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(writer, "a.txt", "conflicting parent file")
+	layout.Do(writer, layout.JJ, "describe", "-m", "rewrite the shared parent")
+	write(copy.Dir, "a.txt", "unrecorded tracked file")
+	write(copy.Dir, "b.txt", "unrecorded added file")
+	write(layout.Root, "overlap-prompt", "Check the retained task copy")
+	spec := runtime.SpawnSpec{
+		Project: project, Tree: custodyTestIssue, Issue: custodyTestIssue, Claim: token,
+		Role: claim.RoleImplementer, BootToken: "fixture-token", Generation: 1,
+		Repository: repo, DefaultBranch: "main", TaskWorktree: &runtime.TaskWorktree{Name: name, Revision: revision},
+		Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(layout.Root, "overlap-prompt")}},
+	}
+	started := filepath.Join(layout.Root, string(token)+".started")
+	spawn := func() runtime.Locator {
+		t.Helper()
+		loc, err := processes.Spawn(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "worker to read its recovered checkout", func() bool {
+			data, _ := os.ReadFile(started)
+			return strings.Count(string(data), "\n") == 4
+		})
+		got, err := os.ReadFile(started)
+		want := strings.Join([]string{copy.Dir, parent, "unrecorded tracked file", "unrecorded added file", ""}, "\n")
+		if err != nil || string(got) != want {
+			t.Errorf("generation %d in pane %s read %q (%v), want %q", spec.Generation, loc.Tmux.Pane, got, err, want)
+		}
+		t.Logf("generation %d process %s read %q", spec.Generation, loc.Incarnation, got)
+		return loc
+	}
+	first := spawn()
+	if got := reopen(); got.Dir != copy.Dir {
+		t.Fatalf("reopen moved %q to %q", copy.Dir, got.Dir)
+	}
+	if err := processes.Stop(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	spec.Generation++
+	second := spawn()
+	if second.Incarnation == first.Incarnation {
+		t.Fatal("the restarted worker reused the first process")
+	}
+	if err := processes.Stop(ctx, second); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc runtime.Locator,

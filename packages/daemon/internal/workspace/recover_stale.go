@@ -26,7 +26,6 @@ const (
 var (
 	recordedWorkspaceOperation = regexp.MustCompile(`(?m)^Current operation: OperationId\("([0-9a-f]{128})"\)$`)
 	operationIDPattern         = regexp.MustCompile(`^[0-9a-f]{128}$`)
-	commitTreeFields           = regexp.MustCompile(`(?ms)^    (root_tree: .*?^    conflict_labels: .*?),\n    change_id:`)
 	recoveryNoncePattern       = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 )
 
@@ -40,7 +39,7 @@ type pendingStaleUpdate struct {
 	operation, before, nonce string
 }
 
-func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, steps Steps, log func(string)) error {
+func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, steps Steps) error {
 	copy := staleWorkspace{ctx, run, ws}
 	jj, err := openJJ(ws.Dir, nil)
 	if err != nil {
@@ -52,10 +51,11 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 		return err
 	}
 	head, err := copy.read("op", "log", "--limit=1", "--no-graph", "-T", "id")
+	if pending.nonce != "" && err != nil && strings.Contains(err.Error(), `Error: The "@" expression resolved to more than one operation`) {
+		joined, joinErr := RunCheckedIn(ctx, run, ws, []string{"jj", "--ignore-working-copy", "--color=never", "op", "log", "--limit=1", "--no-graph", "-T", "id"})
+		head, err = strings.TrimSpace(joined.Stdout), joinErr
+	}
 	if err != nil {
-		if pending.nonce != "" && strings.Contains(err.Error(), `Error: The "@" expression resolved to more than one operation`) {
-			return copy.resumeUpdate(jj, pending, steps, log)
-		}
 		return err
 	}
 	if !operationIDPattern.MatchString(head) {
@@ -70,15 +70,27 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 		return fmt.Errorf("read the operation of workspace %s: jj debug working-copy gave no single operation ID", ws.Dir)
 	}
 	recorded := ids[0][1]
+	if pending.nonce != "" {
+		complete, err := copy.reopenedAt(recorded, pending.nonce)
+		if err != nil {
+			return err
+		}
+		if complete {
+			if err := clearPendingStaleUpdate(jj); err != nil {
+				return err
+			}
+			pending = pendingStaleUpdate{}
+		}
+	}
 	if head == recorded {
-		return copy.finishPending(jj, pending, log)
+		return copy.finishPending(jj, pending)
 	}
 	before, err := copy.commitAt(recorded)
 	if err != nil {
 		if !strings.Contains(err.Error(), `Error: No operation ID matching "`+recorded+`"`) {
 			return err
 		}
-		return copy.resumeUpdate(jj, pending, steps, log)
+		return copy.resumeUpdate(jj, pending, steps)
 	}
 	ops, err := copy.read("op", "log", "--no-graph", "-T", `id ++ "\n"`, "--at-op", head)
 	if err != nil {
@@ -91,12 +103,8 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 	if err != nil {
 		return err
 	}
-	same, err := copy.sameTree(before, current)
-	if err != nil {
-		return err
-	}
-	if same {
-		return copy.finishPending(jj, pending, log)
+	if before == current {
+		return copy.finishPending(jj, pending)
 	}
 	if pending.nonce == "" {
 		pending = pendingStaleUpdate{recorded, before, rand.Text()}
@@ -104,14 +112,24 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 			return err
 		}
 	}
-	return copy.resumeUpdate(jj, pending, steps, log)
+	return copy.resumeUpdate(jj, pending, steps)
 }
 
-func (copy staleWorkspace) resumeUpdate(jj *os.File, pending pendingStaleUpdate, steps Steps, log func(string)) error {
-	if err := copy.update(steps, pending.nonce); err != nil {
+func (copy staleWorkspace) resumeUpdate(jj *os.File, pending pendingStaleUpdate, steps Steps) error {
+	nonce := pending.nonce
+	if nonce != "" {
+		snapshot, err := copy.recoverySnapshot(pending)
+		if err != nil {
+			return err
+		}
+		if snapshot != "" {
+			nonce = ""
+		}
+	}
+	if err := copy.update(steps, nonce); err != nil {
 		return err
 	}
-	return copy.finishPending(jj, pending, log)
+	return copy.finishPending(jj, pending)
 }
 
 func (copy staleWorkspace) update(steps Steps, nonce string) error {
@@ -144,29 +162,6 @@ func (copy staleWorkspace) commitAt(op string) (string, error) {
 	return commit, err
 }
 
-func (copy staleWorkspace) sameTree(first, second string) (bool, error) {
-	if first == second {
-		return true, nil
-	}
-	tree := func(commit string) (string, error) {
-		dump, err := copy.read("debug", "object", "commit", commit)
-		if err != nil {
-			return "", err
-		}
-		fields := commitTreeFields.FindStringSubmatch(dump)
-		if fields == nil {
-			return "", fmt.Errorf("jj debug object commit %s gave no tree and conflict labels", commit)
-		}
-		return fields[1], nil
-	}
-	a, err := tree(first)
-	if err != nil {
-		return false, err
-	}
-	b, err := tree(second)
-	return a == b, err
-}
-
 func readPendingStaleUpdate(jj *os.File) (pendingStaleUpdate, error) {
 	body, err := readRecoveryFile(jj, pendingWorkspaceRecovery)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -182,24 +177,37 @@ func readPendingStaleUpdate(jj *os.File) (pendingStaleUpdate, error) {
 	return pendingStaleUpdate{fields[0], fields[1], fields[2]}, nil
 }
 
-func (copy staleWorkspace) finishPending(jj *os.File, pending pendingStaleUpdate, log func(string)) error {
+func (copy staleWorkspace) finishPending(jj *os.File, pending pendingStaleUpdate) error {
 	if pending.nonce == "" {
 		return nil
 	}
-	if err := copy.recover(pending, jj, log); err != nil {
+	if err := copy.recover(pending); err != nil {
 		return err
 	}
+	return clearPendingStaleUpdate(jj)
+}
+
+func clearPendingStaleUpdate(jj *os.File) error {
 	if err := rolefile.Unlinkat(int(jj.Fd()), pendingWorkspaceRecovery, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return jj.Sync()
 }
 
-func (copy staleWorkspace) recover(pending pendingStaleUpdate, jj *os.File, log func(string)) error {
+func (copy staleWorkspace) reopenedAt(recorded, nonce string) (bool, error) {
+	template := fmt.Sprintf(`if(description.starts_with("edit commit ") && attributes.contains(%q), id ++ "\n")`, nonce)
+	edits, err := copy.read("op", "log", "--no-graph", "-T", template, "--at-op", recorded)
+	if err != nil && strings.Contains(err.Error(), `Error: No operation ID matching "`+recorded+`"`) {
+		return false, nil
+	}
+	return edits != "", err
+}
+
+func (copy staleWorkspace) recoverySnapshot(pending pendingStaleUpdate) (string, error) {
 	template := fmt.Sprintf(`if(description == "snapshot working copy" && attributes.contains(%q), id ++ " " ++ parents.map(|p| p.id()).join(" ") ++ "\n")`, pending.nonce)
 	snapshots, err := copy.read("op", "log", "--no-graph", "-T", template)
 	if err != nil {
-		return err
+		return "", err
 	}
 	successors := make(map[string]string)
 	for _, line := range OutputLines(snapshots) {
@@ -208,7 +216,7 @@ func (copy staleWorkspace) recover(pending pendingStaleUpdate, jj *os.File, log 
 			continue
 		}
 		if successors[ids[1]] != "" {
-			return fmt.Errorf("jj op log in %s found multiple snapshots from the same operation for the interrupted stale update", copy.ws.Dir)
+			return "", fmt.Errorf("jj op log in %s found multiple snapshots from the same operation for the interrupted stale update", copy.ws.Dir)
 		}
 		successors[ids[1]] = ids[0]
 	}
@@ -216,57 +224,38 @@ func (copy staleWorkspace) recover(pending pendingStaleUpdate, jj *os.File, log 
 	for next := successors[pending.operation]; next != ""; next = successors[next] {
 		found = next
 	}
-	if found == "" {
-		return nil
-	}
-	kept, err := copy.commitAt(found)
+	return found, nil
+}
+
+func (copy staleWorkspace) recover(pending pendingStaleUpdate) error {
+	found, err := copy.recoverySnapshot(pending)
 	if err != nil {
 		return err
+	}
+	kept := pending.before
+	if found != "" {
+		var err error
+		kept, err = copy.commitAt(found)
+		if err != nil {
+			return err
+		}
 	}
 	current, err := copy.commitAt("@")
 	if err != nil {
 		return fmt.Errorf("workspace %s saved edits in commit %s: %w", copy.ws.Dir, kept, err)
 	}
-	same, err := copy.sameTree(kept, current)
-	if err != nil || same {
-		return err
-	}
-	if _, err := copy.git("", 0, "update-ref", "refs/legion/workspace-recovery/"+kept, kept); err != nil {
-		return fmt.Errorf("retain the recovered edits in %s at commit %s: %w", copy.ws.Dir, kept, err)
-	}
-	if copy.restorePatch(pending.before, kept) {
+	if kept == current {
 		return nil
 	}
-	issue, _, _ := strings.Cut(filepath.Base(copy.ws.Dir), ".")
-	notice := workspaceRecoveryNotice(copy.ws.Dir, strings.ToUpper(issue), kept)
-	log(notice)
-	if err := writeRecoveryFile(jj, workspaceRecoveryPrefix+kept, kept+"\n"); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("record the recovered edits in %s at commit %s: %w", copy.ws.Dir, kept, err)
+	argv := []string{"git", "--git-dir=" + filepath.Join(copy.ws.Clone, ".git"), "--work-tree=" + copy.ws.Dir,
+		"update-ref", "refs/legion/workspace-recovery/" + kept, kept}
+	if _, err := RunChecked(copy.ctx, copy.run, argv, nil, copy.ws.Dir); err != nil {
+		return fmt.Errorf("retain the recovered edits in %s at commit %s: %w", copy.ws.Dir, kept, err)
+	}
+	if _, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "edit", kept, "--config=legion.recovery-edit=" + TOMLString(pending.nonce)}); err != nil {
+		return fmt.Errorf("reopen workspace %s at the retained commit %s: %w", copy.ws.Dir, kept, err)
 	}
 	return nil
-}
-
-func (copy staleWorkspace) restorePatch(before, kept string) bool {
-	const patchLimit = 32 << 20
-	patch, err := copy.git("", patchLimit, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", before, kept, "--")
-	if err != nil {
-		return false
-	}
-	if len(patch.stdoutBytes) == 0 {
-		return true
-	}
-	body := string(patch.stdoutBytes)
-	if _, err := copy.git(body, 0, "apply", "--reverse", "--check", "--whitespace=nowarn", "-"); err == nil {
-		return true
-	}
-	_, err = copy.git(body, 0, "apply", "--whitespace=nowarn", "-")
-	return err == nil
-}
-
-func (copy staleWorkspace) git(stdin string, limit int64, args ...string) (Result, error) {
-	argv := append([]string{"git", "--git-dir=" + filepath.Join(copy.ws.Clone, ".git"), "--work-tree=" + copy.ws.Dir}, args...)
-	result, err := copy.run.Run(copy.ctx, Command{Argv: argv, Dir: copy.ws.Dir, Timeout: copy.run.Timeout(), Stdin: stdin, stdoutLimit: limit})
-	return checkedResult(argv, result, err)
 }
 
 func writeRecoveryFile(jj *os.File, name, body string) error {

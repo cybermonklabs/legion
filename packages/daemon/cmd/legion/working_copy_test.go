@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -103,6 +104,45 @@ func TestManagedWorkingCopyGitDiffTakesTwoFullCommitIDs(t *testing.T) {
 	}
 	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the unsupported diff argument created %s, stat: %v", destination, err)
+	}
+}
+
+func TestManagedWorkingCopyReopensWithItsUnpublishedWork(t *testing.T) {
+	t.Parallel()
+	v, issue, branch, task, _ := taskVolume(t)
+	if code, _, stderr := v.workingCopy("--branch", branch); code != 0 {
+		t.Fatalf("provision the separate copy: exit %d: %s", code, stderr)
+	}
+	v.jj(t, "commit", "-m", "unpublished task parent", "-R", task)
+	parent := v.commitAt(t, task, "@-")
+	writer := filepath.Join(t.TempDir(), "writer")
+	v.jj(t, "workspace", "add", "--name", "parent-writer", "-r", parent, writer, "-R", task)
+	v.jj(t, "edit", parent, "-R", writer)
+	if err := os.WriteFile(filepath.Join(writer, "task.txt"), []byte("conflicting parent file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v.jj(t, "describe", "-m", "rewritten task parent", "-R", writer)
+	const edit = "unpublished task edit\n"
+	if err := os.WriteFile(filepath.Join(task, "task.txt"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v.commitAt(t, task, "@-") == parent {
+		t.Fatal("the sibling did not rewrite the task parent")
+	}
+	view := t.TempDir()
+	if err := writeCodexWorkingCopyGit(view, filepath.Join(v.clone(), ".git"), v.env["WINIT_REAL_GIT"], os.Args[0], "https://github.com/acme/widgets", workspace.GitOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	run := v.process().runner(15*time.Second, map[string]string{"git": filepath.Join(view, "git"), "jj": v.realJJ})
+	reopened, err := workspace.ProvisionTask(t.Context(), t.Context(), run, issue, branch, func(line string) { t.Log(line) })
+	if err != nil || reopened.Dir != task {
+		t.Fatalf("reopen through the managed Git wrapper = %s, %v, want %s", reopened.Dir, err, task)
+	}
+	if got := v.commitAt(t, task, "@-"); got != parent {
+		t.Errorf("the managed working copy moved from %s to %s", parent, got)
+	}
+	if got, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(got) != edit {
+		t.Errorf("the retained task.txt on disk = %q (%v), want %q", got, err, edit)
 	}
 }
 

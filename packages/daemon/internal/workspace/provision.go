@@ -127,7 +127,7 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 	if !exists {
 		return updateClone(ctx, run, request, workspace, steps, false)
 	}
-	problem := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log)
+	problem := updateRetainedWorkspace(ctx, run, workspace, steps)
 	if problem == nil {
 		problem = updateClone(ctx, run, request, workspace, steps, false)
 	}
@@ -141,7 +141,7 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 	if err := updateClone(ctx, run, request, workspace, steps, true); err != nil {
 		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", problem, err)
 	}
-	if err := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log); err != nil {
+	if err := updateRetainedWorkspace(ctx, run, workspace, steps); err != nil {
 		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", problem, err)
 	}
 	return nil
@@ -691,7 +691,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		if err != nil {
 			return Workspace{}, start.openError(ctx, err)
 		}
-		if err := updateRetainedWorkspace(ctx, run, task, StepsOf(nil), log); err != nil {
+		if err := updateRetainedWorkspace(ctx, run, task, StepsOf(nil)); err != nil {
 			return Workspace{}, start.openError(ctx, err)
 		}
 		if start.restore && checkedOut {

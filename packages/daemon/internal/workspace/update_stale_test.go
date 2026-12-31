@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -269,7 +268,7 @@ func TestProvisionMakesNoNewCloneForACopyWhoseCloneIsGone(t *testing.T) {
 func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"issue", "task", "native task"} {
-		for _, state := range []string{"fresh", "same tree", "stale", "overlapping stale"} {
+		for _, state := range []string{"fresh", "same tree", "stale", "overlapping stale", "snapshotted overlap"} {
 			t.Run(route+"/"+state, func(t *testing.T) {
 				t.Parallel()
 				ctx := t.Context()
@@ -305,33 +304,46 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 				}
 				writeFiles(t, copy.Dir, map[string]string{"tracked.txt": "original\n"})
 				runSetup(t, copy.Dir, "jj", "commit", "-m", "fixture parent")
+				changes := map[string]string{"tracked.txt": "edited on disk\n", "new.txt": "added on disk\n"}
+				snapshotted := state == "snapshotted overlap"
+				if snapshotted {
+					writeFiles(t, copy.Dir, changes)
+					runSetup(t, copy.Dir, "jj", "status")
+				}
 				previous := commitOf(t, copy.Dir, "@")
-				stale := state == "stale" || state == "overlapping stale"
+				previousParent := commitOf(t, copy.Dir, "@-")
+				overlap := state == "overlapping stale" || snapshotted
+				stale := state != "fresh"
 				if state != "fresh" {
 					writer := filepath.Join(t.TempDir(), "writer")
 					parent := commitOf(t, copy.Dir, "@-")
 					runSetup(t, copy.Dir, "jj", "workspace", "add", "--name", "parent-writer", "-r", parent, writer)
 					runSetup(t, writer, "jj", "edit", parent)
-					if stale {
+					if state != "same tree" {
 						writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
 					}
-					if state == "overlapping stale" {
+					if overlap {
 						writeFiles(t, writer, map[string]string{"tracked.txt": "changed upstream\n"})
 					}
 					runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
 				}
-				if stale {
+				if stale && state != "same tree" {
 					cmd := exec.CommandContext(ctx, "jj", "--color=never", "status")
 					cmd.Dir, cmd.Env = copy.Dir, setupEnvironment()
 					if output, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(output), "working copy is stale") {
 						t.Fatalf("the fixture must be stale before provision, got %s (%v)", output, err)
 					}
 				}
-				changes := map[string]string{"tracked.txt": "edited on disk\n", "new.txt": "added on disk\n"}
-				writeFiles(t, copy.Dir, changes)
+				if !snapshotted {
+					writeFiles(t, copy.Dir, changes)
+				}
 				before := commitOf(t, copy.Dir, "@")
-				if state == "same tree" && before == previous {
-					t.Fatal("the fixture failed to rewrite the working copy's commit")
+				if state == "same tree" {
+					priorTree := runSetup(t, copy.Clone, "git", "rev-parse", previous+"^{tree}")
+					rewrittenTree := runSetup(t, copy.Clone, "git", "rev-parse", before+"^{tree}")
+					if before == previous || priorTree != rewrittenTree {
+						t.Fatalf("the fixture should change the revision without changing its tree: %s (%s) -> %s (%s)", previous, priorTree, before, rewrittenTree)
+					}
 				}
 				logs = nil
 				start := len(run.Calls())
@@ -346,31 +358,42 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 				if updated != stale {
 					t.Errorf("provision ran update-stale = %t, want %t", updated, stale)
 				}
-				if !stale && commitOf(t, copy.Dir, "@") != before {
+				if state == "fresh" && commitOf(t, copy.Dir, "@") != before {
 					t.Error("provision snapshotted a fresh working copy")
 				}
-				if state == "overlapping stale" {
+				if stale {
+					if parent := commitOf(t, copy.Dir, "@-"); parent != previousParent {
+						t.Errorf("the copy moved from unpublished parent %s to %s", previousParent, parent)
+					}
 					revisions := strings.Fields(runSetup(t, copy.Clone, "git", "for-each-ref", "--format=%(objectname)", "refs/legion/workspace-recovery/"))
-					if len(revisions) != 1 || revisions[0] == commitOf(t, copy.Dir, "@") {
-						t.Fatalf("retained commits = %q, want the one off-disk recovery commit", revisions)
+					if len(revisions) != 1 {
+						t.Fatalf("retained commits = %q, want the one recovery commit", revisions)
 					}
 					recovered := revisions[0]
-					if !slices.ContainsFunc(logs, func(line string) bool {
-						return strings.Contains(line, req.Issue) && strings.Contains(line, copy.Dir) && strings.Contains(line, recovered)
-					}) {
-						t.Fatalf("logs = %q, want the exact off-disk recovery commit %s", logs, recovered)
+					if snapshotted && recovered != previous {
+						t.Errorf("the retained commit is %s, want the existing snapshot %s", recovered, previous)
 					}
-					ref := "refs/legion/workspace-recovery/" + recovered
-					if got := strings.TrimSpace(runSetup(t, copy.Clone, "git", "rev-parse", "--verify", ref)); got != recovered {
-						t.Errorf("the retained ref points to %s, want %s", got, recovered)
+					if notices, err := RecoveryNotices(copy.Dir, req.Issue); err != nil || len(notices) != 0 {
+						t.Errorf("the edits stayed on disk, but the next role would see %q (%v)", notices, err)
 					}
-					notices, err := RecoveryNotices(copy.Dir, req.Issue)
-					if err != nil || len(notices) != 1 || !strings.Contains(notices[0], recovered) || !slices.Contains(logs, notices[0]) {
-						t.Errorf("next role's notices = %q (%v), want the logged notice for %s", notices, err, recovered)
+					if snapshotted && commitOf(t, copy.Dir, "@") != previous {
+						t.Errorf("the existing snapshot %s is not the working revision", previous)
+					}
+					if next, err := reprovision(); err != nil || next.Dir != copy.Dir {
+						t.Fatalf("reopen = %s, %v, want %s", next.Dir, err, copy.Dir)
+					}
+					if parent := commitOf(t, copy.Dir, "@-"); parent != previousParent {
+						t.Errorf("reopen moved the copy from unpublished parent %s to %s", previousParent, parent)
+					}
+					if snapshotted && commitOf(t, copy.Dir, "@") != previous {
+						t.Errorf("reopen changed the existing snapshot %s", previous)
 					}
 					for path, want := range changes {
 						if got := runSetup(t, copy.Dir, "jj", "--ignore-working-copy", "file", "show", "-r", recovered, path); got != want {
 							t.Errorf("%s at %s = %q, want %q", path, recovered, got, want)
+						}
+						if got, err := os.ReadFile(filepath.Join(copy.Dir, path)); err != nil || string(got) != want {
+							t.Errorf("%s on disk = %q (%v), want %q", path, got, err, want)
 						}
 					}
 				} else {
@@ -390,8 +413,18 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 
 func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 	t.Parallel()
-	for _, integrated := range []bool{false, true} {
-		t.Run(fmt.Sprintf("integrated=%t", integrated), func(t *testing.T) {
+	for _, cut := range []struct {
+		name                                string
+		integrated, afterEdit, afterPublish bool
+	}{
+		{name: "integrated=false"},
+		{name: "integrated=true", integrated: true},
+		{name: "after-snapshot-publish"},
+		{name: "after-edit", integrated: true, afterEdit: true},
+		{name: "after-edit-publish", integrated: true, afterEdit: true, afterPublish: true},
+		{name: "after-edit-next-snapshot", integrated: true, afterEdit: true},
+	} {
+		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
 			run, req := newLocalRunner(t), provisionRequest(t)
 			working, err := Provision(t.Context(), run, req)
@@ -419,30 +452,90 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 			const nonce = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 			writeFiles(t, working.Dir, map[string]string{
 				"tracked.txt":              "unrecorded local edit\n",
+				"new.txt":                  "unrecorded added file\n",
 				".jj/legion-stale-pending": old[1] + "\n" + previous + "\n" + nonce + "\n",
 			})
+			priorCheckout := map[string]string{}
+			if cut.name == "after-snapshot-publish" {
+				for _, name := range []string{".jj/working_copy/checkout", ".jj/working_copy/tree_state"} {
+					body, err := os.ReadFile(filepath.Join(working.Dir, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					priorCheckout[name] = string(body)
+				}
+			}
 			runSetup(t, working.Dir, "jj", "--config=legion.recovery="+TOMLString(nonce), "status")
 			kept := commitOf(t, working.Dir, "@")
 			if kept == previous {
 				t.Fatal("the fixture must snapshot the interrupted edit")
 			}
+			if cut.name == "after-snapshot-publish" {
+				writeFiles(t, working.Dir, priorCheckout)
+				t.Logf("published snapshot %s from %s with the original checkout metadata restored", kept, previous)
+			}
 			if err := os.WriteFile(filepath.Join(heads, head), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if integrated {
+			if cut.integrated {
 				runSetup(t, working.Dir, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "--limit=1", "-T", "id")
 			}
-			var logs []string
-			req.Log = func(line string) { logs = append(logs, line) }
+			if cut.afterEdit {
+				const stopped = "provisioning stopped after reopening the retained commit"
+				interrupted := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+					if !commandWith(command.Argv, "jj", "edit") {
+						return Result{}, false
+					}
+					priorFiles := map[string]string{}
+					if cut.afterPublish {
+						for _, name := range []string{"tracked.txt", ".jj/working_copy/checkout", ".jj/working_copy/tree_state"} {
+							body, err := os.ReadFile(filepath.Join(working.Dir, name))
+							if err != nil {
+								t.Fatal(err)
+							}
+							priorFiles[name] = string(body)
+						}
+					}
+					if result, err := run.Run(t.Context(), command); err != nil || result.ExitCode != 0 {
+						t.Fatalf("reopen before the interruption: %+v (%v)", result, err)
+					}
+					if cut.afterPublish {
+						writeFiles(t, working.Dir, priorFiles)
+						if err := os.Remove(filepath.Join(working.Dir, "new.txt")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return Result{ExitCode: 1, Stderr: stopped}, true
+				}}
+				if _, err := Provision(t.Context(), interrupted, req); err == nil || !strings.Contains(err.Error(), stopped) {
+					t.Fatalf("the first provision should stop after the real checkout: %v", err)
+				}
+			}
+			wantTracked := "unrecorded local edit\n"
+			if cut.name == "after-edit-next-snapshot" {
+				wantTracked = "an edit made after recovery\n"
+				writeFiles(t, working.Dir, map[string]string{"tracked.txt": wantTracked})
+				runSetup(t, working.Dir, "jj", "status")
+				next := commitOf(t, working.Dir, "@")
+				if next == kept {
+					t.Fatal("ordinary Jujutsu did not snapshot the subsequent edit")
+				}
+				kept = next
+			}
 			if _, err := Provision(t.Context(), run, req); err != nil {
 				t.Fatalf("resume the interrupted stale update: %v", err)
 			}
-			notices, err := RecoveryNotices(working.Dir, req.Issue)
-			if err != nil || len(notices) != 1 || !strings.Contains(notices[0], kept) || !slices.Contains(logs, notices[0]) {
-				t.Fatalf("recovery notices %q, logs %q, error %v, want a notice naming the retained commit %s", notices, logs, err, kept)
+			if actual := commitOf(t, working.Dir, "@"); actual != kept {
+				t.Errorf("the recovered working copy is at %s, want the retained commit %s", actual, kept)
 			}
-			if got := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "file", "show", "-r", kept, "tracked.txt"); got != "unrecorded local edit\n" {
-				t.Fatalf("the exact retained commit lost the edit: %q", got)
+			if got, err := os.ReadFile(filepath.Join(working.Dir, "tracked.txt")); err != nil || string(got) != wantTracked {
+				t.Errorf("recovered tracked.txt on disk = %q (%v)", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(working.Dir, "new.txt")); err != nil || string(got) != "unrecorded added file\n" {
+				t.Errorf("recovered new.txt on disk = %q (%v)", got, err)
+			}
+			if notices, err := RecoveryNotices(working.Dir, req.Issue); err != nil || len(notices) != 0 {
+				t.Errorf("the resumed copy has its edits on disk but reports %q (%v)", notices, err)
 			}
 		})
 	}
