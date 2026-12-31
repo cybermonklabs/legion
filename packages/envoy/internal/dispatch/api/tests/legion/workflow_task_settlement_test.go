@@ -452,7 +452,7 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	producer := f.Take(t, "join", f.Team)
 	joiner := f.Worker(t, "session-joiner")
-	f.ReportFor(t, producer, f.ConfirmAt(t, producer, joiner, apitest.TaskWorkflowHead), joiner,
+	produced := f.ReportFor(t, producer, f.ConfirmAt(t, producer, joiner, apitest.TaskWorkflowHead), joiner,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead,
 			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
 	test := f.Take(t, "test", f.Team)
@@ -481,9 +481,16 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 		t.Fatalf("publishing and replaying the failure opened %+v, want one round holding the tester and reviewer", opened)
 	}
 	f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "Review complete", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	settled := f.Workflow(t)
+	if len(settled.FailureRounds) != 1 || settled.FailureRounds[0].ID != opened[0].ID || len(settled.Attempts) != 3 ||
+		apitest.TaskSlotIn(t, settled, "join").Attempt != producer {
+		t.Fatalf("the owed review changed the return before the daemon requested it: %+v", settled)
+	}
+	replacement := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, []string{receipt.ID})
 	finished := f.Workflow(t)
-	if len(finished.FailureRounds) != 0 || len(finished.Attempts) != 4 {
-		t.Fatalf("the owed review did not reopen the producer once: %+v", finished)
+	if len(finished.FailureRounds) != 0 || len(finished.Attempts) != 4 ||
+		apitest.TaskSlotIn(t, finished, "join").Attempt != replacement {
+		t.Fatalf("the signed return did not reopen the producer once: %+v", finished)
 	}
 }
 
