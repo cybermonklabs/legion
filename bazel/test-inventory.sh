@@ -116,7 +116,7 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
-from casecap.bun_timeouts import files_run  # noqa: E402
+from casecap.bun_timeouts import held_files  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 import slow_tests  # noqa: E402
@@ -185,17 +185,19 @@ def manifest_text(path):
     return manifests.text(path) if path in tracked else None
 
 
-# A Bun runner holds the test files its command runs, read as the Bun timeout ratchet reads a
-# command (casecap.bun_timeouts.files_run); where that reader gives None, the test files of its
-# data count as run.
+# A Bun runner holds the test files its command runs, read as Bun reads the command
+# (casecap.bun_timeouts.files_run); where that gives None, the test files of its data count as
+# run. Where the reader cannot tell which files the command runs, the runner holds none of its
+# data, and the inventory names it (casecap.bun_timeouts.held_files).
 wrappers_of = {}
 for wrapper in service_wrappers:
     for runner in graph.values(wrapper, "test"):
         wrappers_of.setdefault(runner, []).append(wrapper)
 holders = set()
+unjudged = []
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    runs = files_run(graph, name, manifest_text, tracked, wrappers_of.get(name, ()))
+    runs = held_files(graph, name, manifest_text, tracked, wrappers_of.get(name, ()), unjudged)
     data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
     for label in graph.values(name, "srcs") + data:
         path = path_of(label)
@@ -297,6 +299,7 @@ for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
         problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
+problems.extend(sorted(unjudged))
 # The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
 # the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
 # The ratchet runs while its lists are in the tree; the change that deletes them leaves the limits
