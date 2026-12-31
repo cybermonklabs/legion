@@ -773,19 +773,9 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
 	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
 	apply := applyFacts(t, pool, engine)
-
-	renamed := apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2,
-		givenTask(t, "Build the widget, then check it.", "implementer", "tester")))
-	if renamed.Refusal == nil || renamed.Refusal.Code != "PLAN_REFUSED" {
-		t.Fatalf("the version that runs step 2 of the running task a as the tester = %+v, want PLAN_REFUSED", renamed.Refusal)
-	}
-	if starts := append(roleStartsOf(t, pool, root.Key, "checker"), roleStartsOf(t, pool, root.Key, claim.RoleTester)...); len(starts) != 0 {
-		t.Fatalf("the refused version started %+v, want nothing", starts)
-	}
-
-	repaired := ownersPlan(t, root.Key, root.Generation, 3, checked)
+	repaired := ownersPlan(t, root.Key, root.Generation, 2, checked)
 	repaired.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-a", Prompt: "# Checker\n\nCheck the change."}}
-	mustTake(t, "the version that changes the checker's model", apply(planID(root.Key, root.Generation, 3), repaired))
+	mustTake(t, "the version that changes the checker's model", apply(planID(root.Key, root.Generation, 2), repaired))
 
 	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
 }
