@@ -86,14 +86,12 @@ type Deps struct {
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
+	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
-	// StoodBy runs each time a standby tries to take the publisher hold and finds it
-	// held by another process. Nil calls nothing.
-	StoodBy func()
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
@@ -129,14 +127,14 @@ type Deps struct {
 	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
 	// sets either.
 	RoleSender rolesend.Sender
-	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	Undelivered rolesend.UndeliveredWriter
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueUndelivered noted as
+	// stored: the message about the events that the build before Undelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
@@ -206,18 +204,7 @@ type Deps struct {
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
 	// past the forward's fence or acknowledgement window while the forward waits.
 	clock func() time.Time
-	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
-	// the publisher hold found the hold this process's (inHolderTransaction), before the
-	// transaction writes anything. A test takes the hold over there, so the transaction's final
-	// lock (lockPublisherHold) must see the takeover and roll back; it is unexported, and nil in
-	// cmd/dispatch.
-	holdRead func()
-	// holdLocked, when set, runs inside a holder transaction right after its final lock of the
-	// publisher hold's row found the hold this process's (lockPublisherHold, inHolderTransaction),
-	// and holds the transaction there, before its commit, until it returns. A test opens a
-	// takeover of the hold while a transaction holds that lock, which no test could time
-	// otherwise; it is unexported, and nil in cmd/dispatch.
-	holdLocked func()
+	depsHooks
 	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
 	// pass under a hold sets it in its own copy of Deps.
@@ -232,9 +219,6 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
-	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
-	afterIntentSend   func(model.DeliveryIntent)
-	afterIntentSettle func(model.DeliveryIntent)
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -1773,6 +1757,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+		if event.Notify && !model.DeclaresEventPayload(event.Type) {
+			return d, addRoute(d, item.routing.route)
+		}
 		return d, nil
 	}
 	message, _ := messageOf(event)
@@ -2348,33 +2335,6 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-// Envelope is the envelope the outbox publishes event under and each subject it publishes it on
-// for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
-// A reader of the bus that must be handed what the outbox sends, the event store's tests
-// (internal/dispatch/telemetry), builds both here rather than copy the outbox's rule. event is as
-// the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its
-// payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
-// Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
-// a row whose issue the join cannot find has none.
-// An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
-// subscription.removed, the form in which a session's program takes it.
-func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
-	event, _ = asPublished(event)
-	var record *recordIssue
-	if slices.Contains(model.RecordEventTypes, event.Type) {
-		if event.IssueKey == nil {
-			return contracts.Envelope{}, nil, fmt.Errorf("a %s names no issue, which its envelope carries", event.Type)
-		}
-		record = &recordIssue{key: *event.IssueKey, project: event.Project}
-		event.IssueKey, event.Project = nil, ""
-	}
-	item, err := envelope(event, slug, record)
-	if err != nil {
-		return contracts.Envelope{}, nil, err
-	}
-	return item, ownerSubjects(event, item), nil
-}
-
 func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 	if event.Type != "subscription.remove_requested" {
 		return event, false
@@ -2406,7 +2366,7 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
 
-func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {
 		if _, held := fields[name]; !held {
 			continue
@@ -2420,12 +2380,6 @@ func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed 
 }
 
 func topicPayload(payload any) (any, error) {
-	if fields, object := payload.(map[string]any); object {
-		if kept, changed := withoutUnpublished(fields); changed {
-			return kept, nil
-		}
-		return payload, nil
-	}
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
 		raw, encoded = stored.StoredJSON(), true
@@ -2572,7 +2526,7 @@ func payloadSummary(event model.Event, slug string) string {
 	switch {
 	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
 		// The delivery-rank cutover's event carries the project row as every project.updated does,
-		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		// so its summary names the rule that changed (issues.DeliveryRankCutover).
 		detail = deliveryRankCutoverSummary
 	case undecoded:
 	case event.Type == "ask.answered":

@@ -23,10 +23,11 @@ var listedProofPerson = dispatch.Actor{Kind: "user", ID: "a-person"}
 
 type listedProofSnapshots struct {
 	dispatch.TaskIssueClient
-	mu       sync.Mutex
-	snapshot dispatch.WorkflowSnapshot
-	reads    map[string]int
-	applied  map[string]int
+	mu         sync.Mutex
+	snapshot   dispatch.WorkflowSnapshot
+	descendant dispatch.WorkflowSnapshot
+	reads      map[string]int
+	applied    map[string]int
 }
 
 func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -36,23 +37,26 @@ func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string)
 		s.reads = make(map[string]int)
 	}
 	s.reads[issue]++
+	if issue == s.descendant.Issue {
+		return s.descendant, nil
+	}
 	return s.snapshot, nil
 }
 
-func (s *listedProofSnapshots) apply(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (s *listedProofSnapshots) apply(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.applied == nil {
 		s.applied = make(map[string]int)
 	}
-	s.applied[hint.Issue+" "+hint.Kind]++
+	s.applied[snapshot.Issue]++
 	return nil
 }
 
-func (s *listedProofSnapshots) counts(read, applied string) (int, int) {
+func (s *listedProofSnapshots) counts(issue string) (reads, applied int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reads[read], s.applied[applied]
+	return s.reads[issue], s.applied[issue]
 }
 
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
@@ -258,13 +262,13 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 // CAPTURE-872 are held by the walk's mark of the stop of CAPTURE-860, and writeChild's notice at 3
 // is only in Dispatch's log. The first listing at 4 hands that notice to the issue worker, which
 // takes it. A received notice stops only its recipient, so the sibling, which takes the stop from its
-// own notice, is not read. The second listing at 4 finds the notice taken: it offers the issue worker
-// no notice and reads no other issue the stop holds.
+// own notice, is not read; writeChild's unheld descendant CAPTURE-873 is woken for its own read. The
+// second listing at 4 finds the notice taken: it offers the issue worker no notice and reads no other
+// issue.
 func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing.T) {
 	t.Parallel()
-	const sibling = "CAPTURE-872"
-	parent := writeRoot
-	held := func(key, rank string) record.Issue {
+	const sibling, descendant = "CAPTURE-872", "CAPTURE-873"
+	recordedChild := func(key, parent, rank string) record.Issue {
 		return record.Issue{Key: key, Tree: writeRoot, Project: "CAPTURE", Title: key, Parent: &parent, Phase: phase.Done,
 			Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: rank, LastDispatchSeq: 2,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -274,31 +278,114 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 		listedProofNotice(3, 9),
 		listedProofMove(4, listedProofPerson, "todo", true, "labels"),
 	}
-	r := newListedProofRig(t, log, held(writeChild, "B"), lingeringProofRoot(), held(sibling, "C"))
+	r := newListedProofRig(t, log, recordedChild(writeChild, writeRoot, "B"), lingeringProofRoot(),
+		recordedChild(sibling, writeRoot, "C"), recordedChild(descendant, writeChild, "D"))
+	r.snaps.descendant = dispatch.WorkflowSnapshot{Issue: descendant, Project: "CAPTURE", Open: true, Status: "todo",
+		Revision: 2, Parent: &dispatch.WorkflowTaskReference{Issue: writeChild, TaskKey: "default/child"}}
 	for _, key := range []string{writeChild, sibling} {
 		r.mark(key)
 	}
-	notice := writeChild + " " + intake.StopReachedEventType
+	notice := &countedIssueEventBoard{Client: r.w.dispatch, event: intake.IssueHint{Issue: writeChild, Event: 1003}}
+	r.w.dispatch = notice
 
 	r.listing(4, true)
-	reads, offers := r.snaps.counts(sibling, notice)
 	var taken bool
 	if err := r.w.pool.QueryRow(t.Context(), `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
 		intake.DispatchEventID(1003)).Scan(&taken); err != nil {
 		t.Fatalf("read whether the issue worker took the notice at 3 of %s: %v", writeChild, err)
 	}
-	if offers == 0 || !taken || reads != 0 {
-		t.Fatalf("after the first listing at 4, the issue worker ran %d notices of %s, took the notice at 3: %t, and read %s %d times; want the notice at 3 run and taken, and the sibling the stop holds not read",
-			offers, writeChild, taken, sibling, reads)
+	siblingReads, _ := r.snaps.counts(sibling)
+	wakes, descendantApplied := r.snaps.counts(descendant)
+	_, childApplied := r.snaps.counts(writeChild)
+	if notice.reads != 1 || !taken || siblingReads != 0 || wakes == 0 || childApplied != 1 || descendantApplied != 1 {
+		t.Fatalf("after the first listing at 4, the issue worker looked up the notice at 3 of %s %d times, took it: %t, read %s %d times and %s %d times, and applied %d child and %d descendant snapshots; want the notice looked up once and taken, the sibling the stop holds not read, the descendant woken, and one application for each issue",
+			writeChild, notice.reads, taken, sibling, siblingReads, descendant, wakes, childApplied, descendantApplied)
 	}
 
 	r.listing(4, true)
-	if again, more := r.snaps.counts(sibling, notice); again != 0 || more != offers {
-		t.Fatalf("after the second listing at 4, the issue worker read %s %d times and ran %d notices of %s (%d before); want no notice offered again and the sibling the stop holds not read",
-			sibling, again, more, writeChild, offers)
+	siblingAgain, _ := r.snaps.counts(sibling)
+	again, moreDescendant := r.snaps.counts(descendant)
+	_, moreChild := r.snaps.counts(writeChild)
+	if notice.reads != 1 || siblingAgain != 0 || again != wakes || moreChild != childApplied || moreDescendant != descendantApplied {
+		t.Fatalf("after the second listing at 4, the issue worker looked up the notice at 3 %d times (1 before), read %s %d times and %s %d times (%d before), and applied %d child and %d descendant snapshots (1 each before); want no notice offered again, the sibling the stop holds not read, and no other work",
+			notice.reads, sibling, siblingAgain, descendant, again, wakes, moreChild, moreDescendant)
 	}
 	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
 		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",
 			writeChild, got.StoppedBy, got.LastDispatchSeq, got.Generation, listedProofSource)
+	}
+}
+
+func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "todo", false),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", false, "title"),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration = 2, child.Generation
+	r := newListedProofRig(t, log, child)
+
+	r.listing(7, false)
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.listing(7, false)
+	afterSecond := r.child()
+	for range 3 {
+		r.listing(7, false)
+	}
+	reads, _ := r.snaps.counts(writeChild)
+	if !taken[id] || afterSecond.Phase == phase.Done || reads < 1 || reads > 3 {
+		t.Fatalf("%s took the stop on the first listing: %t, phase after the second listing: %s, snapshot reads after five listings: %d; want the notice taken, the issue reopened, and one to three reads",
+			writeChild, taken[id], afterSecond.Phase, reads)
+	}
+}
+
+func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "in_progress", false),
+		listedProofNotice(6, 9),
+	}
+	child := closedWriteChild()
+	child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, 3
+	r := newListedProofRig(t, log, child)
+	tag, err := r.w.pool.Exec(t.Context(), `update issues set parent = $2 where key = $1`, writeRoot, writeChild)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the parent cycle: updated %d rows, error %v", tag.RowsAffected(), err)
+	}
+	r.snaps.snapshot.Revision, r.snaps.snapshot.Status = 6, "in_progress"
+	r.snaps.descendant = dispatch.WorkflowSnapshot{
+		Issue: writeRoot, Project: "CAPTURE", Open: true, Status: "in_progress", Labeled: true, Revision: 1,
+	}
+
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	if !r.queue.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the issue worker refused the notice at 6")
+	}
+	if err := testwait.Receive(t, "the issue worker to handle the notice at 6", done); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the worker to finish the wake or read the recipient again", func() bool {
+		reads, _ := r.snaps.counts(writeChild)
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return reads > 1 || len(r.queue.issues) == 0
+	})
+	reads, _ := r.snaps.counts(writeChild)
+	otherReads, _ := r.snaps.counts(writeRoot)
+	if reads != 1 || otherReads != 1 {
+		t.Fatalf("one notice read its recipient %s %d times and the other issue %s %d times; want one read each",
+			writeChild, reads, writeRoot, otherReads)
 	}
 }

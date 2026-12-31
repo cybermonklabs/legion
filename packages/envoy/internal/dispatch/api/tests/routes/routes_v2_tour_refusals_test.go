@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,6 +45,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/nodes": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
+	"GET /api/v2/agents": {
+		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
 		{Name: "a to that is not after its from", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
@@ -65,9 +69,15 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
 		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 	},
+	"GET /api/v2/artifacts/{id}/subscribers": {
+		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
+	},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
 		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
+	},
+	"GET /api/v2/issues/{key}/subscribers": {
+		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
 	},
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
@@ -209,6 +219,11 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
 		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
 	},
+	"GET /api/v2/issues/{key}/ask-threads": {
+		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
+		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
+	},
 	"POST /api/v2/issues/{key}/asks": {
 		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
 		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
@@ -329,9 +344,11 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 	"GET /api/v2/issues/{key}/events": {
 		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
+		{Name: "exclude_types naming an unknown type", Change: refusalQuery("exclude_types", "not.a.type"), Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/artifacts/{id}/events": {
 		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
+		{Name: "exclude_types naming an unknown type", Change: refusalQuery("exclude_types", "not.a.type"), Code: apicode.InvalidQuery},
 	},
 	"POST /api/v2/issues/{key}/handoffs": {
 		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
@@ -364,6 +381,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/asks/{id}/rewrites/stream": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},
+	"GET /api/v2/me/reviews": {
+		{Name: "a from that is after its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/me/threads": {
 		{Name: "an after outside the dismissed threads", Change: refusalQuery("after", "1"), Code: apicode.InvalidQuery},
 	},
@@ -378,43 +398,46 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-	contract := testserver.NewTourContract(t)
-	steps := testserver.TourSteps()
 	first := map[string]testserver.TourStep{}
-	for _, step := range steps {
+	for _, step := range testserver.TourSteps() {
 		if _, seen := first[step.Route()]; !seen {
 			first[step.Route()] = step
 		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, setup := step.SetupMethod(t, tour)
-			t.Run("an undeclared query key", func(t *testing.T) {
-				request := setup
-				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-				contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-			})
-			for _, missing := range step.Missing {
-				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.Naming(t, tour, route, setup)
-					contract.HoldRefusal(t, route, tour, request, missing.Code)
-				})
-			}
-			if route.Caller.Kind != core.CallerNoneForTest {
-				t.Run("no credential", func(t *testing.T) {
-					request := setup
-					request.As = testserver.TourCaller{}
-					contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-				})
-			}
-		})
 	}
-	tour.WalkRefusals(t, "tourRefusals", tourRefusals, first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
-		if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
-			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
-			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
+	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		contract := testserver.NewTourContract(t)
+		for _, step := range steps {
+			t.Run(step.NameMethod(), func(t *testing.T) {
+				route := tour.StepRoute(t, step)
+				tour, setup := step.SetupMethod(t, tour)
+				t.Run("an undeclared query key", func(t *testing.T) {
+					request := setup
+					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
+					contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
+				})
+				for _, missing := range step.Missing {
+					t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+						request := missing.Naming(t, tour, route, setup)
+						contract.HoldRefusal(t, route, tour, request, missing.Code)
+					})
+				}
+				if route.Caller.Kind != core.CallerNoneForTest {
+					t.Run("no credential", func(t *testing.T) {
+						request := setup
+						request.As = testserver.TourCaller{}
+						contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
+					})
+				}
+			})
 		}
-		contract.HoldRefusal(t, route, tour, request, refusal.Code)
+		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
+			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
+				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+				t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
+			}
+			contract.HoldRefusal(t, route, tour, request, refusal.Code)
+		})
 	})
 }
 
@@ -532,7 +555,7 @@ func refusalWithoutWindow(_ *testing.T, _ *testserver.RouteTour, request testser
 func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request = refusalWithoutWindow(t, tour, request)
 	to := time.Now().UTC()
-	request.Query.Set("from", to.Add(-api.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
+	request.Query.Set("from", to.Add(-search.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
 	request.Query.Set("to", to.Format(time.RFC3339))
 	return request
 }

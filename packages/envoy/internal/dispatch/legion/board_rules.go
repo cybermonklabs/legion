@@ -4,7 +4,7 @@ package legion
 // carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
 // the issue waits — which read that table. Three readers place an issue by phase: the board
 // route, which draws its cards in the columns and writes the reason on a card
-// (internal/dispatch/api/legion_board.go), the metrics, which key each issue's hours by the same
+// (internal/dispatch/api/legion/legion_board.go), the metrics, which key each issue's hours by the same
 // columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
 // for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
 // here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
