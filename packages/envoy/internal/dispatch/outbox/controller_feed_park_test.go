@@ -105,6 +105,27 @@ func TestAFeedWhoseControllerRoleHolderIsGoneIsNotParked(t *testing.T) {
 	}
 }
 
+// TestAPublisherWithNoClaimWatchRetriesAFeedWhoseRoleNobodyClaimed: a publisher with no claim
+// watch has nothing that releases a parked feed, so a feed whose controller role nobody claimed
+// backs off with its attempt counted and a timed retry, as it did before parking.
+func TestAPublisherWithNoClaimWatchRetriesAFeedWhoseRoleNobodyClaimed(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	seedProject(t, rig.database)
+	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+	deps := rig.deps()
+	deps.WatchControllerClaims = nil
+	outbox := holding(t, deps)
+	outbox.scan(t.Context(), unfenced{})
+	if row := readFeedRowState(t, rig.database, event.ID); row.attempts != 1 || row.parked || row.published {
+		t.Errorf("with no claim watch the feed of an unclaimed role has %d attempts, parked %t, published %t, want one attempt and a timed retry",
+			row.attempts, row.parked, row.published)
+	}
+	if _, timed := outbox.nextRetry(t.Context(), false); !timed {
+		t.Error("with no claim watch the outbox times no retry of the feed of an unclaimed role")
+	}
+}
+
 // TestTheOldestUnsentGaugeSkipsAParkedFeedAndCountsAHeldRolesFeed: beside an older parked feed of
 // TT, a feed of HELD backed off for its holder's answer stays owed, so the gauge reads the held
 // feed's age, and the outbox times a retry for it.
