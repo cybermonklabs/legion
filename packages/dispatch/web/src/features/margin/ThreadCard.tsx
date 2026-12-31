@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -572,7 +572,7 @@ export function ThreadCard({
         aria-current={active ? "true" : undefined}
         aria-busy={pendingAction || undefined}
         aria-expanded={expanded}
-        className={`rounded-xl border p-3 text-sm shadow-sm ${
+        className={`rounded-lg border p-3 text-sm shadow-sm ${
           active || hovered ? `${selectedCardBorder} ${selectedCardBg}` : card
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
@@ -790,9 +790,8 @@ export function ThreadCard({
             )}
           </>
         ) : (
-          <button
+          <TextButton
             aria-expanded={false}
-            className={`block w-full text-left ${textPrimaryOnSurface}`}
             onClick={(event) => {
               if (event.target instanceof Element && event.target.closest("a") !== null) return;
               if (
@@ -805,10 +804,11 @@ export function ThreadCard({
               onToggle();
             }}
             ref={expandButton}
-            type="button"
+            tone="inherit"
+            wrap
           >
             {}
-            <span className="block w-full">
+            <span className={`block w-screen max-w-full ${textPrimaryOnSurface}`}>
               {showSuggestionDiff ? (
                 <>
                   {root.anchor?.orphaned ? (
@@ -859,7 +859,7 @@ export function ThreadCard({
                 </p>
               )}
             </span>
-          </button>
+          </TextButton>
         )}
         {keptReply}
         {keptReplyToDeleted}
