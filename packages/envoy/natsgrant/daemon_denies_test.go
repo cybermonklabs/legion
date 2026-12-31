@@ -187,3 +187,15 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestAScopedDaemonReadsOfGitHubTheRepositoryCacheAlone(t *testing.T) {
+	t.Parallel()
+	const lane = "notifications.github.>"
+	rows, err := natsgrant.DaemonConsumers(scopedProjects[0])
+	require.NoError(t, err)
+	for _, row := range rows {
+		require.False(t, natsgrant.SubjectsOverlap(row.Filter, lane), "%s reads %s", row.Name, row.Filter)
+	}
+	heard := slices.DeleteFunc(scopedFixture(t).Subscribe, func(entry string) bool { return !natsgrant.SubjectsOverlap(entry, lane) })
+	require.Equal(t, []string{"notifications.github.repository_cache"}, heard)
+}
