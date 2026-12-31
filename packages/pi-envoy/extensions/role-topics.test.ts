@@ -302,6 +302,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   beforeAll(async () => {
     stack = await startEnvoyStack({
       work: stackDirectory,
+      privateProjectsSynced: true,
       listenerEnv: {
         ENVOY_WEBHOOKS: "slack",
         ENVOY_SLACK_SIGNING_SECRET: SIGNING_SECRET,
