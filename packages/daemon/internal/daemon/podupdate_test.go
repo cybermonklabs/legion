@@ -1594,14 +1594,25 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	rows := rig.rows(record.OutboxKindControllerNotice)
-	if len(rows) != 1 {
+	var rows []record.OutboxRow
+	for _, row := range rig.rows("notice") {
+		var told struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(row.Payload, &told); err != nil {
+			t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if told.Kind == "update-stalled" {
+			rows = append(rows, row)
+		}
+	}
+	if controller := rig.rows("controller_notice"); len(rows) != 1 || len(controller) != 0 {
 		var calls []string
 		for _, call := range rig.rt.Calls() {
 			calls = append(calls, call.Method)
 		}
-		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
-			len(rows), strings.Join(calls, " "), rig.logs.String())
+		t.Fatalf("the architect was told %d times and the controller %d times, want the architect once past the round's bound and the controller never\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(rows), len(controller), strings.Join(calls, " "), rig.logs.String())
 	}
 	var payload struct {
 		Update struct {
