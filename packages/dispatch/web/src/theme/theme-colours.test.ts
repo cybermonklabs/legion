@@ -171,6 +171,7 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+  ["disclosure", "light-dark(var(--color-slate-600), var(--color-slate-400))"],
 ];
 
 const TINT_CONSUMERS: readonly (readonly [
@@ -487,11 +488,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "border=page-ink/slate-100",
     "text=page-paper/slate-950",
   ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
+  "classes.ts › pageComposer.field": ["text=page-ink/slate-100"],
   "classes.ts › pageComposer.option": [
     "aria-pressed:bg=page-waiting-tint/orange-950",
     "aria-pressed:text=page-ink/slate-100",
@@ -1061,7 +1058,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)

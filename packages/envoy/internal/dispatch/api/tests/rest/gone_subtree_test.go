@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -106,10 +107,10 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 		"finding": ownFinding,
 	} {
 		refused := asAgent(apitest.StatePath(rig.Issue, address, "state"), map[string]any{"state": graphstore.StateGone})
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), api.CodeStateNotPermittedForTest) ||
+		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), apicode.StateNotPermitted.V1Name()) ||
 			!strings.Contains(refused.Body.String(), address) {
 			t.Errorf("the agent's gone on its own %s %s answers %d %s, want 403 %s naming it: a person alone takes a %s to gone",
-				name, address, refused.Code, refused.Body.String(), api.CodeStateNotPermittedForTest, name)
+				name, address, refused.Code, refused.Body.String(), apicode.StateNotPermitted.V1Name(), name)
 		}
 		if state := testserver.StoredNodeOf(t, rig.Database, address).State; state != graphstore.StateLive {
 			t.Errorf("after the agent's gone on its own %s %s, it is %s, want the live it held", name, address, state)
@@ -221,11 +222,11 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			refused = refusal.Code == api.CodeStateNotPermittedForTest && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == apicode.StateNotPermitted.V1Name() && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
 			t.Errorf("%s answers %d %s, want 403 %s naming %s: a person alone takes a lens, a finding, a risk or a constraint to gone, its author included",
-				name, response.Code, response.Body.String(), api.CodeStateNotPermittedForTest, address)
+				name, response.Code, response.Body.String(), apicode.StateNotPermitted.V1Name(), address)
 		}
 		after := testserver.StoredStateOf(t, settle.Database, address)
 		if after.State != held.State {
@@ -309,8 +310,8 @@ func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
 	requireGoneNamed := func(name string, response *httptest.ResponseRecorder, address string) {
 		t.Helper()
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-		if response.Code != http.StatusConflict || refusal.Code != api.CodeNodeGoneForTest || !graphstoretest.NamesAsAWord(refusal.Error, address) {
-			t.Errorf("%s answers %d %s, want 409 %s naming %s", name, response.Code, response.Body.String(), api.CodeNodeGoneForTest, address)
+		if response.Code != http.StatusConflict || refusal.Code != apicode.NodeGone.V1Name() || !graphstoretest.NamesAsAWord(refusal.Error, address) {
+			t.Errorf("%s answers %d %s, want 409 %s naming %s", name, response.Code, response.Body.String(), apicode.NodeGone.V1Name(), address)
 		}
 	}
 	nobodysID := uuid.NewString()
@@ -425,7 +426,7 @@ func TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused(t *testing.T) {
 	asked := "a finding asked for project under alice's author-only lens " + lens.Address
 	answer := apitest.RequireRefusedNaming(t, asked, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
 		"text": "Every reader would see this.", "visibility": graphstore.VisibilityProject}, "alice"),
-		http.StatusBadRequest, api.CodeVisibilityWiderThanParentForTest, lens.Address)
+		http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), lens.Address)
 	if !strings.HasPrefix(answer.Error, lens.Address+"#b-") {
 		t.Errorf("%s is refused %q, want it to name the finding it drew, %s#b-<id>, first", asked, answer.Error, lens.Address)
 	}

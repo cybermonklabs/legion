@@ -1234,6 +1234,7 @@ func checkOriginalRecord[T any](t *testing.T, row model.Event, stored apitest.Re
 const recordRevokedReader = "record-reader@example.com"
 
 type recordAccessRaceGate struct {
+	socket  bool
 	armed   atomic.Bool
 	ready   chan struct{}
 	release chan struct{}
@@ -1242,7 +1243,7 @@ type recordAccessRaceGate struct {
 type recordAccessRacingQuery struct{}
 
 func (gate *recordAccessRaceGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	if query.SQL == access.VisibleProjectsSQL && len(query.Args) > 0 {
+	if !gate.socket && query.SQL == access.VisibleProjectsSQL && len(query.Args) > 0 {
 		if person, ok := query.Args[0].(*string); ok && person != nil && *person == recordRevokedReader && gate.armed.CompareAndSwap(true, false) {
 			return context.WithValue(ctx, recordAccessRacingQuery{}, true)
 		}
@@ -1272,7 +1273,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, surface := range []string{"rest-v1", "rest-v2", "live", "resumed"} {
 		t.Run(surface, func(t *testing.T) {
-			gate := &recordAccessRaceGate{ready: make(chan struct{}), release: make(chan struct{})}
+			gate := &recordAccessRaceGate{socket: !strings.HasPrefix(surface, "rest-"), ready: make(chan struct{}), release: make(chan struct{})}
 			resume := sync.OnceFunc(func() { close(gate.release) })
 			defer resume()
 			// Drive the real event relay without consuming access notices. The event read must
@@ -1327,10 +1328,8 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 					since = testserver.SubscribeEvents(t, approved, "events", nil)
 					beforeRevoke = new(writeSignedSightStep(t, rig, apitest.PrivateTestProject, private))
 					apitest.WaitUntil(t, "the resumed record is in the relay's committed range", func() bool {
-						relay := (*api.ServerEventRelayForTest(rig.Served))
-						core.EventStreamRelayMuForTest(relay).Lock()
-						defer core.EventStreamRelayMuForTest(relay).Unlock()
-						return core.EventStreamRelayGenerationForTest(relay) != nil && core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay)) >= beforeRevoke.ID
+						state := (*api.ServerEventRelayForTest(rig.Served)).StateForTest()
+						return state.Running && state.Published >= beforeRevoke.ID
 					})
 					gate.armed.Store(true)
 					testserver.SendEventsSubscribe(t, socket, "events", &since)
