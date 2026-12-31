@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
@@ -42,6 +43,7 @@ go_library(
         "filter_subject.go",
         "github_rate_publish.go",
         "handover_notice.go",
+        "heard_errors.go",
         "hub_build.go",
         "intake.go",
         "keeper.go",
@@ -247,6 +249,7 @@ go_test(
         "handle_move_wait_test.go",
         "handshake_refusal_test.go",
         "held_test.go",
+        "hidden_refusal_test.go",
         "holds_within_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
@@ -553,6 +556,73 @@ go_test_part(
         anchored(ALONE),
     ],
     shared = True,
+)
+
+# keep
+go_test(
+    name = "hidden_refusal_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["hidden_refusal_test.go"],
+    deadline = 60,
+    embed = [":bus"],
+    tags = ["manual"],
+    x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+_CONTROLS = [(
+    "control_" + fault.replace("-", "_"),
+    fault,
+    filter,
+    message,
+) for fault, filter, message in [
+    ("hidden-subscription-refusal-accepted", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/SubscribeAccepted_refused_between_two_slow_consumers_and_before_another_refusal", "the subscription = <nil>, want refused true"),
+    ("any-refusal-refuses-the-send", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/a_core_send_granted_before_another_refusal", "the core subscription: accepted false"),
+    ("slow-consumer-refuses-the-send", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/a_core_send_granted_before_a_slow_consumer", "the core subscription: accepted false"),
+    ("replaced-connection-judged-by-the-old-ones-error", "TestASubscriptionOnAReplacedConnectionIsJudgedByTheNewOnesErrors/refused", "the subscription on the new connection = <nil>"),
+    ("refusal-behind-broken-headers-accepted", "TestASubscriptionWaitsUntilTheErrorThatHidesItsRefusalIsHandled/a_message_with_broken_headers", "an answer to the refused subscription before the client has handled its refusal yielded"),
+    ("subscription-over-the-limit-accepted", "TestASubscriptionBesideTheConnectionsLimitIsNotAccepted/it_is_over_the_limit", "the subscription = <nil>, want"),
+    ("late-refusal-loses-its-mark", "TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement", "CoreSubOK reads true for a core subscription that the server refused"),
+    ("refusal-while-the-link-is-down-answers-the-stored-publish", "TestAnOlderRefusalHandledWhileTheLinkIsDownNeverAnswersAStoredPublish", "an answer to the stored publish while the link is down yielded"),
+    ("older-refusal-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/it_is_the_last_error_of_the_connection", "an answer to the stored publish before its acknowledgement yielded"),
+    ("refusal-before-a-reconnect-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_reconnect_came_after_it", "an answer to the stored publish before its acknowledgement yielded"),
+    ("refusal-behind-a-slow-consumer-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_slow_consumer_hides_it_and_one_came_before_it", "an answer to the stored publish before its acknowledgement yielded"),
+    ("last-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_before_the_read", "the older refusal answered it"),
+    ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_during_the_read", "the older refusal answered it"),
+]]
+
+# keep
+[go_control_run_test(
+    name = name,
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = filter,
+    library = ":bus",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":hidden_refusal_control_test",
+) for name, fault, filter, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/bus/faults/"],
+    runs = [":" + control[0] for control in _CONTROLS],
 )
 
 # keep
