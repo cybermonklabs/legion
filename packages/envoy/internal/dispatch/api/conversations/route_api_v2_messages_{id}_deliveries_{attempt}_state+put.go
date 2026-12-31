@@ -29,15 +29,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"an older attempt without eligible proof (409 ACCEPT_STALE). A session that reports the message as saved says that its " +
 			"conversation already has it: the same checks hold, but no time limit, and first_handling is not read. Answers the attempt with accepted_at and accepted_as " +
 			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
-			"session accepting or saving an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
+			"session accepting or saving an attempt it already accepted answers 200 the same and writes nothing. The accept that is " +
+			"recorded puts envoy_stored_at and plugin_receipt_to_accept_ms in the request log; where either is absent or is " +
+			"not a value its schema takes, the log gets neither and the accept is not refused. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
 		Handler:  (&Server{Server: s}).putDeliveryStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
-			"accepted": reflect.TypeFor[acceptDeliveryStateInput](),
-			"saved":    reflect.TypeFor[acceptDeliveryStateInput](),
+			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
+			"saved":    reflect.TypeFor[AcceptDeliveryStateInput](),
 		}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.AcceptedDelivery{}},
 		Scope: core.ScopeSessionForAPI,
