@@ -16,7 +16,14 @@ type StagingSelection struct {
 	Drops       []StagingDrop
 }
 
+// SelectStagingCandidates selects the candidates that can start from group, and the drops of the
+// others. A candidate that group omits because the window has not read its checks at its head
+// (checksUnreadIn) is a fact still owed: the selection then does not match, so a pending half
+// waits whole, with no drop, until the window reads them.
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
+	if slices.ContainsFunc(candidates, func(m Member) bool { return checksUnreadIn(group, m) }) {
+		return StagingSelection{}
+	}
 	var out StagingSelection
 	for _, m := range candidates {
 		current, known := memberNumber(group.Members, m.Number)
@@ -62,6 +69,19 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		return !slices.ContainsFunc(out.Members, func(m Member) bool { return m.Number == number })
 	})
 	return out
+}
+
+// checksUnreadIn reports whether group omits m, at m's head, because the window has not read its
+// checks there.
+func checksUnreadIn(group Group, m Member) bool {
+	if _, known := memberNumber(group.Members, m.Number); known {
+		return false
+	}
+	return slices.ContainsFunc(group.Verdicts, func(v WindowVerdict) bool {
+		return v.Number == m.Number && v.Head == m.Head && v.Fact == WindowFactChecksUnread
+	}) || slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool {
+		return l.Number == m.Number && l.Head == m.Head && l.Reason == LeftOutFactNotRead && l.Fact == LeftOutFactChecks
+	})
 }
 
 type StagingSelectionReader interface {

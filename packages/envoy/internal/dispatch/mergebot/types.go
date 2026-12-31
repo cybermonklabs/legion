@@ -79,7 +79,8 @@ type Group struct {
 // kept it from judging it (WindowFactDraft; WindowFactOtherTrunk, with the trunk in Trunk and the
 // default branch in DefaultBranch; or WindowFactUnjudged), and Line is empty: the cause that names
 // it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
-// pass to the next.
+// pass to the next. Where the window has not read its checks at that head, Fact is
+// WindowFactChecksUnread and Line is empty, whatever the window's verdict.
 type WindowVerdict struct {
 	Number        int
 	Head          string
@@ -90,7 +91,7 @@ type WindowVerdict struct {
 	Named         []int
 }
 
-// The snapshot facts for which the merge window gives a pull request of its read no verdict.
+// The snapshot facts that a WindowVerdict names in place of the window's verdict line.
 const (
 	// WindowFactDraft is a draft that is not in the merge queue.
 	WindowFactDraft = "draft"
@@ -98,6 +99,10 @@ const (
 	WindowFactOtherTrunk = "other_trunk"
 	// WindowFactUnjudged is a pull request the window read and gave no verdict for another reason.
 	WindowFactUnjudged = "unjudged"
+	// WindowFactChecksUnread is a pull request whose checks the window has not read at its head, as
+	// after a loss of CI messages, until Dispatch proves the head's commit again. A pending half
+	// waits for that read (SelectStagingCandidates): it is a fact still owed, not a cause to leave.
+	WindowFactChecksUnread = "checks_unread"
 )
 
 // LandingWait is why a land-mode group does not land once its staging passes, a code and never

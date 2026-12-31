@@ -423,6 +423,9 @@ admission, exact heads, exclusions, unit holds and cooldowns before starting a h
 half emptied by eligibility can be consumed without an empty staging or throwaway CI run. A
 cooldown-blocked half stays pending, and another eligible half can proceed. Fresh head-read
 failures also leave the half pending while the latest group's ready members can be considered.
+A half with a member whose checks the window has not read at its head stays pending the same
+way: the latest group records that member with the window evidence `checks_unread`, and no part
+of the half starts and no member of it leaves until the window reads those checks.
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 

@@ -163,6 +163,13 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 	}
 	var out []WindowVerdict
 	judged := map[int]bool{}
+	for _, p := range in.Snapshot.PullRequests {
+		if wanted[p.Number] && checksUnread(p, in.Snapshot) {
+			out = append(out, WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactChecksUnread})
+			judged[p.Number] = true
+			delete(wanted, p.Number)
+		}
+	}
 	for _, h := range in.Evaluation.Heads {
 		for _, v := range h.PullRequests {
 			if v.Kind == mergewindow.MergeGroup {
