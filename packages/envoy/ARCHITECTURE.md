@@ -744,11 +744,12 @@ The three share one module, which pins their dependency versions, and one image;
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
-  Only while such a reader subscribes, the relay reads above the horizon after a notification, and again when one of the limits below had cut a read short and the ordered feed has since made room.
+  Only while such a reader subscribes, the relay reads above the horizon after a notification, and again when the limit of 10,000 below had cut a read short and the ordered feed has since made room.
   These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
   One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
   A late one stays in PostgreSQL until its cancel arrives, so that wait begins only once the driver has ended it and cleaned its connection up (`readEventsAhead`), and one read ahead runs at a time.
-  The driver gives that at most 15 s: a statement that the cancel never reached then runs on to its role's `statement_timeout`, and only then can a second one run beside it.
+  The driver tries that for at most 15 s, and not at all where the connection itself broke.
+  A statement that no cancel reached then runs on, to its role's `statement_timeout` at most, and the next one can run beside it.
   A request that takes the other free connection in the same moment can make the ordered feed wait for the read ahead's connection, for the 500 ms and that cleanup.
   The ordered feed later hands on what the read ahead did not, so each event comes at most once.
   The relay remembers at most 10,000 events that it handed on ahead, open gaps included, and at most 1,000 of these gaps.
@@ -756,7 +757,7 @@ The three share one module, which pins their dependency versions, and one image;
   The start of the relay waits for the horizon, so the first subscriber of either feed waits for the writes that are open then.
   A read ahead begins only after the ordered feed's read has succeeded, so an ordered read that keeps failing holds back both feeds.
   Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
-  That payload also holds fields for the server alone, such as `result_sources`, `event_projects` and each reference's `project`, so its reader passes no payload on, or only what `EventAnswerPayload` leaves of it.
+  That payload also holds fields for the server alone, such as `result_sources`, `event_projects` and each reference's `project`, so its reader passes no payload on, and sends a page only what `EncodeLiveEvent` makes of the event.
   The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
 

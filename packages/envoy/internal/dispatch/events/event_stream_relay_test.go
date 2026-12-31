@@ -570,48 +570,59 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 
 func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) {
 	t.Parallel()
-	database := openRelayLog(t)
-	gated := &gatedHorizonDB{Pool: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
-	horizon := NewHorizon(gated)
-	deps := newRelayDeps(t, database)
-	deps.Horizon = func() *Horizon { return horizon }
-	relay, _, fake := newCountedRelay(t, deps)
-	reads := reportRelayReads(relay)
-	subscription, _, _ := subscribeRelay(t, relay)
-	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+	const byCursor, byPage, byReadAhead = "by the check of its cursor", "by an ordered page", "by a read ahead"
+	for _, found := range []string{byCursor, byPage, byReadAhead} {
+		t.Run(found, func(t *testing.T) {
+			t.Parallel()
+			database := openRelayLog(t)
+			gated := &gatedHorizonDB{Pool: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
+			horizon := NewHorizon(gated)
+			deps := newReadAheadDeps(t, database)
+			deps.Horizon = func() *Horizon { return horizon }
+			page, ahead := stopBeforePage(&deps), stopBeforeReadAhead(&deps)
+			relay, fake, _ := newReadAheadRelay(t, deps)
+			turn := stopBeforeTurn(t, relay)
+			reads := reportRelayReads(relay)
+			log := logCommitted(t, relay)
+			awaitCatchUp(t, fake, database, relay, reads)
 
-	gated.armed.Store(true)
-	done := make(chan error, 1)
-	go func() {
-		_, err := horizon.Safe(t.Context())
-		done <- err
-	}()
-	letGo := sync.OnceFunc(func() { close(gated.release) })
-	testcleanup.Add(t, letGo)
-	testwait.Receive(t, "an observation of the old log to read it", gated.observed)
-	resetEventLog(t.Context(), t, database)
-	commitHorizonEvent(t.Context(), t, database)
-	untilOn(t, fake, database, "the subscription to end at the reset", func() bool {
-		select {
-		case event, open := <-subscription:
-			if open {
-				t.Fatalf("the relay published event %d across the reset", event.Event.ID)
+			switch found {
+			case byPage:
+				page.armed.Store(true)
+				commitHorizonEvent(t.Context(), t, database)
+				page.await(t, fake, database, "the ordered feed to stop before its page")
+			case byReadAhead:
+				ahead.holdTurn(t, fake, database, relay)
+				turn.holdTurn(t, fake, database, relay)
 			}
-			return true
-		default:
-			return false
-		}
-	})
-	letGo()
-	if err := testwait.Receive(t, "the held observation's caller to answer", done); err != nil {
-		t.Fatalf("observe across the reset: %v", err)
-	}
-	log, err := eventLogIdentity(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if safe, of := horizon.ProvenLog(); of != log {
-		t.Errorf("the horizon proves event %d of the log %q after the relay found the reset, want one of the log %q", safe, of, log)
+			gated.armed.Store(true)
+			done := make(chan error, 1)
+			go func() {
+				_, err := horizon.Safe(t.Context())
+				done <- err
+			}()
+			record := sync.OnceFunc(func() { close(gated.release) })
+			testcleanup.Add(t, record)
+			testwait.Receive(t, "an observation of the old log to read it", gated.observed)
+			resetEventLog(t.Context(), t, database)
+			commitHorizonEvent(t.Context(), t, database)
+			page.letGo()
+			ahead.letGo()
+			log.awaitResetEnd(t, fake, database)
+			turn.letGo()
+
+			record()
+			if err := testwait.Receive(t, "the held observation's caller to answer", done); err != nil {
+				t.Fatalf("observe across the reset: %v", err)
+			}
+			identity, err := eventLogIdentity(t.Context(), database.Pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if safe, of := horizon.ProvenLog(); of != identity {
+				t.Errorf("the horizon proves event %d of the log %q after the relay found the reset, want one of the log %q", safe, of, identity)
+			}
+		})
 	}
 }
 

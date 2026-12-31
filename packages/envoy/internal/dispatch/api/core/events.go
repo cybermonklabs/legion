@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -227,14 +228,13 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 	return page, stored, log, nil
 }
 
-// Past ctx's end, pgx cancels the statement in the background, and PostgreSQL runs it until that
-// cancel arrives. readEventsAhead waits for that end, so that its caller's next try runs beside no
-// statement of the last one. The wait has pgx's bound of 15 s, and ends with lifetime.
 func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
 	conn, err := s.Deps.Store.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, "", err
 	}
+	ctx, unmark := poolguard.HoldsConnection(ctx)
+	defer unmark()
 	driver := conn.Conn().PgConn()
 	defer func() {
 		closed := driver.IsClosed()

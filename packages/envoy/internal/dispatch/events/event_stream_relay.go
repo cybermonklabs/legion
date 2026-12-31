@@ -106,7 +106,8 @@ type RelayedEvent struct {
 // as the ordered feed hands them on, and stored as their writers stored them.
 // ReadAhead answers, as stored, in ID order and from one statement, at most limit committed events
 // with IDs above after, and each committed event whose ID is in ids. Past its context's end it
-// returns only once PostgreSQL has ended its statement, or the relay's lifetime has ended.
+// returns only once the driver has ended its statement or, after at most 15 s, given up on that, or
+// the relay's lifetime has ended.
 // Each also answers the identity of the log it read, from the statement that read the events (OnLog),
 // and does so where it finds none.
 // PageLimit is the most the relay asks either for. Encode is the frame an event is sent as, Log the
@@ -141,11 +142,10 @@ type EventStreamRelay struct {
 
 	running duty.Work
 
-	mu         sync.Mutex
-	starting   chan struct{}
-	startsRead int
-	generation *relayGeneration
-	// A read ahead can outlast the generation that began it, and only one may run.
+	mu           sync.Mutex
+	starting     chan struct{}
+	startsRead   int
+	generation   *relayGeneration
 	readingAhead bool
 }
 
@@ -476,7 +476,6 @@ func (r *EventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) 
 	if !EventLogWasReset(cursor, at, maxID, cursorAt) {
 		return false, true
 	}
-	r.deps.Horizon().Reset()
 	r.endReset(g)
 	return true, true
 }
@@ -488,6 +487,7 @@ func (r *EventStreamRelay) endReset(g *relayGeneration) {
 }
 
 func (r *EventStreamRelay) endResetLocked(g *relayGeneration) {
+	r.deps.Horizon().Reset()
 	r.endLocked(g)
 	slog.Warn("dispatch: the event log was reset; the event stream relay ended its open subscriptions", "cursor", g.cursor)
 }

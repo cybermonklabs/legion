@@ -59,7 +59,7 @@ type CommittedSubscription struct {
 // person may see the event and each project that its references name. The access by which a person
 // may see a recorded plan also decides what that person sees of it. The stored payload also holds
 // fields for the server alone, such as result_sources, event_projects and each reference's project:
-// pass no payload on, or only what the API's EventAnswerPayload leaves of it.
+// pass no payload on, and send a page only what the API's EncodeLiveEvent makes of the event.
 // A reset of the log, or a statement that rewrites its table into a new file, ends the subscription
 // at the relay's next look at the log. A reset that leaves the log empty brings about no look, so
 // the subscription then stands until the next commit.

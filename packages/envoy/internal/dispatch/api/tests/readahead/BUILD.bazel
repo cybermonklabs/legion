@@ -7,6 +7,7 @@ go_test(
     size = "small",  # keep
     timeout = "short",  # keep
     srcs = ["statement_end_test.go"],
+    race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",

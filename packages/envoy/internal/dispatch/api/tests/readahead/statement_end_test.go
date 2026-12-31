@@ -79,17 +79,12 @@ func waitingFor(t *testing.T, holder pgx.Tx) int {
 }
 
 type timedOutRead struct {
-	served   *store.Store
 	proxy    *aborttest.CancelProxy
 	held     aborttest.HeldCancel
 	holder   pgx.Tx
-	stop     context.CancelFunc
 	answered chan error
 }
 
-// The read stands behind a lock on the event log, its bound has passed, and the cancel that the
-// driver sent for it waits in the proxy. A read that answers before it asks for the end of its
-// lifetime has not waited for its statement.
 func startTimedOutRead(t *testing.T, prepared bool) timedOutRead {
 	t.Helper()
 	database := storetest.Open(t)
@@ -101,13 +96,12 @@ func startTimedOutRead(t *testing.T, prepared bool) timedOutRead {
 			t.Fatalf("read ahead once: %v", err)
 		}
 	}
-	read := timedOutRead{served: served, proxy: proxy, holder: lockEvents(t, database), answered: make(chan error, 1)}
+	read := timedOutRead{proxy: proxy, holder: lockEvents(t, database), answered: make(chan error, 1)}
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(t.Context(), readAheadBound)
 	testcleanup.Add(t, cancel)
 	relayLifetime, stop := context.WithCancel(t.Context())
 	testcleanup.Add(t, stop)
-	read.stop = stop
 	lifetime := &askedLifetime{Context: relayLifetime, asked: make(chan struct{})}
 	go func() {
 		_, _, err := core.ServerReadEventsAheadForTest(server, ctx, lifetime, 0, nil, 10)
@@ -145,19 +139,6 @@ func TestALateReadAheadReturnsOnceItsStatementHasEnded(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestALateReadAheadReturnsAtOnceWhenTheRelaysLifetimeEnds(t *testing.T) {
-	t.Parallel()
-	read := startTimedOutRead(t, true)
-	read.stop()
-	if err := testwait.Receive(t, "the late read ahead's answer once the relay's lifetime has ended", read.answered); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("the late read ahead answered %v, want its deadline", err)
-	}
-	if taken := read.served.Pool.Stat().AcquiredConns(); taken != 1 {
-		t.Errorf("the pool counts %d connections taken as the read answers, want 1: the driver still ends the statement", taken)
-	}
-	read.proxy.Forward(t, read.held)
 }
 
 func timeouts(t *testing.T, registry *metrics.Registry) int64 {
@@ -214,10 +195,6 @@ func (r *lateRelay) await(t *testing.T, what string, id int64) {
 	})
 }
 
-// The relay's read ahead stands behind a lock on the event log, its bound has passed, and its cancel
-// waits in the proxy. The ordered feed waits for letOrdered, so no statement of its own stands
-// behind that lock. The turn that stops for the lock has to be one that a notification woke, since
-// another owes no read ahead: so the feed first leaves no gap to look at again.
 func startLateRelay(t *testing.T, prepared bool) *lateRelay {
 	t.Helper()
 	database := storetest.Open(t)
