@@ -141,6 +141,7 @@ interface ProcessOptions {
   readonly link?: Pick<ModLink, "connected" | "request">
   readonly now?: () => number
   readonly opened?: RecordView
+  readonly refusesRow?: () => "keeps the prompt" | "drops the prompt" | undefined
 }
 
 const never = (): Promise<never> => new Promise(() => undefined)
@@ -213,6 +214,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         writer.rowRefused(claim, "unsaved")
         return { drop: "a hook refused the row" }
       }
+    }
+    const refusal = options.refusesRow?.()
+    if (refusal !== undefined) {
+      writer.rowRefused(claim, "refused")
+      return refusal === "keeps the prompt" ? { text } : { drop: "another plugin denied the row" }
     }
     const row = { sessionId, uuid, text }
     const started = { type: "user", sessionId, uuid, origin: OWN }
@@ -1550,3 +1556,60 @@ test("a store that cannot save an open card leaves its frame unanswered", async 
   await until("the first answer", () => answered.size === 1)
   expect(await running.owed()).toEqual(CARDS.slice(0, 1))
 })
+
+const REVIEW_IDLE = [
+  ["the newest", IDLE],
+  ["the oldest", { claudeVersion: MOD_MIN_CLAUDE_VERSION, isIdle: true, holdsRequests: true }],
+] as const
+
+for (const [age, idle] of REVIEW_IDLE) {
+  for (const how of ["keeps the prompt", "drops the prompt"] as const) {
+    for (const [kind, words] of [
+      ["a person's message", WORDS],
+      ["an agent's message", CARD_WORDS],
+    ] as const) {
+      test(`REVIEW ${age} Claude Code, ${how}: ${kind} whose row is refused twice goes back each time, and its third copy shows once`, async () => {
+        const at = await conversation()
+        let refusals = 2
+        const running = busyProcess(at, {
+          ...idle,
+          refusesRow: () => (refusals-- > 0 ? how : undefined),
+        })
+        const send = () =>
+          words === WORDS
+            ? running.send(FIRST)
+            : (() => {
+                const state = { done: false, failed: false }
+                const settled = running.card(words).then(
+                  () => void (state.done = true),
+                  () => void (state.failed = true),
+                )
+                return { state, settled }
+              })()
+        for (let copy = 0; copy < 2; copy += 1) {
+          const sent = send()
+          await until("the refused copy to go back", () => sent.state.failed || sent.state.done)
+          expect(sent.state).toEqual({ done: false, failed: true })
+        }
+        expect(await at.showing(words)).toEqual([])
+        expect(running.told).toEqual([])
+        expect(running.writer.idle()).toBe(true)
+        const last = send()
+        await until("the row of the third copy", () => running.known.length === 1)
+        running.writer.turnStarted(TURN)
+        running.request()
+        await last.settled
+        expect(last.state.done).toBe(true)
+        expect((await at.showing(words)).map(saysRepeat)).toEqual([false])
+        expect(await running.outcomes()).toEqual(["conversation"])
+        expect(running.told).toEqual([])
+        await running.end()
+
+        const next = await restarted(at, idle)
+        if (words === WORDS) await next.send(FIRST).settled
+        else await next.card(words)
+        expect(await at.showing(words)).toHaveLength(1)
+      }, 10_000)
+    }
+  }
+}
