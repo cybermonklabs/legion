@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2535,7 +2535,7 @@
+ 	}
+ 	switch {
+ 	case index != 0:
+-	case importPath == "fmt" && name == "Sprintf":
++	case false && importPath == "fmt" && name == "Sprintf":
+ 		return flow.sprintf(call, env)
+ 	case importPath == "strings" && name == "Join" && len(call.Args) == 2:
+ 		return flow.join(arg(0), arg(1), call.Pos())

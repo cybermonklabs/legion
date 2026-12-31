@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -317,7 +317,7 @@
+ 	reached := map[*goPackage]bool{}
+ 	var queue []*goPackage
+ 	var summary shippedSummary
+-	images, why := imageMains(sources, modules)
++	images, why := imageMains(nil, modules)
+ 	for _, dir := range slices.Sorted(maps.Keys(images)) {
+ 		if why == "" && !slices.ContainsFunc(byDir[dir], func(pkg *goPackage) bool { return pkg.name == "main" && mainModule(pkg.dir) }) {
+ 			why = fmt.Sprintf("%s, which an image build compiles, is no package main of the module", dir)

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/main.go b/packages/daemon/cmd/migration-rollback-check/main.go
+index aced530d0a4d..fca7ef4d483b 100644
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -127,7 +127,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
+ 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
+ 		return runReplay(out, previous, release, candidate, len(loaded), catalog)
+ 	}
+-	return errors.Join(append(problems, replayRefusals(catalog)...)...)
++	return errors.Join(problems...)
+ }
+ 
+ // runReplay is replayMigrations; a test replaces it to read the catalog check hands the replay.

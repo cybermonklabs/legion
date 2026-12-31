@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -89,7 +89,7 @@
+ 
+ // goEmbed matches a //go:embed directive as go/build finds one: at the start of a line, after
+ // spaces or tabs, as in a var block.
+-var goEmbed = regexp.MustCompile(`(?m)^[ \t]*//go:embed[ \t]+(.+)$`)
++var goEmbed = regexp.MustCompile(`(?m)^//go:embed[ \t]+(.+)$`)
+ 
+ type goPackage struct {
+ 	dir     string

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3037,7 +3037,7 @@
+ 	handles := flow.eval(sink.handle, nil)
+ 	var drivers []string
+ 	for o := range handles {
+-		if o.kind != openOrigin || !nonPostgresDrivers[o.text] {
++		if o.kind != openOrigin || o.text != "" && !nonPostgresDrivers[o.text] {
+ 			return ""
+ 		}
+ 		if !slices.Contains(drivers, o.text) {

@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -689,7 +689,6 @@
+ 		}
+ 	case *ast.CompositeLit:
+ 		flow.structStores(info, n)
+-		flow.commandLiteral(info, n, stack)
+ 	case *ast.GenDecl:
+ 		if len(stack) >= 2 {
+ 			if _, top := stack[len(stack)-2].(*ast.File); top && n.Tok == token.VAR {

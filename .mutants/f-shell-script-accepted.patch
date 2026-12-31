@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3157,7 +3157,7 @@
+ 			}
+ 		}
+ 	}
+-	if !command {
++	if false && !command {
+ 		values.add(unknownAt("a "+name+" run of a script the check cannot read", at))
+ 	}
+ 	return values, len(values) > 0

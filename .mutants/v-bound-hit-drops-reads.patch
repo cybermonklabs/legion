@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2421,9 +2421,6 @@
+ 	// read has grown; one read past maxBound gives a superset, which is also sound for this call.
+ 	key := flow.boundKey(decl, index, bound, params)
+ 	if read, ok := flow.bound[key]; ok && flow.verify(read.reads) {
+-		for node := range read.reads.nodes {
+-			flow.noteRead(node)
+-		}
+ 		return read.values
+ 	}
+ 	flow.depth++

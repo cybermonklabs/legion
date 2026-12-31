@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2166,7 +2166,7 @@
+ 		if param == nil || !ok || typed.Type == nil || !knownType(typed.Type) || !knownType(param) {
+ 			continue
+ 		}
+-		if !types.AssignableTo(typed.Type, param) {
++		if false && !types.AssignableTo(typed.Type, param) {
+ 			return false
+ 		}
+ 	}

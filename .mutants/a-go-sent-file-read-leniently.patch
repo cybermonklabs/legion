@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -585,7 +585,7 @@
+ 				}
+ 			case fileOrigin:
+ 				reader.migration = migrationOf(flow.modules.root, o.text)
+-				for _, statement := range statementsOf(flow.scope.data[o.text]) {
++				for _, statement := range sqlStatements(flow.scope.data[o.text]) {
+ 					reader.read(statement, o.text)
+ 				}
+ 				reader.migration = migrationFile{}

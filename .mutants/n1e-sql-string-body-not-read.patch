@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -528,7 +528,7 @@
+ 				continue
+ 			}
+ 			for _, statement := range parsed.GetStmts() {
+-				reader.statement(statement.GetStmt().ProtoReflect(), at)
++				_ = statement
+ 			}
+ 		}
+ 	case "plpgsql":

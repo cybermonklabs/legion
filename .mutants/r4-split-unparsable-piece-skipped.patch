@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -42,7 +42,7 @@
+ 			parsed, err := pgquery.Parse(piece)
+ 			if err == nil {
+ 				statements = append(statements, parsedStatements(parsed)...)
+-			} else if !failsAtFirstToken(piece, err) {
++			} else if false && !failsAtFirstToken(piece, err) {
+ 				statements = append(statements, nil)
+ 			}
+ 		}

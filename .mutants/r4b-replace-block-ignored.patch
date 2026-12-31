@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -157,7 +157,7 @@
+ 		case block && fields[0] == ")":
+ 			block = false
+ 			continue
+-		case !block && len(fields) == 2 && fields[0] == "replace" && fields[1] == "(":
++		case false:
+ 			block = true
+ 			continue
+ 		case !block && fields[0] == "replace":

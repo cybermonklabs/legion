@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2005,6 +2005,7 @@
+ 		return nil
+ 	}
+ 	key, value := rangeVar(rangeStmt.Key), rangeVar(rangeStmt.Value)
++	slices.Reverse(items)
+ 	for index, item := range items {
+ 		iteration := maps.Clone(env)
+ 		if iteration == nil {

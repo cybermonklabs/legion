@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1308,7 +1308,7 @@
+ 		}
+ 		return
+ 	}
+-	if !sinkMethods[name] {
++	if true || !sinkMethods[name] {
+ 		return
+ 	}
+ 	sql, table := flow.sqlArguments(info, name, call.Args)

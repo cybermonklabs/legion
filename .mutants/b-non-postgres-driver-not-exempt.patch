@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3048,7 +3048,7 @@
+ 		return ""
+ 	}
+ 	slices.Sort(drivers)
+-	return "a database/sql handle sql.Open gives for the driver " + strings.Join(drivers, ", ")
++	return ""
+ }
+ 
+ // execValues gives the SQL a command os/exec runs can send, and whether it can run an SQL client.

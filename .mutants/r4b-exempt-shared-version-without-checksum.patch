@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -247,7 +247,7 @@
+ 		if !found {
+ 			continue
+ 		}
+-		if versions.checksum && sum == migration.SHA256 || !versions.checksum && files[version{migration.Database, migration.Version}] == 1 {
++		if versions.checksum && sum == migration.SHA256 || !versions.checksum {
+ 			exempt[migration.migrationFile] = true
+ 		}
+ 	}

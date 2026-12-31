@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2706,7 +2706,7 @@
+ 		case o.kind == unknownOrigin:
+ 			values[o] = struct{}{}
+ 			continue
+-		case o.kind != listOrigin || o.loose || keyed(o):
++		case o.kind != listOrigin || keyed(o):
+ 			values.add(unknownAt("a join of a list the check cannot read in order", pos))
+ 			continue
+ 		}

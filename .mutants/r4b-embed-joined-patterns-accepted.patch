@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -771,7 +771,7 @@
+ 			}
+ 			pattern, text = text[:end], text[end:]
+ 		}
+-		if next, _ := utf8.DecodeRuneInString(text); text != "" && !unicode.IsSpace(next) {
++		if next, _ := utf8.DecodeRuneInString(text); false && text != "" && !unicode.IsSpace(next) {
+ 			return nil
+ 		}
+ 		patterns = append(patterns, pattern)

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1278,7 +1278,7 @@
+ 			return
+ 		}
+ 		fn := selection.Obj().(*types.Func)
+-		if !isInterfaceMethod(fn) {
++		if true || !isInterfaceMethod(fn) {
+ 			return
+ 		}
+ 		params := fn.Type().(*types.Signature).Params()

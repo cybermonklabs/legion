@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..91f742ba035e 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -165,7 +165,7 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayData
+ 		if err != nil {
+ 			return errors.Join(append(problems, fmt.Errorf("read the replay databases' schema_version for rollback replay: %w", err))...)
+ 		}
+-		release, err := readPreviousRelease(ctx, tx, catalog.without(exempt))
++		release, err := readPreviousRelease(ctx, tx, catalog)
+ 		if err != nil {
+ 			return errors.Join(append(problems, fmt.Errorf("read the previous schema's functions and rules for rollback replay: %w", err))...)
+ 		}

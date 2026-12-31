@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -560,7 +560,7 @@
+ 			continue
+ 		case ")":
+ 			if len(outer) > 0 {
+-				dir, outer = outer[len(outer)-1], outer[:len(outer)-1]
++				outer = outer[:len(outer)-1]
+ 			}
+ 			continue
+ 		}

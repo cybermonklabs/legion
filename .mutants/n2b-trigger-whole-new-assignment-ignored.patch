@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 25f7f9e8fc3b..69da45b8d515 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -181,7 +181,7 @@ func keyChange(definition string, keys []string) (string, error) {
+ 			inner := asMap(value)
+ 			switch kind {
+ 			case "PLpgSQL_rec":
+-				if name := row(index); name != "" {
++				if name := row(index); name == "OLD" {
+ 					change("which assigns " + name + " whole")
+ 				}
+ 			case "PLpgSQL_recfield":

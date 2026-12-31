@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -102,7 +102,7 @@
+ // statement the parser cannot read, become writes the check cannot read.
+ func (reader *sqlReader) plpgsql(definition, at string) {
+ 	functions, err := plpgsqlFunctions(definition)
+-	if err != nil || len(functions) == 0 {
++	if err != nil {
+ 		reader.unknown("PL/pgSQL the check cannot parse", at)
+ 		return
+ 	}

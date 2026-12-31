@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1505,7 +1505,7 @@
+ 		flow.update(key)
+ 	}
+ 	for key := range reads.nodes {
+-		if grew, ok := flow.grewIn[key]; ok && grew >= reads.round {
++		if grew, ok := flow.grewIn[key]; ok && grew > reads.round {
+ 			return false
+ 		}
+ 	}

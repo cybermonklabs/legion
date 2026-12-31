@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3150,7 +3150,7 @@
+ 			if shells[name] && strings.HasPrefix(o.text, "-") && !strings.HasPrefix(o.text, "--") && strings.Contains(o.text, "c") {
+ 				command = true
+ 			}
+-			for _, word := range shellWords(o.text) {
++			for _, word := range shellWords(o.text)[:0] {
+ 				if client := path.Base(word); sqlClients[client] {
+ 					values.add(unknownAt(fmt.Sprintf("a %s command that runs %s, whose SQL the check does not read", name, client), at))
+ 				}

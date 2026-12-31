@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1149,7 +1149,7 @@
+ 			} else if name.Imported().Path() == "database/sql" && f.Sel.Name == "Open" {
+ 				flow.opens = true
+ 			} else {
+-				readOnly = readOnlyCall(name.Imported().Path(), f.Sel.Name)
++				readOnly = false && readOnlyCall(name.Imported().Path(), f.Sel.Name)
+ 			}
+ 		} else {
+ 			flow.byName[f.Sel.Name] = append(flow.byName[f.Sel.Name], call)

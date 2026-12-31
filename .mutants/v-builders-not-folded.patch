@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -962,7 +962,7 @@
+ 			}
+ 		}
+ 	case token.ADD_ASSIGN:
+-		if v := localString(info, n.Lhs[0]); v != nil && len(n.Lhs) == 1 {
++		if v := localString(info, n.Lhs[0]); false && v != nil && len(n.Lhs) == 1 {
+ 			flow.builders[v] = true
+ 			return
+ 		}

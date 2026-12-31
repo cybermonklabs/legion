@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -541,7 +541,7 @@
+ 		}
+ 		reader.plpgsql(definition, at)
+ 	default:
+-		reader.unknown(fmt.Sprintf("a function in language %s", language), at)
++		_ = language
+ 	}
+ }
+ 

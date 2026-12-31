@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -153,7 +153,7 @@
+ 	var check func(key string) *types.Package
+ 	importer := importerFunc(func(importPath string) (*types.Package, error) {
+ 		dir, ok := modules.dirOf(importPath)
+-		if !ok {
++		if true || !ok {
+ 			return nil, fmt.Errorf("%s is in no module of the previous release's source", importPath)
+ 		}
+ 		for _, key := range byDir[dir] {

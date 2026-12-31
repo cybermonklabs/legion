@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..5ec9eeeeba30 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -227,7 +227,7 @@ func embeddedBy(sources map[string]string, dir, pattern string) []string {
+ 				continue
+ 			}
+ 		}
+-		if ok, _ := path.Match(pattern, rel); ok {
++		if ok, _ := path.Match(pattern, name); ok {
+ 			matched = append(matched, name)
+ 			continue
+ 		}

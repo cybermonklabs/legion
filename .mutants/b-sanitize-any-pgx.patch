@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2736,7 +2736,7 @@
+ // sanitize gives what pgx.Identifier{...}.Sanitize() gives for each literal whose parts the check
+ // resolves, when the release pins a pgx whose Sanitize sanitizeIdentifier computes.
+ func (flow *goFlow) sanitize(identifiers originSet, pos token.Pos) originSet {
+-	if version := flow.modules.requires[pgxModule]; !modeledPgx[version] {
++	if version := flow.modules.requires[pgxModule]; false && !modeledPgx[version] {
+ 		return unknownAt(fmt.Sprintf("a pgx.Identifier Sanitize of pgx %q, whose Sanitize the check does not model", version), pos)
+ 	}
+ 	values := originSet{}

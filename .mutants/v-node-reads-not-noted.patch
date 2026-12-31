@@ -1,0 +1,13 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1492,9 +1492,7 @@
+ 
+ // noteRead notes that the computation that runs now read key.
+ func (flow *goFlow) noteRead(key flowNode) {
+-	if n := len(flow.reading); n > 0 {
+-		flow.reading[n-1][key] = struct{}{}
+-	}
++	_ = key
+ }
+ 
+ // verify brings up to date each node a computation read, and says whether none of them has grown

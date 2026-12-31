@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -103,7 +103,7 @@
+ 	command, _, _ = strings.Cut(command, "\t")
+ 	switch command {
+ 	case "i", "ir", "include", "include_relative", "gexec", "copy", "!":
+-		return true
++		return false
+ 	}
+ 	return strings.HasPrefix(command, "!")
+ }

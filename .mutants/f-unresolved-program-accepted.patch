@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3110,8 +3110,7 @@
+ 					if program.kind == unknownOrigin {
+ 						why = program.text
+ 					}
+-					values.add(unknownAt("an os/exec program the check cannot resolve ("+why+"), which can be an SQL client", sink.pos))
+-					sends = true
++					_ = why
+ 					continue
+ 				}
+ 				if !sqlClients[name] && !commandWrappers[name] {

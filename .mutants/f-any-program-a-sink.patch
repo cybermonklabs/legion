@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3115,6 +3115,8 @@
+ 					continue
+ 				}
+ 				if !sqlClients[name] && !commandWrappers[name] {
++					values.add(unknownAt("a program", sink.pos))
++					sends = true
+ 					continue
+ 				}
+ 				for _, arguments := range flow.sequences(e.items[1:], env) {

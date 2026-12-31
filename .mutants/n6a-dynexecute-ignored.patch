@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 25f7f9e8fc3b..6a17053a196f 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -110,7 +110,7 @@ func (reader *sqlReader) plpgsql(definition, at string) {
+ 		walkJSON(function, func(key string, value any) {
+ 			inner := asMap(value)
+ 			switch key {
+-			case "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors":
++			case "PLpgSQL_stmt_dynfors":
+ 				reader.unknown(dynamicSQL, at)
+ 			case "PLpgSQL_stmt_return_query", "PLpgSQL_stmt_open":
+ 				if inner["dynquery"] != nil {

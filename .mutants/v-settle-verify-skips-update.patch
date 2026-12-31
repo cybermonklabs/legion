@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1502,9 +1502,6 @@
+ // the computation read it, so it fails the check.
+ func (flow *goFlow) verify(reads flowReads) bool {
+ 	for key := range reads.nodes {
+-		flow.update(key)
+-	}
+-	for key := range reads.nodes {
+ 		if grew, ok := flow.grewIn[key]; ok && grew >= reads.round {
+ 			return false
+ 		}

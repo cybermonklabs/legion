@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3136,7 +3136,7 @@
+ 	switch {
+ 	case name == "psql":
+ 		return psqlSQL(arguments, at), true
+-	case sqlClients[name]:
++	case false:
+ 		return unknownAt("a run of "+name+", whose SQL the check does not read", at), true
+ 	}
+ 	values := originSet{}

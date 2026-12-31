@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2393,7 +2393,7 @@
+ 		return false
+ 	}
+ 	param, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+-	return ok && info.Uses[param] == signature.Params().At(0) && text(call.Args[1], "'") && text(call.Args[2], "''")
++	return ok && info.Uses[param] == signature.Params().At(0) && text(call.Args[1], "'")
+ }
+ 
+ // boundResults gives what a function returns at index for one call, with its parameters bound to

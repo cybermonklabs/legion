@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -149,7 +149,7 @@
+ 		switch {
+ 		case strings.ContainsRune(" \t\n\r\f\v", rune(text[i])):
+ 			i++
+-		case strings.HasPrefix(text[i:], "--"):
++		case false && strings.HasPrefix(text[i:], "--"):
+ 			end := strings.IndexAny(text[i:], "\n\r")
+ 			if end < 0 {
+ 				return utf8.RuneCountInString(text) + 1

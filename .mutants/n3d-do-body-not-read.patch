@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -497,7 +497,7 @@
+ 	for strings.Contains(body, tag) {
+ 		tag = "$rollback_check" + strconv.Itoa(len(tag)) + "$"
+ 	}
+-	reader.plpgsql("do "+tag+body+tag, at)
++	_ = tag
+ }
+ 
+ // functionBody reads the string body of a function or procedure as the replay reads one of the

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2539,7 +2539,7 @@
+ 		return flow.sprintf(call, env)
+ 	case importPath == "strings" && name == "Join" && len(call.Args) == 2:
+ 		return flow.join(arg(0), arg(1), call.Pos())
+-	case importPath == "strconv" && (name == "Itoa" || name == "FormatInt" || name == "FormatUint"):
++	case false:
+ 		numbers := originSet{}
+ 		for _, number := range numberPlaceholders {
+ 			numbers[textAt(number, call.Pos())] = struct{}{}

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -311,7 +311,7 @@
+ 			}
+ 		}
+ 		for _, directive := range goEmbed.FindAllStringSubmatch(sources[name], -1) {
+-			pkg.embeds = append(pkg.embeds, embedPatterns(directive[1])...)
++			pkg.embeds = append(pkg.embeds, strings.Fields(directive[1])...)
+ 		}
+ 	}
+ 	reached := map[*goPackage]bool{}

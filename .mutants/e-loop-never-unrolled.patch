@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1986,7 +1986,7 @@
+ 		}
+ 	}
+ 	items, ok := flow.unrollItems(rangeStmt)
+-	if !ok {
++	if true || !ok {
+ 		return refuse("a string a loop builds from its own value over a list that is no literal the source only reads")
+ 	}
+ 	info := flow.program.infoAt(loop.Pos())

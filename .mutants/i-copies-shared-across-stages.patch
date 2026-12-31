@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -493,7 +493,7 @@
+ 			if len(args) == 0 {
+ 				continue
+ 			}
+-			current, stage = dockerStage{workdir: "/"}, ""
++			current, stage = dockerStage{workdir: "/", copies: current.copies}, ""
+ 			if base, ok := stages[args[0]]; ok {
+ 				current = dockerStage{workdir: base.workdir, copies: slices.Clone(base.copies)}
+ 			}

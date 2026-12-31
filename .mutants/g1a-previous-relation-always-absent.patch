@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..6a2bdca10717 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -226,6 +226,7 @@ func previousRelation(ctx context.Context, tx pg.Tx, schema, table string) (prev
+ 		left join pg_catalog.pg_class c on c.oid = target.oid
+ 		left join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+ 	`, schema, table)).Scan(&found.oid, &found.schema, &found.table)
++	found.oid = 0
+ 	return found, err
+ }
+ 

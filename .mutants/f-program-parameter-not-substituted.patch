@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3076,7 +3076,7 @@
+ 			if len(e.items) == 0 {
+ 				continue
+ 			}
+-			if e.fn == nil || depth >= maxExecDepth || flow.paramOf(e.items[0].expr, e.fn) == nil {
++			if true {
+ 				done = append(done, e)
+ 				continue
+ 			}

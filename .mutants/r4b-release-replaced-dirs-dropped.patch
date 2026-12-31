@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -248,7 +248,7 @@
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read %s, which a replace directive of %s/go.mod names: %w", dir, daemon, err)
+ 		}
+-		maps.Copy(sources, more)
++		_ = more
+ 	}
+ 	return sources, nil
+ }

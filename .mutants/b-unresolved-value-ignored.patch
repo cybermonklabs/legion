@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -590,7 +590,7 @@
+ 				}
+ 				reader.migration = migrationFile{}
+ 			case unknownOrigin:
+-				reader.unknown(o.text, at)
++				_ = at
+ 			default:
+ 				reader.unknown("a value that is no string", at)
+ 			}

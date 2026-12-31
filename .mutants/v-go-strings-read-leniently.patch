@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -563,7 +563,7 @@
+ 	statementsOf := func(text string) []*pgquery.Node {
+ 		statements, done := parsed[text]
+ 		if !done {
+-			statements = goStatements(text)
++			statements = sqlStatements(text)
+ 			parsed[text] = statements
+ 		}
+ 		return statements

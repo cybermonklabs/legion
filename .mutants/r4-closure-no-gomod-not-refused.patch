@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -266,7 +266,7 @@
+ // of each module that go.mod maps to a local directory, which can import the first one's packages.
+ func shippedSources(sources map[string]string) (shippedCode, error) {
+ 	modules, ok := readGoModules(sources)
+-	if !ok {
++	if false && !ok {
+ 		return shippedCode{}, errors.New("found no go.mod that names a module in the previous daemon's source, so the check cannot tell which packages it ships")
+ 	}
+ 	// A package main is the main module's when no go.mod below the module's own holds it.

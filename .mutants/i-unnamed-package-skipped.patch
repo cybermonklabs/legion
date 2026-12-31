@@ -1,0 +1,14 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -601,7 +601,10 @@
+ 			if !local && !module && !strings.HasPrefix(pkg, "$") {
+ 				continue // a package of another module
+ 			}
+-			if strings.Contains(pkg, "$") || strings.Contains(pkg, "...") {
++			if strings.Contains(pkg, "...") {
++				continue
++			}
++			if strings.Contains(pkg, "$") {
+ 				return fmt.Sprintf("%s builds %s, which the check cannot name", at, pkg)
+ 			}
+ 			src := ""

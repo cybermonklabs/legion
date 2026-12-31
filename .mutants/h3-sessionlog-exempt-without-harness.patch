@@ -1,0 +1,13 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -243,6 +243,10 @@
+ 	exempt := map[migrationFile]bool{}
+ 	for _, migration := range embedded {
+ 		versions := recorded[migration.Database]
++		if migration.Database == harnessDatabase && harness == nil {
++			exempt[migration.migrationFile] = true
++			continue
++		}
+ 		sum, found := versions.sums[migration.Version]
+ 		if !found {
+ 			continue

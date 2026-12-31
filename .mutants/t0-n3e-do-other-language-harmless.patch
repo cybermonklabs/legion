@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 923015fe910f..b80a2c354c29 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -257,7 +257,7 @@ func (reader *sqlReader) doBlock(block *pgquery.DoStmt, at string) {
+ 		}
+ 	}
+ 	if !strings.EqualFold(language, "plpgsql") {
+-		reader.unknown(fmt.Sprintf("a DO block in language %s", language), at)
++		_ = at
+ 		return
+ 	}
+ 	tag := "$rollback_check$"

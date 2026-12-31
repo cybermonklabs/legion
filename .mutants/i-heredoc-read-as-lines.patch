@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -475,7 +475,7 @@
+ 			}
+ 			continue
+ 		}
+-		if match := dockerHeredoc.FindStringSubmatch(line); match != nil && (instruction == "RUN" || instruction == "COPY" || instruction == "ADD") {
++		if match := dockerHeredoc.FindStringSubmatch(line); false && match != nil && (instruction == "RUN" || instruction == "COPY" || instruction == "ADD") {
+ 			heredoc = match[1]
+ 			if instruction == "RUN" && goBuild.MatchString(line[strings.Index(line, match[0]):]) {
+ 				return fmt.Sprintf("%s runs a go build in a here-document the check does not read", at)

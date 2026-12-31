@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -87,7 +87,7 @@
+ // shape quotes; numberPlaceholders are the integers it judges for strconv's formatted integers.
+ const quotedPlaceholder = "'x'"
+ 
+-var numberPlaceholders = []string{"0", "-1"}
++var numberPlaceholders = []string{"0"}
+ 
+ // maxStrings bounds the strings one concatenation, Sprintf call or join gives; past it the check
+ // refuses. MaxText bounds the length of one string the check builds.

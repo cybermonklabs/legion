@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2728,7 +2728,7 @@
+ func sanitizeIdentifier(parts []string) string {
+ 	quoted := make([]string, len(parts))
+ 	for i, part := range parts {
+-		quoted[i] = `"` + strings.ReplaceAll(strings.ReplaceAll(part, "\x00", ""), `"`, `""`) + `"`
++		quoted[i] = `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
+ 	}
+ 	return strings.Join(quoted, ".")
+ }

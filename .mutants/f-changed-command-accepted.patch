@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3058,7 +3058,7 @@
+ // resolve can be any client.
+ func (flow *goFlow) execValues(sink *sinkCall) (originSet, bool) {
+ 	if v := flow.resultVars[sink.node]; v != nil {
+-		if pos, changed := flow.cmdChanged[v]; changed {
++		if pos, changed := flow.cmdChanged[v]; false && changed {
+ 			return unknownAt(fmt.Sprintf("an os/exec command whose Path or Args %s changes", flow.program.position(pos)), sink.pos), true
+ 		}
+ 	}

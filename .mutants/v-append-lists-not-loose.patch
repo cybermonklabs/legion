@@ -1,0 +1,20 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2309,7 +2309,7 @@
+ 		lists := originSet{}
+ 		loosen := func(values originSet) {
+ 			for o := range values {
+-				if o.kind == listOrigin {
++				if false && o.kind == listOrigin {
+ 					o.loose = true
+ 				}
+ 				lists[o] = struct{}{}
+@@ -2320,7 +2320,7 @@
+ 		case call.Ellipsis.IsValid() && len(call.Args) == 2:
+ 			loosen(flow.eval(call.Args[1], env))
+ 		case len(call.Args) > 1:
+-			lists[origin{kind: listOrigin, node: call, offset: 1, pos: call.Pos(), loose: true}] = struct{}{}
++			lists[origin{kind: listOrigin, node: call, offset: 1, pos: call.Pos()}] = struct{}{}
+ 		}
+ 		return lists
+ 	case name == "make" && index == 0:

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 25f7f9e8fc3b..7a89c34106f6 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -226,7 +226,7 @@ func keyChange(definition string, keys []string) (string, error) {
+ 			variable(inner["target"])
+ 		case "PLpgSQL_stmt_call":
+ 			change("which runs a CALL, whose INOUT arguments the check cannot read")
+-		case "PLpgSQL_stmt_fors", "PLpgSQL_stmt_forc", "PLpgSQL_stmt_dynfors":
++		case "PLpgSQL_stmt_fors_planted":
+ 			variable(inner["var"])
+ 		case "PLpgSQL_stmt_return":
+ 			query, _ := asMap(asMap(inner["expr"])["PLpgSQL_expr"])["query"].(string)

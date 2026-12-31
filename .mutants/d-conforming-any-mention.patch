@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -713,7 +713,7 @@
+ 		}
+ 		for i, line := range strings.Split(sources[name], "\n") {
+ 			for _, off := range conformingOff {
+-				if off.pattern.MatchString(line) {
++				if strings.Contains(strings.ToLower(line), "standard_conforming_strings") {
+ 					places = append(places, fmt.Sprintf("%s:%d %s", name, i+1, off.what))
+ 					break
+ 				}

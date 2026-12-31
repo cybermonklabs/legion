@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..9afa91cc640c 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -220,7 +220,7 @@ func previousRelation(ctx context.Context, tx pg.Tx, schema, table string) (prev
+ 		from (
+ 			select pg_catalog.to_regclass(case when $1::text = ''
+ 				then pg_catalog.format('%I', $2::text)
+-				else pg_catalog.format('%I.%I', $1::text, $2::text)
++				else pg_catalog.format('%I', $2::text)
+ 				end) as oid
+ 		) target
+ 		left join pg_catalog.pg_class c on c.oid = target.oid

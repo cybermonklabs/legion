@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -713,7 +713,7 @@
+ // this binary, the candidate migrations, how many it must apply, and the harness database.
+ func replayTestEnv(binary, migrationsDir, harnessDSN string, pending int) []string {
+ 	return []string{"LEGION_ROLLBACK_APPLIER=" + binary, "LEGION_ROLLBACK_MIGRATIONS=" + migrationsDir,
+-		"LEGION_ROLLBACK_EXPECTED=" + strconv.Itoa(pending), replayHarnessDSN + "=" + harnessDSN}
++		"LEGION_ROLLBACK_EXPECTED=" + strconv.Itoa(pending), replayHarnessDSN + "=" + harnessDSN[:0]}
+ }
+ 
+ func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir, harnessDSN string, pending int) (replaySuite, error) {

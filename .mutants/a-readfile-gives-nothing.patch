@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2791,7 +2791,7 @@
+ 			case name.kind != textOrigin:
+ 				values.add(unknownAt("a ReadFile whose name the check cannot resolve", pos))
+ 			case flow.embedFS[system.text][file]:
+-				values[origin{kind: fileOrigin, text: file, pos: pos}] = struct{}{}
++				_ = file
+ 			default:
+ 				values.add(unknownAt(fmt.Sprintf("a ReadFile of %q, which the embedded files do not hold", name.text), pos))
+ 			}

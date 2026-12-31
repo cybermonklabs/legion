@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 25f7f9e8fc3b..3eabfa9a46b8 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -95,7 +95,7 @@ func expressionStatement(expr map[string]any) (string, bool) {
+ 		}
+ 		return query, true
+ 	}
+-	return query, true
++	return "", false
+ }
+ 
+ // plpgsql reads each statement of a PL/pgSQL function or DO block. Dynamic SQL, and a body or a

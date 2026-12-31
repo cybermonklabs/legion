@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -244,7 +244,7 @@
+ 	for _, migration := range embedded {
+ 		versions := recorded[migration.Database]
+ 		sum, found := versions.sums[migration.Version]
+-		if !found {
++		if !found && versions.sums == nil {
+ 			continue
+ 		}
+ 		if versions.checksum && sum == migration.SHA256 || !versions.checksum && files[version{migration.Database, migration.Version}] == 1 {

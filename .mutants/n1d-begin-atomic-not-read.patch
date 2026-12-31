@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -354,7 +354,7 @@
+ 			reader.unknown("a SQL function the check cannot parse", at)
+ 			continue
+ 		}
+-		reader.statement(create.ProtoReflect(), at)
++		reader.functionBody(create, at)
+ 	}
+ }
+ 

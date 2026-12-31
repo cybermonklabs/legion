@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2420,7 +2420,7 @@
+ 	// A function read for the same values of its parameters gives the same values while nothing it
+ 	// read has grown; one read past maxBound gives a superset, which is also sound for this call.
+ 	key := flow.boundKey(decl, index, bound, params)
+-	if read, ok := flow.bound[key]; ok && flow.verify(read.reads) {
++	if read, ok := flow.bound[key]; ok {
+ 		for node := range read.reads.nodes {
+ 			flow.noteRead(node)
+ 		}

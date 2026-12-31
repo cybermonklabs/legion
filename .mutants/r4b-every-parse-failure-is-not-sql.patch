@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -137,7 +137,7 @@
+ 	if !errors.As(err, &failure) || failure.Cursorpos <= 0 {
+ 		return false
+ 	}
+-	return failure.Cursorpos == firstTokenPosition(piece)
++	return true
+ }
+ 
+ // firstTokenPosition is the 1-based character position of the first token of text, as

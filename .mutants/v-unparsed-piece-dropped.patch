@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -611,8 +611,6 @@
+ 	for _, piece := range splitStatements(text) {
+ 		if parsed, err := pgquery.Parse(piece); err == nil {
+ 			statements = append(statements, parsedStatements(parsed)...)
+-		} else {
+-			statements = append(statements, nil)
+ 		}
+ 	}
+ 	return statements

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -616,7 +616,7 @@
+ 			}
+ 			inRoot := src == modules.root || strings.HasPrefix(src, modules.root+"/")
+ 			if modules.root == "." {
+-				inRoot = src != ".." && !strings.HasPrefix(src, "../") && !path.IsAbs(src)
++				inRoot = false
+ 			}
+ 			if inRoot {
+ 				mains[src] = true

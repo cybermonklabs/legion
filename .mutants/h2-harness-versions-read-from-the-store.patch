@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..b1d0ab2eb735 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -124,7 +124,7 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayData
+ 	var harness *recordedVersions
+ 	if databases.harness != nil && len(catalog.migrationsOf(harnessDatabase)) > 0 {
+ 		var versions recordedVersions
+-		err := databases.harness.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
++		err := databases.store.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+ 			var err error
+ 			versions, err = readRecordedVersions(ctx, tx)
+ 			return err

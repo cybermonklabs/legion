@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -262,7 +262,7 @@
+ 			return collect(item.X)
+ 		case *ast.BinaryExpr:
+ 			return item.Op == token.ADD && collect(item.X) && collect(item.Y)
+-		case *ast.BasicLit, *ast.Ident, *ast.SelectorExpr:
++		case *ast.BasicLit, *ast.Ident, *ast.SelectorExpr, *ast.CallExpr:
+ 			leaves = append(leaves, item)
+ 			return true
+ 		}

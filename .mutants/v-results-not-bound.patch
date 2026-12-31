@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2401,7 +2401,7 @@
+ // the function returns for every call.
+ func (flow *goFlow) boundResults(decl *ast.FuncDecl, call *ast.CallExpr, index int, env flowEnv) originSet {
+ 	signature := flow.signature[decl]
+-	if flow.depth >= maxBound || decl.Body == nil || signature == nil || (len(call.Args) == 1 && signature.Params().Len() > 1) {
++	if true || flow.depth >= maxBound || decl.Body == nil || signature == nil || (len(call.Args) == 1 && signature.Params().Len() > 1) {
+ 		return flow.results(decl, index, call.Pos())
+ 	}
+ 	bound := flowEnv{boundScope: one(origin{kind: functionOrigin, node: decl, pos: decl.Pos()})}

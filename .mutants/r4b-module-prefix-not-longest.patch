@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -241,7 +241,7 @@
+ func (modules goModules) dirOf(importPath string) (string, bool) {
+ 	best, found := "", false
+ 	for module := range modules.dirs {
+-		if (importPath == module || strings.HasPrefix(importPath, module+"/")) && (!found || len(module) > len(best)) {
++		if (importPath == module || strings.HasPrefix(importPath, module+"/")) && (!found || len(module) < len(best)) {
+ 			best, found = module, true
+ 		}
+ 	}

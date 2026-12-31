@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..869bd2965849 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -635,7 +635,7 @@ func previousBeforeTriggers(ctx context.Context, tx pg.Tx, oid int64, keys []str
+ 			if err != nil {
+ 				change = fmt.Sprintf("whose body the check cannot read: %v", err)
+ 			}
+-			trigger.Change = change
++			trigger.Change = change + "planted"
+ 		}
+ 		triggers = append(triggers, trigger)
+ 	}

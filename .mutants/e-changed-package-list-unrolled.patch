@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -782,6 +782,8 @@
+ 	switch parent := stack[i].(type) {
+ 	case *ast.RangeStmt:
+ 		return parent.X == expr
++	case *ast.AssignStmt, *ast.CallExpr:
++		return true
+ 	case *ast.IndexExpr:
+ 		if parent.X != expr || i == 0 {
+ 			return false

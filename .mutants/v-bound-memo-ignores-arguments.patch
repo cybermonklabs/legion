@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2451,7 +2451,7 @@
+ 				id = len(flow.ids)
+ 				flow.ids[o] = id
+ 			}
+-			ids = append(ids, id)
++			_ = id
+ 		}
+ 		slices.Sort(ids)
+ 		key = append(key, '|')

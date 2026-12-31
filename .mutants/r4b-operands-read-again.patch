@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -232,7 +232,7 @@
+ 				for _, statement := range statements {
+ 					visit(statement, at)
+ 				}
+-				return false
++				return true
+ 			})
+ 		}
+ 	}

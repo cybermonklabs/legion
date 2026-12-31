@@ -1,0 +1,16 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2086,11 +2086,8 @@
+ 		return unknownAt(why, v.Pos())
+ 	}
+ 	flow.wrappers[site.fn] = true
+-	values := originSet{}
+-	for _, call := range calls {
+-		values.add(flow.argumentIn(call, site, nil))
+-	}
+-	return values
++	_ = calls
++	return originSet{}
+ }
+ 
+ // callSites lists the calls of a function: a function literal's direct calls and those of the
