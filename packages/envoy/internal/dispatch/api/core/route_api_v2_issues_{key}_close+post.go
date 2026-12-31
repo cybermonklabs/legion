@@ -71,7 +71,10 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 			s.WriteHandlerError(w, r, err)
 			return nil
 		}
-		request.Record = &held
+		request.RepeatsCheckRefusal = held.refusedForChecks()
+		if !request.RepeatsCheckRefusal {
+			request.Record = &held
+		}
 	}
 	return request
 }

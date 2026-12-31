@@ -154,7 +154,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -534,16 +534,18 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
-    "norace_test": _part(
-        [
-            "norace",
-            "issue_list_scale",
-        ],
+    "issue_list_scale_test": _part(
+        ["issue_list_scale"],
         check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
+        plain = True,
+    ),
+    "norace_test": _part(
+        ["norace"],
+        check = _SKIPS_CHECK,
         plain = True,
     ),
     "on_request_test": _part(
@@ -564,6 +566,8 @@ _PARTS = {
             "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
+            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -648,7 +652,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -669,22 +673,23 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + extra_tools,
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -695,10 +700,19 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(
+            name,
+            part,
+            part.pattern or anchored(tests),
+            plain,
+            name in long_parts,
+            name in capped_parts,
+            groups,
+            part_tools.get(name, []),
+        )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
