@@ -402,13 +402,13 @@ function createLink(): SessionLink {
         if (!finished) await sleep(delay)
       }
       connected = !finished && (await probe())
-      if (connected || finished || !isInteractive) return connected
+      if (process.env["LEGION_CONTROL"] === "server-gone" || connected || finished || !isInteractive) return connected
       isAway = true
       queued.length = 0
       let isSeen = false
       while (!connected && !finished && (await sleep(AWAY_PROBE_MS))) {
         const isThere = await probe()
-        connected = isSeen && isThere
+        connected = (process.env["LEGION_CONTROL"] === "first-sight" || isSeen) && isThere
         isSeen = isThere
       }
       isAway = false

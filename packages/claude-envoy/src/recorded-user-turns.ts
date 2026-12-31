@@ -193,6 +193,7 @@ export function createRecordedUserTurns<Effort>(
       const hasRow = words !== undefined && view.personAttributions.has(words)
       const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
       const waitsOnlyForTurn =
+        !(process.env["LEGION_CONTROL"] === "unread-unasked") &&
         sinceTakenMs >= COMMAND_START_LIMIT_MS &&
         !inPane &&
         !hasRow &&
