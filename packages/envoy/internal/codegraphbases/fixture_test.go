@@ -399,6 +399,48 @@ func TestPublishFixtureKeepsIndexLostDuringPublicationMissing(t *testing.T) {
 	}
 }
 
+// A failed seed receipt listing is no evidence that a bucket without an index holds no seed receipt.
+// The fixture refuses that bucket with the listing error and writes nothing there.
+func TestPublishFixtureRefusesBucketWhoseSeedReceiptsCannotBeListed(t *testing.T) {
+	const denial = "seed receipt listing denied"
+	fake, store := newObjectTestStore(t)
+	listingPath := "/storage/v1/b/" + objectTestBucket + "/o"
+	listings := 0
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != listingPath {
+			return false
+		}
+		fake.mu.Lock()
+		listings++
+		fake.mu.Unlock()
+		storageTestHTTPError(w, http.StatusForbidden, denial)
+		return true
+	}
+	engine := objectTestEngine()
+	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+	engineStore := t.TempDir()
+	sealFixtureGeneration(t, engineStore, objectTestGeneration, objectTestCommit)
+
+	publication, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine)
+	fake.mu.Lock()
+	denied := listings
+	fake.mu.Unlock()
+	if denied == 0 {
+		t.Fatalf("fixture never listed the seed receipts, so the listing failure was never injected: %+v, %v", publication, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), denial) || !strings.Contains(err.Error(), objectTestBucket) {
+		t.Errorf("fixture whose seed receipts could not be listed = %+v, %v; want a refusal of %s with %q", publication, err, objectTestBucket, denial)
+	}
+	for _, request := range fake.history() {
+		if request.kind == "upload" {
+			t.Errorf("refused fixture wrote %s", request.name)
+		}
+	}
+	if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash); !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Errorf("index after the refused fixture: %v, want it missing", err)
+	}
+}
+
 // Ruling 104: each fixture publication leaves a seed receipt that names its generation in the bucket,
 // where it creates the index and also where the index already lists the generation without a receipt.
 func TestPublishFixtureLeavesSeedReceipt(t *testing.T) {
