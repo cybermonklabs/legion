@@ -289,6 +289,9 @@ func TestAQuestionUnderAReusedIDIsItsTypistsWhenAServerThatIsBehindSettlesIt(t *
 			if behind := roomBehind(t, pair.taskA, pair.artifactID); !behind {
 				t.Fatal("task A's room stands at the head after task B's edits, so nothing here is tested")
 			}
+			if outcome, err := pair.taskA.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+				t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+			}
 
 			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 			if author := askAuthorByQuestion(t, pair.taskA, pair.artifactID, second); author != test.author {
