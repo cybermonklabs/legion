@@ -686,12 +686,32 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 
 func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
+	versionsAt := make([]store.TextVersions, len(cuts))
 	for index, at := range cuts {
 		versions, err := database.TextVersionsAt(ctx, at.cut.Time(), store.RoleStatementTimeout)
 		if err != nil {
 			answered[index].refused = err
 			continue
 		}
+		versionsAt[index] = versions
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire the statements' connection: %w", err)
+	}
+	defer conn.Release()
+	defer func() {
+		for _, name := range r3Statements {
+			_ = conn.Conn().Deallocate(context.WithoutCancel(ctx), name)
+		}
+	}()
+	prepared := map[bool]string{}
+	cutParameter := fmt.Sprintf("($%d::timestamptz)", len(queries[0].arguments)+1)
+	for index, at := range cuts {
+		if answered[index].refused != nil {
+			continue
+		}
+		versions := versionsAt[index]
 		bound := map[bool]string{}
 		for _, ranksFirst := range []bool{true, false} {
 			statement := core.SearchAsOfQueryForTest(versions, ranksFirst, 0)
@@ -700,11 +720,20 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 					return nil, err
 				}
 			}
-			if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
+			literal, err := asof.Bind(statement, at.cut)
+			if err != nil {
 				return nil, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
 			}
+			parameterized := strings.ReplaceAll(literal, at.cut.Literal(), cutParameter)
+			if parameterized == literal || strings.ReplaceAll(parameterized, cutParameter, at.cut.Literal()) != literal {
+				return nil, fmt.Errorf("replace the cut in the bound statement at %s without changing other SQL", at.cut)
+			}
+			if previous, found := prepared[ranksFirst]; found && previous != parameterized {
+				return nil, fmt.Errorf("the bound statement at %s changes more than the cut", at.cut)
+			}
+			prepared[ranksFirst], bound[ranksFirst] = parameterized, parameterized
 		}
-		answers, err := r3AnswersAt(ctx, database, bound, queries)
+		answers, err := r3AnswersAt(ctx, conn.Conn(), bound, queries, at.cut.Time())
 		if err != nil {
 			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
 		}
@@ -715,8 +744,8 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 
 var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
 
-func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]r3Answer, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+func r3AnswersAt(ctx context.Context, conn *pgx.Conn, bound map[bool]string, queries []r3Query, at time.Time) ([]r3Answer, error) {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
@@ -730,12 +759,11 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
 			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
 		}
-		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
 	var batch pgx.Batch
 	for _, query := range queries {
 		if query.sent {
-			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
+			batch.Queue(r3Statements[query.ranksFirst], append(slices.Clone(query.arguments), at)...)
 		}
 	}
 	results := tx.SendBatch(ctx, &batch)
