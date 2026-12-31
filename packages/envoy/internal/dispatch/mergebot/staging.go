@@ -252,7 +252,13 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 		sameMode := mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand
 		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
-			return false, nil
+			if !hasHalf {
+				return false, nil
+			}
+			if err := skipHalf(selected, split, half, drops); err != nil {
+				return false, err
+			}
+			continue
 		}
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil
@@ -542,8 +548,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
-		if pending {
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run, dbNow)
+		if pending || !judged && !push.WaitedAt.IsZero() {
+			b.recordWaitAtConclusion(ctx, s, push, dbNow)
 			return false, errPeerReadPending
 		}
 		if !judged {

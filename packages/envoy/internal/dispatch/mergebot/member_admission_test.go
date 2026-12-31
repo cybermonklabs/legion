@@ -74,14 +74,14 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				}
 				StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at}, evaluation)
 				s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
-				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
+				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7, time.Time{})
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}
 				if !reflect.DeepEqual(notReady[0].Named, tc.named) {
 					t.Errorf("the conclusion %q names %#v, want %#v", notReady[0].Test, notReady[0].Named, tc.named)
 				}
-				if _, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base"); err == nil || !strings.Contains(err.Error(), tc.landing) || !reflect.DeepEqual(named, tc.named) {
+				if _, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base", time.Time{}); err == nil || !strings.Contains(err.Error(), tc.landing) || !reflect.DeepEqual(named, tc.named) {
 					t.Fatalf("landing recheck = %v, which names %#v; want a refusal of %q that names %#v", err, named, tc.landing, tc.named)
 				}
 			})
@@ -129,7 +129,7 @@ func TestALandingDoesNotKnowWhomAFailedReadOfItsIssueNames(t *testing.T) {
 	StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
 		mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Admissions: []mergewindow.Admission{{Number: 1, Head: "head-1", Kind: mergewindow.Free}}})
 	member := Member{Number: 1, Head: "head-1"}
-	if _, named, err := b.landingMemberReady(t.Context(), Staging{Repo: repo, Members: []Member{member}}, b.latest[repo], member, pr, "base"); err == nil || !strings.Contains(err.Error(), "issue facts are unreadable") || named != nil {
+	if _, named, err := b.landingMemberReady(t.Context(), Staging{Repo: repo, Members: []Member{member}}, b.latest[repo], member, pr, "base", time.Time{}); err == nil || !strings.Contains(err.Error(), "issue facts are unreadable") || named != nil {
 		t.Fatalf("landing recheck = %v, which names %#v; want unreadable issue facts and names that are not known", err, named)
 	}
 }

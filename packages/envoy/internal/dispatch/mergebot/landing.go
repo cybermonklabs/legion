@@ -37,6 +37,7 @@ type landing struct {
 	reads  LandReads
 	writes LandWrites
 	s      Staging
+	now    time.Time
 	merged map[string]bool
 }
 
@@ -46,11 +47,11 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		return false, err
 	}
 	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		current, now, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, now: now}).step(ctx)
 	})
 	return false, err
 }
@@ -515,6 +516,12 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 	return id, true, err
 }
 
+type landingRefusal struct {
+	member Member
+	named  []int
+	reason string
+}
+
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first bool) (bool, string, error) {
 	if !seen.readinessCurrent() {
 		return false, "", nil
@@ -560,12 +567,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", err
 	}
 	targets := make([]memberGroupTargets, 0, len(rest))
-	var unready Member
-	var unreadyNamed []int
+	var unready []landingRefusal
 	var readinessErr error
 	for _, m := range rest {
 		pr := prs[m.Number]
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef], l.now)
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
 			continue
@@ -577,12 +583,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			continue
 		}
 		if err != nil {
-			unready, unreadyNamed, readinessErr = m, named, err
-			break
+			unready = append(unready, landingRefusal{member: m, named: named, reason: err.Error()})
+			continue
 		}
 		targets = append(targets, memberGroupTargets{member: m, checks: checks})
 	}
-	if errors.Is(readinessErr, errPeerReadPending) {
+	if len(unready) == 0 && errors.Is(readinessErr, errPeerReadPending) {
 		return false, "", nil
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
@@ -606,11 +612,16 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	if errors.Is(readinessErr, errLandingWaits) {
+	if len(unready) == 0 && errors.Is(readinessErr, errLandingWaits) {
 		return false, "", nil
 	}
-	if readinessErr != nil {
-		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, readinessErr.Error(), unreadyNamed)
+	if len(unready) > 0 {
+		for _, u := range unready {
+			if err := l.depart(ctx, u.member, prs[u.member.Number].Head, u.reason, u.named); err != nil {
+				return false, "", err
+			}
+		}
+		return false, "", l.fail(ctx, unready[0].reason)
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)
@@ -1356,13 +1367,17 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 }
 
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
-	_, run := stagingPushPosition(l.s.Pushes)
-	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
-	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
+	if err := l.depart(ctx, member, head, reason, named); err != nil {
 		return err
 	}
 	return l.fail(ctx, reason)
+}
+
+func (l *landing) depart(ctx context.Context, member Member, head, reason string, named []int) error {
+	_, run := stagingPushPosition(l.s.Pushes)
+	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
+	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
+	return l.store.RecordLandingDeparture(ctx, left)
 }
 
 func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {
