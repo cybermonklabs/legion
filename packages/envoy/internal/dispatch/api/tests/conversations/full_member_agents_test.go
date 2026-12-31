@@ -154,6 +154,25 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 					t.Errorf("%s finds %q in %s, want %q", name, found, path, wantListed)
 				}
 			}
+			var paged []string
+			for full := true; full; {
+				last := ""
+				if len(paged) > 0 {
+					last = paged[len(paged)-1]
+				}
+				page := apitest.DecodeBody[core.PageForTest[listed]](t, apitest.WantStatus(t, name+" lists a page",
+					get("/api/v2/agents?sort=session_id&limit=2&after="+last), http.StatusOK))
+				if page.Total != len(wantListed) {
+					t.Errorf("%s finds a total of %d after %q, want %d", name, page.Total, last, len(wantListed))
+				}
+				for _, row := range page.Items {
+					paged = append(paged, row.SessionID)
+				}
+				full = len(page.Items) == 2
+			}
+			if !slices.Equal(paged, wantListed) {
+				t.Errorf("%s finds %q in pages of two that end at the first short one, want %q", name, paged, wantListed)
+			}
 			for _, agent := range agents {
 				reads := slices.Contains(want, agent)
 				if response := get("/api/v1/messages/" + conversations[agent]); (response.Code == http.StatusOK) != reads {

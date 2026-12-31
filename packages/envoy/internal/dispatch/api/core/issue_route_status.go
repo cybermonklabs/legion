@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,8 +28,28 @@ type RouteRoster struct {
 	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
 	holders    map[string]string
+	newest     []string
+	byID       []string
 	Err        error `json:"-" dispatch:"private"`
 	sent       time.Time
+}
+
+// SessionIDsIn answers the ids of every listed session, by session_id where order names it and else
+// newest heartbeat first, in a slice of the caller's own: every read until the next fetch shares the roster.
+func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+	if order.Field == "session_id" {
+		return slices.Clone(r.byID)
+	}
+	return slices.Clone(r.newest)
+}
+
+// SessionsOf answers the sessions of ids, each of which the roster lists, in the order of ids.
+func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
+	sessions := make([]envoy.Session, len(ids))
+	for index, id := range ids {
+		sessions[index] = r.Sessions[r.entries[id]]
+	}
+	return sessions
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -580,7 +602,25 @@ func buildRouteRoster(listed []envoy.Session) RouteRoster {
 			lastSeen[session.SessionID] = session.LastSeen
 		}
 	}
+	roster.newest, roster.byID = orderedSessionIDs(listed)
 	return roster
+}
+
+func orderedSessionIDs(listed []envoy.Session) (newest, byID []string) {
+	ordered := make([]*envoy.Session, len(listed))
+	for index := range listed {
+		ordered[index] = &listed[index]
+	}
+	slices.SortFunc(ordered, func(left, right *envoy.Session) int {
+		return cmp.Or(cmp.Compare(right.LastSeen, left.LastSeen), strings.Compare(left.SessionID, right.SessionID))
+	})
+	newest = make([]string, len(ordered))
+	for index, session := range ordered {
+		newest[index] = session.SessionID
+	}
+	byID = slices.Clone(newest)
+	slices.Sort(byID)
+	return newest, byID
 }
 
 func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
