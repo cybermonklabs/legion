@@ -37,7 +37,8 @@ func TestAParkedEditDoesNotSpendTheApprovalKeptForThePersonsTodo(t *testing.T) {
 			newEffects := func(after int64) []record.OutboxRow {
 				t.Helper()
 				rows, err := rig.pool.Query(t.Context(), `select id, kind, issue, payload from outbox
-					where id > $1 and ((kind = $2 and payload->>'op' = 'start') or (kind = $3 and issue = $4)) order by id`,
+					where id > $1 and ((kind = $2 and payload->>'op' = 'start') or (kind = $3 and issue = $4))
+					order by (kind = $2) desc, id`,
 					after, string(record.OutboxKindSupervise), string(record.OutboxKindDispatchStatus), ownerRoot)
 				if err != nil {
 					t.Fatalf("read starts and root status writes after outbox row %d: %v", after, err)
@@ -50,7 +51,8 @@ func TestAParkedEditDoesNotSpendTheApprovalKeptForThePersonsTodo(t *testing.T) {
 			}
 			noEffects := func(after int64, event string) {
 				t.Helper()
-				for _, row := range newEffects(after) {
+				if rows := newEffects(after); len(rows) > 0 {
+					row := rows[0]
 					if row.Kind == record.OutboxKindSupervise {
 						t.Fatalf("%s queued a start before the person's Todo: outbox row %d addressed to %s: %s", event, row.ID, row.Issue, row.Payload)
 					}
@@ -99,7 +101,10 @@ func TestAParkedEditDoesNotSpendTheApprovalKeptForThePersonsTodo(t *testing.T) {
 					ownerRoot, resumed.Generation, resumed.StoppedBy, resumed.ReadmittedSeq, stopped.Generation+1, todoSeq)
 			}
 			keptApproval := func(decision record.DecisionMark) bool {
-				return decision.Decision == record.DecisionDesignApproved && decision.Seq == approval.Seq && decision.Artifact == artifact
+				return decision.Decision == record.DecisionDesignApproved && decision.Seq == approval.Seq &&
+					decision.Artifact == artifact && decision.Version == 3 && decision.Issue == ownerRoot &&
+					decision.Ref == "dispatch://"+ownerRoot+"/spec" && decision.Actor == "user:alice" &&
+					decision.At.Equal(approval.At)
 			}
 			for _, row := range newEffects(beforeTodo) {
 				if row.Issue != ownerRoot || row.Kind != record.OutboxKindSupervise {
