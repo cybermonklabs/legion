@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"time"
@@ -210,11 +211,43 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
-	if excluded == nil {
-		excluded = []core.BroadcastExclusion{}
+	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+// excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.
+func (s *Server) excludedNow(r *http.Request, caller model.Actor, stored []core.BroadcastExclusion) ([]core.BroadcastExclusion, error) {
+	excluded := append([]core.BroadcastExclusion{}, stored...)
+	if len(excluded) == 0 {
+		return excluded, nil
+	}
+	viewer, hides, err := s.ViewerHidingRows(r, caller)
+	if err != nil || !hides {
+		return excluded, err
+	}
+	ids := make([]string, len(excluded))
+	for at, exclusion := range excluded {
+		ids[at] = exclusion.SessionID
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select named.id from unnest($1::text[]) named (id)
+		where `+access.SessionClause("named.id", "$2"), ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	for at := range excluded {
+		if !slices.Contains(seen, excluded[at].SessionID) {
+			excluded[at].Title, excluded[at].Reason = "", contracts.NoLiveSession
+		}
+	}
+	return excluded, nil
 }
 
 func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {

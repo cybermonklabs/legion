@@ -68,6 +68,21 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
+// ForAPerson says what a person has to do when a start is refused because of what lies at a path of
+// the journal or of the saved requests.
+const ForAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+
+// Refusal adds ForAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// content that cannot be read as what it should be. Any other error of the system, such as a full
+// disk, stays as it is, because the file at the path can be good.
+func Refusal(err error) error {
+	var system syscall.Errno
+	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, ForAPerson)
+}
+
 // Conversation is the conversation of the agent, and the directory that it works in.
 type Conversation struct {
 	ID        string `json:"id"`
@@ -231,6 +246,7 @@ type Window struct {
 // changes the journal in one step.
 type Journal struct {
 	path string
+	dir  *os.File
 	now  func() time.Time
 	disk disk
 
@@ -260,10 +276,14 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
-		disk: disk{create: createPrivate, sync: fsync, rename: os.Rename},
+		disk: disk{create: createPrivate, sync: fsync, rename: renameIn},
 	}
 	if err := j.load(dir, flock); err != nil {
-		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		err = fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		if errors.Is(err, ErrInUse) || errors.Is(err, errOtherVersion) {
+			return nil, err
+		}
+		return nil, Refusal(err)
 	}
 	return j, nil
 }
@@ -274,12 +294,16 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 func (j *Journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	held := j.lock
-	j.lock, j.closed = nil, true
-	if held == nil {
-		return nil
+	held, dir := j.lock, j.dir
+	j.lock, j.dir, j.closed = nil, nil, true
+	var err error
+	if dir != nil {
+		err = dir.Close()
 	}
-	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close())
+	if held == nil {
+		return err
+	}
+	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close(), err)
 }
 
 // Locked says whether the journal holds its lock. An open journal without one lies on a file system

@@ -57,6 +57,39 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 	}
 }
 
+func TestMarkQuoteRefusesAQuoteWhereItsMarkCannotStand(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "---\ntitle: Rollout plan\n---\n\nIntro.\n\n```\nrun the tests\n```\n")
+	before, updates := liveTree(t, service, artifactID), storedUpdateCount(t, service.store, artifactID)
+	for _, test := range []struct {
+		kind        MarkKind
+		quote, want string
+	}{
+		{MarkAsk, "run the tests", "A question cannot stand on text in a code block. Quote a paragraph or a heading beside it."},
+		{MarkAsk, "Rollout plan", "A question cannot stand on text in the front matter. Quote a paragraph or a heading beside it."},
+		{MarkComment, "Rollout plan", "A comment cannot stand on text in the front matter. Quote a paragraph or a heading beside it."},
+		{MarkSuggestion, "Rollout plan", "A suggestion cannot stand on text in the front matter. Quote a paragraph or a heading beside it."},
+	} {
+		spec := MarkSpec{Kind: test.kind, ID: "refused", By: model.Actor{Kind: "user", ID: "alice"}}
+		if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err == nil || errors.Is(err, ErrDocSchema) || err.Error() != test.want {
+			t.Errorf("%s on %q = %v, want %q and no ErrDocSchema", test.kind, test.quote, err, test.want)
+		}
+	}
+	if after := liveTree(t, service, artifactID); !after.EqualWithBlockIDs(before) {
+		t.Errorf("the document after the refusals =\n%s\nwant\n%s", treeMarkdown(after), treeMarkdown(before))
+	}
+	if after := storedUpdateCount(t, service.store, artifactID); after != updates {
+		t.Errorf("the refusals stored %d updates, want none", after-updates)
+	}
+
+	unknown := MarkSpec{Kind: "proofUnknown", ID: "unknown", By: model.Actor{Kind: "user", ID: "alice"}}
+	if _, err := joinedMarkQuote(service, artifactID, unknown, "Intro.", nil); !errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocOutsideSchema) {
+		t.Errorf("a mark the schema does not hold = %v, want ErrDocSchema as the write's own fault", err)
+	}
+}
+
 func TestAMarkNamesAPersonAndNoAgent(t *testing.T) {
 	t.Parallel()
 	for writer, want := range map[model.Actor]string{
