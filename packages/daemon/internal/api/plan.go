@@ -144,11 +144,18 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	var outside *dispatch.WorkflowSnapshot
 	if !localOwner {
+		var read *dispatch.WorkflowSnapshot
+		var held bool
 		if ownerRefusal.status != http.StatusInternalServerError {
-			outside = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
+			read, held = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
 		}
-		if outside == nil && notOwned != nil {
-			if changed := s.planChanges(r, req.Issue, artifactID, req.Version); len(changed) != 0 {
+		if held {
+			outside = read
+		}
+		// The refusal names tasks only from the snapshot that was read for the custody check:
+		// where Dispatch answered no snapshot, it names the issue alone.
+		if outside == nil && notOwned != nil && read != nil {
+			if changed := s.planChanges(r, *read, artifactID, req.Version); len(changed) != 0 {
 				notOwned.refuse(s, w, r, changed)
 				return
 			}

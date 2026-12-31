@@ -128,16 +128,19 @@ func localPlanAttempt(current dispatch.WorkflowSnapshot, issue string) string {
 	return ""
 }
 
-func (s *server) outsidePlanSnapshot(ctx context.Context, issue string, grant credential.Grant) *dispatch.WorkflowSnapshot {
+// outsidePlanSnapshot reads the Dispatch workflow snapshot of issue where issue is not the grant's.
+// It answers the snapshot it read, nil where Dispatch did not answer the read, and whether the
+// grant's team holds that snapshot's plan task.
+func (s *server) outsidePlanSnapshot(ctx context.Context, issue string, grant credential.Grant) (*dispatch.WorkflowSnapshot, bool) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok || issue == grant.Issue {
-		return nil
+		return nil, false
 	}
 	current, err := client.WorkflowSnapshot(ctx, issue)
-	if err != nil || current.Issue != issue || s.outsidePlanAttempt(current, grant) == "" {
-		return nil
+	if err != nil || current.Issue != issue {
+		return nil, false
 	}
-	return &current
+	return &current, s.outsidePlanAttempt(current, grant) != ""
 }
 
 func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant credential.Grant) string {
@@ -155,12 +158,13 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 	return ""
 }
 
-// planChanges answers, in the selected plan's order, the ids of the tasks of the issue's selected plan
-// that the task plan in version of the document artifactID changes or removes. It answers none where
-// Dispatch does not answer a read or the version is no task plan the daemon can relay.
-func (s *server) planChanges(r *http.Request, issue, artifactID string, version int) []string {
-	client, ok := s.dispatch.(dispatch.TaskPlanClient)
-	if !ok {
+// planChanges answers, in the selected plan's order, the ids of the tasks of the selected plan in
+// current, the issue's workflow snapshot, that the task plan in version of the document artifactID
+// changes or removes. It answers none where Dispatch does not answer a read of the version or the
+// version is no task plan the daemon can relay.
+func (s *server) planChanges(r *http.Request, current dispatch.WorkflowSnapshot, artifactID string, version int) []string {
+	issue := current.Issue
+	if current.Plan == nil {
 		return nil
 	}
 	unanswered := &heldAnswer{header: http.Header{}}
@@ -174,10 +178,6 @@ func (s *server) planChanges(r *http.Request, issue, artifactID string, version 
 	}
 	tasks, refusals := s.authoredTasks(given)
 	if len(refusals) != 0 {
-		return nil
-	}
-	current, err := client.WorkflowSnapshot(r.Context(), issue)
-	if err != nil || current.Issue != issue || current.Plan == nil {
 		return nil
 	}
 	next := make(map[string]dispatch.WorkflowTask, len(tasks))

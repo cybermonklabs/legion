@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -313,7 +314,8 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 		}
 		snapshots[issue] = snapshot
 	}
-	h, documents, writes := newPlanWireHarness(t, snapshots, "")
+	faults := &workflowReadFaults{}
+	h, documents, writes := newPlanWireHarnessFailing(t, snapshots, "", faults)
 	seedTree(t, h, parent, child)
 	seedTree(t, h, unheldParent, unheldChild, quietChild)
 	architects := map[string]liveClaim{
@@ -322,12 +324,13 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name, architect, issue, changes string
-		writes                          bool
+		failRead, writes                bool
 	}{
 		{name: "the child's architect removes task h of the parent's held plan", architect: child, issue: parent, changes: "task h of "},
 		{name: "the parent's architect changes task work and removes task f1 of the child's held plan", architect: parent, issue: child, changes: "tasks work, f1 of "},
 		{name: "the child's architect adds a task to the parent's plan that no team holds", architect: unheldChild, issue: unheldParent},
 		{name: "the parent's architect changes task work of the child's plan that no team holds", architect: unheldParent, issue: unheldChild, changes: "task work of "},
+		{name: "a failed read of the parent's workflow names the parent's held plan alone", architect: child, issue: parent, failRead: true},
 		{name: "the parent's architect changes its own plan", architect: parent, issue: parent, writes: true},
 		{name: "the child's architect removes a task of its own plan", architect: child, issue: child, writes: true},
 		{name: "the parent's architect plans a child that runs no architect", architect: unheldParent, issue: quietChild, writes: true},
@@ -340,7 +343,13 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 				Text: "Do the work.", Attributes: map[string]string{"role": "implementer"},
 			})
 			architect := architects[tc.architect]
+			if tc.failRead {
+				faults.failNext(tc.issue)
+			}
 			answer := registerPlan(h, architect.grant(t), tc.issue, planDoc, 1)
+			if tc.failRead && faults.pending(tc.issue) {
+				t.Fatalf("the daemon did not read the workflow of %s, so its failed read was never tried", tc.issue)
+			}
 			if !tc.writes {
 				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "register_plan of "+tc.changes+tc.issue+" belongs to the architect of "+tc.issue+
 					", not the architect of "+tc.architect+", so register_plan changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
@@ -459,6 +468,41 @@ type taskPlanWireWrite struct {
 
 func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
 	t.Helper()
+	return newPlanWireHarnessFailing(t, snapshots, rejectIssue, &workflowReadFaults{})
+}
+
+// workflowReadFaults holds the issues whose next workflow read the board fails.
+type workflowReadFaults struct {
+	mu    sync.Mutex
+	fails map[string]bool
+}
+
+func (f *workflowReadFaults) failNext(issue string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails == nil {
+		f.fails = make(map[string]bool)
+	}
+	f.fails[issue] = true
+}
+
+// take reports whether the read of issue fails, and makes the read after it succeed.
+func (f *workflowReadFaults) take(issue string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	failed := f.fails[issue]
+	delete(f.fails, issue)
+	return failed
+}
+
+func (f *workflowReadFaults) pending(issue string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fails[issue]
+}
+
+func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string, faults *workflowReadFaults) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
+	t.Helper()
 	writes := make(chan taskPlanWireWrite, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
@@ -466,6 +510,9 @@ func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnap
 		snapshot, found := snapshots[issue]
 		id, planPath := strings.CutPrefix(tail, "plans/")
 		switch {
+		case found && r.Method == http.MethodGet && tail == "workflow" && faults.take(issue):
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(Failure{Code: "DISPATCH_UNAVAILABLE", Error: "Dispatch is unavailable"})
 		case found && r.Method == http.MethodGet && tail == "workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case found && r.Method == http.MethodPut && planPath:
