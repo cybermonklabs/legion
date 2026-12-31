@@ -789,13 +789,12 @@ function MessageThreadBody({
             parentKind="message"
           />
         ) : (
-          <StoredReplies value={replies}>
+          <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
             <MentionComposer
               box="inbox-thread-reply"
               closed={issue.data !== undefined && issue.data.closed_at !== null}
               frame="mt-2"
               inline
-              key={`composer:${thread.thread_id}`}
               mutationKey={threadSendKey(thread.thread_id)}
               onClose={noReturn}
               onSent={noReturn}
@@ -1045,7 +1044,7 @@ function AgentThreadBody({
         <ThreadTurns
           composer={
             agent === undefined || read === undefined || newest === undefined ? null : (
-              <div data-inbox-agent-composer="">
+              <div data-inbox-agent-composer="" key={`composer:${thread.thread_id}`}>
                 {noDelivery !== undefined ? (
                   <>
                     <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
@@ -1062,7 +1061,6 @@ function AgentThreadBody({
                   <AgentMessageComposer
                     agent={agent}
                     hold={hold}
-                    key={`composer:${thread.thread_id}`}
                     onCancelReply={noReturn}
                     onClose={noReturn}
                     replyParent={newest}
