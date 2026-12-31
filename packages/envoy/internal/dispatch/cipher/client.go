@@ -229,7 +229,7 @@ func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses)
 	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout})}
 	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
 	if err == nil && status != http.StatusNoContent {
-		return fmt.Errorf("agent-secrets: POST /v1/access-losses was answered with %d, want 204", status)
+		return &Error{Status: status}
 	}
 	return err
 }

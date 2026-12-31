@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -77,7 +78,8 @@ func (s *sender) run(ctx context.Context) {
 			s.failureLine = time.Time{}
 		} else if now := s.clock.Now(); ctx.Err() == nil && now.Sub(s.failureLine) >= failureLineEvery {
 			s.failureLine = now
-			slog.Warn("dispatch: the secrets broker is not told of lost access", "oldest_seconds", s.oldestSeconds(), "error", err)
+			slog.Warn("dispatch: the secrets broker is not told of lost access",
+				append([]any{"oldest_seconds", s.oldestSeconds()}, apirefusal.LogFields(err)...)...)
 		}
 		if !full && s.clock.Sleep(ctx, lookEvery) != nil {
 			return
