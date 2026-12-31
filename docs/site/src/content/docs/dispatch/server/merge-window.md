@@ -73,7 +73,8 @@ The regular file step reads the dropped lists of a confirmed rewrite again, at u
 Within each of its groups, it reads the heads it never tried first, then up to `windowFileFailedReads` heads whose last read failed, oldest failure first, and then the lists read longest ago.
 So a branch rewritten before every pass keeps neither another branch's lists nor a failed head unread, and a slow list that failed does not hold back a head never tried.
 The places for failed heads are kept in each pass, however many other heads wait.
-A move that the window cannot judge, from a push that names no `forced` flag, drops only the lists read since the branch's last confirmed rewrite to the catch-up allowance of `windowFileBootstrapRequests` requests an hour, which every replica shares, so a busy repository's lists can take hours to read again.
+A move that the window cannot judge, from a push that names no `forced` flag, drops only the lists read since the branch's last confirmed rewrite to the catch-up allowance of `windowFileBootstrapRequests` requests an hour, unless the open pull request scan restores them.
+Every replica shares that allowance, so a busy repository's lists can take hours to read again.
 A forced push that is applied after a later push with no `forced` flag still confirms the rewrite of the lists read before its push time, by GitHub's clock; the lists read between the two pushes still wait for the allowance.
 A confirmed rewrite also sends the lists that the upgrade to saved file lists left to the allowance to the regular file step, where they were read before the rewrite.
 A repair pass marks the parked pushes of one branch that name no `forced` flag as one move at the newest of their push times, and then the parked forced pushes as one confirmed rewrite at the newest of theirs, so the lists read between a forced push and a later push with no `forced` flag wait for the allowance.
