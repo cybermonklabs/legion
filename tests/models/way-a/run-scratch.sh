@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Scratch runner for the joined core: the typecheck, the orders of the gap rule, and the scripts and planted faults of
 # the shared part. Never merged. Each row names the colour that it has to have, and each step counts the wrong rows.
-# Steps: types orders shared own rowtime. Without a step it runs "types".
+# Steps: types moves orders shared own rowtime. Without a step it runs "types".
 set -uo pipefail
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
 get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
@@ -71,11 +71,10 @@ copy() { local dir="$work/v/$6" s='Set("s1", "s2")' x; [ "$5" = one ] && s='Set(
 runs() { awk -v m="$2" -v re="$3" '/^module /{on = ($2 == m)} on && /^ +run /{sub(/=.*/, "", $2); sub(/\(.*/, "", $2); if ($2 ~ re) print $2}' "$1"; }
 # want TAG MODULE GREEN RUN...: one row for each run: green if the comma list GREEN names it, and red else. "all" and
 # "no" stand for each run and for none. A name in GREEN that is no run here is an error, never a row that is left out.
-# "any" stands for a run whose colour nobody has said yet, and "=TAG" for the colour that the run has on the copy TAG.
 want() { local tag=$1 mod=$2 green=$3 r w; shift 3
   [ $# -gt 0 ] || { echo "BAD no run for $tag $mod" >&2; return 1; }
-  case $green in all|no|any|=*) ;; *) for r in ${green//,/ }; do [[ " $* " == *" $r "* ]] || { echo "BAD $r is no run of $tag $mod" >&2; return 1; }; done ;; esac
-  for r in "$@"; do w=red; [ "$green" = all ] && w=green; [[ $green == any || $green == =* ]] && w=$green; [[ ",$green," == *",$r,"* ]] && w=green; printf '%s\t%s\t%s\t%s\n' "$tag" "$mod" "$r" "$w"; done; }
+  case $green in all|no) ;; *) for r in ${green//,/ }; do [[ " $* " == *" $r "* ]] || { echo "BAD $r is no run of $tag $mod" >&2; return 1; }; done ;; esac
+  for r in "$@"; do w=red; [ "$green" = all ] && w=green; [[ ",$green," == *",$r,"* ]] && w=green; printf '%s\t%s\t%s\t%s\n' "$tag" "$mod" "$r" "$w"; done; }
 # judge NAME: runs each row of $work/NAME.want on the copy of its tag, and counts the wrong ones. Only green and red
 # can be right, whatever is wanted. A row can stand only once.
 judge() { local w="$work/$1.want" g="$work/$1.got" bad tag; [ -s "$w" ] || { echo "no rows"; return 1; }
@@ -84,8 +83,7 @@ judge() { local w="$work/$1.want" g="$work/$1.got" bad tag; [ -s "$w" ] || { ech
     while IFS=$'\t' read -r tag mod _ names; do f=way_a.qnt; [[ $mod == wayALossNear* ]] && f=way_a_loss_near.qnt
       printf '%s\t%s\t%s\t%s\n' "$work/v/$tag/$f" "$mod" "$tag" "$names"; done | work_off > "$g" 2>&1
   awk -F'\t' -v g="$g" 'BEGIN {while ((getline l < g) > 0) {split(l, x, " "); got[x[1], x[2], x[3]] = x[4]}}
-    {v = got[$1, $2, $3]; w = $4 ~ /^=/ ? got[substr($4, 2), $2, $3] : $4 == "any" ? v : $4
-     ok = v == w && (v == "green" || v == "red"); n++; bad += !ok; tool += v == "tool"; print (ok ? "OK" : "WRONG"), $1, $2, $3, "want=" $4, "got=" (v == "" ? "none" : v)}
+    {v = got[$1, $2, $3]; ok = v == $4 && (v == "green" || v == "red"); n++; bad += !ok; tool += v == "tool"; print (ok ? "OK" : "WRONG"), $1, $2, $3, "want=" $4, "got=" (v == "" ? "none" : v)}
     END {print "rows=" n + 0, "wrong=" bad + 0, "tool=" tool + 0; exit bad > 0 || n == 0}' "$w" > "$work/$1.rows"; bad=$?
   [ "$(grep -cE '^(OK|WRONG) ' "$work/$1.rows")" = "$(wc -l < "$w")" ] || { echo "BAD not each row was judged"; bad=1; }
   grep '^WRONG' "$work/$1.rows"; grep '^OK' "$work/$1.rows"; tail -1 "$work/$1.rows"; [ $bad = 0 ] && return 0
@@ -93,8 +91,49 @@ judge() { local w="$work/$1.want" g="$work/$1.got" bad tag; [ -s "$w" ] || { ech
 
 types() { timeout -k 10 "$LIMIT" "$q" typecheck "$m" && timeout -k 10 "$LIMIT" "$q" typecheck "$near"; }
 
+# ---- The moves after a lost bucket: each case, the planted faults, and a random search. FAULT GREEN RED.
+MOVED="MovedStandingCopied MovedNoSilentLoss NoEarlyFollowMail TopicStaysEnded MovedNoUnaskedCopy MovedNoRepeat BucketGapFirst"
+export MOVED
+MOVEFAULTS='bucket-loss-excuses-none followAfterLossCaseTest bucketPreFollowCaseTest,bucketStopPreFollowCaseTest,bucketNoListYetCaseTest,bucketNoListYetStopCaseTest,bucketListStoodCaseTest
+bucket-gap-untold bucketGapUntoldTest,bucketNoListYetCaseTest bucketListStoodCaseTest,bucketPreFollowCaseTest
+row-lacks-note rowLacksNoteTest,rowLacksNoteAfterLossTest followLaterCaseTest,followAfterLossCaseTest
+takeover-by-newest-list takeoverByNewestListTest followAgedCaseTest'
+moves_rows() { local f green red
+  want none.single-own.two wayAMovesRuns all $(runs "$m" wayAMovesRuns 'CaseTest$') bucketShortGapCounterexample || return 1
+  want none.single-own.two wayAMovesRuns no bucketGapUntoldTest rowLacksNoteTest rowLacksNoteAfterLossTest takeoverByNewestListTest || return 1
+  while read -r f green red; do want "$f.single-own.two" wayAMovesRuns "$green" ${green//,/ } ${red//,/ } || return 1; done <<< "$MOVEFAULTS"; }
+# FAULT:MODULE:INIT:STEPS:PROPERTIES:SEED: one random search. "early" counts the samples that made a copy of mail from
+# before its topic's follow. Where that is 0, the row says nothing about "NoEarlyFollowMail". Each search has one
+# thread: the tool takes one for each processor of the host, and "P" searches run at a time.
+moves_one() { local f mod st n inv s out e bad="" w; IFS=: read -r f mod st n inv s <<< "$1"; [ "$inv" = all ] && inv=$MOVED
+  out="$work/out/search.$f.$mod.$st.$s"
+  timeout -k 10 "$LIMIT" "$q" run "$work/v/$f.single-own.two/way_a.qnt" --main "$mod" --init "$st" --step step --invariants $inv --witnesses earlyMailSeen --max-steps "$n" --max-samples "${SAMPLES:-20000}" --seed "$s" --n-threads 1 --verbosity 2 > "$out" 2>&1; e=$?
+  [ $e = 1 ] && bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE "${MOVED// /|}" | sort -u | tr '\n' ',')
+  w=$(grep -oE 'earlyMailSeen was observed in [0-9]+' "$out" | grep -oE '[0-9]+$' | tail -1)
+  echo "SEARCH $f $mod $st steps=$n seed=$s exit=$e broken=[${bad%,}] early=${w:-none}"
+  [ $e -le 1 ] && { [ $e = 0 ] || [ -n "$bad" ]; } || tail -4 "$out" | cut -c1-300; }
+export -f moves_one
+# The form must break nothing. Near the loss it must also reach such a copy, and each control must break its property in
+# at least one seed. Else the rows of the form say nothing there.
+moves_search() { local s x o="$work/moves.search" bad=0; for s in 0x91 0x5e1707 0xc0ffee; do
+    echo "none:wayAMovesNoRestoreTlc:init:60:all:$s"
+    for x in startNoList startListStands; do echo "none:wayAMovesNearSim:$x:40:all:$s"; echo "bucket-loss-excuses-none:wayAMovesNearSim:$x:40:NoEarlyFollowMail:$s"; done
+    echo "bucket-gap-untold:wayAMovesNearSim:startListStands:40:BucketGapFirst:$s"; done |
+    xargs -d '\n' -P "${P:-6}" -I{} bash -c 'moves_one "$1"' _ {} > "$o" 2>&1; sort "$o"
+  [ "$(grep -c '^SEARCH ' "$o")" = 18 ] || { echo "BAD not each search gave a row"; bad=1; }
+  grep '^SEARCH none ' "$o" | grep -v ' exit=0 ' && { echo "WRONG the form broke, or a search did not end"; bad=1; }
+  for x in startNoList startListStands; do
+    grep -qE "^SEARCH none wayAMovesNearSim $x .* early=[1-9]" "$o" || { echo "WRONG no search from $x reached such a copy"; bad=1; }
+    grep -qE "^SEARCH bucket-loss-excuses-none wayAMovesNearSim $x .*NoEarlyFollowMail" "$o" || { echo "WRONG the control from $x broke nothing"; bad=1; }; done
+  grep -qE '^SEARCH bucket-gap-untold .*BucketGapFirst' "$o" || { echo "WRONG the control of the gap broke nothing"; bad=1; }
+  return $bad; }
+moves() { local f bad=0; moves_rows > "$work/moves.want" || return 1
+  for f in $(cut -f1 "$work/moves.want" | sort -u); do copy "${f%%.*}" off false single-own two "$f" || return 1; done
+  judge moves || bad=1; moves_search || bad=1; return $bad; }
+
 # ---- The orders of the gap rule, single writes only, with the look "gap-copy" and a loss only with a change of lead.
-SW=rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsRestoredTakeoverNoStopSwitch,rsRestoredLookNoStopSwitch,rsClosedOlderListNoStopSwitch
+EACH=rsTakeoverEachCopySwitch
+SW=$EACH,rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsRestoredTakeoverNoStopSwitch,rsRestoredLookNoStopSwitch,rsClosedOlderListNoStopSwitch
 SIGNED=rsTakeoverOwnCopySwitch,rsTakeoverOnTheWayOwnCopySwitch,rsTakeoverRefusedSignedSwitch,rsTakeoverThenLossSignedSwitch
 TOLD=rsTakeoverToldGapOrder,rsTakeoverNoLostCopyToldGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsClosedOlderListGapOrder,rsNoLostCopyOnTheWayToldGapOrder,rsGapThenTakeoverGapOrder,rsTwoOwnersGapOrder,rsGapAnswerLostGapOrder,rsGapNeverLandsGapOrder,rsCopyAfterGapOrder,rsCopyBeforeGapOrder
 BOUND=rsPastMBoundSignedGapOrder,rsRecordBoundSignedGapOrder
@@ -103,9 +142,13 @@ SILENT=rsNoLostCopyOnTheWayUnseenGapOrder,rsTakeoverToldGapOrder,rsTakeoverOnThe
 NEARFORM=rsRestoredLostListToldOrder,rsRestoredHeldNoGapOrder,rsReusedNumberSignedOrder,rsGapBelowRowToldOrder,rsTwoAbsentToldOrder
 # A message that the log lost before the owner read it: silent where the name says "Limit", and a sign elsewhere.
 QUIET=rsLostWithoutGapLimitOrder,rsLostAloneLimitOrder
-LOOKED=rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookSignedOrder
-LIMIT_FORM=rsLostBesideGapLimitOrder,rsLostBesideRowLimitOrder,$QUIET
-NEARFORM=$NEARFORM,$LIMIT_FORM,$LOOKED,rsLostUnderRowSignedOrder,rsCopyWithoutRowSignedOrder,rsUnreadCopySignedOrder,rsPlacePastCopySignedOrder,rsMailboxPlaceKeptOrder
+LOOKED=rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookSignedOrder,rsNumberLeftEmptySignedOrder
+LIMIT_FORM=rsLostBesideGapLimitOrder,$QUIET
+# The takeover finds a lost number below a right one: a copy, a row or a row's list still names it.
+NAMED=rsCopyNamesLostSignedOrder,rsRowNamesLostSignedOrder,rsRowReplacedSignedOrder,rsLostBesideRowSignedOrder
+# Nothing names it any more: the log and the mailboxes have both lost it, and no look came in between.
+BOTH_LOST=rsLostCopyAndLogLimitOrder,rsLostCopyAndLogNoGapLimitOrder
+NEARFORM=$NEARFORM,$LIMIT_FORM,$LOOKED,$NAMED,$BOTH_LOST,rsLostCopyUnderRowSignedOrder,rsLostCopyTakenOverNeedlessOrder,rsLostUnderRowSignedOrder,rsCopyWithoutRowSignedOrder,rsUnreadCopySignedOrder,rsPlacePastCopySignedOrder,rsMailboxPlaceKeptOrder
 FORM=$SW,$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder
 order_rows() { local f s g n l few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,/ }"
   s=$(runs "$m" wayAReadService '^rs[A-Za-z]+Switch$'); g=$(runs "$m" wayAReadService '^rs[A-Za-z]+GapOrder$'); n=$(runs "$near" wayALossNearOrders '^rs[A-Za-z]+Order$')
@@ -118,7 +161,7 @@ order_rows() { local f s g n l few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,
   # Where the mailbox place has passed the copy, its record names the lost message, and this fault leaves it as it was.
   want end-mark-stale wayALossNearOrders no rsPlacePastCopySignedOrder || return 1
   want none wayALossNearOrders "$NEARFORM" $n || return 1
-  want gap-silent wayALossNearOrders rsRestoredLostListUnseenOrder,rsRestoredHeldNoGapOrder,rsReusedNumberUnseenOrder,rsGapBelowRowUnseenOrder,rsTwoAbsentUnseenOrder,rsLostBesideGapUnseenOrder,$QUIET,$LOOKED,rsMailboxPlaceKeptOrder $n || return 1
+  want gap-silent wayALossNearOrders rsRestoredLostListUnseenOrder,rsRestoredHeldNoGapOrder,rsReusedNumberUnseenOrder,rsGapBelowRowUnseenOrder,rsTwoAbsentUnseenOrder,rsLostBesideGapUnseenOrder,$QUIET,$LOOKED,$NAMED,rsLostCopyAndLogNoGapLimitOrder,rsMailboxPlaceKeptOrder $n || return 1
   # Each planted fault changes the colour of its own order, and of no other one here.
   want gap-by-number wayALossNearOrders "${NEARFORM/rsReusedNumberSignedOrder/rsReusedNumberUnseenOrder}" $n || return 1
   want gap-time-beside-higher-number wayALossNearOrders "${NEARFORM/rsGapBelowRowToldOrder/rsGapBelowRowStopOrder}" $n || return 1
@@ -126,16 +169,26 @@ order_rows() { local f s g n l few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,
   # An id without the number and the time takes the gap for another message as well: so also for the reused number.
   f=${NEARFORM/rsReusedNumberSignedOrder/rsReusedNumberUnseenOrder}; want gap-id-without-message wayALossNearOrders "${f/rsTwoAbsentToldOrder/rsTwoAbsentOneIdOrder}" $n || return 1
   # The row without its time, over every order. A copy above the mailbox place, or that place's record, still names the
-  # lost message. Only where that copy cannot be read, the row alone names it.
+  # lost message. Only where no read finds that copy, the row alone names it.
   want gap-clears-row-time wayAReadService "$FORM" $s $g || return 1
-  want gap-clears-row-time wayALossNearOrders "${NEARFORM/rsUnreadCopySignedOrder/rsUnreadCopyUnseenOrder}" $n || return 1
+  f=${NEARFORM/rsUnreadCopySignedOrder/rsUnreadCopyUnseenOrder}; want gap-clears-row-time wayALossNearOrders "${f/rsLostCopyUnderRowSignedOrder/rsLostCopyUnderRowUnseenOrder}" $n || return 1
   # The look without the copies above the mailbox place: a copy whose row is not stored names nothing.
   want look-without-later-copies wayALossNearOrders "${NEARFORM/rsCopyWithoutRowSignedOrder/rsCopyWithoutRowUnseenOrder}" $n || return 1
-  want look-without-later-copies wayAReadService "$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder" $g $few || return 1
-  # ".same-lead": the log loses its end with no change of lead, which the repair rules out.
-  l=$(runs "$near" wayALossNearOrders '^rsLost(BesideGap|BesideRow|WithoutGap|Alone|AtPlace|EarlyLook|LateLook)[A-Za-z]*Order$')
-  want none.same-lead wayALossNearOrders "$LIMIT_FORM,rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookUnseenOrder" $l || return 1
-  want place-without-look wayALossNearOrders "$LIMIT_FORM,rsLostAtPlaceUnseenOrder,rsLostLateLookUnseenOrder" $l; }
+  local core=$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder
+  want look-without-later-copies wayAReadService "$core" $g $few || return 1
+  # The look with one highest number over all: a right number hides each lost one below it. Where a copy still stands, a
+  # later look finds it all the same.
+  f=${NEARFORM/rsRowNamesLostSignedOrder/rsRowNamesLostUnseenOrder}; f=${f/rsRowReplacedSignedOrder/rsRowReplacedUnseenOrder}
+  want look-highest-only wayALossNearOrders "${f/rsLostBesideRowSignedOrder/rsLostBesideRowUnseenOrder}" $n || return 1
+  want look-highest-only wayAReadService "$core" $g $few $EACH || return 1
+  # The comparison as the place moves: it misses what a row named before the owner replaced it, and nothing else here.
+  want compare-as-place-moves wayALossNearOrders "${NEARFORM/rsRowReplacedSignedOrder/rsRowReplacedUnseenOrder}" $n || return 1
+  want compare-as-place-moves wayAReadService "$core" $g $few $EACH || return 1
+  # ".same-lead" is outside what the repair rests on: there new messages take lost numbers under one lead. The rows only
+  # show what that would cost. A number that stays empty is inside it, and is a sign under the same lead too.
+  l=$(runs "$near" wayALossNearOrders '^rs(Lost(BesideGap|BesideRow|WithoutGap|Alone|AtPlace|EarlyLook|LateLook)|NumberLeftEmpty)[A-Za-z]*Order$')
+  want none.same-lead wayALossNearOrders "$LIMIT_FORM,rsLostBesideRowSignedOrder,rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookUnseenOrder,rsNumberLeftEmptySignedOrder" $l || return 1
+  want place-without-look wayALossNearOrders "$LIMIT_FORM,rsLostBesideRowSignedOrder,rsLostAtPlaceUnseenOrder,rsLostLateLookUnseenOrder" $l; }
 orders() { local f lead; order_rows > "$work/orders.want" || return 1
   for f in $(cut -f1 "$work/orders.want" | sort -u); do
     lead=true; [[ $f == *.same-lead ]] && lead=false
@@ -235,15 +288,15 @@ own() { local f=place-takes-entry-number x=rsEntryTakesLogNumberFaultControl
     want $f wayAReadService $x $x rsEntryKeepsLogNumberCaseTest rsBeginsBehindEntryCaseTest rsNumberBackWithNextCopyCaseTest; } > "$work/own.want" || return 1
   copy none off false batch two own && copy $f off false batch two $f && judge own; }
 
-# ---- The same cases under the look "gap-copy", with the row's time and without it. What a case gives there is not said
-# before, so the first copy only shows it. A case that differs on the second copy rests on the row's time.
+# ---- The same cases under the look "gap-copy", with the row's time and without it. Each one holds on both copies:
+# none of them has a takeover after a loss of the log's end, so none rests on the row's time.
 rowtime() { local c; c=$(runs "$m" wayAReadService '^rs.*CaseTest$')
-  { want none.gap-copy wayAReadService any $c && want gap-clears-row-time.gap-copy wayAReadService =none.gap-copy $c; } > "$work/rowtime.want" || return 1
+  { want none.gap-copy wayAReadService all $c && want gap-clears-row-time.gap-copy wayAReadService all $c; } > "$work/rowtime.want" || return 1
   copy none gap-copy true batch two none.gap-copy && copy gap-clears-row-time gap-copy true batch two gap-clears-row-time.gap-copy && judge rowtime; }
 
 [ $# -gt 0 ] || set -- types
 for x in "$@"; do
-  case $x in types|orders|shared|own|rowtime) ;; *) echo "no step $x"; exit 2 ;; esac
+  case $x in types|moves|orders|shared|own|rowtime) ;; *) echo "no step $x"; exit 2 ;; esac
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $x exit=not-started seconds=0"; rc=1; continue; }
   step "$x" "$x" || { rc=1; [ "$x" = types ] && break; }
 done

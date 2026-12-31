@@ -93,9 +93,12 @@ module wayA {
 
 
 
+
   pure val LEAD_LOOK = "off"
   pure val KEPT_FORMS = Set("top-copy", "top-copy-once")
   pure val OLD_LEAD_FORMS = Set("old-lead", "each-copy", "own-copy", "gap-copy").union(KEPT_FORMS)
+
+
 
 
   pure val LOSS_ONLY_WITH_LEAD_CHANGE = false
@@ -800,7 +803,8 @@ module wayA {
 
 
     else if (p == "cutTwice")
-      Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1)
+      Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1,
+        "copyLoss" -> 2)
 
     else if (p == "closeCases") Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "close" -> 1)
     else if (p == "gapCases")
@@ -843,7 +847,7 @@ module wayA {
 
 
 
-  def hidden(c: Copy): bool = mbox.noIndex.exists(d => d._1 == c.sess and c.at <= d._2)
+  def hidden(c: Copy): bool = mbox.noIndex.exists(d => d._1 == c.sess and c.at <= d._2) or mbox.lost.contains(c.at)
   pure val UPSTREAM = FAULT == "upstream-zero" or FAULT == "noindex-readable"
   def indexLost(s: str): bool =
     val cs = copiesOf(s).filter(c => c.at >= mbox.first)
@@ -1563,8 +1567,9 @@ module wayA {
 
 
 
+
   action loseCopy(n: int): bool = all {
-    allowed("copyLoss"), n >= mbox.first, n <= bkt.m, copyAt(n) != NOCOPY, not(mbox.lost.contains(n)),
+    allowed("copyLoss"), n >= mbox.first, copyAt(n) != NOCOPY, not(mbox.lost.contains(n)),
     n < newestAt(copyAt(n).sess), REPLICAS.forall(r => nodes.get(r).pend.get(copyAt(n).sess).st == "idle"),
     mbox' = { ...mbox, lost: mbox.lost.union(Set(n)) }, env' = spend("copyLoss"),
     log' = log, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
@@ -1837,11 +1842,13 @@ module wayA {
 
 
 
+
+
   def rowLost(me: Rep, s: str, pl: int, began: (int, int)): bool =
     val q = newestBefore(s, pl + 1)
     val d = if (FAULT == "began-by-rests-on" and q > 0 and ent(q).ro > 0) ent(q).ro else q
     val otherBegan = began._1 != log.id
-    if (q > 0) otherBegan or d >= began._2 else me.lst.get(s) != NOLIST and otherBegan
+    if (q > 0) otherBegan or d > began._2 else me.lst.get(s) != NOLIST and otherBegan
 
 
 
@@ -1961,15 +1968,38 @@ module wayA {
 
 
 
-  def rsRowOther(start: int): bool =
-    val rows = SESSIONS.map(s => bkt.keys.get(s)).filter(k => k.muid > 0 and present(k.mlog))
-    val h = maxOf(rows.map(k => k.mseq))
-    LEAD_LOOK == "gap-copy" and h > max2(start, rsListTop) and rows.exists(k =>
-      k.mseq == h and endLost(Set(), { ...NOREC, logId: k.mlog, seq: h, t: utime(k.muid) }))
 
-  def rsListTop: int = maxOf(SESSIONS.map(s => max2(
-    if (bkt.lists.get(s).logId == log.id) bkt.lists.get(s).seq else 0,
-    maxOf(log.first.to(log.last).filter(q => ent(q).kind == "list" and ent(q).uid == bkt.keys.get(s).e)))))
+
+
+
+  def rsNamedAbove(from: int, cs: Set[Copy]): Set[(int, int)] =
+    val rows = SESSIONS.map(s => bkt.keys.get(s)).filter(k => k.muid > 0 and present(k.mlog))
+      .map(k => (k.mseq, utime(k.muid)))
+    val copies = cs.filter(c => c.seq > 0 and present(c.logId)).map(c => (c.seq, stime(c)))
+    rows.union(copies).filter(x => x._1 > from)
+      .union(if (present(bkt.hi.logId) and bkt.hi.seq > 0 and bkt.hi.seq >= from) Set((bkt.hi.seq, bkt.hi.t))
+        else Set())
+  def rsNumberLost(x: (int, int)): bool = endLost(Set(), { ...NOREC, logId: log.id, seq: x._1, t: x._2 })
+
+
+  def rsRowListGone(from: int): bool =
+    rs.cutTo >= from and ghost.cutLogs.contains(log.id) and SESSIONS.exists(s => ghost.cut.contains(bkt.keys.get(s).e))
+
+
+  pure val HIGHEST_ONLY = Set("look-highest-only", "compare-as-place-moves").contains(FAULT)
+  def rsNamedLost(from: int, cs: Set[Copy]): bool =
+    val named = rsNamedAbove(from, cs)
+    val top = maxOf(named.map(x => x._1))
+    named.exists(x => (not(HIGHEST_ONLY) or x._1 == top) and rsNumberLost(x))
+      or (rsRowListGone(from) and (not(HIGHEST_ONLY) or named == Set()))
+
+
+  def rsNamedPassed(me: Rep): bool =
+    val upTo = SESSIONS.fold(log.last + 1, (m, s) => min2(m, me.sc.get(s)))
+    FAULT == "compare-as-place-moves" and (
+      rsNamedAbove(bkt.pseq, mbox.copies.filter(c => c.at > bkt.m and not(hidden(c))))
+        .exists(x => x._1 < upTo and rsNumberLost(x))
+      or (rsRowListGone(bkt.pseq) and rs.cutTo + 1 < upTo))
 
 
 
@@ -1986,8 +2016,9 @@ module wayA {
       and not((start + 1).to(log.last).exists(q => q >= log.first and ent(q).kind == "list" and ent(q).sess == s))
       and 1.to(start).exists(q => q <= log.last and ent(q).kind == "list" and ent(q).sess == s))
     val tailRead = if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))
-    val sign = endLost(if (FAULT == "look-without-later-copies") Set() else tailRead, bkt.hi)
-      or rsCopyOther(tailRead, bkt.hi) or rsRowOther(start)
+    val looked = if (FAULT == "look-without-later-copies") Set() else tailRead
+    val sign = if (LEAD_LOOK == "gap-copy") rsNamedLost(start, looked)
+      else endLost(looked, bkt.hi) or rsCopyOther(tailRead, bkt.hi)
     all {
       allowed("takeover") or bkt.owner == "", me.role != "owner", active(me),
       bkt' = {
@@ -2368,7 +2399,7 @@ module wayA {
   action rsLookAgain(r: str): bool =
     val me = nodes.get(r)
     val lost = bkt.plog == log.id
-      and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me) or rsKeptOther(me))
+      and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me) or rsKeptOther(me) or rsNamedPassed(me))
     val found = lost and FAULT != "place-without-look"
     all {
       rsLooks, active(me), me.role == "owner", lost or not(me.looked),
@@ -2561,7 +2592,9 @@ module wayA {
 
 
 
-  def passed(n: int): Set[Copy] = mbox.copies.filter(c => c.at > bkt.m and c.at <= n and c.seq > 0 and present(c.logId))
+
+  def passed(n: int): Set[Copy] = mbox.copies.filter(c =>
+    c.at > bkt.m and c.at <= n and c.seq > 0 and present(c.logId) and not(mbox.lost.contains(c.at)))
   def recBase: MRec = if (present(bkt.hi.logId)) bkt.hi
     else { ...NOREC, at: if (FAULT == "named-at-cleared") -1 else bkt.hi.at }
   def hiAfter(n: int): MRec =
@@ -9856,6 +9889,9 @@ module wayAMoves {
   type VGap = { lid: int, lo: int, hi: int, why: str }
 
 
+  type VAgain = { mv: int, num: int, lid: int, stood: bool }
+
+
 
 
   type VRec = {
@@ -9896,7 +9932,10 @@ module wayAMoves {
 
 
 
-    gtook: Set[int], gre: bool, gearly: bool, gtopic: bool, gfl: bool,
+    gtook: Set[int], gre: bool, gearly: Set[VCopy], gtopic: bool, gfl: bool,
+
+
+    gloss: Set[int], gstood: bool, gagain: Set[VAgain],
   }
   var v: V
 
@@ -9914,15 +9953,17 @@ module wayAMoves {
   pure val ORDER: List[str] = if (FAULT == "note-first") ["note", "mark"] else ["mark", "note"]
 
 
-  action vinitWith(w: Set[str]): bool = v' = {
+  pure def vstartOf(w: Set[str]): V = {
     log: Map(), last: 0, lfirst: 1, lid: 1, rend: 0, now: 0, slice: 0,
     fan: { pos: 0, behind: false, lst: NOLIST, from: 0, endAt: -1, stay: 0, note: 0, noteAt: 0 },
     own: { ...NOOWN, on: true }, mbox: [], rec: NOREC, rq: NORQ, path: "old", newConn: false,
     cons: { on: true, pos: 0 }, tool: NOTOOL, late: [], shown: [], movedAt: 0, mv: 0, pc: NOPLACE, mvAt: NOPLACE,
     present: true, want: w, oldTps: Set(), req: { on: false, tps: Set() }, ans: { on: false, mv: 0, lid: 0, tps: Set() },
     saved: { mv: 0, lid: 0 }, told: Set(), bk: { on: false, log: Map(), last: 0, rec: NOREC, mvAt: NOPLACE },
-    gtook: Set(), gre: false, gearly: false, gtopic: false, gfl: false,
+    gtook: Set(), gre: false, gearly: Set(), gtopic: false, gfl: false,
+    gloss: Set(), gstood: false, gagain: Set(),
   }
+  action vinitWith(w: Set[str]): bool = v' = vstartOf(w)
   action vinit: bool = vinitWith(Set("A"))
 
   def ent(q: int): VEnt = v.log.get(q)
@@ -9994,7 +10035,9 @@ module wayAMoves {
     named != Set() and firstOf(named) != firstOf(stayLists) and q < firstOf(named)
   def withCopy(q: int): V =
     val mb = copyFor(q)
-    { ...v, mbox: mb, gearly: v.gearly or (mb.length() > v.mbox.length() and v.gre and early(q)) }
+    val made = mb.length() > v.mbox.length()
+    { ...v, mbox: mb,
+      gearly: if (made and v.gre and early(q)) v.gearly.union(Set(mb[mb.length() - 1])) else v.gearly }
   def show(id: int): List[int] = if (v.shown.indices().exists(i => v.shown[i] == id)) v.shown else v.shown.append(id)
 
   def ageGap(q: int): Set[VGap] = if (v.fan.lst.num > 0) Set({ lid: v.lid, lo: q - 1, hi: q, why: "age" }) else Set()
@@ -10068,7 +10111,9 @@ module wayAMoves {
           fan: { ...v.fan, pos: if (keep) v.fan.pos else v.own.start, behind: keep or v.own.start < v.slice,
             lst: listForStart(tk),
             from: if (keep) v.fan.from else v.own.start, stay: tk.cw, endAt: -1 } }
-      else { ...v, own: rest, fan: { ...v.fan, note: tk.cw, noteAt: tk.num } },
+      else { ...v, own: rest, fan: { ...v.fan, note: tk.cw, noteAt: tk.num }, gloss: v.gloss.exclude(Set(tk.cw)),
+        gagain: if (not(v.gloss.contains(tk.cw))) v.gagain
+          else v.gagain.union(Set({ mv: tk.cw, num: tk.num, lid: v.lid, stood: v.gstood })) },
   }
 
 
@@ -10105,7 +10150,8 @@ module wayAMoves {
     val st = if (p > 0) startOf(p) else -1
     val n = v.slice
     val lost = v.fan.lst.num == 0
-    val gap = if (lost and p > n + 1) Set({ lid: v.lid, lo: n, hi: p - 1, why: "bucket" }) else Set()
+    val gap = if (lost and p > n + 1 and FAULT != "bucket-gap-untold")
+      Set({ lid: v.lid, lo: n, hi: p - 1, why: "bucket" }) else Set()
     v' =
       if (st >= 0) { ...v, own: { on: true, todo: ORDER, tk: vlistOf(p), start: st }, told: v.told.union(gap) }
       else if (lost and p > 0)
@@ -10117,7 +10163,7 @@ module wayAMoves {
 
   action vbucketLost: bool = v' = { ...v, slice: v.lfirst - 1,
     fan: { pos: v.lfirst - 1, behind: false, lst: NOLIST, from: v.lfirst - 1, endAt: -1, stay: 0, note: 0, noteAt: 0 },
-    own: NOOWN, gtook: Set() }
+    own: NOOWN, gtook: Set(), gloss: v.gloss.union(v.gtook), gstood: newestList > 0 }
 
 
   def newestCopyCw: int = if (v.mbox == []) 0 else v.mbox[v.mbox.length() - 1].cw
@@ -10359,27 +10405,41 @@ module wayAMoves {
   val MovedNoSilentLoss: bool = 1.to(v.last).forall(q => not(owed(q) and passed(q) and not(copied(q))) or toldFor(q))
 
 
-  val NoEarlyFollowMail: bool = not(v.gearly)
+
+
+
+  def lossBrought(c: VCopy): bool = FAULT != "bucket-loss-excuses-none"
+    and v.gagain.exists(g => g.mv == c.cw and g.lid == c.lid and c.m < g.num)
+
+
+  val NoEarlyFollowMail: bool = v.gearly.forall(c => lossBrought(c))
 
   val TopicStaysEnded: bool = not(v.gtopic)
 
 
+  def unasked(c: VCopy): bool =
+    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp)) and
+    not(lossBrought(c))
+  val MovedNoUnaskedCopy: bool = v.mbox.indices().forall(i => not(unasked(v.mbox[i])))
 
 
 
   def bucketTold(c: VCopy): bool =
     v.told.exists(g => g.why == "bucket" and g.lid == c.lid and g.lo < c.m and c.m <= g.hi)
-  def unasked(c: VCopy): bool =
-    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp)) and
-    not(bucketTold(c))
-  val MovedNoUnaskedCopy: bool = v.mbox.indices().forall(i => not(unasked(v.mbox[i])))
+  def broughtBesideList(c: VCopy): bool =
+    v.gagain.exists(g => g.stood and g.mv == c.cw and g.lid == c.lid and c.m < g.num)
+  val BucketGapFirst: bool = v.mbox.indices().forall(i =>
+    val c = v.mbox[i]
+    not(c.cw == v.mv and sameEntry(c) and early(c.m) and broughtBesideList(c)) or bucketTold(c))
 
 
   val MovedNoRepeat: bool = v.mbox.indices().forall(i => v.mbox.indices().forall(j =>
     i >= j or v.mbox[i].id != v.mbox[j].id or v.mbox[i].lid != v.mbox[j].lid or v.mbox[i].cw != v.mbox[j].cw))
   val movedChecks: bool =
     MovedStandingCopied and MovedNoSilentLoss and NoEarlyFollowMail and TopicStaysEnded and MovedNoUnaskedCopy
-    and MovedNoRepeat
+    and MovedNoRepeat and BucketGapFirst
+
+  val earlyMailSeen: bool = v.gearly != Set()
 }
 
 module wayAMovesRuns {
@@ -10556,6 +10616,53 @@ module wayAMovesRuns {
   run bucketPreFollowCaseTest =
     bucketPreFollow.expect(movedChecks and hasCopy(2) and not(ent(inForce(2)).tps.contains("B")) and
       v.told.exists(g => g.why == "bucket" and g.lo == 0 and g.hi == 2))
+
+
+  action followDecided: bool =
+    vinit.then(vtoNew).then(vstate(Set("A", "B"))).then(vrsDecide).then(vsliceStep).then(vfollowStep)
+      .then(vfollowStep).then(vbackStep).then(vleave).then(vhours(40)).then(vhours(40))
+
+  action bucketStopPreFollow: bool =
+    followDecided.then(vbucketLost).then(vpublishOn("B")).then(vrsList).then(vtakeover).then(vfollowStep)
+      .then(vstop).then(vtakeover).then(vfollowStep).then(vfollowStep).then(vsliceStep).then(vsliceStep)
+  run bucketStopPreFollowCaseTest =
+    bucketStopPreFollow.expect(movedChecks and hasCopy(2) and v.gearly.size() == 1)
+
+  action bucketNoListYet: bool =
+    followDecided.then(vbucketLost).then(vpublishOn("B")).then(vtakeover).then(vrsList)
+      .then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vfollowStep)
+  run bucketNoListYetCaseTest =
+    bucketNoListYet.then(vfollowStep).then(vbackStep).then(vbackStep)
+      .expect(movedChecks and hasCopy(2) and v.told == Set() and not(v.gstood))
+  run bucketNoListYetStopCaseTest =
+    bucketNoListYet.then(vstop).then(vtakeover).then(vfollowStep).then(vfollowStep).then(vbackStep).then(vbackStep)
+      .expect(movedChecks and hasCopy(2) and v.told == Set() and v.gearly.size() == 1)
+
+  action bucketListStood: bool =
+    followDecided.then(vpublishOn("B")).then(vrsList).then(vsliceStep).then(vsliceStep).then(vbucketLost)
+      .then(vtakeover).then(vfollowStep).then(vfollowStep).then(vsliceStep).then(vsliceStep).then(vsliceStep)
+  run bucketListStoodCaseTest =
+    bucketListStood.expect(movedChecks and hasCopy(2) and v.gstood and v.told.map(g => (g.why, g.lo, g.hi))
+      == Set(("bucket", 0, 2)))
+
+  run bucketGapUntoldTest = bucketListStood.expect(not(BucketGapFirst) and hasCopy(2) and v.told == Set())
+
+
+
+  run bucketShortGapCounterexample =
+    vinit.then(vpublish).then(vtoNew).then(vsliceStep).then(vsliceStep).then(vfollowStep).then(vfollowStep)
+      .then(vbackStep).then(vbackStep).then(vbucketLost).then(vtakeover).then(vfollowStep).then(vstop)
+      .then(vstate(Set("A", "B"))).then(vrsDecide).then(vleave).then(vhours(40)).then(vhours(40))
+      .then(vpublishOn("B")).then(vrsList).then(vtakeover).then(vfollowStep).then(vfollowStep)
+      .then(vsliceStep).then(vsliceStep).then(vsliceStep)
+      .expect(not(BucketGapFirst) and hasCopy(3) and NoEarlyFollowMail and MovedNoUnaskedCopy)
+
+
+  action followAfterLoss: bool =
+    vinit.then(vtoNew).then(vsave).then(vfanAll).then(vbucketLost).then(vtakeover).then(vfanAll)
+      .then(vpublishOn("B")).then(vfanAll).then(vstate(Set("A", "B"))).then(vrsDecide).then(vrsList).then(vfanAll)
+  run followAfterLossCaseTest = followAfterLoss.expect(movedChecks and v.mbox == [] and v.gagain.size() == 1)
+  run rowLacksNoteAfterLossTest = followAfterLoss.expect(not(NoEarlyFollowMail) and hasCopy(2))
 
 
 
@@ -13674,6 +13781,57 @@ module wayAMovesNoRestoreTlc {
 
 
 
+
+
+
+module wayAMovesNearSim {
+  import wayAMoves.*
+  var b: { msg: int, st: int, rss: int, stop: int, hours: int }
+  def caughtUp: bool = v.own.on and v.own.todo == [] and v.slice == v.last and not(v.fan.behind)
+  pure val LISTA: VEnt = {
+    kind: "list", cw: 1, tp: "", tps: Set("A"), from: 0, flid: 1, gone: false, el: 1, t: 0, lt: -1, gb: false,
+    r3: false,
+  }
+  pure val MSGB: VEnt = {
+    kind: "msg", cw: 0, tp: "B", tps: Set(), from: -1, flid: 0, gone: false, el: 1, t: 80, lt: 0, gb: false,
+    r3: false,
+  }
+  pure val MOVED: VPlace = { mv: 1, num: 0, lid: 1 }
+  pure val NOLISTSTANDS: V = {
+    ...vstartOf(Set("A", "B")), log: Map(1 -> LISTA), last: 1, now: 80, own: NOOWN, path: "new", newConn: true,
+    rec: { ...NOREC, cw: 1, open: true, slid: 1, rlid: 1, wopen: true }, cons: { on: false, pos: 0 },
+    rq: { on: true, from: 0, flid: 1, tps: Set("A", "B"), away: false, r3: false }, mv: 1, pc: MOVED, mvAt: MOVED,
+    present: false, oldTps: Set("A"), req: { on: true, tps: Set("A", "B") },
+    ans: { on: true, mv: 1, lid: 1, tps: Set() }, gfl: true, gloss: Set(1),
+  }
+  action startNoList: bool = all { v' = NOLISTSTANDS, b' = { msg: 0, st: 1, rss: 0, stop: 0, hours: 2 } }
+  action startListStands: bool = all {
+    v' = {
+      ...NOLISTSTANDS, last: 3, rq: NORQ, req: { on: false, tps: Set("A", "B") }, gstood: true,
+      log: Map(1 -> { ...LISTA, gone: true }, 2 -> MSGB, 3 -> { ...LISTA, tps: Set("A", "B"), t: 80 }),
+    },
+    b' = { msg: 1, st: 1, rss: 0, stop: 0, hours: 2 },
+  }
+  action step = any {
+    all { b.msg < 3, nondet tp = Set("A", "B").oneOf() vpublishOn(tp), b' = { ...b, msg: b.msg + 1 } },
+    all { b.st < 2, nondet x = Set(Set("A"), Set("A", "B")).oneOf() vstate(x), b' = { ...b, st: b.st + 1 } },
+    all { vrsDecide, b' = b },
+    all { vrsList, b' = b },
+    all { b.rss < 1, vrsStop, b' = { ...b, rss: b.rss + 1 } },
+    all { vrsClose, b' = b },
+    all { vsave, b' = b },
+    all { vsliceStep, b' = b },
+    all { vfollowStep, b' = b },
+    all { vbackStep, b' = b },
+    all { b.stop < 1, vstop, b' = { ...b, stop: b.stop + 1 } },
+    all { vtakeover, b' = b },
+    all { b.hours < 3, caughtUp, vhours(40), b' = { ...b, hours: b.hours + 1 } },
+    all { vreturn, b' = b },
+  }
+}
+
+
+
 module wayAWrittenHangsSim {
   import wayAWritten.*
   action init = winitRule("threeHangs", true)
@@ -15412,9 +15570,9 @@ module wayAReadService {
 
 
   run rsListMissingAfterBucketLossCaseTest =
-    rsStartAfterBucketLoss.then(missingRowGap("r1", "s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2"))
+    rsStartAfterBucketLoss.then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2"))
       .expect(GapEntryCaused and bkt.bid == 2 and bkt.began == (1, 1)
-        and copiesOf("s1").map(c => (c.reason, c.gapTo)) == Set(("row_lost", 1), ("list_missing", 3))
+        and copiesOf("s1").map(c => (c.reason, c.gapTo)) == Set(("list_missing", 3))
         and copiesOf("s2").map(c => (c.seq, c.gapTo)) == Set((3, 0)))
 
   run rsNoTimeOfEndedEntryCaseTest = rsStartAfterBucketLoss.expect(bkt.pseq == 1 and bkt.logAt == -1)
@@ -15426,7 +15584,7 @@ module wayAReadService {
   run rsSkippedMessageStaysToldCaseTest =
     initProfile("readBucket").then(publish("B")).then(follow("s1", Set("A"))).then(tick(MAXAGE)).then(ageLog)
       .then(bucketLoss).then(reconnect("r1")).then(readIds("r1")).then(readList("r1", false)).then(takeover("r1"))
-      .then(missingRowGap("r1", "s1")).then(rsCopy("s1")).then(rsPass("s1"))
+      .then(rsCopy("s1")).then(rsPass("s1"))
       .then(rsPass("s2")).then(rsCopy("s2")).then(rsPass("s2")).then(wk("r1")).then(rsConnectAt("r1", true, 0))
       .then(rsHeartbeat("r1", rs.replicas.get("r1").connection, "s1", true, true))
       .then(all { rs.beats.size() == 1, nondet x = rs.beats.oneOf() rsBeatAnswer(x) })
@@ -16566,11 +16724,13 @@ module wayAReadService {
   run rsLateLookUnseenSwitch = rsOldDelivered("listLoss", MIN).expect(rsLossUnseen)
 
 
+
   action rsRoundUnlooked: bool =
     rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
   action rsHandled(r: str, s: str): bool = handle(r, s, false).then(
     if (wire.exists(w => w.rep == r and w.stage == "client")) pushFrom(r).then(storeFrom(r)) else unchangedAll)
-  action rsRoundOf(r: str): bool =
+
+  action rsRoundOf(r: str): bool = if (bkt.sign) unchangedAll else
     rsHandled(r, "s1").then(rsHandled(r, "s1")).then(rsHandled(r, "s2")).then(rsHandled(r, "s2")).then(wk(r))
   action rsNewOwnerRound: bool = rsRoundOf("r2")
   action rsTakenOverUnlooked: bool = rsRoundUnlooked.then(r2Takes).then(rsNewOwnerRound)

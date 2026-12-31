@@ -152,7 +152,7 @@ module wayALossNearOrders {
     rsNoLostReadyIn("cutTwice").then(rsHandled("r2", "s1")).then(rsHandled("r2", "s1"))
       .then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2"))
       .then(logCut(2)).then(publish("B")).then(rewrite("s1")).then(publish("B"))
-      .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2"))
+      .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(loseCopy(1)).then(loseCopy(2))
       .then(pause("r2")).then(resume("r1")).then(rsFormerLearns("r1")).then(takeover("r1"))
       .then(rsHandled("r1", "s1")).then(rsHandled("r1", "s1")).then(rsHandled("r1", "s1"))
       .then(rsHandled("r1", "s2")).then(rsHandled("r1", "s2")).then(rsHandled("r1", "s2")).then(wk("r1"))
@@ -166,18 +166,11 @@ module wayALossNearOrders {
 
 
 
-
-  def rsRowAlone(s: str): bool =
-    val n = bkt.keys.get(s).mseq
-    bkt.keys.get(s).mlog == log.id and n > bkt.pseq and n > rsListTop
-      and SESSIONS.exclude(Set(s)).forall(x => bkt.keys.get(x).mseq < n)
-      and log.first.to(log.last).forall(q => ent(q).kind != "list" or q < n)
-
   action rsGapStored(profile: str): bool =
     rsListsPassed(profile).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
       .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(r2Takes).then(rsHandled("r2", "s1"))
   action rsGapInRow(profile: str): bool =
-    rsGapStored(profile).then(writeRow("r2", "s1")).then(all { rsRowAlone("s1"), unchangedAll })
+    rsGapStored(profile).then(writeRow("r2", "s1")).then(all { bkt.keys.get("s1").mseq == 4, unchangedAll })
   action rsGapThenRow: bool = rsGapInRow("cutCases").then(secondTakeover)
   action rsGapBelowRow: bool = rsGapThenRow.then(rsRoundOf("r1"))
   run rsGapBelowRowToldOrder =
@@ -217,6 +210,7 @@ module wayALossNearOrders {
   action rsCopyWithoutRow: bool = rsGapStored("cutTwice").then(rsLossAfterGap)
 
 
+
   action rsUnreadCopy: bool = rsGapInRow("cutTwice").then(loseIndex("s1")).then(rsLossAfterGap)
   val rsHalfLost: bool = rsNeverHeld("s1") == Set() and rsNeverHeld("s2").size() == 1
     and rsGapsOf("s1").size() == 1 and rsGapsOf("s2") == Set()
@@ -227,6 +221,57 @@ module wayALossNearOrders {
   run rsCopyWithoutRowUnseenOrder = rsCopyWithoutRow.then(rsRoundOf("r1")).expect(rsHalfLostUnseen)
   run rsUnreadCopySignedOrder = rsUnreadCopy.expect(rsLossSigned and rsHalfLost)
   run rsUnreadCopyUnseenOrder = rsUnreadCopy.then(repair).then(rsRoundOf("r1")).expect(rsHalfLostUnseen)
+
+
+  action rsLostCopyUnderRow: bool = rsGapInRow("cutTwice").then(loseCopy(1)).then(rsLossAfterGap)
+  run rsLostCopyUnderRowSignedOrder = rsLostCopyUnderRow.expect(rsLossSigned and rsHalfLost)
+  run rsLostCopyUnderRowUnseenOrder = rsLostCopyUnderRow.then(rsRoundOf("r1")).expect(rsHalfLostUnseen)
+
+
+
+
+
+  action rsLowerLost: bool = logCut(2).then(publish("B")).then(publish("B")).then(rsCopy("s1"))
+  action rsCopiedFirst: bool = rsListsPassed("cutTwice").then(publish("B")).then(rsCopy("s1"))
+
+  val rsHalfUntold: bool = rsNoStop and GapOnce and NoRepeat and bkt.pseq == 4 and rsNeverHeld("s1") == Set()
+    and rsNeverHeld("s2").size() == 1 and rsGapsOf("s2") == Set()
+
+
+  val rsOnlyNewTold: bool = rsHalfUntold and rsOneGapAt("s1", 3) and not(GapEntryCaused)
+
+
+  run rsCopyNamesLostSignedOrder =
+    rsCopiedFirst.then(rsLowerLost).then(r2Takes).then(rsNewOwnerRound).expect(rsLossSigned)
+
+  action rsRowNamesLost: bool =
+    rsCopiedFirst.then(writeRow("r1", "s1")).then(rsLowerLost).then(loseCopy(1)).then(r2Takes)
+  run rsRowNamesLostSignedOrder = rsRowNamesLost.then(rsNewOwnerRound).expect(rsLossSigned)
+  run rsRowNamesLostUnseenOrder = rsRowNamesLost.then(rsNewOwnerRound).expect(rsOnlyNewTold)
+
+
+
+  run rsRowReplacedSignedOrder = rsRowNamesLost.expect(rsLossSigned)
+  run rsRowReplacedUnseenOrder =
+    rsRowNamesLost.then(writeRow("r2", "s1")).then(secondTakeover).then(rsRoundOf("r1")).expect(rsOnlyNewTold)
+
+
+
+  run rsLostCopyAndLogLimitOrder =
+    rsCopiedFirst.then(rsLowerLost).then(loseCopy(1)).then(r2Takes).then(rsNewOwnerRound).expect(rsOnlyNewTold)
+
+
+  run rsLostCopyAndLogNoGapLimitOrder =
+    rsCopiedFirst.then(logCut(2)).then(rewrite("s2")).then(publish("B")).then(rsCopy("s1")).then(loseCopy(1))
+      .then(r2Takes).then(rsNewOwnerRound).expect(rsHalfUntold and rsNoGaps and GapEntryCaused)
+
+
+
+
+  run rsLostCopyTakenOverNeedlessOrder =
+    rsCopiedFirst.then(publish("B")).then(rsCopy("s1")).then(loseCopy(1)).then(r2Takes).then(rsNewOwnerRound)
+      .expect(rsNoStop and NoRepeat and not(GapEntryCaused) and not(GapOnce) and bkt.pseq == 4 and rsOneGapAt("s1", 3)
+        and rsGapsOf("s2") == Set() and SESSIONS.forall(s => rsNeverHeld(s) == Set()))
 
 
 
@@ -271,10 +316,11 @@ module wayALossNearOrders {
   run rsLostBesideGapLimitOrder = rsLostBesideGap.expect(rsGapTold and bkt.pseq == 4 and rsLostInSilence)
   run rsLostBesideGapUnseenOrder = rsLostBesideGap.expect(rsUnseenAt(4) and rsNoGaps and rsLostInSilence)
 
-  run rsLostBesideRowLimitOrder =
+  action rsLostBesideRow: bool =
     rsLostListRead.then(writeRow("r1", "s1")).then(all { bkt.keys.get("s1").e == ent(3).uid, unchangedAll })
       .then(rsNextCopied).then(r2Takes).then(rsNewOwnerRound)
-      .expect(rsGapTold and bkt.pseq == 4 and rsLostInSilence)
+  run rsLostBesideRowSignedOrder = rsLostBesideRow.expect(rsLossSigned)
+  run rsLostBesideRowUnseenOrder = rsLostBesideRow.expect(rsGapTold and bkt.pseq == 4 and rsLostInSilence)
 
   run rsLostWithoutGapLimitOrder =
     rsLostListRead.then(rsUnreadLost).then(publish("B")).then(r2Takes).then(rsNewOwnerRound)
@@ -297,4 +343,8 @@ module wayALossNearOrders {
   action rsLostLateLook: bool = rsLostListRead.then(rsNextCopied).then(wk("r1"))
   run rsLostLateLookSignedOrder = rsLostLateLook.expect(rsLossSigned)
   run rsLostLateLookUnseenOrder = rsLostLateLook.expect(rsUnseenAt(4) and rsNoGaps)
+
+
+  run rsNumberLeftEmptySignedOrder =
+    rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(wk("r1")).expect(rsLossSigned)
 }
