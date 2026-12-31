@@ -96,6 +96,12 @@ module wayAListRuns {
     .then(lPass("B", "A")).then(lNote("B", "A")).then(oend("B")).then(lAsk("C", "B")).then(lHeld("C", "A"))
     .then(tStop("B", "A")).then(tStop("C", "B")).then(lWrite("C", "A")).then(ofan).then(leRead("A"))
     .then(osignin("B")).then(leRec("A")).then(ofan).then(leUnf("A")).then(leDel("A"))
+  // A note that comes after the notice: from the chain (A→B 5, B→C 6), A's message 7 is stored; C ends; D asks for B;
+  // the look ends, and D hears that B went to C; fan-out copies 7 into C's mailbox; then D's try notes B, which brings
+  // A, and stops. D was told already, and nobody left in B's list leads to D, so the note gets the mark. Fault
+  // "look-end-silent" tells D nothing, so no mark: D holds A unanswered.
+  action lNoteLate: bool = oinitListP(true).then(omsg("A")).then(oend("C")).then(lAsk("D", "B")).then(lEnd("B"))
+    .then(ofan).then(lNote("D", "B")).then(tStop("D", "B"))
   // One stall lands at most one write to nowhere for a name (four lists, A gone): C asks for A, and its try reads A's
   // list (1); B asks for A; C ends, and the pass hands A to B, whose try reads 1 too; D's try writes C→D (5); B ends,
   // and D's try writes B→D (6); C's try writes A→C (7), which leads nowhere. B's try is refused: A's last entry is no

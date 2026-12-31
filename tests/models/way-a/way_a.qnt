@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 // Way A's smallest form. Module wayA: points 2 to 4 and 10 to 12, with fan-out's newest copy numbers. Module wayAPaths:
 // behind sessions and successors (point 3, "A session can be behind"; point 6, "A successor follows the direct name").
-// Module wayAMarks: fan-out's answers to a suspended session's mark. README.md says what each module covers.
+// README.md says what each module covers.
 
 module wayA {
   import waFault.* from "./way_a_fault"
@@ -40,12 +40,8 @@ module wayA {
   // QUEUE: 2,050 s with QUEUE at 160 s).
   pure val STORE_WAIT = LIFE + MARGIN + LEADER
   pure val FULL_WAIT = STORE_WAIT + HOLD + HOLD + QUEUE
-  // The model's wait is the latest landing, not the decided one, so that nothing is spare. Fault W9 waits 5 s less than
-  // the store's sum; fault W11 waits the store's sum (1,100 s); fault W10 waits 5 s less than the landing's sum.
-  pure val WAIT =
-    if (FAULT == "no-wait") 0 else if (FAULT == "wait-without-margin") LIFE + LEADER
-    else if (FAULT == "margin-short") STORE_WAIT - 1 else if (FAULT == "wait-1100") STORE_WAIT
-    else if (FAULT == "live-short") FULL_WAIT - 1 else FULL_WAIT
+  // The model's wait is the latest landing, so that nothing is spare.
+  pure val WAIT = FULL_WAIT
   // The tail follower after a takeover runs the former owner's login life plus the hub margin.
   pure val FOLLOW = if (FAULT == "short-follow") 1 else LIFE + MARGIN
   pure val NOEND = 1000000
@@ -405,10 +401,8 @@ module wayA {
   def active(me: Rep): bool = not(me.paused) and alive(me) and me.idRead and not(bkt.sign)
   def fresh(lk: bool, lat: int): bool = lk and (FAULT == "stale-list-ok" or env.now - lat <= FRESH)
   // What a read of envoy_private_projects returns: within LEADER after the closing, a leader without a quorum can
-  // still show the old list to a read less than 20 s after the closing. Variant V3 lets it show the old list up to
-  // and including the 20th second.
-  def listRead(stale: bool): bool =
-    closed and not(stale and (env.now < priv.closedAt + LEADER or (FAULT == "stale-inclusive" and env.now == priv.closedAt + LEADER)))
+  // still show the old list to a read less than 20 s after the closing.
+  def listRead(stale: bool): bool = closed and not(stale and env.now < priv.closedAt + LEADER)
   def toGet(s: str, u: int): bool =
     ghost.due.get(u).contains(s) and visibleTo(ghost.topic.get(u), ses.get(s).sees, closed)
   def held(s: str, u: int): bool = copiesOf(s).exists(c => c.uid == u)
@@ -706,10 +700,10 @@ module wayA {
     }
 
   // The log removes its first entry once it is 72 hours old: its first number rises, and nothing else changes. A
-  // session's newest list stays, since it is written again every 6 hours while the session is present or marked ("What
-  // stays"), so a list leaves only once a newer one of its session stands. The ghost notes a message that goes before
-  // the slice's stored place has passed it, and also as one that fan-out no longer knows (`lostUnread`) if fan-out's
-  // bucket holds no place then (the read service tells it).
+  // session's newest list stays, since it is written again every 6 hours while the session is present ("What stays"),
+  // so a list leaves only once a newer one of its session stands. The ghost notes a message that goes before the
+  // slice's stored place has passed it, and also as one that fan-out no longer knows (`lostUnread`) if fan-out's bucket
+  // holds no place then (the read service tells it).
   action ageLog: bool = all {
     allowed("ageLog"), log.first <= log.last, env.now >= env.stored.get(ent(log.first).uid) / SUB + MAXAGE,
     ent(log.first).kind != "list"
@@ -769,7 +763,7 @@ module wayA {
   }
 
   // The age limit removes the log's first entry. The slice is never 72 hours behind: a message goes only once the
-  // slice's place has passed it. A session's newest record stays while it is present or marked, since it is written
+  // slice's place has passed it. A session's newest record stays while it is present, since it is written
   // again every 6 hours; an older one stays beside it while the slice has not passed the newer one ("What stays").
   // Fault L1 drops that last rule. In profile listEnds, s2 is away: its last record ends by its age once the slice's
   // stored place has passed it.
@@ -1021,7 +1015,8 @@ module wayA {
   // at or below it that names a log number (a copy, or a gap entry with a number), among those that stand and can be
   // read. A gap entry that names no log number (the missing-row gap) is no floor; where no entry below it names one,
   // the mark stays. The tail read, the follower, rule B, the missing-row gap and the refusal (`check`) all take the
-  // mark so. Fault "gap-hides-copy" takes the mark from the entry at n alone.
+  // mark so. Fault "gap-hides-copy" takes the mark from the entry at n alone; fault "gap-loses-copy-floor" does so at
+  // the refusal alone.
   def markAt(k: Key, s: str, n: int): Key =
     val c = copyAt(n)
     val named = copiesOf(s).filter(d => d.at <= n and d.at >= mbox.first and not(hidden(d)) and cLog(d) > 0)
@@ -1718,7 +1713,8 @@ module wayA {
     val ownGap = c.gapTo > 0 and c.gapLog == 0
     val foreign = c != NOCOPY and (c.sess != s or (not(upper) and not(ownGap) and (cLog(c) != k0.mlog or cSeq(c) != k0.mseq)))
     val lost = foreign or (notYet and mbox.lead == mbox.last and pd.since >= 0 and env.now >= pd.since + MIN)
-    val k = markAt(k0, s, last)
+    val cl = copyAt(last)
+    val k = if (FAULT == "gap-loses-copy-floor") markKey(k0, last, cl.gapTo > 0, cLog(cl), cSeq(cl)) else markAt(k0, s, last)
     val same = FAULT == "no-log-id" or cLog(c) == itLog(lastItem)
     val emptyAsDamage = FAULT == "empty-as-damage" and not(upper) and last == 0
     val nxt =
@@ -2268,6 +2264,7 @@ module wayA {
   // An owner that goes on running writes no missing-row gap; only a new owner does, by its rule before its first write
   // for the session.
   val OnlyNewOwnerTellsRowLost: bool = ghost.runGaps == Set()
+  val c30Checks: bool = RowTakenNamesOwnList and CleanRowStands and OnlyNewOwnerTellsRowLost
 
   // "NATS gives a batch numbers without a hole", so "the one directly before me" is the copy whose number is one less.
   val BatchWithoutHole: bool = mbox.copies.forall(b => b.prev != DIRECT or copyAt(b.at - 1).sess == b.sess)

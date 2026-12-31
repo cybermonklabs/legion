@@ -41,38 +41,6 @@ module wayARuns {
     nondet w = wire.filter(x => x.rep == r and x.stage != "client").oneOf() storeApply(w, true, false, false),
   }
 
-  // The latest late copy on fan-out's path: P closes at c = c0; at minute 10 r1 signs in on a hub server whose clock
-  // stepped back and reads the list from a leader without a quorum (P public while 120 - c0 < LEADER). It judges u3
-  // for s2, pauses, and sends the copy at the last moment of the closing connection; the hub server holds it 395 s.
-  action latestCopyAt(c0: int): bool =
-    initProfile("lateCopy")
-      .then(publish("A"))
-      .then(tick(c0)).then(close).then(tick(LIFE - c0))
-      .then(reconnectAt("r1", CLOCK)).then(readIds("r1")).then(readList("r1", true))
-      .then(handle("r1", "s2", false)).then(handle("r1", "s2", false)).then(handle("r1", "s2", false))
-      .then(pause("r1"))
-      .then(tick(LIFE)).then(tick(MIN)).then(tick(CLOSING))
-      .then(resume("r1")).then(pushAny)
-      .then(tick(1)).then(r1Again)
-      .then(tick(STALL)).then(tick(MIN)).then(tick(MIN)).then(tick(6))
-  // The same on the read service's send path.
-  action latestTextAt(c0: int): bool =
-    initProfile("readPause")
-      .then(s2GetsU3).then(pushAny).then(storeAny)
-      .then(tick(c0)).then(close).then(tick(LIFE - c0))
-      .then(qConnectAt(false, CLOCK)).then(qRead(true)).then(qJudge("s2", 1)).then(qPause)
-      .then(tick(LIFE)).then(tick(MIN)).then(tick(CLOSING))
-      .then(qResume).then(sendAny)
-      .then(tick(1)).then(r1Again)
-      .then(tick(STALL)).then(tick(MIN)).then(tick(MIN)).then(tick(6))
-  // The stale read at c + 15 s, the last 5 s step before 20 s.
-  action latestCopy = latestCopyAt(117)
-  action latestText = latestTextAt(117)
-
-  // The live push of the copy just stored, held at each hop to its limit: 395 s at the stream's leader, 395 s at the
-  // session's server, then QUEUE in its queue for a session that reads slowly; r1 is on a new connection by then.
-  action pushHeldToTheEnd = tick(HOLD).then(forwardAny).then(tick(HOLD)).then(forwardAny).then(r1Again).then(tick(QUEUE))
-
   // s1's and s2's only copies end by age with their message; u6 comes, and r1's write of u6 for s1 is refused naming 0,
   // below r1's number 1.
   action agedOutU6 =
@@ -463,8 +431,25 @@ module wayARuns {
   // missing-row gap at 2, and r2 stops before its row. r1 comes back on a new connection and takes over again; its tail
   // read finds the gap as the newest entry, which names no log number, and takes the mark from the copy below it. r1
   // owes the row's gap too (the row is still gone), writes it (3), and passes A. The refusal (`check`) takes the mark
-  // by the same rule, with no scripted case here; the design's fault gap-loses-copy-floor tests it live.
+  // by the same rule (`refusedOnGap` below).
   action gapHidesState: bool = goneWhileSent.then(tick(LIFE)).then(reconnect("r1")).then(readIds("r1"))
     .then(readList("r1", false)).then(addTakeover).then(takeover("r1")).then(missingRowGap("r1", "s1"))
     .then(handle("r1", "s1", false))
+  // A step of scripts alone, in no step set and no profile: one "refused, no number" more than the profile allows.
+  action addNoNum: bool = all {
+    env' = { ...env, budget: env.budget.set("landNoNum", env.budget.get("landNoNum") + 1) },
+    log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+  }
+  action storeNoNum = all {
+    wire.exists(w => w.stage != "client"),
+    nondet w = wire.filter(x => x.stage != "client").oneOf() storeApply(w, true, false, true),
+  }
+  // A refusal on a gap entry: r1's copy of A lands at 1, and r1 hears "refused, no number" and keeps it to send again;
+  // r2 takes over and writes its missing-row gap at 2. r1's next write of A is refused on the gap, which names no log
+  // number, so r1 takes the mark from the copy of A below it and counts the write as stored.
+  action refusedOnGap: bool = initProfile("tinyRow").then(publish("A")).then(handle("r1", "s1", false))
+    .then(writeRow("r1", "s1")).then(handle("r1", "s2", false)).then(writePlace("r1"))
+    .then(rowBack("s1", ZERO)).then(handle("r1", "s1", false))
+    .then(pushAny).then(takeover("r2")).then(addNoNum).then(storeNoNum).then(missingRowGap("r2", "s1"))
+    .then(resend("r1", "s1")).then(pushAny).then(storeAny).then(check("r1", "s1")).then(resend("r1", "s1"))
 }

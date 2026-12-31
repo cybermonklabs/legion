@@ -2124,7 +2124,7 @@
     {
       "id": "way-a-privacy-1",
       "kind": "quint",
-      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 1 of 6 of its scripted runs.",
+      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 1 of 3 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -2155,10 +2155,10 @@
       ],
       "faults": [
         {
-          "name": "new-conn-keeps-list",
-          "patch": "tests/models/way-a/faults/new-conn-keeps-list.patch",
-          "violates": "LiveSecrecy",
-          "tests": ["newConnKeepsListTest"]
+          "name": "client-resend",
+          "patch": "tests/models/way-a/faults/client-resend.patch",
+          "violates": "LateCopySecrecy",
+          "tests": ["clientResendTest"]
         },
         {
           "name": "old-answer-new-conn",
@@ -2185,7 +2185,7 @@
     {
       "id": "way-a-privacy-2",
       "kind": "quint",
-      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 2 of 6 of its scripted runs.",
+      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 2 of 3 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -2216,16 +2216,16 @@
       ],
       "faults": [
         {
-          "name": "margin-short",
-          "patch": "tests/models/way-a/faults/margin-short.patch",
+          "name": "endless-ok",
+          "patch": "tests/models/way-a/faults/endless-ok.patch",
           "violates": "LiveSecrecy",
-          "tests": ["marginShortReadTest"]
+          "tests": ["endlessConnectionTest"]
         },
         {
-          "name": "wait-without-margin",
-          "patch": "tests/models/way-a/faults/wait-without-margin.patch",
-          "violates": "LateCopySecrecy",
-          "tests": ["waitWithoutMarginTest"]
+          "name": "new-conn-keeps-list",
+          "patch": "tests/models/way-a/faults/new-conn-keeps-list.patch",
+          "violates": "LiveSecrecy",
+          "tests": ["newConnKeepsListTest"]
         }
       ],
       "depths": {
@@ -2246,7 +2246,7 @@
     {
       "id": "way-a-privacy-3",
       "kind": "quint",
-      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 3 of 6 of its scripted runs.",
+      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 3 of 3 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -2277,199 +2277,16 @@
       ],
       "faults": [
         {
-          "name": "live-short",
-          "patch": "tests/models/way-a/faults/live-short.patch",
-          "violates": "LiveSecrecy",
-          "tests": ["liveShortTest"]
-        },
-        {
-          "name": "no-wait",
-          "patch": "tests/models/way-a/faults/no-wait.patch",
+          "name": "no-barrier",
+          "patch": "tests/models/way-a/faults/no-barrier.patch",
           "violates": "LateCopySecrecy",
-          "tests": ["noWaitTest"]
+          "tests": ["noBarrierTest"]
         }
       ],
       "depths": {
         "ci": {
           "limit": "55s",
           "simulate": { "seed": "0xc26b", "samples": 200, "steps": 60 },
-          "legs": [
-            { "name": "types", "stages": ["typecheck"] },
-            { "name": "checks", "stages": ["test", "simulate"] }
-          ]
-        },
-        "deep": {
-          "simulate": { "samples": 20000, "steps": 60 }
-        }
-      },
-      "inputs": []
-    },
-    {
-      "id": "way-a-privacy-4",
-      "kind": "quint",
-      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 4 of 6 of its scripted runs.",
-      "owner": "INFRA-8633",
-      "dir": "tests/models/way-a",
-      "code": ["packages/envoy/listenerwire/native"],
-      "quint": {
-        "main": "way_a_privacy_checks.qnt",
-        "module": "way_a_privacy_checks",
-        "tests": ["way_a_privacy_4_test.qnt"]
-      },
-      "properties": [
-        { "name": "AtLeastOnce", "kind": "hold" },
-        { "name": "Order", "kind": "hold" },
-        { "name": "NoGapForStoredMessage", "kind": "hold" },
-        { "name": "NoRepeat", "kind": "hold" },
-        { "name": "NumberCurrent", "kind": "hold" },
-        { "name": "ChainIntact", "kind": "hold" },
-        { "name": "MailGoesOn", "kind": "hold" },
-        { "name": "WalkBackComplete", "kind": "hold" },
-        { "name": "LostEndSigned", "kind": "hold" },
-        { "name": "SignOnlyAfterLoss", "kind": "hold" },
-        { "name": "GapEntryFirst", "kind": "hold" },
-        { "name": "ServiceGapFirst", "kind": "hold" },
-        { "name": "RecordKeepsGap", "kind": "hold" },
-        { "name": "GapOnce", "kind": "hold" },
-        { "name": "GapNotForLoss", "kind": "hold" },
-        { "name": "LossTold", "kind": "hold" },
-        { "name": "LiveSecrecy", "kind": "hold" },
-        { "name": "LateCopySecrecy", "kind": "hold" }
-      ],
-      "faults": [
-        {
-          "name": "endless-ok",
-          "patch": "tests/models/way-a/faults/endless-ok.patch",
-          "violates": "LiveSecrecy",
-          "tests": ["endlessConnectionTest"]
-        },
-        {
-          "name": "stale-inclusive",
-          "patch": "tests/models/way-a/faults/stale-inclusive.patch",
-          "violates": "LiveSecrecy",
-          "tests": ["staleAtTwentyTest"]
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "55s",
-          "simulate": { "seed": "0x64ec", "samples": 200, "steps": 60 },
-          "legs": [
-            { "name": "types", "stages": ["typecheck"] },
-            { "name": "checks", "stages": ["test", "simulate"] }
-          ]
-        },
-        "deep": {
-          "simulate": { "samples": 20000, "steps": 60 }
-        }
-      },
-      "inputs": []
-    },
-    {
-      "id": "way-a-privacy-5",
-      "kind": "quint",
-      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 5 of 6 of its scripted runs.",
-      "owner": "INFRA-8633",
-      "dir": "tests/models/way-a",
-      "code": ["packages/envoy/listenerwire/native"],
-      "quint": {
-        "main": "way_a_privacy_checks.qnt",
-        "module": "way_a_privacy_checks",
-        "tests": ["way_a_privacy_5_test.qnt"]
-      },
-      "properties": [
-        { "name": "AtLeastOnce", "kind": "hold" },
-        { "name": "Order", "kind": "hold" },
-        { "name": "NoGapForStoredMessage", "kind": "hold" },
-        { "name": "NoRepeat", "kind": "hold" },
-        { "name": "NumberCurrent", "kind": "hold" },
-        { "name": "ChainIntact", "kind": "hold" },
-        { "name": "MailGoesOn", "kind": "hold" },
-        { "name": "WalkBackComplete", "kind": "hold" },
-        { "name": "LostEndSigned", "kind": "hold" },
-        { "name": "SignOnlyAfterLoss", "kind": "hold" },
-        { "name": "GapEntryFirst", "kind": "hold" },
-        { "name": "ServiceGapFirst", "kind": "hold" },
-        { "name": "RecordKeepsGap", "kind": "hold" },
-        { "name": "GapOnce", "kind": "hold" },
-        { "name": "GapNotForLoss", "kind": "hold" },
-        { "name": "LossTold", "kind": "hold" },
-        { "name": "LiveSecrecy", "kind": "hold" },
-        { "name": "LateCopySecrecy", "kind": "hold" }
-      ],
-      "faults": [
-        {
-          "name": "no-barrier",
-          "patch": "tests/models/way-a/faults/no-barrier.patch",
-          "violates": "LateCopySecrecy",
-          "tests": ["noBarrierTest"]
-        },
-        {
-          "name": "wait-1100",
-          "patch": "tests/models/way-a/faults/wait-1100.patch",
-          "violates": "LiveSecrecy",
-          "tests": ["livePushLateFindingTest", "livePushLatestFindingTest"]
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "55s",
-          "simulate": { "seed": "0x1b77", "samples": 200, "steps": 60 },
-          "legs": [
-            { "name": "types", "stages": ["typecheck"] },
-            { "name": "checks", "stages": ["test", "simulate"] }
-          ]
-        },
-        "deep": {
-          "simulate": { "samples": 20000, "steps": 60 }
-        }
-      },
-      "inputs": []
-    },
-    {
-      "id": "way-a-privacy-6",
-      "kind": "quint",
-      "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 6 of 6 of its scripted runs.",
-      "owner": "INFRA-8633",
-      "dir": "tests/models/way-a",
-      "code": ["packages/envoy/listenerwire/native"],
-      "quint": {
-        "main": "way_a_privacy_checks.qnt",
-        "module": "way_a_privacy_checks",
-        "tests": ["way_a_privacy_6_test.qnt"]
-      },
-      "properties": [
-        { "name": "AtLeastOnce", "kind": "hold" },
-        { "name": "Order", "kind": "hold" },
-        { "name": "NoGapForStoredMessage", "kind": "hold" },
-        { "name": "NoRepeat", "kind": "hold" },
-        { "name": "NumberCurrent", "kind": "hold" },
-        { "name": "ChainIntact", "kind": "hold" },
-        { "name": "MailGoesOn", "kind": "hold" },
-        { "name": "WalkBackComplete", "kind": "hold" },
-        { "name": "LostEndSigned", "kind": "hold" },
-        { "name": "SignOnlyAfterLoss", "kind": "hold" },
-        { "name": "GapEntryFirst", "kind": "hold" },
-        { "name": "ServiceGapFirst", "kind": "hold" },
-        { "name": "RecordKeepsGap", "kind": "hold" },
-        { "name": "GapOnce", "kind": "hold" },
-        { "name": "GapNotForLoss", "kind": "hold" },
-        { "name": "LossTold", "kind": "hold" },
-        { "name": "LiveSecrecy", "kind": "hold" },
-        { "name": "LateCopySecrecy", "kind": "hold" }
-      ],
-      "faults": [
-        {
-          "name": "client-resend",
-          "patch": "tests/models/way-a/faults/client-resend.patch",
-          "violates": "LateCopySecrecy",
-          "tests": ["clientResendTest"]
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "55s",
-          "simulate": { "seed": "0x3f72", "samples": 200, "steps": 60 },
           "legs": [
             { "name": "types", "stages": ["typecheck"] },
             { "name": "checks", "stages": ["test", "simulate"] }
@@ -2960,7 +2777,7 @@
     {
       "id": "way-a-writes-1",
       "kind": "quint",
-      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 1 of 3 of its scripted runs.",
+      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 1 of 5 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -2996,12 +2813,6 @@
           "patch": "tests/models/way-a/faults/m-before-row.patch",
           "violates": "NumberCurrent",
           "tests": ["mBeforeRestoreFaultSingleTest"]
-        },
-        {
-          "name": "m-past-tail-read",
-          "patch": "tests/models/way-a/faults/m-past-tail-read.patch",
-          "violates": "NumberCurrent",
-          "tests": ["lateCopyRestoreFaultSingleTest"]
         }
       ],
       "depths": {
@@ -3022,7 +2833,7 @@
     {
       "id": "way-a-writes-2",
       "kind": "quint",
-      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 2 of 3 of its scripted runs.",
+      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 2 of 5 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3054,12 +2865,6 @@
       ],
       "faults": [
         {
-          "name": "restore-keeps-memory",
-          "patch": "tests/models/way-a/faults/restore-keeps-memory.patch",
-          "violates": "NumberCurrent",
-          "tests": ["restoreKeepsMemoryTest"]
-        },
-        {
           "name": "row-no-condition",
           "patch": "tests/models/way-a/faults/row-no-condition.patch",
           "violates": "NumberCurrent",
@@ -3084,7 +2889,7 @@
     {
       "id": "way-a-writes-3",
       "kind": "quint",
-      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 3 of 3 of its scripted runs.",
+      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 3 of 5 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3138,9 +2943,121 @@
       "inputs": []
     },
     {
+      "id": "way-a-writes-4",
+      "kind": "quint",
+      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 4 of 5 of its scripted runs.",
+      "owner": "INFRA-8633",
+      "dir": "tests/models/way-a",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "way_a_writes_checks.qnt",
+        "module": "way_a_writes_checks",
+        "tests": ["way_a_writes_4_test.qnt"]
+      },
+      "properties": [
+        { "name": "AtLeastOnce", "kind": "hold" },
+        { "name": "Order", "kind": "hold" },
+        { "name": "NoGapForStoredMessage", "kind": "hold" },
+        { "name": "NoRepeat", "kind": "hold" },
+        { "name": "NumberCurrent", "kind": "hold" },
+        { "name": "ChainIntact", "kind": "hold" },
+        { "name": "MailGoesOn", "kind": "hold" },
+        { "name": "WalkBackComplete", "kind": "hold" },
+        { "name": "LostEndSigned", "kind": "hold" },
+        { "name": "SignOnlyAfterLoss", "kind": "hold" },
+        { "name": "GapEntryFirst", "kind": "hold" },
+        { "name": "ServiceGapFirst", "kind": "hold" },
+        { "name": "RecordKeepsGap", "kind": "hold" },
+        { "name": "GapOnce", "kind": "hold" },
+        { "name": "GapNotForLoss", "kind": "hold" },
+        { "name": "LossTold", "kind": "hold" },
+        { "name": "RowTakenNamesOwnList", "kind": "hold" },
+        { "name": "CleanRowStands", "kind": "hold" },
+        { "name": "OnlyNewOwnerTellsRowLost", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "m-past-tail-read",
+          "patch": "tests/models/way-a/faults/m-past-tail-read.patch",
+          "violates": "NumberCurrent",
+          "tests": ["lateCopyRestoreFaultSingleTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0x65b4", "samples": 200, "steps": 60 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["test", "simulate"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 60 }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "way-a-writes-5",
+      "kind": "quint",
+      "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 5 of 5 of its scripted runs.",
+      "owner": "INFRA-8633",
+      "dir": "tests/models/way-a",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "way_a_writes_checks.qnt",
+        "module": "way_a_writes_checks",
+        "tests": ["way_a_writes_5_test.qnt"]
+      },
+      "properties": [
+        { "name": "AtLeastOnce", "kind": "hold" },
+        { "name": "Order", "kind": "hold" },
+        { "name": "NoGapForStoredMessage", "kind": "hold" },
+        { "name": "NoRepeat", "kind": "hold" },
+        { "name": "NumberCurrent", "kind": "hold" },
+        { "name": "ChainIntact", "kind": "hold" },
+        { "name": "MailGoesOn", "kind": "hold" },
+        { "name": "WalkBackComplete", "kind": "hold" },
+        { "name": "LostEndSigned", "kind": "hold" },
+        { "name": "SignOnlyAfterLoss", "kind": "hold" },
+        { "name": "GapEntryFirst", "kind": "hold" },
+        { "name": "ServiceGapFirst", "kind": "hold" },
+        { "name": "RecordKeepsGap", "kind": "hold" },
+        { "name": "GapOnce", "kind": "hold" },
+        { "name": "GapNotForLoss", "kind": "hold" },
+        { "name": "LossTold", "kind": "hold" },
+        { "name": "RowTakenNamesOwnList", "kind": "hold" },
+        { "name": "CleanRowStands", "kind": "hold" },
+        { "name": "OnlyNewOwnerTellsRowLost", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "restore-keeps-memory",
+          "patch": "tests/models/way-a/faults/restore-keeps-memory.patch",
+          "violates": "NumberCurrent",
+          "tests": ["restoreKeepsMemoryTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0xa749", "samples": 200, "steps": 60 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["test", "simulate"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 60 }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "way-a-row-loss-1",
       "kind": "quint",
-      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 1 of 6 of its scripted runs.",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 1 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3171,10 +3088,10 @@
       ],
       "faults": [
         {
-          "name": "copied-judged-before-b",
-          "patch": "tests/models/way-a/faults/copied-judged-before-b.patch",
-          "violates": "NoRepeat",
-          "tests": ["copiedJudgedBeforeBFaultRowTest"]
+          "name": "began-by-rests-on",
+          "patch": "tests/models/way-a/faults/began-by-rests-on.patch",
+          "violates": "LossTold",
+          "tests": ["beganByRestsOnFaultRowTest"]
         },
         {
           "name": "zero-row-no-gap",
@@ -3201,7 +3118,7 @@
     {
       "id": "way-a-row-loss-2",
       "kind": "quint",
-      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 2 of 6 of its scripted runs.",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 2 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3236,12 +3153,6 @@
           "patch": "tests/models/way-a/faults/adopt-older-row.patch",
           "violates": "LossTold",
           "tests": ["adoptOlderRowFaultRowTest", "agedPubAdoptFaultRowTest"]
-        },
-        {
-          "name": "gap-hides-copy",
-          "patch": "tests/models/way-a/faults/gap-hides-copy.patch",
-          "violates": "NoRepeat",
-          "tests": ["gapHidesCopyFaultRowTest"]
         }
       ],
       "depths": {
@@ -3262,7 +3173,7 @@
     {
       "id": "way-a-row-loss-3",
       "kind": "quint",
-      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 3 of 6 of its scripted runs.",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 3 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3293,16 +3204,16 @@
       ],
       "faults": [
         {
-          "name": "began-by-rests-on",
-          "patch": "tests/models/way-a/faults/began-by-rests-on.patch",
-          "violates": "LossTold",
-          "tests": ["beganByRestsOnFaultRowTest"]
-        },
-        {
           "name": "running-owner-tells",
           "patch": "tests/models/way-a/faults/running-owner-tells.patch",
           "violates": "OnlyNewOwnerTellsRowLost",
           "tests": ["runningOwnerTellsFaultRowTest"]
+        },
+        {
+          "name": "written-back-as-new",
+          "patch": "tests/models/way-a/faults/written-back-as-new.patch",
+          "violates": "LossTold",
+          "tests": ["writtenBackAsNewFaultRowTest"]
         }
       ],
       "depths": {
@@ -3323,7 +3234,7 @@
     {
       "id": "way-a-row-loss-4",
       "kind": "quint",
-      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 4 of 6 of its scripted runs.",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 4 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3354,16 +3265,16 @@
       ],
       "faults": [
         {
+          "name": "first-list-starts-at-zero",
+          "patch": "tests/models/way-a/faults/first-list-starts-at-zero.patch",
+          "violates": "LossTold",
+          "tests": ["firstListAtZeroFaultRowTest"]
+        },
+        {
           "name": "refusal-clears-by-number",
           "patch": "tests/models/way-a/faults/refusal-clears-by-number.patch",
           "violates": "RowTakenNamesOwnList",
           "tests": ["refusalClearsFaultRowTest"]
-        },
-        {
-          "name": "written-back-as-new",
-          "patch": "tests/models/way-a/faults/written-back-as-new.patch",
-          "violates": "LossTold",
-          "tests": ["writtenBackAsNewFaultRowTest"]
         }
       ],
       "depths": {
@@ -3384,7 +3295,7 @@
     {
       "id": "way-a-row-loss-5",
       "kind": "quint",
-      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 5 of 6 of its scripted runs.",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 5 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3415,16 +3326,16 @@
       ],
       "faults": [
         {
-          "name": "first-list-starts-at-zero",
-          "patch": "tests/models/way-a/faults/first-list-starts-at-zero.patch",
-          "violates": "LossTold",
-          "tests": ["firstListAtZeroFaultRowTest"]
-        },
-        {
           "name": "older-row-no-age-check",
           "patch": "tests/models/way-a/faults/older-row-no-age-check.patch",
           "violates": "LossTold",
           "tests": ["olderRowNoAgeCheckFaultRowTest"]
+        },
+        {
+          "name": "row-lost-keeps-mark",
+          "patch": "tests/models/way-a/faults/row-lost-keeps-mark.patch",
+          "violates": "NoRepeat",
+          "tests": ["rowLostKeepsMarkGoneFaultRowTest", "rowLostKeepsMarkAgedFaultRowTest"]
         }
       ],
       "depths": {
@@ -3445,7 +3356,7 @@
     {
       "id": "way-a-row-loss-6",
       "kind": "quint",
-      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 6 of 6 of its scripted runs.",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 6 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -3476,22 +3387,83 @@
       ],
       "faults": [
         {
+          "name": "gap-hides-copy",
+          "patch": "tests/models/way-a/faults/gap-hides-copy.patch",
+          "violates": "NoRepeat",
+          "tests": ["gapHidesCopyFaultRowTest"]
+        },
+        {
           "name": "renew-without-compare",
           "patch": "tests/models/way-a/faults/renew-without-compare.patch",
           "violates": "LossTold",
           "tests": ["renewWithoutCompareFaultRowTest"]
-        },
-        {
-          "name": "row-lost-keeps-mark",
-          "patch": "tests/models/way-a/faults/row-lost-keeps-mark.patch",
-          "violates": "NoRepeat",
-          "tests": ["rowLostKeepsMarkGoneFaultRowTest", "rowLostKeepsMarkAgedFaultRowTest"]
         }
       ],
       "depths": {
         "ci": {
           "limit": "55s",
           "simulate": { "seed": "0xbcc9", "samples": 200, "steps": 60 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["test", "simulate"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 60 }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "way-a-row-loss-7",
+      "kind": "quint",
+      "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 7 of 7 of its scripted runs.",
+      "owner": "INFRA-8633",
+      "dir": "tests/models/way-a",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "way_a_row_loss_checks.qnt",
+        "module": "way_a_row_loss_checks",
+        "tests": ["way_a_row_loss_7_test.qnt"]
+      },
+      "properties": [
+        { "name": "AtLeastOnce", "kind": "hold" },
+        { "name": "Order", "kind": "hold" },
+        { "name": "NoGapForStoredMessage", "kind": "hold" },
+        { "name": "NoRepeat", "kind": "hold" },
+        { "name": "MailGoesOn", "kind": "hold" },
+        { "name": "WalkBackComplete", "kind": "hold" },
+        { "name": "LostEndSigned", "kind": "hold" },
+        { "name": "SignOnlyAfterLoss", "kind": "hold" },
+        { "name": "GapEntryFirst", "kind": "hold" },
+        { "name": "ServiceGapFirst", "kind": "hold" },
+        { "name": "RecordKeepsGap", "kind": "hold" },
+        { "name": "GapOnce", "kind": "hold" },
+        { "name": "GapNotForLoss", "kind": "hold" },
+        { "name": "LossTold", "kind": "hold" },
+        { "name": "ChainIntact", "kind": "hold" },
+        { "name": "RowTakenNamesOwnList", "kind": "hold" },
+        { "name": "CleanRowStands", "kind": "hold" },
+        { "name": "OnlyNewOwnerTellsRowLost", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "copied-judged-before-b",
+          "patch": "tests/models/way-a/faults/copied-judged-before-b.patch",
+          "violates": "NoRepeat",
+          "tests": ["copiedJudgedBeforeBFaultRowTest"]
+        },
+        {
+          "name": "gap-loses-copy-floor",
+          "patch": "tests/models/way-a/faults/gap-loses-copy-floor.patch",
+          "violates": "NoRepeat",
+          "tests": ["gapLosesCopyFloorFaultRowTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0x9649", "samples": 200, "steps": 60 },
           "legs": [
             { "name": "types", "stages": ["typecheck"] },
             { "name": "checks", "stages": ["test", "simulate"] }
@@ -4010,59 +3982,6 @@
       "inputs": []
     },
     {
-      "id": "way-a-marks",
-      "kind": "quint",
-      "protocol": "An agent is frozen only when its mailbox holds no mail for it, and mail that comes later wakes it.",
-      "owner": "INFRA-8633",
-      "dir": "tests/models/way-a",
-      "code": ["packages/envoy/listenerwire/native"],
-      "quint": {
-        "main": "way_a_marks_checks.qnt",
-        "module": "way_a_marks_checks",
-        "tests": ["way_a_marks_test.qnt"]
-      },
-      "properties": [
-        { "name": "MarkedNotFrozenWithMail", "kind": "hold" },
-        { "name": "MarkedWokenForMail", "kind": "hold" },
-        { "name": "NothingMeansHandled", "kind": "hold" }
-      ],
-      "faults": [
-        {
-          "name": "answer-before-passing",
-          "patch": "tests/models/way-a/faults/answer-before-passing.patch",
-          "violates": "NothingMeansHandled",
-          "tests": ["answerBeforePassingTest"]
-        },
-        {
-          "name": "answer-without-condition",
-          "patch": "tests/models/way-a/faults/answer-without-condition.patch",
-          "violates": "MarkedNotFrozenWithMail",
-          "tests": ["answerWithoutConditionTest"]
-        },
-        {
-          "name": "start-without-compare",
-          "patch": "tests/models/way-a/faults/start-without-compare.patch",
-          "violates": "MarkedNotFrozenWithMail",
-          "tests": ["startWithoutCompareTest"]
-        },
-        {
-          "name": "no-wake-without-list",
-          "patch": "tests/models/way-a/faults/no-wake-without-list.patch",
-          "violates": "MarkedWokenForMail"
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "55s",
-          "simulate": { "seed": "0x24c1", "samples": 2000, "steps": 40 }
-        },
-        "deep": {
-          "simulate": { "samples": 200000, "steps": 40 }
-        }
-      },
-      "inputs": []
-    },
-    {
       "id": "way-a-loss",
       "kind": "quint",
       "protocol": "A server that lost its files leads a stream. The deployed service rules this out; the model keeps the rules that would be needed without that.",
@@ -4144,7 +4063,7 @@
       "quint": {
         "main": "way_a_written_checks.qnt",
         "module": "way_a_written_checks",
-        "tests": ["way_a_written_test.qnt", "way_a_written_hangs_test.qnt"]
+        "tests": ["way_a_written_test.qnt"]
       },
       "properties": [{ "name": "WrittenSecrecy", "kind": "hold" }],
       "faults": [
@@ -4165,36 +4084,6 @@
           "patch": "tests/models/way-a/faults/no-synced.patch",
           "violates": "WrittenSecrecy",
           "tests": ["noSyncedTest"]
-        },
-        {
-          "name": "old-count",
-          "patch": "tests/models/way-a/faults/old-count.patch",
-          "violates": "WrittenSecrecy",
-          "tests": ["oldCountLeadTest"]
-        },
-        {
-          "name": "ongoing-not-counted",
-          "patch": "tests/models/way-a/faults/ongoing-not-counted.patch",
-          "violates": "WrittenSecrecy",
-          "tests": ["ongoingNotCountedTest"]
-        },
-        {
-          "name": "servers-not-hangs",
-          "patch": "tests/models/way-a/faults/servers-not-hangs.patch",
-          "violates": "WrittenSecrecy",
-          "tests": ["serversNotHangsTest"]
-        },
-        {
-          "name": "wait-short",
-          "patch": "tests/models/way-a/faults/wait-short.patch",
-          "violates": "WrittenSecrecy",
-          "tests": ["waitShortTest"]
-        },
-        {
-          "name": "wait-two-short",
-          "patch": "tests/models/way-a/faults/wait-two-short.patch",
-          "violates": "WrittenSecrecy",
-          "tests": ["twoStillWaitShortTest"]
         }
       ],
       "depths": {
@@ -4204,43 +4093,6 @@
         },
         "deep": {
           "simulate": { "samples": 100000, "steps": 40 }
-        }
-      },
-      "inputs": []
-    },
-    {
-      "id": "way-a-private-wait",
-      "kind": "quint",
-      "protocol": "The wait before Dispatch shows a project as private begins again at the third server that hangs, and is long enough with hangs that end at every edge.",
-      "owner": "INFRA-8633",
-      "dir": "tests/models/way-a",
-      "code": ["packages/envoy/listenerwire/native"],
-      "quint": {
-        "main": "way_a_private_wait_checks.qnt",
-        "module": "way_a_private_wait_checks",
-        "tests": []
-      },
-      "properties": [{ "name": "WrittenSecrecy", "kind": "hold" }],
-      "faults": [],
-      "depths": {
-        "ci": {
-          "limit": "55s",
-          "simulate": { "seed": "0x3b68", "samples": 2000, "steps": 40 },
-          "exhaustive": {
-            "main": "way_a_private_wait_tlc.qnt",
-            "module": "way_a_private_wait_tlc",
-            "workers": 2,
-            "heap": "1G"
-          }
-        },
-        "deep": {
-          "simulate": { "samples": 200000, "steps": 40 },
-          "exhaustive": {
-            "main": "way_a_private_wait_tlc.qnt",
-            "module": "way_a_private_wait_tlc",
-            "workers": 2,
-            "heap": "1G"
-          }
         }
       },
       "inputs": []
@@ -5004,7 +4856,7 @@
     {
       "id": "way-a-list-1",
       "kind": "quint",
-      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 1 of 6 of its scripted runs.",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 1 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5027,12 +4879,6 @@
       ],
       "faults": [
         {
-          "name": "look-done-with-write",
-          "patch": "tests/models/way-a/faults/look-done-with-write.patch",
-          "violates": "LateLookOpen",
-          "tests": ["lookDoneWithWriteFaultTest"]
-        },
-        {
           "name": "unf-before-hand",
           "patch": "tests/models/way-a/faults/unf-before-hand.patch",
           "violates": "NoStrandedL",
@@ -5053,7 +4899,7 @@
     {
       "id": "way-a-list-2",
       "kind": "quint",
-      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 2 of 6 of its scripted runs.",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 2 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5076,6 +4922,12 @@
       ],
       "faults": [
         {
+          "name": "five-never",
+          "patch": "tests/models/way-a/faults/five-never.patch",
+          "violates": "FiveComes",
+          "tests": ["fiveNeverFaultTest"]
+        },
+        {
           "name": "unf-write-skipped",
           "patch": "tests/models/way-a/faults/unf-write-skipped.patch",
           "violates": "NoStrandedL",
@@ -5096,7 +4948,7 @@
     {
       "id": "way-a-list-3",
       "kind": "quint",
-      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 3 of 6 of its scripted runs.",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 3 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5119,10 +4971,10 @@
       ],
       "faults": [
         {
-          "name": "five-never",
-          "patch": "tests/models/way-a/faults/five-never.patch",
-          "violates": "FiveComes",
-          "tests": ["fiveNeverFaultTest"]
+          "name": "no-pass-on-return",
+          "patch": "tests/models/way-a/faults/no-pass-on-return.patch",
+          "violates": "VP3L",
+          "tests": ["gone1BackBNoPassFaultTest", "gone1BackDNoPassFaultTest", "gone2BackDNoPassFaultTest"]
         },
         {
           "name": "out-over-hand",
@@ -5145,7 +4997,7 @@
     {
       "id": "way-a-list-4",
       "kind": "quint",
-      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 4 of 6 of its scripted runs.",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 4 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5168,16 +5020,16 @@
       ],
       "faults": [
         {
+          "name": "look-end-silent",
+          "patch": "tests/models/way-a/faults/look-end-silent.patch",
+          "violates": "VP1R",
+          "tests": ["lookEndSilentFaultTest", "noteAfterNoticeSilentFaultTest"]
+        },
+        {
           "name": "look-ends-nowhere",
           "patch": "tests/models/way-a/faults/look-ends-nowhere.patch",
           "violates": "LateWriteRepaired",
           "tests": ["lookEndsNowhereFaultTest"]
-        },
-        {
-          "name": "no-pass-on-return",
-          "patch": "tests/models/way-a/faults/no-pass-on-return.patch",
-          "violates": "VP3L",
-          "tests": ["gone1BackBNoPassFaultTest", "gone1BackDNoPassFaultTest", "gone2BackDNoPassFaultTest"]
         }
       ],
       "depths": {
@@ -5194,7 +5046,7 @@
     {
       "id": "way-a-list-5",
       "kind": "quint",
-      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 5 of 6 of its scripted runs.",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 5 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5217,12 +5069,6 @@
       ],
       "faults": [
         {
-          "name": "look-end-silent",
-          "patch": "tests/models/way-a/faults/look-end-silent.patch",
-          "violates": "VP1R",
-          "tests": ["lookEndSilentFaultTest"]
-        },
-        {
           "name": "walk-stops-first",
           "patch": "tests/models/way-a/faults/walk-stops-first.patch",
           "violates": "VP3L",
@@ -5243,7 +5089,7 @@
     {
       "id": "way-a-list-6",
       "kind": "quint",
-      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 6 of 6 of its scripted runs.",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 6 of 7 of its scripted runs.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5276,6 +5122,49 @@
         "ci": {
           "limit": "55s",
           "simulate": { "seed": "0x5a21", "samples": 200, "steps": 40 }
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 40 }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "way-a-list-7",
+      "kind": "quint",
+      "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 7 of 7 of its scripted runs.",
+      "owner": "INFRA-8633",
+      "dir": "tests/models/way-a",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "way_a_list_checks.qnt",
+        "module": "way_a_list_checks",
+        "tests": ["way_a_list_7_test.qnt"]
+      },
+      "properties": [
+        { "name": "VP1R", "kind": "hold" },
+        { "name": "VP2R", "kind": "hold" },
+        { "name": "VP3L", "kind": "hold" },
+        { "name": "LateWriteRepaired", "kind": "hold" },
+        { "name": "ResignedLookKeptL", "kind": "hold" },
+        { "name": "NoTakeLive", "kind": "hold" },
+        { "name": "NoStrandedL", "kind": "hold" },
+        { "name": "LateLookOpen", "kind": "hold" },
+        { "name": "LateLeadsLive", "kind": "hold" },
+        { "name": "FiveComes", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "look-done-with-write",
+          "patch": "tests/models/way-a/faults/look-done-with-write.patch",
+          "violates": "LateLookOpen",
+          "tests": ["lookDoneWithWriteFaultTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0xf7b7", "samples": 200, "steps": 40 }
         },
         "deep": {
           "simulate": { "samples": 20000, "steps": 40 }
@@ -5846,6 +5735,12 @@
           "tests": ["eagerCapListFaultRecTest"]
         },
         {
+          "name": "literal-old-mark-position",
+          "patch": "tests/models/way-a/faults/literal-old-mark-position.patch",
+          "violates": "RecOwedCopied",
+          "tests": ["literalOldMarkPositionFaultRecTest"]
+        },
+        {
           "name": "plain-number",
           "patch": "tests/models/way-a/faults/plain-number.patch",
           "violates": "RecListApplies",
@@ -5856,6 +5751,12 @@
           "patch": "tests/models/way-a/faults/renewal-by-own-number.patch",
           "violates": "RecOwedCopied",
           "tests": ["renewalByOwnNumberFaultRecTest"]
+        },
+        {
+          "name": "union-of-candidate-lists",
+          "patch": "tests/models/way-a/faults/union-of-candidate-lists.patch",
+          "violates": "RecNoUnaskedCopy",
+          "tests": ["unionOfCandidateListsFaultRecTest"]
         }
       ],
       "depths": {

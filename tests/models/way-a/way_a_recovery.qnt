@@ -29,7 +29,9 @@
 // rewrite by the pass, ageing as a step. Faults: RC1 "plain-number" lets an identity-1 entry apply by its plain number;
 // RC2 "eager-cap-list" has the recovery's cap write the mark's stored list with the owed position, as if current; RC3
 // "answer-from-unresolved-list" has the followers answer with the row's list while U's list is unresolved; RC4
-// "renewal-by-own-number" counts a renewal from its own number instead of its first writing.
+// "renewal-by-own-number" counts a renewal from its own number instead of its first writing; RC5
+// "union-of-candidate-lists" takes the topics of every list that applies, whatever its counting position; RC6
+// "literal-old-mark-position" starts the pass at the mark's stored owed position, untranslated.
 module wayARecovery {
   import waFault.* from "./way_a_fault"
 
@@ -82,10 +84,13 @@ module wayARecovery {
   pure def candidates(y: RS, s: str): Set[Ref] =
     Set(y.rows.get(s).newest, y.rows.get(s).prev).union(if (s == "M") Set(y.mark.lst) else Set())
   pure def countsFrom(r: Ref): int = if (r.ren and FAULT == "renewal-by-own-number") r.num else r.cnt
-  pure def listAt(y: RS, s: str, p: int): Ref = newestOf(candidates(y, s).union(standingIn(y.log, y.lo, y.last, s))
-    .filter(r => applies(y, r) and countsFrom(r) <= p))
+  pure def listAt(y: RS, s: str, p: int): Ref =
+    val rs = candidates(y, s).union(standingIn(y.log, y.lo, y.last, s)).filter(r => applies(y, r))
+    val r = newestOf(rs.filter(q => countsFrom(q) <= p))
+    if (FAULT == "union-of-candidate-lists") { ...r, tps: rs.fold(Set(), (a, q) => a.union(q.tps)) } else r
   pure def effOwed(m: MarkM, cur: int): int =
-    if (ancestry({ ...NOREF, num: m.owed, lid: m.olid }, cur) and m.owed <= R) m.owed else R
+    if (FAULT == "literal-old-mark-position") m.owed
+    else if (ancestry({ ...NOREF, num: m.owed, lid: m.olid }, cur) and m.owed <= R) m.owed else R
   pure def notedOf(y: RS): Set[str] =
     val r = y.rows.get("U").newest
     if ((r.lid < y.lid and r.num > R) or (r.lid == y.lid and r.num > y.sl)) Set("U") else Set()

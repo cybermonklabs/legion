@@ -279,7 +279,7 @@ module wayAMoves {
       else if (ent(q).kind == "msg" and q < v.lfirst) { ...v, fan: nf, told: v.told.union(ageGap(q)) }
       else { ...withCopy(q), fan: nf },
   }
-  // The owner marks the session as suspended: it is behind from its place.
+  // Fan-out's owner marks the session behind from its place.
   action vsuspend: bool = all { v.path == "new", not(v.fan.behind), v' = { ...v, fan: { ...v.fan, behind: true } } }
   // A former owner copies entry q and stops before it writes the slice's place; or keeps the copy in flight.
   action vownerCopies(q: int): bool = all { q <= v.last, v' = { ...v, mbox: copyFor(q) } }
@@ -291,9 +291,9 @@ module wayAMoves {
   action vstop: bool = all { v.own.on, v' = { ...v, own: NOOWN } }
   // A new owner reads the session's row and, where its list subject holds a list, the lists of the present stay that
   // stand: each stays for its 72 hours, also once a newer one has replaced it. It takes the newest of them at or below
-  // the slice's place, else the first above it, and the start place as that list says. Else, with the row lost, the one
-  // look at the slice's place n: a list written above n counts from its own place, with a gap entry up to the number
-  // before it.
+  // the slice's place n, else the first above it. Where that list has a start place, the owner starts there, also when
+  // the list lies above n; with the row lost, it tells a gap entry from n up to the number before the list beside it.
+  // Else, with the row lost, one look: a list written above n counts from its own place, with the same gap entry.
   action vtakeover: bool = all {
     not(v.own.on),
     val stands = stayLists.filter(q => v.now < ent(q).t + AGE)
@@ -559,9 +559,15 @@ module wayAMoves {
   // No list brings back a topic that the host ended after it saved the word of this move.
   val TopicStaysEnded: bool = not(v.gtopic)
   // R1: a list applies from its own place. A copy of the present stay of a message that the log still holds is one
-  // that the stay's list in force at that message asks for.
+  // that the stay's list in force at that message asks for, unless a "bucket" gap told under the copy's log identity
+  // covers the message: after a bucket loss the new owner takes the start place of a later list again, and the design
+  // allows what that copies ("Lists, historical chains and move starts": "After bucket loss the move note is gone. The
+  // move starts again and skips extant copies, but a later topic can bring pre-follow mail.").
+  def bucketTold(c: VCopy): bool =
+    v.told.exists(g => g.why == "bucket" and g.lid == c.lid and g.lo < c.m and c.m <= g.hi)
   def unasked(c: VCopy): bool =
-    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp))
+    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp)) and
+    not(bucketTold(c))
   val MovedNoUnaskedCopy: bool = v.mbox.indices().forall(i => not(unasked(v.mbox[i])))
   // No two copies of one message under one log identity and one move. A copy under an earlier identity may come again
   // (design line 160: "hosts hide permitted repeats by message id").
@@ -569,6 +575,7 @@ module wayAMoves {
     i >= j or v.mbox[i].id != v.mbox[j].id or v.mbox[i].lid != v.mbox[j].lid or v.mbox[i].cw != v.mbox[j].cw))
   val movedChecks: bool =
     MovedStandingCopied and MovedNoSilentLoss and NoEarlyFollowMail and TopicStaysEnded and MovedNoUnaskedCopy
+    and MovedNoRepeat
 }
 
 // The search of module wayAMoves with every rule of the start place on: one move onto the new path; up to three

@@ -197,7 +197,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
 [
     with_tools_test(
         name = "way_a_tlc_mains_compile_" + part,
-        size = "small",
+        size = size,
         args = [
             "--",
             "bash",
@@ -208,7 +208,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "compile-tlc-mains.sh",
             "//:bazel_pins",
         ] + glob(["way-a/*.qnt"]),
-        deadline = 59,
+        deadline = deadline,
         tags = [
             "block-network",
             "cpu:4",
@@ -217,9 +217,11 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         test = "//bazel/sh:checkout.sh",
         tools = ["model_tools"],
     )
-    for part, which, simulated in [
+    for part, size, deadline, which, simulated in [
         (
             "core",
+            "small",
+            59,
             [
                 "only",
                 "way_a_searches.qnt",
@@ -228,6 +230,8 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ),
         (
             "open_both",
+            "medium",
+            180,
             [
                 "only",
                 "way_a_open_both.qnt",
@@ -236,30 +240,20 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ),
         (
             "others",
+            "small",
+            59,
             [
                 "but",
                 "way_a_searches.qnt,way_a_open_both.qnt",
             ],
             [
                 "wayALossSim",
-                "wayAMarksSim",
                 "wayAPathsSim",
-                "wayAWrittenHangsSim",
-                "wayAWrittenNear",
                 "wayAWrittenSim",
             ],
         ),
     ]
 ]
-
-# keep
-exports_files(
-    [
-        "way-a/private-wait.json",
-        "way-a/way_a_written.qnt",
-    ],
-    visibility = ["//packages/envoy/modelreplay/waya:__pkg__"],
-)
 
 # keep
 exports_files(

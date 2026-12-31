@@ -44,7 +44,7 @@ module wayATinyNoNumTlc {
   import wayA.* from "./way_a"
   action init = initProfile("tinyNoNum")
   action step = systemStep
-  val checks: bool = wayAChecks and noLandedNoNumber
+  val checks: bool = wayAChecks and c30Checks and noLandedNoNumber
 }
 
 // Profile "tiny" with the fall-back of a row, at most twice.
@@ -52,7 +52,7 @@ module wayATinyRowTlc {
   import wayA.* from "./way_a"
   action init = initProfile("tinyRow")
   action step = systemStep
-  val checks: bool = wayAChecks and noCopyAfterRowBack
+  val checks: bool = wayAChecks and c30Checks and noCopyAfterRowBack
 }
 
 // From `initRowLoss`, a row that falls back to an earlier value of its own or is gone.
@@ -60,7 +60,7 @@ module wayARowLossTlc {
   import wayA.* from "./way_a"
   action init = initRowLoss("rowLoss")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 
 // The same, where the row can only be gone.
@@ -68,7 +68,7 @@ module wayARowLossZeroTlc {
   import wayA.* from "./way_a"
   action init = initRowLoss("rowLossZero")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 
 // The aged starts (profiles "rowAged" and "rowAgedZero").
@@ -76,7 +76,7 @@ module wayARowAgedTlc {
   import wayA.* from "./way_a"
   action init = initRowLoss("rowAged")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 
 module wayARowAgedZeroTlc {
@@ -91,7 +91,7 @@ module wayARowAgedPubTlc {
   import wayA.* from "./way_a"
   action init = initRowLoss("rowAgedPub")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 
 // R2 (1)'s start "rowRestored" (`initBegan`), with one session, for the search of LossTold from it.
@@ -99,7 +99,7 @@ module wayARowRestoredTlc {
   import wayA.* from "./way_a"
   action init = initBegan("rowRestored")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 
 // The smallest profile, which TLC can check to its end: run with one session.
@@ -157,7 +157,7 @@ module wayALogRestoreTlc {
   import wayA.* from "./way_a"
   action init = initProfile("logRestore")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 
 module wayAAllMeetTlc {

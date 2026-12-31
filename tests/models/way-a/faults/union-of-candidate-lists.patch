@@ -1,4 +1,4 @@
-Fault W9, `margin-short`, is planted, and LiveSecrecy breaks.
+Fault RC5, `union-of-candidate-lists`, is planted, and RecNoUnaskedCopy breaks.
 --- a/tests/models/way-a/way_a_fault.qnt
 +++ b/tests/models/way-a/way_a_fault.qnt
 @@ -1,5 +1,5 @@
@@ -6,5 +6,5 @@ Fault W9, `margin-short`, is planted, and LiveSecrecy breaks.
  // The planted fault that this copy carries. "none" is the form itself; each patch under faults/ changes this line.
  module waFault {
 -  pure val FAULT = "none"
-+  pure val FAULT = "margin-short"
++  pure val FAULT = "union-of-candidate-lists"
  }

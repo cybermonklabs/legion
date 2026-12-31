@@ -19,9 +19,9 @@ module way_a_row_test {
   action oldCopy: bool =
     rinit.then(rcopy).then(day).then(day).then(day).then(six).then(rpass(1)).then(rrenew).then(rpass(1)).then(rcopy)
   run quietCaseRowTest = rinit.then(fiveDays).then(rask).expect(rowChecks and rs.answer == "nothing")
-  // An agent suspended (marked) for five days with one unread copy, which ends after 72 hours.
+  // An agent that renews its list but reads nothing for five days, with one unread copy, which ends after 72 hours.
   run suspendedCaseRowTest = rinit.then(rcopy).then(fiveDays).then(rask).expect(rowChecks and rs.answer == "gap")
-  // The agent read its copy before it was suspended: "nothing".
+  // The agent read its copy before those five days: "nothing".
   run readCaseRowTest = rinit.then(rcopy).then(rread).then(fiveDays).then(rask).expect(rowChecks and rs.answer == "nothing")
   run awayCaseRowTest = away.expect(rowChecks and rs.answer == "nothing")
   // Fault RW1: the row ended at 72 hours, fan-out writes the gap entry, and the agent hears of a gap that is none.

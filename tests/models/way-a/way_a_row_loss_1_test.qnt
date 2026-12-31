@@ -20,30 +20,34 @@ module way_a_row_loss_1_test {
       .then(if (FAULT == "zero-row-no-gap") handle("r2", "s1", false).then(pushAny).then(storeAny)
         .then(sessRead("s1")) else noStep)
       .expect(LossTold)
-  // The same order on the form: r1 keeps the row to be written, and CleanRowStands holds.
-  run runningZeroRefusedCaseRowTest = runningZero.expect(CleanRowStands and nodes.get("r1").dirty.contains("s1"))
-  // A list written again after the takeover (6), and r2's first write only after the copies have ended: list 1 no
-  // longer stands, so r2 writes the missing-row gap first, and s1's program reads it.
-  run lateReadRowCaseRowTest = initRowLoss("rowRenew").then(sessRead("s1")).then(rowBack("s1", K1)).then(takeover("r2"))
-    .then(rewrite("s1")).then(tick(MAXAGE)).then(reconnect("r2")).then(readIds("r2"))
-    .then(ageLog).then(ageLog).then(ageLog).then(ageLog).then(expireCopy).then(expireCopy).then(expireCopy)
-    .then(missingRowGap("r2", "s1")).then(sessRead("s1"))
-    .expect(LossTold and copyAt(4).gapTo > 0 and ses.get("s1").place == 4)
-  // Fault copied-judged-before-b: r2 judges A by its key before B, and copies it again on 1, the raised number.
-  run copiedJudgedBeforeBFaultRowTest =
-    copyLandsAfterTakeover.then(handle("r2", "s1", false))
-      .then(if (FAULT == "copied-judged-before-b") pushAny.then(storeAny) else noStep)
-      .expect(NoRepeat)
-  // "rowRestoredNew": the log and the bucket both came back new; r2 starts below s1's list written back at 1, and
-  // `began` names the log's present identity. The list is not new (first_write, and copies stand), but nothing was
-  // passed under this bucket: no gap, and s1's first row takes the mailbox's newest number (2).
-  run restoredNewCaseRowTest = initBegan("rowRestoredNew").then(takeover("r2")).then(handle("r2", "s1", false))
-    .then(writeRow("r2", "s1")).then(publish("A")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
-    .then(sessRead("s1")).then(sessRead("s1")).then(sessRead("s1"))
-    .expect(LossTold and bkt.began == (2, 0) and mbox.copies.forall(c => c.gapTo == 0) and bkt.keys.get("s1").num == 2
-      and copyAt(3).prev == 2)
-  run takeoverReadCaseRowTest = lostAfterTakeover.then(handle("r2", "s1", false)).then(writeRow("r2", "s1"))
-    .expect(NoRepeat and mbox.copies.size() == 1
-      and not(nodes.get("r2").owe.contains("s1")) and not(nodes.get("r2").cmp.contains("s1"))
-      and nodes.get("r2").role == "standby" and bkt.keys.get("s1") == ZERO)
+  // GapOnce's exception (the search's trace from "rowLoss"): r1 copies 4 (copy 3); a day on, a message comes at 6 and
+  // r1 writes s1's row (3), which falls back to 2; s1's program reads copy 3; message 4 and copy 3 end by age; r1's
+  // copy of 6 is refused, and r2 takes over. r2 writes the missing-row gap (4), and then a gap entry for 4 (5), as
+  // nothing that still stands says that s1 had 4. The loss is told twice, and nothing is lost.
+  run agedBeforeSecondGapCaseRowTest = initRowLoss("rowLoss").then(handle("r1", "s1", false)).then(ageLog).then(pushAny)
+    .then(storeAny).then(tick(MAXAGE)).then(reconnectAt("r1", CLOCK)).then(ageLog).then(readIds("r1")).then(ageLog)
+    .then(publish("A")).then(expireCopy).then(reconnectAt("r2", CLOCK)).then(readList("r1", false))
+    .then(writeRow("r1", "s1")).then(rowBack("s1", { num: 2, mlog: 1, mseq: 3, e: 1 })).then(readIds("r2"))
+    .then(expireCopy).then(sessRead("s1")).then(ageLog).then(handle("r1", "s1", false)).then(writeM("r1"))
+    .then(expireCopy).then(handle("r1", "s1", false)).then(pushAny).then(writeRow("r1", "s1"))
+    .then(readList("r2", false)).then(takeover("r2")).then(storeAny).then(writeRow("r1", "s1"))
+    .then(missingRowGap("r2", "s1")).then(followTail("r2")).then(handle("r2", "s1", false)).then(pushAny)
+    .then(sessRead("s1")).then(storeAny)
+    .expect(GapOnce and LossTold and mbox.first == 4 and copyAt(4).gapTo > 0 and copyAt(4).gapLog == 0
+      and copyAt(5).gapLog == 1 and copyAt(5).gapTo == 4)
+  // Fault began-by-rests-on: list 4 rests on 1, which lies below `began`, so r2 takes the row as never written; its
+  // copy of 5 names none, and s1's program, at 0, reads past copy 1 with no notice.
+  run beganByRestsOnFaultRowTest =
+    initBegan("rowBegan").then(takeover("r2")).then(publish("A"))
+      .then(if (FAULT == "began-by-rests-on") handle("r2", "s1", false).then(pushAny).then(storeAny)
+        .then(sessRead("s1")) else noStep)
+      .expect(LossTold)
+  // "rowBeganLost": r2 starts at 3, which `began` names; the newest list at or below it, 1, lies below, so the missing
+  // row was not lost: rule B raises s1's number to the mailbox's newest (2), and r2's copy of 4 names it.
+  run beganLostCaseRowTest = initBegan("rowBeganLost").then(takeover("r2")).then(handle("r2", "s1", false)).then(pushAny)
+    .then(storeAny).then(sessRead("s1")).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and bkt.began == (1, 3) and mbox.copies.forall(c => c.gapTo == 0) and copyAt(3).prev == 2)
+  run rowLostGoneCaseRowTest = goneWhileSent
+    .expect(NoRepeat and mbox.copies.size() == 2 and copyAt(2).gapTo > 0 and copyAt(2).prev == 1
+      and nodes.get("r2").pend.get("s1").st == "idle" and nodes.get("r2").sc.get("s1") == 3)
 }
