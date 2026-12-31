@@ -1148,7 +1148,7 @@ create trigger issues_status_moves_claims_over after insert on issues
 // harness database with the schema harness, then judges the candidate migration and the previous
 // release's Go source as the release does: the manifest the checker writes, read by
 // replayCandidate against those databases, which then applies the candidate to the store
-// database. It returns the replay's output and refusal.
+// database. It returns the Go scan's bound and the replay's output, and the refusal.
 func replayVerdict(t *testing.T, previous, harness, candidate string, sources map[string]string) (string, error) {
 	t.Helper()
 	ctx := pg.InClass(context.Background(), pg.ClassBoot)
@@ -1191,6 +1191,7 @@ func replayVerdict(t *testing.T, previous, harness, candidate string, sources ma
 		t.Fatal(err)
 	}
 	var out strings.Builder
+	fmt.Fprintln(&out, catalog.Bounded) // the job prints the Go scan's bound before the replay
 	err = replayCandidate(ctx, &out, databases, dir, func(ctx context.Context) error {
 		return databases.store.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 			_, err := tx.Exec(ctx, pg.Write(candidate))
@@ -2382,6 +2383,13 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc decode[T any](data []byte, v T) { _ = json.Unmarshal(data, v) }\n" +
 				"func forget(ctx context.Context, tx pgx.Tx, data []byte) {\n\tc := config{Table: \"audit\"}\n\tdecode(data, &c)\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),
 			refusal: []string{"a field of config, which a call the check cannot follow can change at jobs/jobs.go:9:15"}},
+		// The fields of a struct a decoding call fills are read again each pass over the decoded
+		// types; a field of a type parameter queues that parameter's type arguments once, so the
+		// scan ends.
+		{name: "a generic struct a decoding call fills, whose field is of its type parameter", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type box[T any] struct{ Value T }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, data []byte) {\n\tvar b box[string]\n\t_ = json.Unmarshal(data, &b)\n\t_, _ = tx.Exec(ctx, \"delete from audit where token = 1\")\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 		{name: "a struct a function returns to code the check cannot see", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"sync\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tc := config{Table: \"audit\"}\n" +
 				"\tsync.OnceValue(func() *config { return &c })()\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),

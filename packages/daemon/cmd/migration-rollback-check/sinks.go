@@ -398,7 +398,7 @@ type sinkCall struct {
 	psql   bool
 	// reads is the nodes the sink's last reading read, which the walk from it to frozen nodes
 	// starts from.
-	reads map[flowNode]struct{}
+	reads map[flowNode]int
 }
 
 type flowNode struct {
@@ -482,15 +482,17 @@ type goFlow struct {
 	grew     bool
 	depth    int
 	wrappers map[ast.Node]bool
-	// number is the round settle runs. computes holds how each node is computed, grewIn the last
-	// round in which its values grew, and reads the nodes its last computation read, with that
-	// computation's round: a node none of whose reads grew since then keeps its values without
-	// being computed again. reading holds the reads of each computation that runs now.
+	// number is the round settle runs. Clock counts each time a node's values grow, and grownAt
+	// holds the clock of the last time each node's values grew. Computes holds how each node is
+	// computed, and reads the nodes its last computation read, each with the clock at which it read
+	// it: a node none of whose reads grew since keeps its values without being computed again.
+	// Reading holds the reads of each computation that runs now.
 	number   int
+	clock    int
+	grownAt  map[flowNode]int
 	computes map[flowNode]func() originSet
-	grewIn   map[flowNode]int
 	reads    map[flowNode]flowReads
-	reading  []map[flowNode]struct{}
+	reading  []map[flowNode]int
 	// bound holds the results of calls read with their parameters bound, by boundKey, with the
 	// nodes each read; ids numbers the origins those keys name.
 	bound map[string]boundRead
@@ -542,10 +544,9 @@ type pendingCall struct {
 	call *ast.CallExpr
 }
 
-// flowReads is the nodes one computation read, and the round it ran in.
+// flowReads is the nodes one computation read, each with the clock at which it read the node.
 type flowReads struct {
-	round int
-	nodes map[flowNode]struct{}
+	nodes map[flowNode]int
 }
 
 // boundRead is what a function returns for one binding of its parameters, and what reading it read.
@@ -599,7 +600,7 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		frozen:     map[flowNode]bool{},
 		wrappers:   map[ast.Node]bool{},
 		computes:   map[flowNode]func() originSet{},
-		grewIn:     map[flowNode]int{},
+		grownAt:    map[flowNode]int{},
 		reads:      map[flowNode]flowReads{},
 		bound:      map[string]boundRead{},
 		ids:        map[origin]int{},
@@ -1633,7 +1634,7 @@ func (flow *goFlow) settle() {
 	for round := 0; ; round++ {
 		flow.number, flow.round, flow.growing, flow.grew = round, map[flowNode]bool{}, map[flowNode]bool{}, false
 		for _, sink := range flow.sinks {
-			flow.reading = append(flow.reading, map[flowNode]struct{}{})
+			flow.reading = append(flow.reading, map[flowNode]int{})
 			if sink.exec {
 				sink.values, sink.psql = flow.execValues(sink)
 			} else {
@@ -1658,6 +1659,8 @@ func (flow *goFlow) settle() {
 			for key := range flow.growing {
 				flow.frozen[key] = true
 				flow.memo[key][origin{kind: unknownOrigin, text: "a value built through a recursive call the check cannot bound", pos: key.pos}] = struct{}{}
+				flow.clock++
+				flow.grownAt[key] = flow.clock
 			}
 		}
 	}
@@ -1677,9 +1680,8 @@ func (flow *goFlow) frozenReach() {
 		flow.bounded = fmt.Sprintf("The Go scan reached a fixed point in %d rounds; it stopped following no value", flow.number+1)
 		return
 	}
-	first := func(from map[flowNode]struct{}, counts func(flowNode) bool) (flowNode, bool) {
+	first := func(queue []flowNode, counts func(flowNode) bool) (flowNode, bool) {
 		seen := map[flowNode]bool{}
-		queue := slices.Collect(maps.Keys(from))
 		var found []flowNode
 		for len(queue) > 0 {
 			key := queue[len(queue)-1]
@@ -1707,13 +1709,13 @@ func (flow *goFlow) frozenReach() {
 	}
 	reached := 0
 	for _, sink := range flow.sinks {
-		if key, ok := first(sink.reads, func(flowNode) bool { return true }); ok {
+		if key, ok := first(slices.Collect(maps.Keys(sink.reads)), func(flowNode) bool { return true }); ok {
 			reached++
 			sink.values.add(unknownAt(fmt.Sprintf("a value built through a recursive call the check stopped following after %d rounds, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))
 		}
 	}
 	target := "no call of a function value depends on one"
-	if key, ok := first(flow.targets, func(key flowNode) bool { return holdsFunction(flow.nodeType(key)) }); ok {
+	if key, ok := first(slices.Collect(maps.Keys(flow.targets)), func(key flowNode) bool { return holdsFunction(flow.nodeType(key)) }); ok {
 		target = "a call of a function value depends on one, at " + flow.program.position(key.pos) + ", so every call that sends SQL refuses"
 		for _, sink := range flow.sinks {
 			sink.values.add(unknownAt(fmt.Sprintf("a call of a function value whose functions a recursive call the check stopped following after %d rounds gives, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))
@@ -1863,13 +1865,13 @@ func reachesType(t types.Type, is func(types.Type) bool, seen map[types.Type]boo
 
 // targetValues gives the functions a function value can be, noting each node it read in targets.
 func (flow *goFlow) targetValues(read func() originSet) originSet {
-	flow.reading = append(flow.reading, map[flowNode]struct{}{})
+	flow.reading = append(flow.reading, map[flowNode]int{})
 	fns := read()
 	nodes := flow.reading[len(flow.reading)-1]
 	flow.reading = flow.reading[:len(flow.reading)-1]
-	for key := range nodes {
+	for key, at := range nodes {
 		flow.targets[key] = struct{}{}
-		flow.noteRead(key)
+		flow.noteRead(key, at)
 	}
 	return fns
 }
@@ -1877,11 +1879,11 @@ func (flow *goFlow) targetValues(read func() originSet) originSet {
 // node gives the values of one variable, parameter or result, brought up to date for this round.
 // A node read again while it is brought up to date gives the values the rounds before found.
 func (flow *goFlow) node(key flowNode, compute func() originSet) originSet {
-	flow.noteRead(key)
 	if _, ok := flow.computes[key]; !ok {
 		flow.computes[key] = compute
 	}
 	flow.update(key)
+	flow.noteRead(key, flow.clock)
 	return flow.memo[key]
 }
 
@@ -1895,41 +1897,48 @@ func (flow *goFlow) update(key flowNode) {
 	if reads, ok := flow.reads[key]; ok && flow.verify(reads) {
 		return
 	}
-	flow.reading = append(flow.reading, map[flowNode]struct{}{})
+	flow.reading = append(flow.reading, map[flowNode]int{})
 	got := flow.computes[key]()
-	flow.reads[key] = flowReads{round: flow.number, nodes: flow.reading[len(flow.reading)-1]}
+	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
 	have := flow.memo[key]
 	if have == nil {
 		have = originSet{}
 		flow.memo[key] = have
 	}
+	grown := false
 	for o := range got {
 		if _, ok := have[o]; !ok {
 			have[o] = struct{}{}
-			flow.grew = true
-			flow.growing[key] = true
-			flow.grewIn[key] = flow.number
+			grown = true
+		}
+	}
+	if grown {
+		flow.grew = true
+		flow.growing[key] = true
+		flow.clock++
+		flow.grownAt[key] = flow.clock
+	}
+}
+
+// noteRead notes that the computation that runs now read key when the clock read at, keeping the
+// earliest such read.
+func (flow *goFlow) noteRead(key flowNode, at int) {
+	if n := len(flow.reading); n > 0 {
+		if have, ok := flow.reading[n-1][key]; !ok || at < have {
+			flow.reading[n-1][key] = at
 		}
 	}
 }
 
-// noteRead notes that the computation that runs now read key.
-func (flow *goFlow) noteRead(key flowNode) {
-	if n := len(flow.reading); n > 0 {
-		flow.reading[n-1][key] = struct{}{}
-	}
-}
-
 // verify brings up to date each node a computation read, and says whether none of them has grown
-// since the round the computation ran in. A node that grew in that same round may have grown after
-// the computation read it, so it fails the check.
+// since the computation read it.
 func (flow *goFlow) verify(reads flowReads) bool {
 	for key := range reads.nodes {
 		flow.update(key)
 	}
-	for key := range reads.nodes {
-		if grew, ok := flow.grewIn[key]; ok && grew >= reads.round {
+	for key, at := range reads.nodes {
+		if flow.grownAt[key] > at {
 			return false
 		}
 	}
@@ -3131,19 +3140,19 @@ func (flow *goFlow) boundResults(decl *ast.FuncDecl, call *ast.CallExpr, index i
 	// read has grown; one read past maxBound gives a superset, which is also sound for this call.
 	key := flow.boundKey(decl, index, bound, params)
 	if read, ok := flow.bound[key]; ok && flow.verify(read.reads) {
-		for node := range read.reads.nodes {
-			flow.noteRead(node)
+		for node, at := range read.reads.nodes {
+			flow.noteRead(node, at)
 		}
 		return read.values
 	}
 	flow.depth++
-	flow.reading = append(flow.reading, map[flowNode]struct{}{})
+	flow.reading = append(flow.reading, map[flowNode]int{})
 	values := flow.returnsIn(decl, index, bound)
-	reads := flowReads{round: flow.number, nodes: flow.reading[len(flow.reading)-1]}
+	reads := flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
 	flow.depth--
-	for node := range reads.nodes {
-		flow.noteRead(node)
+	for node, at := range reads.nodes {
+		flow.noteRead(node, at)
 	}
 	flow.bound[key] = boundRead{values: values, reads: reads}
 	return values
