@@ -85,11 +85,20 @@ func (e *publishUncertain) Error() string {
 	return fmt.Sprintf("bus: %v to %q: %s", ErrPublishUncertain, e.subject, e.violation.Error())
 }
 
+func outcomeOver(outcome, unanswered error) error {
+	if unanswered == nil || !errors.Is(outcome, ErrPublishUncertain) {
+		return outcome
+	}
+	return fmt.Errorf("%w: %w", outcome, unanswered)
+}
+
 func (e *publishUncertain) denied() error {
 	return deniedPublishError(e.subject, e.violation)
 }
 
-func (e *publishUncertain) Unwrap() []error { return []error{ErrPublishUncertain, ErrPublishUnconfirmed} }
+func (e *publishUncertain) Unwrap() []error {
+	return []error{ErrPublishUncertain, ErrPublishUnconfirmed}
+}
 
 type pendingSend struct {
 	owner    *Client
@@ -633,6 +642,64 @@ func clientOwning(conn *nats.Conn) *Client {
 	return nil
 }
 
+type unownedKey struct {
+	conn    *nats.Conn
+	subject string
+}
+
+type unownedSend struct {
+	key    unownedKey
+	shared bool
+}
+
+var (
+	unownedSendsMu sync.Mutex
+	unownedSends   = map[unownedKey][]*unownedSend{}
+)
+
+func openUnowned(owner *Client, conn *nats.Conn, subject string) *unownedSend {
+	if owner != nil || conn == nil {
+		return nil
+	}
+	s := &unownedSend{key: unownedKey{conn: conn, subject: subject}}
+	unownedSendsMu.Lock()
+	defer unownedSendsMu.Unlock()
+	others := unownedSends[s.key]
+	for _, other := range others {
+		other.shared = true
+	}
+	s.shared = len(others) != 0
+	unownedSends[s.key] = append(others, s)
+	return s
+}
+
+func (s *unownedSend) close() {
+	if s == nil {
+		return
+	}
+	unownedSendsMu.Lock()
+	defer unownedSendsMu.Unlock()
+	if kept := slices.DeleteFunc(unownedSends[s.key], func(other *unownedSend) bool { return other == s }); len(kept) != 0 {
+		unownedSends[s.key] = kept
+	} else {
+		delete(unownedSends, s.key)
+	}
+}
+
+func (s *unownedSend) judged(err error) error {
+	var denied *publishDenied
+	if s == nil || !errors.As(err, &denied) {
+		return err
+	}
+	unownedSendsMu.Lock()
+	shared := s.shared
+	unownedSendsMu.Unlock()
+	if !shared {
+		return err
+	}
+	return &publishUncertain{subject: denied.subject, violation: denied.violation}
+}
+
 func loggerOwning(conn *nats.Conn) *slog.Logger {
 	return clientOwning(conn).log()
 }
@@ -671,7 +738,7 @@ func refusedWhileSent[T any](owner *Client, sent *pendingSend, send func() (T, e
 			if outcome := sent.result(); outcome != nil {
 				sent.end(false)
 				backOffDenied(owner, outcome)
-				return got.value, outcome
+				return got.value, outcomeOver(outcome, got.err)
 			}
 		} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
 			owner.clearBucketRefusals(subjects)
@@ -739,7 +806,7 @@ func refusedByContextOn[T any](owner *Client, conn *nats.Conn, ctx context.Conte
 	if outcome := sent.result(); outcome != nil && err != nil && !serverAnswered(err) {
 		sent.end(false)
 		backOffDenied(owner, outcome)
-		return value, outcome
+		return value, outcomeOver(outcome, err)
 	}
 	return value, owner.sentAnswer(sent, subjects, err)
 }
@@ -748,7 +815,7 @@ func (c *Client) sentAnswer(sent *pendingSend, subjects func() []string, err err
 	if unanswered(err) {
 		if outcome := sent.result(); outcome != nil {
 			sent.end(false)
-			return outcome
+			return outcomeOver(outcome, err)
 		}
 	} else if c.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
 		c.clearBucketRefusals(subjects())

@@ -485,3 +485,24 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 		t.Fatalf("lookup at window = %v, %v; want default lane and deadline error", result.lanes, result.err)
 	}
 }
+
+func TestALaneFailureAtShutdownThatMayBeARefusalIsKept(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		own  bool
+	}{
+		{name: "the shutdown's cancel", err: fmt.Errorf("drain: %w", context.Canceled), own: true},
+		{name: "a publish the shutdown left unconfirmed", err: fmt.Errorf("drain: %w", bus.ErrPublishUnconfirmed), own: true},
+		{name: "a refusal another send could have drawn", err: fmt.Errorf("drain: %w: %w", bus.ErrPublishUncertain, context.Canceled)},
+		{name: "a refusal of the lane's own send", err: fmt.Errorf("drain: %w: %w", bus.ErrPublishDenied, context.Canceled)},
+		{name: "a request the reconnect lost", err: fmt.Errorf("drain: %w: %w", bus.ErrRequestLostWithConnection, context.Canceled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shutdownOwnFailure(tc.err); got != tc.own {
+				t.Fatalf("shutdownOwnFailure(%v) = %t, want %t", tc.err, got, tc.own)
+			}
+		})
+	}
+}

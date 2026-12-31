@@ -48,6 +48,8 @@ func (c *Client) publishTracked(ctx context.Context, held bool, conn *nats.Conn,
 	if owner == nil {
 		owner = clientOwning(conn)
 	}
+	unowned := openUnowned(owner, conn, msg.Subject)
+	defer unowned.close()
 	opened := make(chan *pendingSend, 1)
 	before, answered := readHeldWithin(ctx, held, conn, func() connState {
 		opened <- owner.openSend(conn, true, []string{msg.Subject}, nil)
@@ -77,7 +79,7 @@ func (c *Client) publishTracked(ctx context.Context, held bool, conn *nats.Conn,
 		}
 		return nil, c.refused(err, msg)
 	}
-	err := c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, sent)
+	err := unowned.judged(c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, sent))
 	sent.end(err == nil)
 	return sent, err
 }

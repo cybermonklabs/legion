@@ -1168,7 +1168,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, cmp.Or(err, ctxErr)
+				return nil, cmp.Or(outcomeOver(err, ctxErr), ctxErr)
 			}
 			lost, named := watch.lossOf(ctx, requestCtx, waitErr)
 			if !named {
@@ -1262,7 +1262,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 			return nil, refusal
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, cmp.Or(err, ctxErr)
+			return nil, cmp.Or(outcomeOver(err, ctxErr), ctxErr)
 		}
 		if !lostWithConnection(requestCtx) {
 			return nil, requestCtx.Err()

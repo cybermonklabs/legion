@@ -378,6 +378,45 @@ func TestTwoConfirmedPublishesOnTheWireAtOneRefusalAreEachUncertain(t *testing.T
 	}
 }
 
+func TestTwoConfirmedPublishesOnAConnectionNoClientOwnsAtOneRefusalAreEachUncertain(t *testing.T) {
+	t.Parallel()
+	peer := startWirePeer(t)
+	conn, err := nats.Connect(peer.url, nats.MaxReconnects(-1), nats.ReconnectWait(time.Millisecond), nats.ReconnectJitter(0, 0))
+	if err != nil {
+		t.Fatalf("connect to the scripted peer: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	ctx := rowWait(t)
+	var unowned *Client
+	publish := func() (struct{}, error) {
+		return struct{}{}, unowned.publishConfirmed(ctx, conn, &nats.Msg{Subject: refusedSubject, Data: []byte("{}")}, conn.PublishMsg)
+	}
+
+	peer.hold()
+	first := runCall(publish)
+	peer.next(t, "the first publish", "PUB", refusedSubject)
+	peer.next(t, "the first publish's flush", "PING", "")
+	second := runCall(publish)
+	peer.next(t, "the second publish", "PUB", refusedSubject)
+	peer.next(t, "the second publish's flush", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+	_, firstErr := first.await(t, "the first publish's answer")
+	_, secondErr := second.await(t, "the second publish's answer")
+	requireUncertain(t, "the first publish on the connection no client owns", firstErr)
+	requireUncertain(t, "the second publish on the connection no client owns", secondErr)
+
+	peer.hold()
+	alone := runCall(publish)
+	peer.next(t, "the publish sent alone", "PUB", refusedSubject)
+	peer.next(t, "the flush of the publish sent alone", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+	if _, err := alone.await(t, "the answer of the publish sent alone"); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the publish sent alone on the connection no client owns answered %v; want ErrPublishDenied, since no other send could have drawn the refusal", err)
+	}
+}
+
 func TestAnAcceptedRequestWaitingForItsReplyTakesNoRefusalOfAPublishSentAfterIt(t *testing.T) {
 	t.Parallel()
 	peer := startWirePeer(t)
@@ -435,6 +474,9 @@ func TestARecordBasedRequestAndATrackedRequestOfOneSubjectTakeNoRefusalTheOtherC
 		giveUp()
 		_, err := recordBased.await(t, "the record-based request's answer")
 		requireUncertain(t, "the record-based request, beside a tracked request that could have drawn the refusal", err)
+		if !errors.Is(err, nats.ErrTimeout) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the record-based request that ran out answered %v; want it to keep the timeout it ended on beside the refusal", err)
+		}
 	})
 	t.Run("an ended tracked request's late refusal reaches no newer record-based request", func(t *testing.T) {
 		t.Parallel()
@@ -508,7 +550,8 @@ func TestARefusalOnABatchSubjectWhileTheBatchIsHeldStopsNoBatch(t *testing.T) {
 	batch.end()
 	got := testwait.Receive(t, "the held batch's outcome", outcome)
 
-	if errors.Is(got.Err, ErrPublishDenied) || !errors.Is(got.Err, errBatchHeld) {
+	var stop *BatchStopError
+	if !errors.As(got.Err, &stop) || errors.Is(stop.Cause, ErrPublishDenied) || !errors.Is(stop.Cause, errBatchHeld) {
 		t.Fatalf("the batch, which wrote nothing to %s, ended %+v; want its own end %v, not the refusal of the publish beside it", subject, got, errBatchHeld)
 	}
 	requireUncertain(t, "the publish, beside a batch of its subject that could have drawn the refusal", published)

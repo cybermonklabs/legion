@@ -2407,7 +2407,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		case got := <-answered:
 			if outcome := sent.result(); outcome != nil && !sendAnswered(got.err) {
 				sent.end(false)
-				return sentAt, nil, outcome
+				return sentAt, nil, outcomeOver(outcome, got.err)
 			}
 			sent.end(sendAnswered(got.err))
 			return sentAt, got.ack, got.err

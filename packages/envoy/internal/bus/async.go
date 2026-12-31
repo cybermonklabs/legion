@@ -44,9 +44,9 @@ var ErrUnavailable = errors.New("NATS is unreachable")
 // since no session subscribes to its agent subject (INFRA-771). Such a request is known to have
 // left this process when its flush confirmed the publish; a flush that failed or timed out - a
 // reconnecting or stalled connection still buffering the request - adds ErrPublishUnconfirmed
-// with its own reason, since that request is not known to have left. One the server denied is
-// ErrPublishDenied instead, as is one during which the server reported another error or the
-// connection dropped, since either may have hidden its denial.
+// with its own reason, since that request is not known to have left. One the server refused is
+// ErrPublishDenied instead when it was the one send that could have drawn the refusal; one whose
+// refusal another send could have drawn too adds ErrPublishUncertain.
 var ErrNotAcknowledged = errors.New("NATS did not acknowledge the publish")
 
 // ErrNotCaptured is wrapped by the outcome of a window's PublishAsync of a topic the stream does
