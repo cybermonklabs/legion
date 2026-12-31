@@ -129,13 +129,13 @@ func (r *runner) loseShells() {
 	}
 }
 
-func (r *runner) untold(run *shellRun) bool {
+func (r *runner) unreported(run *shellRun) bool {
 	return run.Result != nil && !run.Read && run.Conversation == r.conversation
 }
 
 func (r *runner) shellReports(t *turn) (reports []string) {
 	for _, run := range r.shells {
-		if !r.untold(run) {
+		if !r.unreported(run) {
 			continue
 		}
 		run.Turns = append(run.Turns, t.id)

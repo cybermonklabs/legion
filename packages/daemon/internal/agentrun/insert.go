@@ -225,7 +225,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(quiet) == 0 && !slices.ContainsFunc(r.shells, r.untold) {
+	if len(quiet) == 0 && !slices.ContainsFunc(r.shells, r.unreported) {
 		return nil
 	}
 	if err := r.failure(r.journal.Note()); err != nil {
