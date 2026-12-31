@@ -51,7 +51,7 @@ test.each([
   ({ state }) => {
     const lost = saved(wholeListAfterMark(state(), [follow("t", "T")]));
     const first = send(lost).call;
-    const again = answer(lost, { status: "no_list" });
+    const again = answer(lost, { status: "no_list", last_write: null });
     expect(again.news).toEqual([]);
     expect(isHostAsked(again)).toBe(false);
     expect(nextList(again, 0)).toEqual({ ...first, call: first.call + 1 });
@@ -102,7 +102,7 @@ test("rule 10: a whole list that is refused a topic again says so where a newer 
     answer(state, { status: "stored", list: list(seq), added: [], refused });
   let state = isRefused(forgotten(remembered(hostList(["T"]))), 11);
   state = answer(change(state, [follow("x", "X")]), changed(list(12, ["T"])));
-  state = isRefused(answer(state, { status: "no_list" }), 13);
+  state = isRefused(answer(state, { status: "no_list", last_write: null }), 13);
   expect(state.news.map(({ news }) => [news.refused, news.takenOn])).toEqual([
     [refused, []],
     [[], [elsewhere("T")]],

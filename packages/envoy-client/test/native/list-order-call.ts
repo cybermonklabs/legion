@@ -55,25 +55,35 @@ export class CallJudge {
     const { wishes, removals } = this.#topics;
     for (const topic of TOPICS)
       if (wishes.isRemovalUnsaved(topic) && removals.isTold(topic)) lost.unsaved.add(topic);
-      else if (lost.base !== null && !lost.isSent && lost.unsaved.delete(topic))
+      else if (!lost.isGiven && !lost.isSent && lost.unsaved.delete(topic))
         lost.topics = lost.topics.filter((one) => one !== topic);
   }
 
-  #goesWhole(call: ListCall, { base, topics, unsaved }: LostList): void {
+  #goesWhole(call: ListCall, lost: LostList): void {
+    const { base, topics, unsaved } = lost;
     if (!call.whole) {
       this.#fault("rule 7: after no_list something else goes than the list");
       return;
     }
     if (!call.start) this.#fault("rule 13: a whole list goes without start");
-    if (call.base?.log_id !== base?.log_id || call.base?.list_seq !== base?.list_seq)
+    if (
+      call.base?.log_id !== base?.log_id ||
+      call.base?.list_seq !== base?.list_seq ||
+      call.base?.write !== base?.write
+    )
       this.#fault("rule 7: a whole list goes on another base");
+    if (call.last_write !== lost.lastWrite || call.came_by !== (lost.cameBy ?? null))
+      this.#fault('rule 7: a whole list goes without the words of its "no_list"');
     if (call.remove.length > 0)
       this.#fault("rule 7: a whole list carries a change of the host beside its topics");
     if (topics.some((topic) => !call.add.includes(topic) && !unsaved.has(topic)))
       this.#fault("rule 7: a whole list lacks a topic");
-    const isRemembered = (topic: string): boolean => base !== null && unsaved.has(topic);
-    if (call.add.some((topic) => !topics.includes(topic) && !isRemembered(topic)))
-      this.#fault("rule 7: a whole list has a topic too many");
+    const waiting = lost.isGiven ? [] : this.#topics.wishes.known;
+    if (waiting.some((topic) => !call.add.includes(topic)))
+      this.#fault("rule 7: a whole list lacks a topic whose follow still waits");
+    const mayName = (topic: string): boolean =>
+      topics.includes(topic) || waiting.includes(topic) || (!lost.isGiven && unsaved.has(topic));
+    if (!call.add.every(mayName)) this.#fault("rule 7: a whole list has a topic too many");
   }
 
   #goesInPieces(call: ListCall): void {
@@ -140,7 +150,11 @@ export class CallJudge {
       )
     )
       this.#fault("rule 7: a topic is ended that the host does not end now");
-    const isKnown = base !== null && base.log_id === known?.log && base.list_seq === known.seq;
+    const isKnown =
+      base !== null &&
+      base.log_id === known?.log &&
+      base.list_seq === known.seq &&
+      base.write === known.write;
     const isNull =
       base === null && (known === undefined || (call.start && this.#debts.nullBase !== "no"));
     if (this.#debts.needsNullBase(call) ? !isNull : !isKnown && !isNull)

@@ -5,7 +5,6 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import type { HeldCopies } from "./mailbox-order-held";
-import { gapName } from "./mailbox-order-service";
 import type { Gate } from "./mailbox-order-statements";
 
 const OPEN_MAX = 2;
@@ -67,7 +66,7 @@ export class MailboxHost {
   keeps(isSameStore: boolean): ReadonlySet<string> {
     const kept = this.#row.filter(({ at, what }) => isSameStore || at === "open" || "gap" in what);
     const keys = new Set(kept.map(({ key }) => key));
-    if (this.saving !== undefined) keys.add(gapName(this.saving));
+    if (this.saving !== undefined) keys.add(this.saving.gap_id);
     if (isSameStore) for (const id of this.refusals.keys()) keys.add(id);
     return keys;
   }
@@ -105,7 +104,7 @@ export class MailboxHost {
   }
 
   has(key: string): boolean {
-    const isSaving = this.saving !== undefined && gapName(this.saving) === key;
+    const isSaving = this.saving !== undefined && this.saving.gap_id === key;
     return isSaving || this.#row.some((item) => item.key === key);
   }
 
@@ -124,7 +123,7 @@ export class MailboxHost {
     now: number
   ): void {
     const next = this.#row.findIndex(({ at }) => at !== "open");
-    const fresh = gaps.map((gap) => this.#item(gapName(gap), { gap }));
+    const fresh = gaps.map((gap) => this.#item(gap.gap_id, { gap }));
     this.#row.splice(next === -1 ? this.#row.length : next, 0, ...fresh);
     for (const copy of copies) {
       if (this.refused.has(copy.message_id)) {

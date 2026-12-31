@@ -1,14 +1,6 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { SESSION } from "./bench";
-import {
-  beginsBy,
-  gapsIn,
-  listAt,
-  listsIn,
-  RETAIN_MS,
-  type Reader,
-  renewedAt,
-} from "./service-order-reader";
+import { listAt, listsIn, RETAIN_MS, type Reader, renewedAt } from "./service-order-reader";
 import type { Message, Moment } from "./types";
 
 interface Owed {
@@ -32,7 +24,6 @@ export class OwedMail {
   readonly #owed = new Map<string, Owed>();
   readonly #writes = new Set<string>();
   readonly #listsBefore = new Map<string, ReadonlySet<string>>();
-  readonly #first = new Map<string, string>();
 
   stored(moment: Moment, reader: Reader, at: number): void {
     const { log } = moment;
@@ -55,7 +46,6 @@ export class OwedMail {
     now: number
   ): void {
     const { read } = reader;
-    const gaps = gapsIn(moment);
     const copied = new Set(
       (moment.mailboxes.entries.get(SESSION) ?? []).flatMap((entry) =>
         entry.type === "copy" ? [entry.message.id] : []
@@ -73,7 +63,7 @@ export class OwedMail {
       if (
         copied.has(id) ||
         now - mail.at >= RETAIN_MS ||
-        told.some((gap) => gap.open_start === true || beginsBy(gap, mail.at, gaps)) ||
+        told.some((gap) => gap.open_start === true || gap.since <= mail.at) ||
         (!mail.isPassed && !canCome(id, mail))
       )
         this.#owed.delete(id);
@@ -85,22 +75,14 @@ export class OwedMail {
    * by which fan-out came to the message. */
   copiedLate(moment: Moment, copiedTo: bigint, reader: Reader): string | undefined {
     const saved = moment.records.lists.get(SESSION);
-    for (const entry of [...listsIn(moment), ...(saved === undefined ? [] : [saved])]) {
-      if (this.#first.has(entry.write_id)) continue;
-      const first =
-        entry.list.list_seq === entry.log_seq
-          ? entry.write_id
-          : (this.#first.get(entry.write_before ?? "") ?? entry.write_id);
-      this.#first.set(entry.write_id, first);
-      this.#writes.add(first);
-    }
+    for (const { list } of [...listsIn(moment), ...(saved === undefined ? [] : [saved])])
+      this.#writes.add(list.write);
     for (const entry of moment.mailboxes.entries.get(SESSION) ?? []) {
       if (entry.type !== "copy" || entry.seq <= copiedTo) continue;
       const before = this.#listsBefore.get(entry.message.id);
       const by = listAt(moment, reader, entry.log_seq);
-      const first = by === undefined ? undefined : this.#first.get(by.write_id);
-      if (before !== undefined && (first === undefined || !before.has(first)))
-        return `message ${entry.log_seq} was copied by later first writing ${by?.write_id}`;
+      if (before !== undefined && (by === undefined || !before.has(by.list.write)))
+        return `message ${entry.log_seq} was copied by the later list ${by?.list.write}`;
       if (before !== undefined && by?.list.list_seq !== entry.copy.list_seq)
         return `message ${entry.log_seq} was copied by list ${entry.copy.list_seq}, but fan-out came to it by ${by?.list.list_seq}`;
     }

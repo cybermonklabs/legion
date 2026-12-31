@@ -1,14 +1,20 @@
 import type {
+  SessionCallRefusal,
   SessionList,
-  SessionMailGap,
   SessionMailPageGap,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
-import { asOne, type Loss, noteGap, noteLostList } from "./gaps";
+import { asOne, hasRoom, type Loss, noteGap, noteLostList } from "./gaps";
 import { growLog } from "./log";
 import { expired, freshRecord, gone, newestSeen, RETAIN_MS, unknownLoss } from "./recovery-view";
 import type { Clock, Entry, Presence, ServiceState, SessionRecord, StoredList } from "./types";
 import { isSameEntry, type Look, listInForce, type ServiceView, serviceView } from "./view";
+
+function ownOf<Value>(all: Map<string, Value>, session: string, make: () => Value): Value {
+  const own = all.get(session) ?? make();
+  all.set(session, own);
+  return own;
+}
 
 export class Ledger {
   constructor(
@@ -26,36 +32,31 @@ export class Ledger {
   isPlaced(): boolean {
     return this.state.fanout.place.log_id === this.state.log.id;
   }
+  gapsFull(session: string): boolean {
+    const mailbox_id = this.state.mailboxes.id;
+    return !hasRoom(this.view(session).record, { kind: "lost", session, mailbox_id });
+  }
 
-  fresh(session: string): SessionRecord {
-    return freshRecord(this.state, session, this.clock.now(), this.current(session));
+  unavailable(session: string): SessionCallRefusal {
+    return {
+      code: "unavailable",
+      retry_after_ms: 1_000,
+      ...(this.gapsFull(session) ? { gaps_full: true } : {}),
+    };
   }
 
   record(session: string): SessionRecord {
-    let record = this.state.records.sessions.get(session);
-    if (record === undefined) {
-      record = this.fresh(session);
-      this.state.records.sessions.set(session, record);
-    }
-    return record;
+    return ownOf(this.state.records.sessions, session, () =>
+      freshRecord(this.state, session, this.clock.now(), this.current(session))
+    );
   }
 
   presences(session: string): Map<string, Presence> {
-    let own = this.state.presences.get(session);
-    if (own === undefined) {
-      own = new Map();
-      this.state.presences.set(session, own);
-    }
-    return own;
+    return ownOf(this.state.presences, session, () => new Map());
   }
 
   entries(session: string): Entry[] {
-    let own = this.state.mailboxes.entries.get(session);
-    if (own === undefined) {
-      own = [];
-      this.state.mailboxes.entries.set(session, own);
-    }
-    return own;
+    return ownOf(this.state.mailboxes.entries, session, () => []);
   }
 
   newest(session: string): Entry | undefined {
@@ -81,46 +82,46 @@ export class Ledger {
     return listInForce(this.state, session, this.clock.now()).current;
   }
 
-  base(session: string, base: { readonly log_id: string; readonly list_seq: bigint } | null) {
-    const { log } = this.state;
-    if (base === null || base.log_id !== log.id) return null;
-    const { floor } = this.view(session);
-    return base.list_seq > (floor > log.last ? floor : log.last) + 1_000_000n ? null : base;
-  }
-
   note(
     session: string,
     { kind = "lost", ...loss }: Partial<Loss> & { readonly kind?: string } = {}
   ): SessionMailPageGap {
-    return noteGap(this.record(session), this.#named(session, loss, kind));
+    return noteGap(this.record(session), this.#named(session, loss, kind), () => this.gapId());
   }
 
   /** @internal What one call finds at once for one mailbox is one gap. */
-  noteFound(
-    session: string,
-    [first, ...others]: readonly Loss[],
-    ended?: readonly SessionMailGap[]
-  ): void {
+  noteFound(session: string, [first, ...others]: readonly Loss[]): SessionMailPageGap | undefined {
     if (first !== undefined)
-      noteGap(this.record(session), this.#named(session, asOne(first, ...others)), ended);
+      return noteGap(this.record(session), this.#named(session, asOne(first, ...others)), () =>
+        this.gapId()
+      );
+    return undefined;
   }
 
   noteLostList(
     session: string,
-    found: readonly Loss[] = [],
-    ended?: readonly SessionMailGap[]
-  ): void {
-    noteLostList(
-      this.record(session),
-      this.#named(session, asOne(unknownLoss(this.clock.now()), ...found)),
-      ended
+    [first = unknownLoss(this.clock.now()), ...others]: readonly Loss[] = []
+  ): SessionMailPageGap {
+    return noteLostList(this.record(session), this.#named(session, asOne(first, ...others)), () =>
+      this.gapId()
     );
+  }
+
+  gapId(): string {
+    return (++this.state.gapSerial).toString(16).padStart(32, "0");
   }
 
   #named(session: string, loss: Partial<Loss>, kind = "lost"): SessionMailPageGap {
     const known =
       loss.open_start === true ? unknownLoss(this.clock.now()) : { since: this.clock.now() };
-    return { kind, session, mailbox_id: this.state.mailboxes.id, ...known, ...loss };
+    return {
+      gap_id: this.gapId(),
+      kind,
+      session,
+      mailbox_id: this.state.mailboxes.id,
+      ...known,
+      ...loss,
+    };
   }
 
   /** @internal The log takes a write only once it has reached every number known for the session, and only while it holds
@@ -129,7 +130,7 @@ export class Ledger {
   write(
     session: string,
     list: SessionList,
-    prior: Pick<StoredList, "context" | "scope" | "waiting">,
+    prior: Pick<StoredList, "context" | "scope" | "waiting" | "came_back">,
     ended = false
   ): StoredList | undefined {
     const { log } = this.state;
@@ -142,13 +143,16 @@ export class Ledger {
       return undefined;
     }
     const log_seq = growLog(this.state, this.clock.now());
+    const writing = this.#newEntry(current ?? log.lists.get(session));
     const entry: StoredList = {
       ...prior,
       log_seq,
       list: {
         ...list,
+        ...(this.state.cameBy.has(session) ? { came_by: this.state.cameBy.get(session) } : {}),
         log_id: log.id,
         list_seq: log_seq,
+        write: writing.write_id,
         leaves_out: list.topics.flatMap((topic) => {
           const rule = this.state.topicRules.get(topic);
           return rule !== undefined && "leaves_out" in rule
@@ -156,9 +160,10 @@ export class Ledger {
             : [];
         }),
       },
-      ...this.#newEntry(current),
+      ...writing,
       ...this.#writtenNow(),
       since: this.state.writeSerial,
+      first_write: undefined,
       ended,
     };
     this.#append(session, entry);
@@ -190,22 +195,27 @@ export class Ledger {
   /** @internal Writes what the view found, in the session's record at once and in the log where it can take it, and renews what
    * stands. False where a gap cannot be noted. */
   settle(session: string, look?: Look): boolean {
-    if (!this.discover(session, look)) return false;
+    if (this.discover(session, look) === false) return false;
     this.refresh(session);
     return true;
   }
 
   /** @internal `settle` for a call that may still be refused: it renews nothing unless a loss was noted, and writes nothing at all
    * where the call is not admitted. */
-  discover(session: string, look: Look = {}, admits = (_view: ServiceView) => true): boolean {
+  discover(
+    session: string,
+    look: Look = {},
+    admits = (_view: ServiceView) => true
+  ): false | { readonly gap?: SessionMailPageGap } {
     this.#expire(session);
     const { log, records, mailboxes, fanout } = this.state;
     const view = this.view(session, look);
     if (!view.canSettle || !admits(view)) return false;
     const { record, current, losses, untold } = view;
     records.sessions.set(session, record);
-    if (view.isListLost) this.noteLostList(session, losses, look.ended);
-    else this.noteFound(session, losses, look.ended);
+    const gap = view.isListLost
+      ? this.noteLostList(session, losses)
+      : this.noteFound(session, losses);
     record.whole_wanted = view.wanted;
     record.write_back = view.writeBack;
     record.mailbox_id = mailboxes.id;
@@ -213,12 +223,12 @@ export class Ledger {
     record.records_id = records.id;
     record.fanout_id = fanout.id;
     record.told.push(...untold.map(({ seq }) => seq));
-    if (view.isListLost || losses.length > 0) this.refresh(session);
-    if (current === undefined) return true;
+    if (losses.length > 0) this.refresh(session);
+    if (current === undefined) return { gap };
     record.context = current.context;
     if (view.isLacking && !view.isLogClosed) this.#putBack(session, current);
     else if (view.isRenewalDue) this.#renew(session, current);
-    return true;
+    return { gap };
   }
 
   /** @internal The renewal for its age, which leaves every number as it is: the session's record, and the list where it stands. */
@@ -248,7 +258,6 @@ export class Ledger {
     };
   }
 
-  /** @internal The same entry once more: it keeps its write id and its count, and its number is new. */
   #putBack(session: string, current: StoredList): void {
     delete this.record(session).write_back;
     const log_seq = growLog(this.state, this.clock.now());
@@ -257,16 +266,17 @@ export class Ledger {
       ...this.#writtenNow(),
       write_before: this.state.log.lists.get(session)?.write_id,
       log_seq,
+      first_write: current.list.write,
       list: { ...current.list, log_id: this.state.log.id, list_seq: log_seq },
     });
   }
 
-  /** @internal A new entry with the list as it stands, `list_seq` included. */
   #renew(session: string, current: StoredList): void {
     this.#append(session, {
       ...current,
       ...this.#newEntry(current),
       ...this.#writtenNow(),
+      first_write: current.list.write,
       log_seq: growLog(this.state, this.clock.now()),
     });
   }
@@ -277,12 +287,7 @@ export class Ledger {
   }
 
   place(session: string): SessionPlace {
-    return (
-      this.state.records.sessions.get(session)?.place ?? {
-        seq: 0n,
-        log_seq: 0n,
-        log_id: this.state.log.id,
-      }
-    );
+    const none = { seq: 0n, log_seq: 0n, log_id: this.state.log.id };
+    return this.state.records.sessions.get(session)?.place ?? none;
   }
 }

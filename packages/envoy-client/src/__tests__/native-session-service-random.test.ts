@@ -262,8 +262,8 @@ test.each(ORDERS)("$name", async ({ events }) => {
   });
 });
 
-test("an erased confirmed list without surviving evidence is undecided", async () => {
-  const events: ServiceOrderEvent[] = [
+test("a confirmed list that every store has lost is undecided until a program names its write", async () => {
+  const lost: ServiceOrderEvent[] = [
     ...opening,
     restore(1, ["log", "records", "fanout"]),
     grow(1),
@@ -271,15 +271,16 @@ test("an erased confirmed list without surviving evidence is undecided", async (
     list(1),
     list(1),
     beat(),
-    list(),
-    message(14),
-    mail(),
   ];
-  expect(await replayServiceOrder(events, "fanout-events")).toEqual({
-    findings: [],
-    invalid: false,
-    undecided: true,
-  });
+  for (const [events, undecided] of [
+    [[...lost, message(14), mail()], true],
+    [[...lost, list(), message(14), mail()], false],
+  ] as const)
+    expect(await replayServiceOrder(events, "fanout-events")).toEqual({
+      findings: [],
+      invalid: false,
+      undecided,
+    });
 });
 
 test.each(["public", "fanout-events"] as const)(

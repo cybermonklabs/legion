@@ -19,9 +19,17 @@ export const remove = (topic: string, program = 0): ServiceOrderEvent => ({
   topic,
   program,
 });
+export const deny = (topic: string): ServiceOrderEvent => ({ kind: "deny-topic", topic });
 export const restore = (
   checkpoint: number,
   stores: Store[],
   fresh: Store[] = [],
   id = 100
 ): ServiceOrderEvent => ({ kind: "restore", checkpoint, stores, fresh, id });
+
+/** @internal The store comes back empty under each of these new identities, and each time a heartbeat finds it. */
+export const recoveries = (store: Store, from: number, to: number): ServiceOrderEvent[] =>
+  Array.from({ length: to - from + 1 }, (_, index) => [
+    restore(0, [store], [store], from + index),
+    beat(),
+  ]).flat();

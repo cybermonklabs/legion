@@ -44,6 +44,7 @@ export function confirmedFacts(
         }
       : {}),
     gaps: saved,
+    fullGaps: new Set([...facts.fullGaps].filter((name) => !confirmed.has(name))),
     broughtGaps: new Set([...facts.broughtGaps].filter((name) => !confirmed.has(name))),
     copies: facts.copies.filter(
       (one) =>

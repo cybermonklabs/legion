@@ -149,7 +149,8 @@ export class MailboxJudge {
     const counts = this.reading.hearsLive(store, seq);
     if (!isTaken && counts && seq > reached)
       this.#dropped = [...this.#dropped, { id, seq, canBePassed: number === undefined }];
-    this.#known.hears(copy, store);
+    const { answered = -1n } = this.#places;
+    this.#known.hears(copy, store, isHeard && seq <= answered && seq <= this.#known.highestPlace);
     if (!isTaken) this.#misses(store, [copy]);
     if (!isHeard || !isTaken) return;
     this.#known.shows(copy);
@@ -287,6 +288,8 @@ export class MailboxJudge {
     }
     for (const copy of taken.copies)
       if (!this.#known.gives(copy)) this.fail("twice", copy.message_id);
+    for (const { gap_id: gap } of page.gaps)
+      if (this.#gaps.isNew(gap) && !taken.gaps.includes(gap)) this.fail("gapNew", gap);
     for (const gap of taken.gaps) this.gives(gap);
     this.#known.advances();
   }

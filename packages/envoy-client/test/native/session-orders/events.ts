@@ -6,6 +6,7 @@ import { ODD_EVENTS, playOdd } from "./odd-events";
 import { COPY_VERBS, servesOtherCopy } from "./other-copy";
 import { anotherProgramHandles } from "./other-program";
 import { servesBehind, servesOne, servesWait } from "./page-events";
+import { playRecord, RECORD_EVENTS } from "./record-events";
 import {
   hasList,
   holdsFanout,
@@ -28,6 +29,7 @@ const OTHER_EVENTS = [
   ...TOPIC_EVENTS,
   ...ODD_EVENTS,
   ...WRONG_ANSWERS,
+  ...RECORD_EVENTS,
   "a copy comes live",
   "a copy is stored, and its live copy is lost",
   "a copy is stored, and its live copy is late",
@@ -98,6 +100,7 @@ const NOT_AFTER_THE_END: ReadonlySet<OrderEvent> = new Set<OrderEvent>([
   "fan-out stops reading",
   "fan-out reads",
   "the host takes other modes",
+  "the session moves on its path",
 ]);
 
 /** @internal Plays one event in this world, or says that it cannot come now. */
@@ -218,6 +221,7 @@ export function play(world: World, event: OrderEvent): boolean {
         playTopic(world, event) ??
         playOdd(world, event) ??
         playWrong(world, event) ??
+        playRecord(world, event) ??
         playFrame(world, event)
       );
   }

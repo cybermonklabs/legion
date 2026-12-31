@@ -1,6 +1,6 @@
 import { EVENTS, play } from "./events";
 import { ranked } from "./ranked";
-import { branches } from "./search";
+import { branches, type Share } from "./search";
 import { type StartName, startAt } from "./starts";
 import { wayOutAlone } from "./way-out";
 import { World } from "./world";
@@ -33,8 +33,13 @@ function inItsMailbox(step: unknown): unknown {
 
 /** @internal Takes each `every`th pair of states that the search holds for one, though two orders led to them. Every event
  * is played from both, and then the whole way out: what goes out to the service and to the host has to be the same. The
- * way out holds more states for one, so its pairs are taken too. */
-export function compareTwins(start: StartName, depth: number, every: number): Twins {
+ * way out holds more states for one, so its pairs are taken too. Of all pairs, which `pairs` counts, one part is played. */
+export function compareTwins(
+  start: StartName,
+  depth: number,
+  every: number,
+  { part, of }: Share = { part: 1, of: 1 }
+): Twins {
   const first = { world: startAt(start), order: [] };
   const seen = new Map<string, { readonly world: World; readonly text: string }>();
   const healed = new Map<string, { readonly world: World; readonly text: string }>();
@@ -63,6 +68,7 @@ export function compareTwins(start: StartName, depth: number, every: number): Tw
           met += 1;
           if (met % every !== 0) continue;
           pairs += 1;
+          if (pairs % of !== part - 1) continue;
           for (const event of EVENTS) compare(twin.world, world, `${twin.text} = ${about}`, event);
           continue;
         }
@@ -75,6 +81,7 @@ export function compareTwins(start: StartName, depth: number, every: number): Tw
           met += 1;
           if (met % every !== 0) continue;
           pairs += 1;
+          if (pairs % of !== part - 1) continue;
           compare(kin.world, world, `${kin.text} = ${about}`);
         }
       }

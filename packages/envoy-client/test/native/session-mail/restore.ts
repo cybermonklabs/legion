@@ -1,27 +1,42 @@
-import { RETAIN_MS } from "./recovery-view";
-import type { MailboxStore, Moment, ServiceState } from "./types";
+import { readThrough } from "./fanout-log";
+import { gone, RETAIN_MS } from "./recovery-view";
+import type { FanoutPlace, MailboxStore, Moment, ServiceState } from "./types";
 
 export type StoreIds = { readonly [Store in keyof Moment]?: string };
 
-function mailboxTime(mailboxes: MailboxStore, through: bigint, now: number): number {
+const unshown = (known: number | undefined, now: number) => (known ?? now - RETAIN_MS) - RETAIN_MS;
+
+function mailboxTime(
+  mailboxes: MailboxStore,
+  through: bigint,
+  named_at: number | undefined,
+  now: number
+): number {
   let best = 0n;
   let at: number | undefined;
   for (const entries of mailboxes.entries.values()) {
     for (const entry of entries) {
-      if (entry.seq <= through && entry.seq > best) {
+      if (entry.seq <= through && entry.seq > best && !gone(entry, now)) {
         best = entry.seq;
         at = entry.type === "copy" ? entry.storedAt : entry.first_at;
       }
     }
   }
-  return at ?? now - RETAIN_MS;
+  return at ?? unshown(named_at, now);
 }
 
-function restoreLog(state: ServiceState, stored: Moment["log"], id: string, now: number): void {
+function restoreLog(
+  state: ServiceState,
+  stored: Moment["log"],
+  id: string,
+  log_at: number | undefined,
+  now: number
+): void {
   const { id: before, returns } = state.log;
   const log = structuredClone(stored);
-  const at = log.last === 0n ? undefined : log.lastAt;
-  const end = { at: at ?? now - RETAIN_MS, through: log.last };
+  const isShown = log.last > 0n && log.lastAt !== undefined && now - log.lastAt < RETAIN_MS;
+  const at = isShown ? log.lastAt : undefined;
+  const end = { at: at ?? unshown(log_at, now), through: log.last };
   const last = returns.at(-1);
   log.id = id;
   log.returns = returns;
@@ -49,7 +64,9 @@ export function restore(
 ): void {
   if (mailboxes !== undefined && (ids.mailboxes ?? state.mailboxes.id) === state.mailboxes.id)
     throw new Error("a mailbox restore needs a new id");
-  if (log !== undefined) restoreLog(state, log, ids.log ?? log.id, now);
+  const isNewBucket = fanout !== undefined && (ids.fanout ?? fanout.id) !== state.fanout.id;
+  const known: Partial<FanoutPlace> = isNewBucket ? {} : (fanout ?? state.fanout).place;
+  if (log !== undefined) restoreLog(state, log, ids.log ?? log.id, known.log_at, now);
   if (records !== undefined)
     state.records = { ...structuredClone(records), id: ids.records ?? records.id };
   if (mailboxes !== undefined)
@@ -59,9 +76,16 @@ export function restore(
       recovery: {
         before: state.mailboxes.id,
         through,
-        at: mailboxTime(mailboxes, through, now),
+        at: mailboxTime(mailboxes, through, known.named_at, now),
       },
     };
-  if (fanout !== undefined)
-    state.fanout = { ...structuredClone(fanout), id: ids.fanout ?? fanout.id };
+  if (fanout !== undefined) {
+    const id = ids.fanout ?? fanout.id;
+    state.fanout = { ...structuredClone(fanout), id };
+    if (isNewBucket) {
+      const { log_id, log_seq } = state.fanout.place;
+      const began = { log_id: state.log.id, log_seq: readThrough(state.fanout, state.log) + 1n };
+      state.fanout = { ...state.fanout, place: { log_id, log_seq }, began, rows: new Map() };
+    }
+  }
 }

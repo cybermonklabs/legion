@@ -1,4 +1,3 @@
-import { isRemoval } from "./lists";
 import type { Paces, Part, Sent, Setup } from "./play";
 
 const PAUSED = 4;
@@ -44,14 +43,6 @@ export interface KnownRound {
   readonly isOf: (setup: Setup) => boolean;
 }
 
-const BY_HEARTBEAT = "a removal by heartbeat";
-
-const FIRST_OTHER: Readonly<Record<string, string>> = {
-  right: "T and U in turn",
-  "a follow": "T and U in turn",
-  [BY_HEARTBEAT]: "U and T in turn",
-};
-
 const NEW_STORES = [
   "a page of a new mailbox each time",
   "a new mailbox to each read, as a page or as a refusal",
@@ -67,48 +58,12 @@ const OTHER_STORES = [
   "the places of a new mailbox each time",
   "the places of the other one of two mailboxes",
 ];
-const SIGN_IN_STORED = "no_list to all but a sign-in, which is stored";
 const EACH_WAITS = {
   list: ["stored, and each topic has to wait"],
   start: ["a follow each minute"],
 };
 
-const removals = ({ list = [] }: Setup, status: string): boolean =>
-  list.some((name) => isRemoval(name) && name.startsWith(status));
-
 export const KNOWN_ROUNDS: readonly KnownRound[] = [
-  {
-    name: "a list that goes only for `saved` goes again at once where `stored` names another removal",
-    reason:
-      "Only a wrong service names a removal in the answer to each call. The pause for such a list comes with session list 48.",
-    kinds: ["list", "mail"],
-    setups: ["right", "a follow", BY_HEARTBEAT].flatMap((start) => [
-      { list: [`stored, taken off ${FIRST_OTHER[start]}`], start: [start] },
-      { list: ["stored, taken off a new topic each time"], start: [start] },
-    ]),
-    isOf: (setup) => removals(setup, "stored"),
-  },
-  {
-    name: "the same where `changed` names another removal, and the first list went for one by heartbeat",
-    reason: "It is the same list and the same missing pause.",
-    kinds: ["list", "mail"],
-    setups: ["U and T in turn", "a new topic each time"].map((what) => ({
-      list: [`changed, taken off ${what}`],
-      start: [BY_HEARTBEAT],
-    })),
-    isOf: (setup) => removals(setup, "changed") && setup.start?.[0] === BY_HEARTBEAT,
-  },
-  {
-    name: "the same where `changed` names a removal and a sign-in after `no_list` comes between",
-    reason:
-      "It is the same list and the same missing pause: `no_list` in turn lets it go once more.",
-    kinds: ["list", "mail"],
-    setups: ["T and U in turn", "U and T in turn", "a new topic each time"].map((what) => ({
-      list: [`changed, taken off ${what}`, SIGN_IN_STORED],
-      start: ["right"],
-    })),
-    isOf: (setup) => removals(setup, "changed") && setup.list?.includes(SIGN_IN_STORED) === true,
-  },
   {
     name: "a read and its receipt or refusals go at once where each page comes from a mailbox that nobody has heard of",
     reason:

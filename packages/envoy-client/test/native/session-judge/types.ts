@@ -1,12 +1,14 @@
 import type { Envelope } from "@legion/contracts";
 import type {
   SessionCallAnswer,
+  SessionList,
+  SessionListBase,
   SessionListChange,
   SessionListEnd,
   SessionListResult,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
+  SessionMailPageGap,
   SessionMailRequest,
   SessionPlaces,
   SessionReceiptRequest,
@@ -39,7 +41,7 @@ export type SessionItem =
         | { readonly kind: "newer_format"; readonly format?: number }
         | { readonly kind: "unreadable" };
     }
-  | { readonly kind: "gap"; readonly gap: SessionMailGap; readonly followsSlept?: true };
+  | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
 export type ListRequest = Extract<SessionRequest, { verb: "list" }>["request"];
 
@@ -53,6 +55,34 @@ export interface TopicChange {
 export interface ListAt {
   readonly logId: string;
   readonly listSeq: bigint;
+  readonly write: string;
+  readonly cameBy?: bigint;
+}
+
+export const atOf = ({
+  came_by: cameBy,
+  list_seq: listSeq,
+  log_id: logId,
+  write,
+}: SessionListBase & Pick<SessionList, "came_by">): ListAt => ({
+  logId,
+  listSeq,
+  write,
+  ...(cameBy === undefined ? {} : { cameBy }),
+});
+
+/** @internal Whether both are the same writing of a list. After a loss another one can have its number. */
+export const isAt = (one: ListAt | undefined, other: ListAt | undefined): boolean =>
+  one !== undefined &&
+  one.logId === other?.logId &&
+  one.listSeq === other.listSeq &&
+  one.write === other.write;
+
+export interface ProjectWord {
+  readonly kind: "project-back" | "mail-may-be-missing";
+  readonly project?: string;
+  readonly since?: number;
+  readonly until?: number;
 }
 
 export interface SessionNews {
@@ -69,6 +99,9 @@ export interface SessionNews {
     readonly topic: string;
     readonly reason: "move" | "changed_elsewhere";
   }[];
+  readonly gap?: SessionMailPageGap & { readonly followsSlept?: true };
+  readonly projectRecord?: string;
+  readonly notices?: readonly ProjectWord[];
   readonly followsGone?: true;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;

@@ -132,7 +132,7 @@ test("rule 13: a message that comes live again while its refusal is out sends no
   comes(rig, copy(2, { message_id: "m1" })).advance(4_999);
   expect(refusedSeqs(rig)).toEqual([1n]);
   rig.advance(5_000);
-  expect(refusedSeqs(rig)).toEqual([1n, 1n]);
+  expect(refusedSeqs(rig)).toEqual([1n, 2n]);
 });
 
 test("RD3: a change that is answered like the end of a list goes again after five seconds", () => {
@@ -154,7 +154,7 @@ test("rule 13: an answer to a list from before a new sign-in changes nothing, an
   comes(rig, copy(1, { log_id: "l2", list_seq: 7n })).advance(5_000);
   expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
   const count = rig.calls("list").length;
-  answerTo(rig, older, { result: { status: "no_list" } });
+  answerTo(rig, older, { result: { status: "no_list", last_write: null } });
   rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
   expect(rig.calls("list")).toHaveLength(count);
