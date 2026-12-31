@@ -1,36 +1,42 @@
-package cireconcile
+package delivery
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const AppCheckInterval = time.Hour
 
-func (r *Reconciler) checkApp(ctx context.Context) {
-	now := r.clock()
-	if !r.appCheckedAt.IsZero() && now.Sub(r.appCheckedAt) < AppCheckInterval {
+type ProjectAppCoverage struct {
+	checkedAt time.Time
+}
+
+func (c *ProjectAppCoverage) Check(ctx context.Context, now time.Time, pool *store.Pool, github *githubapp.Client, logger *slog.Logger, caller string) {
+	if !c.checkedAt.IsZero() && now.Sub(c.checkedAt) < AppCheckInterval {
 		return
 	}
-	defaults, err := projectDefaults(ctx, r)
+	defaults, err := projectDefaults(ctx, pool)
 	if err != nil {
-		r.Logger.Warn("ci reconcile did not read the repositories projects default to", "error", err)
+		logger.Warn(caller+" did not read the repositories projects default to", "error", err)
 		return
 	}
 	if len(defaults) == 0 {
-		r.appCheckedAt = now
+		c.checkedAt = now
 		return
 	}
-	installations, err := r.GitHub.ListInstallations(ctx)
+	installations, err := github.ListInstallations(ctx)
 	if err != nil {
-		r.Logger.Warn("ci reconcile did not read the App's installations", "error", err)
+		logger.Warn(caller+" did not read the App's installations", "error", err)
 		return
 	}
 	installed := map[string]struct{}{}
@@ -42,10 +48,10 @@ func (r *Reconciler) checkApp(ctx context.Context) {
 			suspended[account] = installation.AccountLogin
 			continue
 		}
-		repositories, err := r.GitHub.ListInstallationRepositoriesByID(ctx, installation.ID)
+		repositories, err := github.ListInstallationRepositoriesByID(ctx, installation.ID)
 		if err != nil {
 			unread[account] = struct{}{}
-			r.Logger.Warn("ci reconcile did not read the repositories of an App installation",
+			logger.Warn(caller+" did not read the repositories of an App installation",
 				"installation", installation.ID, "account", installation.AccountLogin,
 				"defaults_unchecked", strings.Join(onAccount(defaults, account), ","), "error", err)
 			continue
@@ -54,7 +60,7 @@ func (r *Reconciler) checkApp(ctx context.Context) {
 			installed[strings.ToLower(repository)] = struct{}{}
 		}
 	}
-	r.appCheckedAt = now
+	c.checkedAt = now
 	var missing []string
 	suspendedDefaults := map[string][]string{}
 	for _, repository := range defaults {
@@ -72,13 +78,13 @@ func (r *Reconciler) checkApp(ctx context.Context) {
 	for _, owner := range slices.Sorted(maps.Keys(suspendedDefaults)) {
 		repositories := suspendedDefaults[owner]
 		account := suspended[owner]
-		r.Logger.Warn("ci reconcile skipped a repository whose App installation is suspended",
+		logger.Warn(caller+" skipped a repository whose App installation is suspended",
 			"account", account, "defaults_unchecked", strings.Join(repositories, ","))
 		causes = append(causes, fmt.Errorf("the App installation on %s is suspended, so the check skipped %s",
 			account, strings.Join(repositories, ", ")))
 	}
 	if len(missing) != 0 {
-		r.Logger.Warn("ci reconcile skipped a repository it holds no token for",
+		logger.Warn(caller+" skipped a repository it holds no token for",
 			"repositories_without_app", strings.Join(missing, ","), "count", len(missing))
 		causes = append(causes, fmt.Errorf("the App is installed on no repository of %s, which a project defaults to", strings.Join(missing, ", ")))
 	}
@@ -95,8 +101,8 @@ func onAccount(defaults []string, account string) []string {
 	return on
 }
 
-func projectDefaults(ctx context.Context, r *Reconciler) ([]string, error) {
-	rows, err := r.Pool.Query(ctx, `select distinct lower(default_repo) from projects where default_repo is not null`)
+func projectDefaults(ctx context.Context, pool *store.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `select distinct lower(default_repo) from projects where default_repo is not null`)
 	if err != nil {
 		return nil, err
 	}

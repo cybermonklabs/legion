@@ -484,15 +484,15 @@
     },
     "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
-  "v1/result-check-run-not-shown": {
-    "status": 403,
+  "v1/result-check-run-unreadable": {
+    "status": 503,
     "content_type": "application/json",
     "headers": {
       "Link": [
         "\u003c/api/v2\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n"
+    "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"Dispatch does not have a readable record of check run 98 of example-org/example-repo. Submit the result again.\"}\n"
   },
   "v1/result-linked-read-unreadable": {
     "status": 502,
