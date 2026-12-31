@@ -863,9 +863,14 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -1208,6 +1213,8 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const WITHHELD_EVENT_TYPE = "event.withheld";
 
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;

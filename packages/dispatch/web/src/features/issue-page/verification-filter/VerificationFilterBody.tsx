@@ -871,9 +871,7 @@ function Check({
   };
   const earlierDrawn = earlierShown
     ? check.earlier
-    : kept.size === 0
-      ? undefined
-      : check.earlier.filter((result) => kept.has(result.id));
+    : check.earlier.filter((result) => kept.has(result.id) || result.id === check.standsOn);
   const cells = (
     <>
       <div className={CELL}>
@@ -968,7 +966,7 @@ function Check({
             </PaletteScope>
           </div>
         )}
-        {earlierDrawn?.map((result) => (
+        {earlierDrawn.map((result) => (
           <LatestResult
             key={result.id}
             opened={opened}

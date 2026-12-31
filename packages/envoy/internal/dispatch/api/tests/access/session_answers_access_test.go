@@ -98,6 +98,9 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
+	if err := access.TieSession(t.Context(), f.Database.Pool, apitest.AnswersSession, "bob"); err != nil {
+		t.Fatal(err)
+	}
 	token := apitest.MintPersonalToken(t, f.Handler, "alice", "answers-reader", nil).Token
 	cursor := f.List(t, apitest.AnswersSession, "").Cursor
 	const words = "Review the transfer with me."
