@@ -143,8 +143,11 @@ async function claimIn(
   unsaved: FollowPayload | undefined
 ): Promise<Removal> {
   const endedIn = (saved: LedgerState | undefined): readonly string[] => {
-    const names = new Set((unsaved === undefined ? saved : followsAfter(saved, unsaved))?.asked);
-    return endedTopics(named, (topic) => names.has(topic));
+    const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
+    const names = new Set(follows?.asked);
+    const ended = new Set(endedTopics(named, (topic) => names.has(topic)));
+    const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
+    return noLongerFollowed([...ended], (topic) => stays.has(topic));
   };
   let saved = known;
   for (;;) {

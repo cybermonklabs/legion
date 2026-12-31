@@ -490,6 +490,19 @@ describe("a topic that the agent asked for by its own name", () => {
   );
 
   test(
+    "in two spellings stays at the listener until both are ended",
+    inRow(async () => {
+      const full = "notifications.dispatch.issue.LEGION.LEGION-7";
+      const host = await bootRecordedHost("asked-spellings", new ConfirmedJournal());
+      await host.follow([ISSUE, full]);
+      expect((await host.unfollow(ISSUE)).details).toEqual({ removed: [ISSUE], kept: [] });
+      expect(host.releases).toEqual([]);
+      expect((await host.unfollow(full)).details).toEqual({ removed: [full], kept: [] });
+      expect(host.releases).toEqual([full]);
+    })
+  );
+
+  test(
     "through a task subagent goes with its wide form where the listener did not take the request",
     inRow(async () => {
       const sessionDirectory = workDirectory();

@@ -1289,6 +1289,21 @@ testOnBothPaths(
   },
 )
 
+testOnBothPaths(
+  "a topic followed in two spellings stays at the listener until both are ended",
+  async (optionsOn) => {
+    const full = "notifications.dispatch.issue.CORE.CORE-2"
+    const { released, run } = followingSession(optionsOn)
+    await run(async ({ session }) => {
+      await session.follow([ISSUE, full])
+      expect(await session.unfollow([ISSUE])).toEqual({ removed: [ISSUE], kept: [] })
+      expect(released).toEqual([])
+      expect(await session.unfollow([full])).toEqual({ removed: [full], kept: [] })
+      expect(released).toEqual([[full]])
+    })
+  },
+)
+
 test("without records, a topic's own name holds while the process runs, and no file keeps it", async () => {
   const { directory, listed, released, run } = followingSession(optionsWithoutRecords)
   await run(async ({ session, personRemoves, post }) => {

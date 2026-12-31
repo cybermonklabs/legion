@@ -11093,7 +11093,7 @@ function installEnvoyToolExecute(
               const removed = ending.filter((subject) => !keeps(subject)).filter(dropFollow);
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = expandSubscriptionTopics(publicRemoved).filter(
-                (topic) => !followed.has(topic) && !childTopicHeld(topic)
+                (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
               );
               const observed = shortRegistryKeysFor(target);
               const registryOnly = namedShortRegistryRemovals(

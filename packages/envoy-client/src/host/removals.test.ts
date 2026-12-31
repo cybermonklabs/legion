@@ -295,6 +295,17 @@ describe("an unsubscribe request", () => {
     expect(savedFollows(viewOf(first.records)).state?.topics).toEqual([ISSUE]);
   });
 
+  test("asks the listener for no topic that another process of the session named in the other spelling", async () => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const topic of [ISSUE, TOPIC]) second.follow(topic);
+    first.ask(OTHER_ISSUE);
+    await createRemovals(second.host).carryOut(REQUEST);
+    await settled();
+    expect(second.steps).toContain(`unfollow ${TOPIC} ${OTHER_TOPIC}`);
+    expect(reports(second.steps)).toEqual(["report dispatch-7"]);
+  });
+
   test("that comes again leaves a follow made since, also after a restart", async () => {
     const f = removalHost();
     const removals = createRemovals(f.host);

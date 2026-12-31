@@ -64,7 +64,7 @@ import {
   type UnsubscribeAnswer,
   unsubscribeAnswer,
 } from "@legion/envoy-client/host/follow-answers"
-import { FollowedTopics } from "@legion/envoy-client/host/followed-topics"
+import { FollowedTopics, noLongerFollowed } from "@legion/envoy-client/host/followed-topics"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
@@ -3601,8 +3601,8 @@ function installRelay(
         throw new LoggableError("the session changed before unsubscribing")
       }
       const followed = new Set(followedTopics.topics())
-      const released = expandSubscriptionTopics(unregistered).filter(
-        (topic) => !followed.has(topic),
+      const released = noLongerFollowed(expandSubscriptionTopics(unregistered), (topic) =>
+        followed.has(topic),
       )
       return releaseAtListener(released, exactShortKeys)
     })
@@ -5019,11 +5019,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     if (registered === undefined) return
     const { topics, state, exactShortKeys, shortReleases } = registered
     const followed = new Set(followedTopics.topics())
-    const drifted = topics.filter(
-      (topic) =>
-        topic !== vars.directSubject &&
-        !topic.startsWith(ROLE_TOPIC_PREFIX) &&
-        !followed.has(topic),
+    const drifted = noLongerFollowed(topics, (topic) => followed.has(topic)).filter(
+      (topic) => topic !== vars.directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX),
     )
     const released = releasedOnResume(shortReleases, state, userTopics)
     await releaseAtListener([...drifted, ...released], exactShortKeys, state.unreleasedShortKeys)
