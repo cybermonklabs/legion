@@ -154,14 +154,11 @@ type WrappedTx interface {
 
 func unwrapped(tx pgx.Tx) pgx.Tx {
 	for {
-		switch wrapped := tx.(type) {
-		case WrappedTx:
-			tx = wrapped.Unwrapped()
-		case *trackedTx:
-			tx = wrapped.Tx
-		default:
+		wrapped, ok := tx.(WrappedTx)
+		if !ok {
 			return tx
 		}
+		tx = wrapped.Unwrapped()
 	}
 }
 

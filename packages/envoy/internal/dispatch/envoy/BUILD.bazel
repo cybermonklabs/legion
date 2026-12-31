@@ -68,6 +68,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/subjectnames",

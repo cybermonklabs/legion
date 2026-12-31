@@ -91,7 +91,7 @@ func (s *Server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		return model.Artifact{}, false
 	}
 	event, err := s.AppendEvent(r.Context(), tx, model.ArtifactRenamed.New(
-		core.OwnerForArtifact(artifact).Event("", actor, nil), actor,
+		core.OwnerForArtifact(artifact).Event(actor), actor,
 		model.ArtifactRenamedEventPayload{Artifact: renamed, PreviousName: artifact.Name},
 	))
 	if err != nil {
