@@ -18,6 +18,10 @@ const isWhole = (line: string): boolean => {
   }
 };
 
+/**
+ * A pod is replaced while it still runs and writes, with a plugin that keeps no records.
+ * Its launcher may save nothing over the conversation once the replacement has taken the session.
+ */
 export async function oldLauncherSaves(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const taken = async (at: Host, name: string): Promise<{ words: string; delivery: Json }> => {
