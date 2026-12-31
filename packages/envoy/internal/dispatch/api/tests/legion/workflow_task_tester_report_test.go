@@ -387,15 +387,15 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	pending := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	pending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pending)
 	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "closed", f.Issue.Key)
 	// The publisher reads no check set for a closed pull request, so the head's set is dropped.
 	for range 2 {
-		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *delivery.NewCheckStatesComputedForTest(
-			delivery.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t)})); err != nil {
+		if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(
+			apiMoveDelivery.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t)})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -409,7 +409,7 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 		t.Fatalf("notices = %+v, want one notice to %s naming receipt %s", notices, owner.Token, receipt.ID)
 	}
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
 	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !got.PassStands {
 		t.Fatalf("after the pull request reopened with its check passed the report decided %q, want its pass to stand", got.Decision)
 	}
