@@ -1115,6 +1115,32 @@ test("a row the server marks as not undoable says so before approval, and one it
   }
 });
 
+test("a close row says before approval what else it ends, under its value line", async () => {
+  const bar = openBar();
+  const also = "Also withdraws 2 open questions and releases the claim.";
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        planRow(0, {
+          after: { status: "done" },
+          also,
+          before: { status: "todo" },
+          fields: ["status"],
+          says: "Change an issue: key DEMO-15; status done",
+        }),
+        planRow(1),
+      ])
+    );
+    const words = planRowElement(0).querySelector("[data-plan-also]");
+    expect(words?.textContent).toBe(also);
+    expect(words?.previousElementSibling?.textContent).toContain("Status");
+    expect(planRowElement(1).querySelector("[data-plan-also]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a row that names where its value came from shows the record and the words it read", async () => {
   const bar = openBar();
   try {
