@@ -53,40 +53,52 @@ func ItemClause(alias, viewerParam string) string {
 // conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
 // message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
 // as that person, so they do not name its session.
+//
+// Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
+// addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
+// conversation with a hidden one is neither for its answers, and does not read them.
 func MessagePartiesSQL(idExpr string) string {
 	return `(select ` + withParties("message_node.parties", `
-			select `+writingSession("message_node.made_by")+` as session
+			select `+writingSession("message_node.made_by")+` as session, true as reads
 			union all
-			select `+writingSession("first.author")+` from (
+			select named.session, named.reads from (
 				with recursive above as (
-					select m.in_reply_to, m.author from messages m
+					select m.in_reply_to, m.author, m.target from messages m
 					where m.id = `+store.CastableUUID("message_node.id")+`
 					union all
-					select up.in_reply_to, up.author from above join messages up on up.id = above.in_reply_to
+					select up.in_reply_to, up.author, up.target from above join messages up on up.id = above.in_reply_to
 				)
-				select author from above where in_reply_to is null
-			) first`) + `
+				select author, target from above where in_reply_to is null
+			) first cross join lateral (values (`+writingSession("first.author")+`, false), (`+addressedSession("first.target")+`, true)) named(session, reads)`) + `
 		from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
 }
 
-// NodePartiesSQL is the parties of the graph_nodes row alias and, while a project is private, the session that wrote it, for
-// StoreNodeClause.
+// NodePartiesSQL is the parties of the graph_nodes row alias as MessagePartiesSQL names a message's, for StoreNodeClause. The
+// last stored party is the one that the conversation is addressed to (graphstore.ThreadParties).
 func NodePartiesSQL(alias string) string {
-	return `(` + withParties(alias+".parties", `select `+writingSession(alias+".made_by")+` as session`) + `)`
+	return `(` + withParties(alias+".parties", `
+			select `+writingSession(alias+".made_by")+` as session, true as reads
+			union all
+			select `+addressedSession(alias+".parties[cardinality("+alias+".parties)]")+`, true`) + `)`
 }
 
 func writingSession(actor string) string {
 	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
 }
 
+func addressedSession(target string) string {
+	return `case when ` + target + ` like 'session:%' then nullif(substr(` + target + `, 9), '') end`
+}
+
 func withParties(stored, sessions string) string {
 	return `case when coalesce(cardinality(` + stored + `), 0) = 0
 				or not (select exists (select 1 from public.projects where visibility = 'private'))
 			then ` + stored + ` else ` + stored + ` || array(
-			select distinct 'session:' || writer.session as party from (` + sessions + `) writer
-			where writer.session is not null and 'session:' || writer.session <> all(` + stored + `)
-			order by party) end`
+			select distinct stands.party from (` + sessions + `) of_session
+			cross join lateral (values ('session:' || of_session.session, true), ('reader:session:' || of_session.session, of_session.reads)) stands(party, holds)
+			where of_session.session is not null and stands.holds and stands.party <> all(` + stored + `)
+			order by stands.party) end`
 }
 
 func MessageClause(alias, viewerParam string) string {

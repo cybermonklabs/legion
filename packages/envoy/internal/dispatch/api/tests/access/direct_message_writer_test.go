@@ -40,6 +40,7 @@ const (
 	visiblePerson    = "carol@example.com"
 	limitedAgent     = "session-of-the-limited-member"
 	anotherAgent     = "session-of-another-agent"
+	askingAgent      = "session-of-an-outsider"
 )
 
 // TestADirectMessageIsHiddenWithTheAgentThatWroteIt: an agent of HIDDEN works for a person who is on the project's list, so
@@ -50,7 +51,8 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
-	apitest.SeedExec(t, f.Rig.Database, "place two agents in SEEN", `insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`, visibleAgent, limitedAgent, apitest.SightSeen)
+	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
+		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
 	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, limitedAgent, apitest.SightRestricted); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +123,20 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole},
 			outsider.who: {none, none, none}, visible.who: {none, none, none}, visiblePerson: {none, none, none},
 		}}
+	asking := agent(askingAgent, apitest.SightOutsider, apitest.SightSeen)
+	question := post(asking, apitest.SightHiddenSession, "Which port is it?", "")
+	askedByAgent := messageConversation{name: "an outsider's agent writes to the hidden agent, which answers", word: "hiddenwordfive",
+		ids: []string{question, answer(hidden, question, "It is: hiddenwordfive.")}, hidden: 1, answers: map[string][]string{
+			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole}, asking.who: {cut, none, none},
+			outsider.who: {none, none, none}, visible.who: {none, none, none}, visiblePerson: {none, none, none},
+		}}
+	listed := agent(anotherAgent, apitest.SightControl, apitest.SightSeen)
+	request := post(listed, apitest.SightHiddenSession, "Which name is it?", "")
+	askedByListed := messageConversation{name: "a member's agent for another project writes to the hidden agent, which answers", word: "hiddenwordsix",
+		ids: []string{request, answer(hidden, request, "It is: hiddenwordsix.")}, hidden: 1, answers: map[string][]string{
+			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole}, listed.who: {cut, none, none},
+			outsider.who: {none, none, none}, visible.who: {none, none, none}, visiblePerson: {none, none, none},
+		}}
 	var own string
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `with stored as (
 			insert into messages (target, author, body) values ('session:' || $1::text, jsonb_build_object('kind', 'user', 'id', $2::text), 'What do you do?') returning id, author, created_at
@@ -135,9 +151,9 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole}, limited.who: {cut, none, cut},
 			outsider.who: {cut, none, cut}, visible.who: {cut, none, cut}, visiblePerson: {cut, none, cut},
 		}}
-	conversations := []messageConversation{begunByHidden, joinedByHidden, askedByOutsider, joinedForLimited}
+	conversations := []messageConversation{begunByHidden, joinedByHidden, askedByOutsider, joinedForLimited, askedByAgent, askedByListed}
 
-	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), agent(anotherAgent, apitest.SightControl, apitest.SightSeen), limited}
+	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), listed, asking, limited}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
 		for _, conversation := range conversations {
@@ -165,12 +181,11 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		}
 	}
 	expected := func(conversation messageConversation, reader messageCaller) []string {
-		who := reader.who
-		if who == anotherAgent {
-			who = outsider.who
-		}
-		if answers, held := conversation.answers[who]; held {
+		if answers, held := conversation.answers[reader.who]; held {
 			return answers
+		}
+		if reader.who == listed.who || reader.who == asking.who {
+			return conversation.answers[outsider.who]
 		}
 		return []string{none, none, none}
 	}

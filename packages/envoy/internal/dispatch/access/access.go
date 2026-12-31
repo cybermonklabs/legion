@@ -507,8 +507,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
 // every party is a session, and every session party passes both SessionClause and
-// SessionContentClause. While a project is private, the viewer's own session among the parties excuses
-// the others, because an agent goes on working with what it was sent; its person is not excused.
+// SessionContentClause. A party "reader:session:<id>" excuses that session from seeing the others
+// (MessagePartiesSQL); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
@@ -538,12 +538,12 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				or (%[3]s and (not %[6]s or coalesce(cardinality(%[1]s), 0) > 0))
 				or (not %[3]s and coalesce(cardinality(%[1]s), 0) > 0 and not exists (
 					select 1 from unnest(%[1]s) party
-					where party not like 'session:%%'
+					where party not like 'session:%%' and party not like 'reader:%%'
 					offset 0)))
 			and not exists (
 				select 1 from unnest(%[1]s) party
 				where party like 'session:%%'
-					and not coalesce(%[6]s and party <> ('session:' || (%[4]s::jsonb->>'session')) and ('session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
+					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('reader:session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
 					and not (%[5]s and %[7]s)
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
