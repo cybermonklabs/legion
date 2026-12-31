@@ -909,6 +909,7 @@ go_test(
         "suppress_slot_hooks_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
+        "table_batch_runs_hooks_test.go",
         "table_row_insert_test.go",
         "task_count_tree_hooks_test.go",
         "task_count_tree_test.go",
