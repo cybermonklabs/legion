@@ -83,8 +83,16 @@ export function heldUntil(facts: Facts, kind: "receipt" | "refuse", key: string)
   };
 }
 
-const refusalsLeft = (facts: Facts, isInTime: (key: string, seq: bigint) => boolean): boolean =>
-  [...facts.refusing].some(([key, { seq, store }]) => store === facts.store && isInTime(key, seq));
+const refusalsLeft = (
+  facts: Facts,
+  isInTime: (key: string, one: { readonly id: string; readonly seq: bigint }) => boolean
+): boolean =>
+  [...facts.refusing].some(([key, one]) => one.store === facts.store && isInTime(key, one));
+
+/** @internal A live copy has shown the message since the last page. The host is given no copy that the library refuses itself. */
+export const isShownLive = ({ copies, had, heard }: Facts, id: string, seq: bigint): boolean =>
+  (heard.get(id)?.after ?? 0) >= had.since &&
+  !copies.some((one) => one.isBefore && one.copy.message_id === id && one.copy.seq === seq);
 
 function isNextPageFree({ completed, gaps, page, settled }: Facts, host: Host): boolean {
   if (page?.page.more !== true) return false;
@@ -142,9 +150,11 @@ export function hasReceiptLeft(facts: Facts, host: Host, until: number): boolean
     pageThrough !== undefined &&
     refusalsLeft(
       facts,
-      (key, seq) =>
+      (key, { id, seq }) =>
         !facts.bad.has(key) &&
-        (canGoOn || (seq <= (readingOf(facts)?.seq ?? 0n) && seq <= facts.had.seq)) &&
+        (canGoOn ||
+          (seq <= (readingOf(facts)?.seq ?? 0n) && seq <= facts.had.seq) ||
+          isShownLive(facts, id, seq)) &&
         heldUntil(facts, "refuse", key).most < until
     )
   )
@@ -210,7 +220,6 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
       ([id, one]) => one.store === store && host.refused.has(id) && !facts.settled.has(id)
     );
   if (isBack || isRefusalAhead) return true;
-  if (isPlaceUnsaid(facts) || (pageThrough === undefined && isNumberAway(facts))) return true;
   const isUnheard = [...facts.open.values()].some(
     ({ id, request }) =>
       id === UNREAD && request.verb === "receipt" && request.request.mailbox_id === store
@@ -222,6 +231,7 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
   )
     return true;
   if (heldUntil(facts, "receipt", "receipt").least >= until) return false;
+  if (isPlaceUnsaid(facts) || (pageThrough === undefined && isNumberAway(facts))) return true;
   if (isUnheard || elsewhereUntil(facts, "receipt", store).least > 0) return true;
   if (isEmptyPageUnsaid(facts)) return true;
   const isPauseLong = low !== undefined && low.since + pauseOf(low) >= until;

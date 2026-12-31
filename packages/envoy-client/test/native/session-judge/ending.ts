@@ -3,6 +3,7 @@ import {
   hasReceiptLeft,
   heldUntil,
   isAskedAgain,
+  isShownLive,
   LAST_CALLS_MS,
   owesReceipt,
   unsettled,
@@ -45,7 +46,7 @@ const isEarly = ({ at, isOut, until }: Ending, now: number): boolean =>
   !isOut && now < (at + until) / 2 && until - now > LAST_CALLS_MS;
 
 function isUnsaid(facts: Facts, host: Host, now: number): boolean {
-  const { confirmedPlace, had, heard, open, pageThrough, refusing, settled, store, taken } = facts;
+  const { confirmedPlace, had, open, pageThrough, refusing, settled, store, taken } = facts;
   if (facts.isCut || pageThrough === undefined || facts.droppedThrough > 0 || startOwed(facts))
     return false;
   const sentSeqs = new Set(
@@ -55,14 +56,11 @@ function isUnsaid(facts: Facts, host: Host, now: number): boolean {
     facts.copies.some(
       (one) => one.store === store && one.copy.message_id === id && sentSeqs.has(one.copy.seq)
     );
-  const isBefore = (id: string, seq: bigint) =>
-    facts.copies.some((one) => one.isBefore && one.copy.message_id === id && one.copy.seq === seq);
   const isRefusalLeft = [...taken].some(
     ([id, one]) =>
       one.store === store &&
       one.link === facts.link &&
-      ((one.seq <= pageThrough.seq && one.seq <= had.seq) ||
-        ((heard.get(id)?.after ?? 0) >= had.since && !isBefore(id, one.seq))) &&
+      ((one.seq <= pageThrough.seq && one.seq <= had.seq) || isShownLive(facts, id, one.seq)) &&
       host.refused.has(id) &&
       !settled.has(id) &&
       !sentSeqs.has(one.seq) &&

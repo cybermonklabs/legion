@@ -1,5 +1,5 @@
 import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
-import { beatSent, heartbeatFacts } from "./beats";
+import { beatSent, heartbeatFacts, regularSent } from "./beats";
 import { sentFacts } from "./calls";
 import { connectedFacts, disconnectedFacts } from "./connection";
 import { deliveryFacts, losses, mailMissing } from "./delivery";
@@ -125,6 +125,10 @@ export class Judge extends Sides {
 
   beats(beat: number, now: number): void {
     this.turns((facts) => beatSent(facts, beat, now));
+  }
+
+  regular(now: number): void {
+    this.turns((facts) => regularSent(facts, now));
   }
 
   /** @internal Once the end has gone out, no answer that still comes is taken in, saved or told, and that of a heartbeat is one. */

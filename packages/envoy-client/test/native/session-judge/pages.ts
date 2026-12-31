@@ -3,7 +3,7 @@ import { isToldByList } from "./answer-gaps";
 import { SESSION } from "./context";
 import { goneOver, type ObservedCopy, shownIn, UNTOUCHED } from "./dropped";
 import type { Facts } from "./facts";
-import { fullPageFacts, isOwnLoss } from "./full-page";
+import { broughtAgain, fullPageFacts, isOwnLoss } from "./full-page";
 import { gapName, type Host } from "./host";
 import type { Seen } from "./judge";
 import { knownDone, movesTo, OTHER_MAILBOX, takenAgain } from "./mailbox";
@@ -241,7 +241,8 @@ export function pageFacts(
     openAt: call > (current.openAt ?? call) ? undefined : current.openAt,
     ...namedWait({ ...current, waits: waitsStill(current.waits, store, sent) }, call, page, now),
   };
-  const { broughtGaps, gaps, had, slept } = current;
+  const { broughtGaps, gaps, had } = current;
+  const slept = { ...current.slept, gaps: broughtAgain(current.slept.gaps, page) };
   const after = slept.after !== undefined && call > slept.after ? undefined : slept.after;
   next = {
     ...next,

@@ -1,7 +1,7 @@
 import type { SessionMailPage, SessionReceiptRequest } from "@legion/contracts/envoy-native";
 import { isToldByList } from "./answer-gaps";
 import { SESSION } from "./context";
-import type { Facts } from "./facts";
+import type { Facts, Slept } from "./facts";
 import { gapName, type Host } from "./host";
 import { NO_REFUSED_READS } from "./nothing";
 import { crossesGaps } from "./page-gaps";
@@ -9,6 +9,14 @@ import { namedWait } from "./waits";
 
 export const isOwnLoss = ({ kind, session }: SessionMailPage["gaps"][number]): boolean =>
   kind === "lost" && session === SESSION;
+
+/** @internal The library may have dropped the page before, and give the gap of this one once the recovery is over. */
+export const broughtAgain = (gaps: Slept["gaps"], page: SessionMailPage): Slept["gaps"] => {
+  const names = new Set(page.gaps.map(gapName));
+  return new Map(
+    [...gaps].map(([name, word]) => [name, word === "if given" && names.has(name) ? "may" : word])
+  );
+};
 
 /** @internal A page of a full record brings its gaps alone. It moves no number and no place, and is no first page. One that is `isLate`
  * comes after its read has ended, and says nothing of what the reads owe. The library may drop that one, and one where another log
@@ -38,7 +46,10 @@ export function fullPageFacts(
     .filter((gap) => isOwnLoss(gap) && (isOpen || isAsked || slept.isLost))
     .map(gapName)
     .filter((name) => !facts.gaps.has(name) && !isToldByList(facts, name))
-    .map((name) => [name, isTaken && !facts.broughtGaps.has(name) ? "has to" : "may"] as const);
+    .map((name) => {
+      if (!isOpen || isLate || facts.broughtGaps.has(name)) return [name, "may"] as const;
+      return [name, isTaken ? "has to" : "if given"] as const;
+    });
   return {
     ...next,
     ...namedWait(next, call, page, now),
@@ -52,7 +63,7 @@ export function fullPageFacts(
         }),
     broughtGaps: new Set([...next.broughtGaps, ...names]),
     fullGaps: isLeft ? next.fullGaps : new Set([...next.fullGaps, ...names]),
-    slept: { ...slept, gaps: new Map([...words, ...slept.gaps]) },
+    slept: { ...slept, gaps: new Map([...words, ...broughtAgain(slept.gaps, page)]) },
   };
 }
 

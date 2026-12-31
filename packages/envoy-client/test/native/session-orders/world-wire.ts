@@ -141,7 +141,6 @@ function hear(world: World, way: Way, frame: Delivery, isDamaged = false): void 
     world.take({
       kind: "heartbeat",
       fence: way.fence,
-      regular: true,
       ...(mail === undefined ? {} : { mail }),
     });
     return;

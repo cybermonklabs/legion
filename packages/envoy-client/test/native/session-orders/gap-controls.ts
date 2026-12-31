@@ -181,6 +181,15 @@ export const GAP_CONTROLS: readonly Control[] = [
     ]
   ),
   only(
+    "297 a gap that a receipt has named goes again at once after a lower answer to a receipt that named no place",
+    /^receipts: a gap that a receipt has named goes again before its pause/,
+    [
+      "session-calls.ts",
+      "receipt.gaps.some((gap) => isGapNew(state.mailbox, gap))",
+      "receipt.gaps.length > 0",
+    ]
+  ),
+  only(
     "281 a gap that a page named while its receipt was out goes again at once after a lower place",
     GOES_EARLY,
     [
