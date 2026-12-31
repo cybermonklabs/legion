@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -42,7 +43,7 @@ var gateNeedsAcceptance = verificationMissing{Kind: "acceptance",
 
 type taskVerificationRig struct {
 	testserver.TaskSettlementFixture
-	gate *api.GateReader
+	gate *delivery.GateReader
 }
 
 func newTaskVerificationRig(t *testing.T, selectPlan func(testserver.TaskSettlementFixture)) taskVerificationRig {
@@ -58,7 +59,7 @@ func newTaskVerificationRig(t *testing.T, selectPlan func(testserver.TaskSettlem
 		t.Fatal(err)
 	}
 	api.ServerDepsForTest(f.Served).Verification = true
-	return taskVerificationRig{TaskSettlementFixture: f, gate: api.NewGateReader(*api.ServerDepsForTest(f.Served), nil)}
+	return taskVerificationRig{TaskSettlementFixture: f, gate: delivery.NewGateReader(*api.ServerDepsForTest(f.Served), nil)}
 }
 
 func ownerTaskPlan(t *testing.T, tasks ...map[string]any) func(testserver.TaskSettlementFixture) {
@@ -513,7 +514,7 @@ func (atTheHeadAlone) JoinedTree(context.Context, string, string, []workflowstor
 
 func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow {
 	t.Helper()
-	w, err := api.NewVerificationReader(*api.ServerDepsForTest(r.Served)).TaskWorkflow(t.Context(), r.Issue.Key)
+	w, err := delivery.NewVerificationReader(*api.ServerDepsForTest(r.Served)).TaskWorkflow(t.Context(), r.Issue.Key)
 	if err != nil {
 		t.Fatalf("read the task workflow: %v", err)
 	}
@@ -926,7 +927,7 @@ func TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask(t *te
 // binds #70, at the head where the earlier join attempt reported.
 func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
 	t.Helper()
-	r.PublishAt(t, taskVerificationHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
 	view := r.Workflow(t)
 	if len(view.CIFailures) != 1 {
@@ -936,7 +937,7 @@ func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
 	fixer := r.Worker(t, "session-join-fix")
 	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, taskVerificationHead), fixer,
 		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: taskVerificationHead})
-	r.PublishAt(t, taskVerificationHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "yes", CiCase: "success", Version: 1}))
 	return fix
 }

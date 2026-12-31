@@ -12,7 +12,7 @@ const slogJson = [
   '{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:17431","since_start_ms":40795}',
 ];
 
-test("a process log line is read in each form this tree's server writes", () => {
+test("a process log line is read in each form a build writes", () => {
   const [registered, listening] = captured("json").map(processLogFields);
   expect(registered).toEqual({
     instance: "689c0eef-010c-4d89-b6b3-5fc8aecb2849",

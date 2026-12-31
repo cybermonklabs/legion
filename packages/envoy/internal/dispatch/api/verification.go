@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
@@ -105,11 +106,11 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var visible bool
-	if err := pool.QueryRow(r.Context(), issueVisibleToViewer, *issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+	if err := pool.QueryRow(r.Context(), apidelivery.IssueVisibleToViewer, *issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the visibility of %s: %w", *issue, err))
 		return
 	}
-	decision, err := verification.Decide(r.Context(), NewVerificationReader(s.Deps), *issue, pr)
+	decision, err := verification.Decide(r.Context(), apidelivery.NewVerificationReader(s.Deps), *issue, pr)
 	if err != nil && !visible {
 		s.Log().Error("dispatch: verification decision failed", "repo", pr.Repo, "number", pr.Number, "issue", *issue, "error", docs.LoggedFault(err))
 		core.WriteError(w, r, apicode.InternalError, "internal server error")
