@@ -65,7 +65,7 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 	}
 	snaps := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
 		Revision: applied, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
-	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestAnEligibilityNoticeClearsASlottedRootsKeptBlocker(t *testing.T) {
 		Issue: writeRoot, Project: "CAPTURE", Status: "in_progress", Open: true, Labeled: true, Revision: 2,
 		Plan: &dispatch.WorkflowPlan{Generation: 1, Source: "default"}, Admission: dispatch.WorkflowAdmission{Eligible: true},
 	}}}
-	queue, err := newTaskIssueQueue(w, plans, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, plans, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, plans, nil)
 	})
 	if err != nil {
@@ -580,7 +580,7 @@ func TestAStoppedRootTakesItsTodoBeforeAListingPassesIt(t *testing.T) {
 			}}
 			r.queue.client = shown
 			applied := make(chan struct{}, 1)
-			r.queue.apply = func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error {
+			r.queue.apply = func(context.Context, dispatch.WorkflowSnapshot) error {
 				applied <- struct{}{}
 				return nil
 			}

@@ -22,6 +22,7 @@ Give exactly one of the two.
 
 The script makes a git worktree of each commit in a `mktemp -d` directory.
 In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daemon -race -count=<n> -run <regex>`.
+It adds the flags that the daemon worktree's `packages/envoy/scripts/nats-server-stamp.sh` prints, or none where that commit has no such script.
 `LEGION_E2E_REPO_ROOT` names the Dispatch worktree, so `testbuild` builds every Envoy command that the tests start from the `packages/envoy` of that worktree (`RootEnv` in `packages/daemon/internal/testbuild/testbuild.go`).
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 

@@ -110,6 +110,8 @@ type DispatchIssue struct {
 	Listed          bool
 	RootListingStop *RootListingStopRead `json:"-"`
 
+	Recorded bool `json:"-"`
+
 	TodoMoveSeq int64
 
 	LabelSetter string
