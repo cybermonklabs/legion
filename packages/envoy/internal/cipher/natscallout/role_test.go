@@ -786,7 +786,7 @@ func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {
 			for _, caller := range listenerCallers {
 				t.Run(caller.name, func(t *testing.T) {
 					conn := hub.service(t, caller.account)
-					for _, verb := range []string{"send", "claim", "release", "read", "holders"} {
+					for _, verb := range []string{"send", "claim", "release", "read", "holders", "catchup", "receipt"} {
 						under := "envoy.roles.v1." + verb + ".listener."
 						own := under + caller.identity + "." + caller.contextID
 						require.True(t, hub.publishes(t, conn, own), "its own %s", verb)
@@ -802,10 +802,8 @@ func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {
 							})
 						}
 					}
-					for _, verb := range []string{"catchup", "receipt", "refuse"} {
-						subject := "envoy.roles.v1." + verb + ".listener." + caller.identity + "." + caller.contextID
-						require.Equal(t, row.reaches, hub.publishes(t, conn, subject), subject)
-					}
+					refusal := "envoy.roles.v1.refuse.listener." + caller.identity + "." + caller.contextID
+					require.Equal(t, row.reaches, hub.publishes(t, conn, refusal), refusal)
 				})
 			}
 		})
@@ -905,6 +903,7 @@ func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
 			"envoy.roles.v1.send.listener.example-hub." + hubContext, "envoy.roles.v1.claim.listener.example-hub." + hubContext,
 			"envoy.roles.v1.release.listener.example-hub." + hubContext, "envoy.roles.v1.read.listener.example-hub." + hubContext,
 			"envoy.roles.v1.holders.listener.example-hub." + hubContext,
+			"envoy.roles.v1.catchup.listener.example-hub." + hubContext, "envoy.roles.v1.receipt.listener.example-hub." + hubContext,
 		}, roleGroupReads, roleStoreLooks),
 		Subscribe: []string{replies + ".>"},
 	}

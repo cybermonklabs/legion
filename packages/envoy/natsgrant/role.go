@@ -117,14 +117,16 @@ func RoleListenerScope(machineID string, allProjects bool, projects []string) (n
 
 var roleListenerVerbs = []string{
 	native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
+	native.RoleCallVerbCatchup, native.RoleCallVerbReceipt,
 }
 
 // RoleListener is what the verified identity of a listener, one of every project or an edge listener,
 // adds to its grant. It calls the role service with a send, a claim, a release, a question who holds a
-// role and a read of the holders, and takes the answers under its own reply prefix, each under machineID
-// in the listener's spelling (bus.ListenerSpelling) and under the context id of scope, which
-// RoleListenerScope makes from its entry. The role service believes the scope that a listener states
-// because this grant lets it state no other.
+// role, a read of the holders, and a read and a receipt of the mail of a role that one of its sessions
+// holds, and takes the answers under its own reply prefix, each under machineID in the listener's
+// spelling (bus.ListenerSpelling) and under the context id of scope, which RoleListenerScope makes from
+// its entry. The role service believes the scope that a listener states because this grant lets it state
+// no other.
 //
 // It also has RoleListenerReads, and writes none of the role service's stores.
 func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, error) {

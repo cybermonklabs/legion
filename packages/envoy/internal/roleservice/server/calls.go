@@ -75,14 +75,14 @@ func calls(pass *Pass) []call {
 	claim.stranger = func() ([]byte, error) {
 		return native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed})
 	}
-	catchup := callOf(native.RoleCallVerbCatchup, holder, nil, native.DecodeRoleCatchupRequest, native.EncodeRoleCatchupAnswer,
+	catchup := callOf(native.RoleCallVerbCatchup, holder, holder, native.DecodeRoleCatchupRequest, native.EncodeRoleCatchupAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleCatchupRequest) native.RoleCatchupAnswer {
 			return e.Page(ctx, callerOf(by), q)
 		},
 		func(ms uint64) native.RoleCatchupAnswer {
 			return native.RoleCatchupAnswer{Result: native.RoleCatchupResultUnavailable, RetryAfterMs: ms}
 		})
-	receipt := callOf(native.RoleCallVerbReceipt, holder, nil, native.DecodeRoleReceiptRequest, native.EncodeRoleEndAnswer,
+	receipt := callOf(native.RoleCallVerbReceipt, holder, holder, native.DecodeRoleReceiptRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReceiptRequest) native.RoleEndAnswer {
 			return e.Receipt(ctx, callerOf(by), q)
 		}, endOf)
