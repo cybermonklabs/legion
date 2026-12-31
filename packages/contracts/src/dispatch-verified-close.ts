@@ -58,9 +58,9 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
  * The body of `POST /api/v2/issues/{key}/close`. One request ID names one request at one
  * expected revision: a repeat of the ID replays its first answer, and a request at a new
  * revision takes a new ID. A `reason` asks to cancel work that was abandoned or superseded, and
- * needs at least one visible character. It takes the proven architect of the issue's current
- * managing parent or, when the issue has no other proven architect, of the nearest issue above it
- * in its Legion tree that has one. The tree of the issue, and of each ancestor, is the one the
+ * needs at least one visible character. It takes a person, or the proven architect of the issue's
+ * current managing parent or, when the issue has no other proven architect, of the nearest issue
+ * above it in its Legion tree that has one. The tree of the issue, and of each ancestor, is the one the
  * Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports
  * one. The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's
  * root, at an ancestor whose key is the issue's tree, and before an ancestor whose tree differs
@@ -119,7 +119,7 @@ const blocker = /* @__PURE__ */ lazySchema("verifiedCloseBlocker", () =>
  * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
  * the issue closed once it has. An open issue with no blocker closes on the next request;
  * `blockers` lists only keys the reader may read and counts the rest. `close_request_id` is the
- * request the newest close names: a verified close's or a parent's reasoned cancellation's, and
+ * request the newest close names: a verified close's or a reasoned cancellation's, and
  * null for a fold, an ordinary close or an open issue. A fold is a cancelled close with no request.
  */
 export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedCloseStateSchema", () =>

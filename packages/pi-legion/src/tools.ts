@@ -830,7 +830,7 @@ export function createLegionTool(deps: {
         "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
         "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
         "Legion refuses registrations for a closed tree whose record is still present. " +
-        "If the issue's experiment group is `default` or `owner-alone`, change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other change with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
+        "If the issue's newest plan records experiment group `default` or `owner-alone`, register only a version for the same run that matches it in all but the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other version with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
         "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +

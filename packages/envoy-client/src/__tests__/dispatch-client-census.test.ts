@@ -19,16 +19,21 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 const BODY_KEYED: readonly string[] = ["closeIssue"] satisfies ClientMethod[];
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ASK_STATE_PUTS: readonly string[] = ["answerAsk", "resolveAsk"] satisfies ClientMethod[];
-const KEYED_PUTS: readonly string[] = [
+const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
   "answerAsk",
+  "deleteArtifact",
+  "followAsk",
+  "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
   "retractResult",
+  "unfollowAsk",
+  "writePersonWait",
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH, ask state, comment take, task report and retraction keyed, every POST, PATCH and ask state answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH and ask state answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -84,13 +89,16 @@ test("every DispatchClient method reaches Dispatch through its one request funct
           });
         }
         if (
-          (method === "PUT" && KEYED_PUTS.includes(name)) ||
+          ((method === "PUT" || method === "DELETE") && KEYED_PUTS_AND_DELETES.includes(name)) ||
           ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)
         ) {
           expect({ name, method, key }).toEqual({
             name,
             method,
-            key: expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
+            key:
+              name === "reportWorkflowRun"
+                ? "bound-report-attempt"
+                : expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
           });
           keys.push(key as string);
         } else {

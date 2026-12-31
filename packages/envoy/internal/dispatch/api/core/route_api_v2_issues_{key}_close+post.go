@@ -83,7 +83,7 @@ func newIssueCloseRequest(ctx context.Context, input IssueCloseInput, writer Iss
 	if input.Reason != nil {
 		request.reason = *input.Reason
 	}
-	request.parentOnly = request.reason != "" || (!writer.ProvesProjectDaemon(project) && !writer.Credential.IsPerson())
+	request.parentOnly = !writer.Credential.IsPerson() && (request.reason != "" || !writer.ProvesProjectDaemon(project))
 	return request
 }
 

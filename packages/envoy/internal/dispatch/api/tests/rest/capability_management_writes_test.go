@@ -223,7 +223,8 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 // open child is denied CLOSE_CHILD_OPEN, as its call is; a session with no architect role in the
 // tree is denied CLOSE_CALLER_FORBIDDEN, as its call is; and once the child is closed, the check
 // leaves the close to its call, which closes the issue. A personal token with no session acts as its
-// person, as its call does, so its close with a reason is denied CLOSE_CALLER_FORBIDDEN. The check
+// person, as its call does, and a person may close with a reason, so the check leaves its close to
+// its call too, which closes the issue. The check
 // refuses 400 INVALID_BODY each ended close the command refuses to send: one without status done,
 // without a reason, with folded_into, with a status option set, with expected_sequence 0, or with a
 // reason that has no visible character, and judges one with a status option set false as the close
@@ -308,7 +309,7 @@ func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 	person := apitest.LegionCredential{Name: "a personal token with no session", Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+token, ""))
 	}}
-	judge(t, person, rig.Issue(t, nil, tree.Child, "in_progress"), apitest.WantDenied("CLOSE_CALLER_FORBIDDEN"))
+	judge(t, person, rig.Issue(t, nil, tree.Child, "in_progress"), apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
 }
 
 // TestAResumeOfAParkedChildIsJudgedAsItsCall: the architect who parked a child resumes it, and the

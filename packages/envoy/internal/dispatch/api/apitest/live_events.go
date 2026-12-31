@@ -31,11 +31,9 @@ type FeedEvent struct {
 
 func RenameIssue(t *testing.T, handler http.Handler, key, title string) {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{
+	ChangeIssue(t, handler, key, map[string]string{
 		"title": title,
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("rename %s to %q: status=%d body=%s", key, title, response.Code, response.Body.String())
-	}
+	}, "alice")
 }
 
 func SeedEvents(t *testing.T, database *store.Store, key string, count, pad int) int64 {
