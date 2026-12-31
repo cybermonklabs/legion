@@ -106,7 +106,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
     from public.messages m
     join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
    where m.deleted_at is null and m.created_at <= `+cut+`
-     and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")),
+     and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+"true"+searchAuthorFilter("m.author")),
 		arm: searchAsOfArm(meaningVectorMessageArm, "meaning_message_cut", postSelection,
 			searchAsOfPostTest("meaning_message_items", "meaning_message_hidden", searchAsOfEntryIssueAtCut(cut)+searchAsOfKeptPostFilters("messages", cut)),
 			searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`)+`,
