@@ -537,6 +537,11 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     lost.mockResolvedValue([handoff("handoff-back", "2026-11-26T12:00:00Z")]);
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
+    expect(
+      document.querySelector(
+        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-kind-glyph="handoff"]'
+      )
+    ).not.toBeNull();
     expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();
   } finally {
     lost.mockRestore();
@@ -1883,20 +1888,6 @@ test("All marks no thread from the issue's events while the reader's own replies
   }
 });
 
-function shownJumpToLatest(): HTMLElement | null {
-  const jumpTo = screen.queryByRole("button", { hidden: true, name: /^Jump to latest/u });
-  const hiddenBy = jumpTo?.closest('[style*="visibility: hidden"]') ?? null;
-  return hiddenBy === null ? jumpTo : null;
-}
-
-function jumpToLatestShown(): Promise<HTMLElement> {
-  return waitFor(() => {
-    const jumpTo = shownJumpToLatest();
-    if (jumpTo === null) throw new Error("Jump to latest is not shown");
-    return jumpTo;
-  });
-}
-
 async function rowDrawn(id: string): Promise<HTMLElement> {
   return waitFor(() => {
     const row = document.querySelector<HTMLElement>(
@@ -1926,6 +1917,24 @@ function drawThreads(client: QueryClient, search = "") {
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+// happy-dom keeps a descendant's computed visibility after its hidden ancestor is shown, so a role query misses it.
+function shownJump(): HTMLElement | null {
+  const jump = document.querySelector<HTMLElement>("button[data-issue-threads-jump]");
+  for (let at: HTMLElement | null = jump; at !== null; at = at.parentElement) {
+    if (at.style.visibility === "hidden") return null;
+  }
+  return jump;
+}
+
+async function jumpDrawn(label: RegExp): Promise<HTMLElement> {
+  return await waitFor(() => {
+    const jump = shownJump();
+    if (jump === null) throw new Error("the list shows no Jump to latest");
+    expect(jump.textContent).toMatch(label);
+    return jump;
+  });
 }
 
 function othersAsk(id: string, minute: number) {
@@ -2309,14 +2318,13 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   if (scroller === null) throw new Error("the tab has no list scroller");
   const scrolledTo: unknown[] = [];
   scroller.scrollTo = ((options: unknown) => scrolledTo.push(options)) as typeof scroller.scrollTo;
-  expect(shownJumpToLatest()).toBeNull();
+  expect(shownJump()).toBeNull();
 
   Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 600 });
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await jumpToLatestShown();
-  expect(jumpTo.textContent).toBe("Jump to latest · 2 new");
+  const jumpTo = await jumpDrawn(/^Jump to latest · 2 new$/u);
   act(() => jumpTo.click());
 
   expect(scrolledTo).toEqual([{ top: 0 }]);
@@ -2325,7 +2333,7 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  expect(shownJumpToLatest()).toBeNull();
+  await waitFor(() => expect(shownJump()).toBeNull());
 });
 
 test("while one read of the list has failed, All draws no read mark and marks nothing read", async () => {
@@ -2413,7 +2421,7 @@ test("sorted by Type, the newest thread's row is the one watched for the read ma
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await jumpToLatestShown();
+  const jumpTo = await jumpDrawn(/^Jump to latest/u);
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(newest);
 });
@@ -2461,7 +2469,7 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await jumpToLatestShown();
+  const jumpTo = await jumpDrawn(/^Jump to latest/u);
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
 });

@@ -563,6 +563,83 @@ test("after leaving Done and coming back, the first Change answer opens its form
   }
 });
 
+test("Change answer pressed again, by the row's button or by r, takes the reader into the open form and keeps its words", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  changeReads();
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const change = () => within(row("ask-1")).getByRole("button", { name: "Change answer" });
+    await user.click(change());
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Second thoughts");
+
+    await user.click(change());
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+
+    act(() => row("ask-1").focus());
+    await user.keyboard("r");
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("the row's Change answer takes the reader into a form opened in the card and keeps its words", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  changeReads();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const pane = await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Second thoughts");
+
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("Change answer pressed again after a failed read of the question reads it again", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(403, { code: "NOT_AUTHOR", error: "That question is not yours" })
+  );
+  restores.push(getAsk);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const change = () => within(row("ask-1")).getByRole("button", { name: "Change answer" });
+    await user.click(change());
+    const pane = await screen.findByTestId("inbox-pane");
+    await within(pane).findByText(/That question is not yours/);
+    const reads = getAsk.mock.calls.length;
+
+    getAsk.mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+    await user.click(change());
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(reads));
+    await within(pane).findByRole("button", { name: "Save answer" });
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -744,7 +821,9 @@ test("the record draws each answer's chosen options from their trees, its text, 
     await waitFor(() => expect(within(entry).getByText("Go now.")).toBeTruthy());
     expect(entry.querySelector("time")?.getAttribute("datetime")).toBe(SHIP_ANSWER.at);
     await waitFor(() => expect(entry.querySelector("[data-done-entry-agreed]")).not.toBeNull());
-    expect(entry.querySelector("[data-done-entry-agreed]")?.textContent).toBe("✓ Agreed");
+    const agreed = entry.querySelector("[data-done-entry-agreed]");
+    expect(agreed?.textContent).toBe("Agreed");
+    expect(agreed?.querySelector('svg[data-icon="check"]')).not.toBeNull();
     expect(within(row("ask-1")).getByRole("button", { name: /Agreed/ })).toHaveAttribute(
       "aria-pressed",
       "true"
