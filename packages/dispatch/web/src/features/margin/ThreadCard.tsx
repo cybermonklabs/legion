@@ -391,7 +391,7 @@ export function ThreadCard({
   const undecided = rootSuggestion?.accepted === null;
   const decisionUnread = undecided && actionFailure?.decided === true;
   const actionableSuggestion =
-    !isClosed && undecided && !decisionUnread && !thread.resolved && root.anchor?.orphaned !== true;
+    !isClosed && undecided && !decisionUnread && !root.resolved && root.anchor?.orphaned !== true;
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -683,12 +683,12 @@ export function ThreadCard({
               <div
                 className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
               >
-                {actionableSuggestion || decisionUnread ? null : thread.resolved &&
+                {actionableSuggestion || decisionUnread ? null : root.resolved &&
                   !terminalSuggestion ? (
                   <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
-                ) : !thread.resolved ? (
+                ) : !root.resolved ? (
                   <Button
                     key="resolve"
                     onClick={(event) => {
@@ -720,7 +720,7 @@ export function ThreadCard({
                 )}
               </p>
             ) : null}
-            {thread.resolved &&
+            {root.resolved &&
             (!terminalSuggestion || !decisionRead.isPending) &&
             !resolutionIsDecision &&
             root.resolved_by !== null &&
