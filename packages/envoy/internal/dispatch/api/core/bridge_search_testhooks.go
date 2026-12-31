@@ -243,6 +243,8 @@ var SearchBM25LabelForTest = searchBM25Label
 
 var SearchBM25NameQueryForTest = searchBM25NameQuery
 
+var SearchBM25DocumentNameQueryForTest = searchBM25DocumentNameQuery
+
 const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 
 var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
