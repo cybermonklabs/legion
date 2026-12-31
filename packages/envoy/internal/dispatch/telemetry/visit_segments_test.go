@@ -82,7 +82,6 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		}
 	}
 	refreshTimeline(t, store)
-	refreshView(t, store, ciRefresh)
 	refreshView(t, store, segmentsRefresh)
 
 	want := strings.Join([]string{
