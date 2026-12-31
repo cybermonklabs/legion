@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -1015,8 +1016,7 @@ func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 // for such a result: a result at a commit of the issue's own repository stores none and is
 // compared there only where Dispatch holds an own merge of the work.
 //
-// An after_merge check ignores a merge into the linked repository's side branch, even where
-// Dispatch has a permanent yes for the result commit on that branch.
+// A result can be current on a linked base before a landing satisfies the check.
 func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1109,7 +1109,10 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 	offTrunk := testserver.RecordStored(t, handler, integration, "k5", integrationMerge)
 	read = apitest.ReadResults(t, handler, integration)
 	apitest.ComparedNothing(t, read, "k4", model.ReasonNotMerged, model.PassStandsNo)
-	apitest.StandsAt(t, read, "k4", onIntegration.ID, "a result at a side-only linked merge", model.CommitOtherCommit, false)
+	linkedBase := apitest.StandsAt(t, read, "k4", onIntegration.ID, "a result at a side-only linked merge", model.CommitAtBasis, false)
+	if linkedBase.Basis == nil || linkedBase.Basis.Repo != "acme/tools" || linkedBase.Basis.Branch != "integration/x" {
+		t.Errorf("the linked result lost its repository or base: %+v", linkedBase)
+	}
 	apitest.StandsAt(t, read, "k5", offTrunk.ID,
 		"a default_branch result at a commit only the linked integration branch carries", model.CommitOtherCommit, false)
 }
@@ -1167,7 +1170,7 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.ComparedNothing(t, read, "k4", model.ReasonNotMerged, model.PassStandsNo)
-	apitest.StandsAt(t, read, "k4", onBase.Result.ID, "a result on the side branch", model.CommitOtherCommit, false)
+	apitest.StandsAt(t, read, "k4", onBase.Result.ID, "a result on the side branch", model.CommitAtBasis, false)
 	apitest.StandsAt(t, read, "k4", offBase.Result.ID, "a result on neither branch", model.CommitOtherCommit, false)
 	if compared := apitest.CheckOf(t, read, "k5").ComparedWith; len(compared) != 1 || compared[0].Branch != "main" {
 		t.Fatalf("the default-branch check compared with %+v, want main alone", compared)
@@ -1179,8 +1182,8 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 	}
 	before := calls.Load()
 	apitest.ReadResults(t, handler, issue.Key)
-	if spent := calls.Load(); before != 0 || spent != 0 {
-		t.Fatalf("reading a side-only merge made %d then %d compare calls, want none", before, spent-before)
+	if spent := calls.Load(); before != 2 || spent != before {
+		t.Fatalf("reading the unrelated commit made %d then %d compare calls, want each branch read once", before, spent-before)
 	}
 }
 
@@ -1471,12 +1474,13 @@ func TestAfterMergeResultIsUnknownWithNoDefaultBranchNamed(t *testing.T) {
 	merge := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.BaseMergeCommit, nil)))
 	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 
-	read := apitest.ReadResults(t, handler, issue.Key)
-	apitest.ComparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
-	for _, result := range []apitest.RecordedResult{merge, stray} {
-		unplaced := apitest.StandsAt(t, read, "k2", result.Result.ID, "no default branch named", model.CommitUnknown, false)
-		if unplaced.Reason != model.ReasonRepositoryUnreadable {
-			t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+	for _, read := range []apitest.IssueResults{apitest.ReadResults(t, handler, issue.Key), testserver.ReadChecksV2(t, handler, issue.Key)} {
+		apitest.ComparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+		for _, result := range []apitest.RecordedResult{merge, stray} {
+			unplaced := apitest.StandsAt(t, read, "k2", result.Result.ID, "no default branch named", model.CommitUnknown, false)
+			if unplaced.Reason != model.ReasonRepositoryUnreadable {
+				t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+			}
 		}
 	}
 }
@@ -3109,7 +3113,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := testserver.IssueInRepository(t, rig.Handler, "RORP", "acme/widgets", "Opened after the record")
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-		recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+		recorded := apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 		github.answersPulls(apitest.OpenPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
@@ -3137,7 +3141,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				apitest.AfterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
+			return apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", apitest.HeadCommit)
 		atMerge := record("k4", apitest.BaseMergeCommit)
@@ -3179,8 +3183,8 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
-			compareAsks: 3,
-			stored:      apitest.StoredRows{Heads: 1, Branches: 4, Events: 2},
+			compareAsks: 4,
+			stored:      apitest.StoredRows{Heads: 1, Branches: 5, Events: 2},
 		})
 		var finalized model.PullRequestFinalizedEventPayload
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select payload from events
@@ -3204,7 +3208,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
 				t.Fatalf("%s stands the merged head at %+v, want pull request 50", answered.who, stands.Basis)
 			}
-			apitest.StandsAt(t, answered.read, "k4", atMerge, answered.who+" at the side merge", model.CommitOtherCommit, false)
+			apitest.StandsAt(t, answered.read, "k4", atMerge, answered.who+" at the recorded merge before the squash", model.CommitAtBasis, false)
 			apitest.StandsAt(t, answered.read, "k4", onIntegration, answered.who+" on the side branch", model.CommitOtherCommit, false)
 			after := apitest.StandsAt(t, answered.read, "k4", onDefault, answered.who+" at a commit of main", model.CommitAtBasis, false)
 			if after.Basis == nil || after.Basis.Branch != "main" || after.Basis.MergeCommit != landingMerge {
@@ -3327,7 +3331,12 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return timedResultsRead{body: response.Body.String(), read: apitest.DecodeBody[apitest.IssueResults](t, response), at: at}
+	typed := apitest.DecodeBody[core.IssueCheckResultsForTest](t, response)
+	return timedResultsRead{
+		body: response.Body.String(),
+		read: apitest.IssueResults{Issue: typed.Issue, VerificationArtifactID: typed.VerificationArtifactID, Checks: typed.Checks},
+		at:   at,
+	}
 }
 
 func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, drive readOnlyDrive) (readOnly, writer timedResultsRead) {
@@ -3384,7 +3393,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read apitest.IssueResults
+	var read core.IssueCheckResultsForTest
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}

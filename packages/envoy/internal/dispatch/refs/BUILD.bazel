@@ -104,6 +104,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
@@ -245,6 +246,7 @@ go_test(
         "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "write_work_test.go",
         "writes_mention_test.go",
     ],
     args = [
@@ -294,6 +296,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/text/mentions",

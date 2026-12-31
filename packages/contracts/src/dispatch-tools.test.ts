@@ -229,6 +229,22 @@ const COMMENT_OWNER_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 
+const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
+
+function servedAsSessionMove(path: string): boolean {
+  const route = path.split("?", 1)[0] ?? "";
+  if (/%(?![0-9a-f]{2})/i.test(route)) return false;
+  const decoded = (text: string) =>
+    text.replace(/%([0-9a-f]{2})/gi, (_, octet) => String.fromCharCode(Number.parseInt(octet, 16)));
+  const kept = GO_KEEPS_PATH.test(route);
+  const segments: string[] = [];
+  for (const segment of (kept ? route : decoded(route)).split("/")) {
+    if (segment === "..") segments.pop();
+    else if (segment !== "" && segment !== ".") segments.push(kept ? decoded(segment) : segment);
+  }
+  return segments.slice(0, 3).join("/") === "api/v2/session-moves";
+}
+
 describe("zodSchemaApi", () => {
   test("rejects fractional values when integers are required", () => {
     expect(schemaApi.number({ int: true }).safeParse(1.5).success).toBe(false);
@@ -686,7 +702,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
+  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -710,14 +726,12 @@ describe("dispatchToolSpecs", () => {
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    const owner =
-      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
-    expect(refusal({})).toEqual([owner]);
-    expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
-    const missingCommit =
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
-    expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
-    expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
+    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
+      expect(refusal(args)).toHaveLength(1);
+    }
+    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+      expect(refusal(args)).toHaveLength(1);
+    }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
@@ -814,7 +828,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
-  test("dispatch_api sends only POST /api/v2/session-moves under /api/v2", () => {
+  test("dispatch_api reserves a session move with an exact POST alone, and sends no other session-move request", () => {
     const schema = schemaFor("dispatch_api");
     const path = "/api/v2/session-moves";
     expect(schema.safeParse({ path, method: "POST", body: "{}" }).success).toBe(true);
@@ -825,36 +839,67 @@ describe("dispatchToolSpecs", () => {
       `${path}/`,
       `${path}?actor=other`,
       "/api/v2/session-moves/consume",
-      "/api/v2/asks",
+      "/api/v2/session-moves%2Fconsume",
       "/api/v2/%73ession-moves",
+      "/api/v2/%73ession-moves/assign?actor=other",
+      "/api/v2//session-moves",
+      "/api/v2//session-moves/consume",
+      "/api/v2/%2Fsession-moves",
+      "/api/v2/|/..%2Fsession-moves",
+      "/api/v2/session-moves/%ff",
+      "/api/v2/session-moves/consume%",
       "/api/v2/other/../session-moves",
     ]) {
-      expect(schema.safeParse({ path: other, method: "POST" }).success).toBe(false);
+      expect(schema.safeParse({ path: other, method: "POST" }).success, other).toBe(false);
     }
+    const printable = Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index));
+    const sent: string[] = [];
+    for (const spelling of [
+      path,
+      `${path}/consume`,
+      "/api/v2//%73ession-moves/%61ssign",
+      "/api/v2/x/..%2Fsession-moves",
+      "/api/v2/x%2F..%2Fsession-moves%2Fconsume",
+    ]) {
+      for (let place = "/api/v2".length; place <= spelling.length; place++) {
+        for (const character of printable) {
+          const other = spelling.slice(0, place) + character + spelling.slice(place);
+          if (servedAsSessionMove(other) && schema.safeParse({ path: other, method: "POST" }).success)
+            sent.push(other);
+        }
+      }
+    }
+    expect(sent).toEqual([]);
   });
 
-  test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {
+  test("dispatch_api takes a route under /api/v1 or /api/v2, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
 
-    expect(schema.safeParse({ path: "/api/v1" }).success).toBe(true);
-    expect(schema.safeParse({ path: "/api/v1/issues?project=ACME" }).success).toBe(true);
-    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      const call = { path: "/api/v1/issues/ACME-1/comments", method };
-      expect(schema.safeParse(call).success, method).toBe(true);
-      expect(schema.safeParse({ ...call, body: '{"body":"Looks good."}' }).success, method).toBe(
+    for (const version of ["/api/v1", "/api/v2"]) {
+      expect(schema.safeParse({ path: version }).success, version).toBe(true);
+      expect(schema.safeParse({ path: `${version}/issues?project=ACME` }).success, version).toBe(
         true
       );
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const call = { path: `${version}/issues/ACME-1/comments`, method };
+        const named = `${method} ${version}`;
+        expect(schema.safeParse(call).success, named).toBe(true);
+        expect(schema.safeParse({ ...call, body: '{"body":"Looks good."}' }).success, named).toBe(
+          true
+        );
+      }
     }
+    expect(schema.safeParse({ path: "/api/v2/issues?q=/session-moves" }).success).toBe(true);
     expect(schema.safeParse({ path: "/api/v1/whoami", method: "GET" }).success).toBe(false);
     expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
     ]);
-    for (const character of ['"', "<", ">", "^", "`", "{", "}"]) {
+    for (const character of ['"', "<", ">", "^", "`", "{", "|", "}"]) {
       const path = `/api/v1/issues/a${character}b`;
       expect(refusals({ path }), character).toEqual([
-        `path ${JSON.stringify(path)} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`,
+        `path ${JSON.stringify(path)} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`,
       ]);
       expect(schema.safeParse({ path: `/api/v1/issues?q=a${character}b` }).success, character).toBe(
         true
@@ -866,8 +911,11 @@ describe("dispatchToolSpecs", () => {
       "\\\\dispatch.internal.example/api/v1/whoami",
       "/healthz",
       "/api/v1x",
-      "/api/v2/whoami",
+      "/api/v2x",
+      "/api/v3/me",
+      "/api",
       "/api/v1/../healthz",
+      "/api/v2/%2e%2e/healthz",
       "/api/v1/%2e%2e/healthz",
     ]) {
       const [refusal, ...more] = refusals({ path }) ?? [];

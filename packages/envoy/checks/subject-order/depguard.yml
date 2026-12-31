@@ -41,10 +41,22 @@ linters:
   settings:
     depguard:
       rules:
+        mailrules:
+          list-mode: strict
+          files:
+            - "**/internal/catchup/mailrules/**"
+            - "!$test"
+          allow:
+            - "cmp$"
+            - "errors$"
+            - "slices$"
+            - "strings$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
         platform:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/indexretirement/**"
+            - "**/internal/dispatch/duty/*.go"
             - "**/internal/dispatch/store/cmd/classcorpus/**"
             - "**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "**/internal/dispatch/store/internal/functionlist/**"
@@ -1853,6 +1865,7 @@ linters:
             - "**/internal/dispatch/**"
             - "!$test"
             - "!**/internal/dispatch/api/indexretirement/**"
+            - "!**/internal/dispatch/duty/*.go"
             - "!**/internal/dispatch/store/cmd/classcorpus/**"
             - "!**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "!**/internal/dispatch/store/internal/functionlist/**"

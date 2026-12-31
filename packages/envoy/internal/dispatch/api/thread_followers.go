@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -39,7 +38,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 			return err
 		}
 		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
-		return s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil))
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -78,7 +77,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if follow {
 		kind = model.ThreadFollowerAdded
 	}
-	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event("", actor, nil), actor, model.ThreadFollowerEventPayload{
+	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err != nil {

@@ -145,6 +145,8 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			request := "GET /api/v1/issues/ACME-1/results"
 			if tc.at != "" {
 				request += "?at=" + tc.at
+			} else {
+				request += "?exclude=results"
 			}
 			if asked != request {
 				t.Fatalf("asked %q, want %q", asked, request)

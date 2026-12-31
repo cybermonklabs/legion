@@ -664,7 +664,6 @@ go_library(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/events/relaytest",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -749,7 +748,10 @@ go_test(
     name = "apitest_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["references_access_scalars_test.go"],
+    srcs = [
+        "references_access_scalars_test.go",
+        "sight_calls_test.go",
+    ],
     embed = [":apitest"],
 )
 

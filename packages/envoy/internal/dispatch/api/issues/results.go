@@ -540,7 +540,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Verdict: input.Verdict, Screenshots: core.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
 	}
-	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event("", actor, nil), actor, model.CheckResultEventPayload{
+	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
@@ -587,11 +587,17 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
+	exclude := query["exclude"]
+	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
+		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
+		return
+	}
 	view := core.ResultsView{
-		Standing:      len(standing) == 1,
-		NoComparisons: len(comparisons) == 1,
-		Check:         query.Get("check"),
-		QueueWriters:  true,
+		Standing:       len(standing) == 1,
+		NoComparisons:  len(comparisons) == 1,
+		Check:          query.Get("check"),
+		ExcludeResults: len(exclude) == 1,
+		QueueWriters:   true,
 	}
 	if at != core.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,
