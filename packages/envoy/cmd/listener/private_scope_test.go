@@ -759,8 +759,8 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		{"a topic under two keys", infraEvent, []byte(`{"topic":"` + infraEvent + `","Topic":"` + privEvent + `"}`), withheldAmbiguousKey},
 		{"a __proto__ key", infraEvent, []byte(`{"__proto__":{"topic":"` + privEvent + `"},"topic":"` + infraEvent + `"}`), withheldPrototypeKey},
 		{"an agent-subject frame that is no JSON object", own, []byte(`"for the session"`), withheldFrameUnread},
-		{"a Dispatch event whose project and issue key disagree", own, routed(t, contradictory, own, ""), withheldDispatchProjectUnread},
-		{"a Dispatch event naming neither", own, routed(t, apiEvent("", "comment.created", comment("", "no project")), own, ""), withheldDispatchProjectUnread},
+		{"a Dispatch event whose project and issue key disagree", own, deliberateFrame(t, routed(t, contradictory, own, "")), withheldDispatchProjectUnread},
+		{"a Dispatch event naming neither", own, deliberateFrame(t, routed(t, apiEvent("", "comment.created", comment("", "no project")), own, "")), withheldDispatchProjectUnread},
 	}
 	for _, row := range rows {
 		msg := bus.SessionMessage{Subject: row.subject, Data: row.data}

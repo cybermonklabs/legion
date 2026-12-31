@@ -125,7 +125,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	requireRefusalNaming(t, "Dispatch's publish under source dispatch naming no post", refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 	assertNothingKept(t, client, control)
 
-	unnamed.Source = "agent"
+	unnamed.Source, unnamed.ControllerDelivery = "agent", ""
 	asAgent, err := json.Marshal(unnamed)
 	if err != nil {
 		t.Fatal(err)

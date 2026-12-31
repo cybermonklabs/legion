@@ -69,7 +69,7 @@ func TestARoleMarkedSendKeptForTheRoleAnswersTheKeptCopy(t *testing.T) {
 		first := send(t, role, uuid.NewString(), "dispatch's first words", "optional")
 		first.requireStatus(t, "the first marked send", http.StatusAccepted)
 		kept := heldCopy(t, rig.harness.client, bus.KeptRoleSubject(role))
-		if !reflect.DeepEqual(first.envelope, kept) || first.Duplicate || !first.Kept {
+		if !reflect.DeepEqual(first.envelope.ForBroker(), kept) || first.envelope.DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate || first.Duplicate || !first.Kept {
 			t.Fatalf("the first marked send answered %s, want its own kept copy %+v whole, kept, with no duplicate", first.raw, kept)
 		}
 		if got := expectsReply(t, first); got != "optional" {

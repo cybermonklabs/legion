@@ -169,6 +169,8 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 
 	short := storeInterleavedLaneCopy(t, rig, role, bus.KeptRoleForSubject(keepFor, role), "30m", "short-before-takeover")
 	item := outboxCopy(role, "", "default-from-takeover")
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	ack, err := client.PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), item, "")
 	if err != nil {
 		t.Fatalf("store the previous holder's message: %v", err)
