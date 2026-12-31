@@ -70,7 +70,6 @@ func askWrites() []apitest.AskWrite {
 		{Route: "POST /api/v2/issues/{key}/comments", Path: "/api/v2/issues/{key}/comments", Body: comment},
 		{Route: "POST /api/v2/issues/{key}/notice-comments", Path: "/api/v2/issues/{key}/notice-comments",
 			Body: `{"body":"A notice on the ask's issue.\n\n<!-- legion-outbox:7 -->","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`},
-		{Route: "POST /api/v1/definitions", Path: "/api/v1/definitions", Body: `{"ask_id":"{ask}","words":["node"]}`},
 		{Route: "POST /api/v2/definitions", Path: "/api/v2/definitions", Body: `{"ask_id":"{ask}","words":["node"]}`},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", Short: true},

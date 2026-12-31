@@ -962,13 +962,13 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Metrics: registry, Tracer: admission, Rules: []modeltest.Rule{{Contains: apitest.DefineMarker, Reply: modeltest.Reply{
 		Text: `{"definitions":[{"words":"store","meaning":"The database.","links":[]}]}`, Hold: hold,
 	}}}})
-	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
+	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 		map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 	}
 	definition := apitest.DecodeBody[core.DefinitionReadForTest](t, created)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/definitions/"+definition.ID+"/stream", nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/definitions/"+definition.ID+"/stream", nil, "alice")
 	apitest.WaitUntil(t, "the definition's run to reach the model, past its own read of the definition", func() bool { return len(rig.Stand.Requests()) == 1 })
 	before, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthHeaderForTest)
 
