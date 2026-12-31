@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
@@ -125,18 +127,20 @@ type RefusedError struct {
 }
 
 func newRefusedError(identity string, status int, code, description string, secrets ...string) *RefusedError {
+	return tradeRefusedError(identity, status, code, description, refusalContext{}, secrets...)
+}
+
+type refusalContext struct {
+	person, session string
+}
+
+func tradeRefusedError(identity string, status int, code, description string, sent refusalContext, secrets ...string) *RefusedError {
 	code = brokerOAuthCode(code)
 	podSessionUnregistered := code == "invalid_grant" && strings.HasPrefix(description, oauthwire.PodSessionNotRegistered+":")
 	subjectNotHonoured := status == http.StatusBadRequest &&
 		(code == "invalid_request" && strings.HasSuffix(description, "Token is not valid or has expired.") ||
 			code == "invalid_grant" && strings.HasSuffix(description, "The machine login the subject token belongs to has ended."))
-	for _, secret := range secrets {
-		if secret != "" && strings.Contains(description, secret) {
-			description = refusalDescriptionWithheld
-			break
-		}
-	}
-	description = redact.Description(description)
+	description = safeBrokerDescription(description, sent, secrets)
 	return &RefusedError{
 		Status: status, Code: code, Description: description, Identity: identity,
 		podSessionUnregistered: podSessionUnregistered, subjectNotHonoured: subjectNotHonoured,
@@ -147,6 +151,249 @@ func newRefusedError(identity string, status int, code, description string, secr
 		},
 	}
 }
+
+func safeBrokerDescription(description string, sent refusalContext, secrets []string) string {
+	if description == "" {
+		return ""
+	}
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(description, secret) {
+			return refusalDescriptionWithheld
+		}
+	}
+	if !knownBrokerDescription(description, sent) {
+		return refusalDescriptionWithheld
+	}
+	return redact.Description(description)
+}
+
+func knownBrokerDescription(description string, sent refusalContext) bool {
+	hint := description
+	for _, prefix := range brokerDescriptionPrefixes {
+		if description == prefix {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(description, prefix+" "); ok {
+			hint = rest
+			break
+		}
+	}
+	for _, pattern := range brokerDescriptionPatterns() {
+		matches := pattern.FindStringSubmatch(hint)
+		if matches == nil {
+			continue
+		}
+		var namedPerson string
+		for i, slot := range pattern.SubexpNames() {
+			switch slot {
+			case "session":
+				if matches[i] != sent.session {
+					return false
+				}
+			case "person":
+				if (sent.person != "" && !strings.EqualFold(matches[i], sent.person)) ||
+					(namedPerson != "" && matches[i] != namedPerson) {
+					return false
+				}
+				namedPerson = matches[i]
+			}
+		}
+		return true
+	}
+	return false
+}
+
+var brokerDescriptionPrefixes = []string{
+	"The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.",
+	"The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.",
+	"The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
+	"The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
+	"The requested scope is invalid, unknown, or malformed.",
+	oauthwire.PodSessionNotRegistered + ":",
+	oauthwire.SessionNameNotThisRegistrars + ":",
+}
+
+var brokerDescriptionPatterns = sync.OnceValue(func() []*regexp.Regexp {
+	const (
+		mailbox        = `[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,3}`
+		account        = `[a-z0-9][a-z0-9.-]{0,62}`
+		kubeAccount    = `system:serviceaccount:` + account + `:[a-z0-9][a-z0-9.-]{0,252}`
+		repository     = `[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}`
+		workflow       = `[A-Za-z0-9_./-]{1,200}`
+		project        = `[A-Z][A-Z0-9]{1,15}`
+		fixedSession   = `[A-Za-z0-9._:@/+=,-]{1,200}`
+		refPattern     = `refs/[A-Za-z0-9_./*?\[\]-]{1,200}`
+		scope          = `[a-z][a-z0-9_-]{0,63}`
+		issuer         = `'[a-z0-9-]{1,64}'`
+		sessionRule    = "a session name is printable, carries no whitespace, '*' or '>', and is at most {bytes} bytes"
+		reservedRule   = "that opens {reservedSessionRule}"
+		daemonRule     = oauthwire.LegionDaemonSessionPrefix + ", which only a Legion daemon's own entry fixes, so no request names one for itself"
+		personPodRule  = oauthwire.PersonPodSessionPrefix + ", which the broker gives a person's pod alone, named for that pod's UID, so no caller states one for itself"
+		sessionHeld    = "The session name '{session}' belongs to another identity"
+		untilExpiry    = " it until {days} days after the last token minted under it expires"
+		ownName        = ". Ask under a name of your own."
+		orOwnName      = ", or ask under a name of your own."
+		jobRun         = "a run of {repository} on {ref} ran a job written in {workflowRef}, "
+		subjectRefusal = "The subject token was refused: "
+		policy         = subjectRefusal + "exchange: "
+		noEntry        = policy + "no entry lists this identity: "
+		claimMissing   = policy + "the subject token carries no such claim: "
+		badSession     = policy + "the request names an unusable session: "
+		needSession    = policy + "the request names no session and the entry fixes none: "
+		machineRefused = policy + "the machine is not one the entry allows: {mailbox} presented a token minted "
+		fixedProjects  = policy + "the request names projects other than the one its entry gives: "
+	)
+	slots := strings.NewReplacer(
+		`\{person\}`, `(?P<person>`+mailbox+`)`,
+		`\{session\}`, `(?P<session>[^'\s\p{Z}\p{C}]{1,128})`,
+		`\{mailbox\}`, mailbox,
+		`\{account\}`, kubeAccount,
+		`\{identity\}`, `(?:`+kubeAccount+`|`+repository+`/`+workflow+`|`+mailbox+`)`,
+		`\{repository\}`, repository,
+		`\{workflow\}`, workflow,
+		`\{workflowRef\}`, `[A-Za-z0-9_./@-]{1,400}`,
+		`\{ref\}`, `refs/[A-Za-z0-9_./-]{1,200}`,
+		`\{refList\}`, refPattern+`(?:, `+refPattern+`){0,31}`,
+		`\{claim\}`, `[A-Za-z0-9_.:-]{1,64}`,
+		`\{claimForm\}`, `(?:`+regexp.QuoteMeta(contracts.CommitIDRule)+`|a positive decimal number a signed 64-bit integer holds)`,
+		`\{fixed\}`, fixedSession+`(?: or `+fixedSession+`){0,31}`,
+		`\{project\}`, project,
+		`\{projects\}`, project+`(?: `+project+`){0,31}`,
+		`\{jobList\}`, `(?:public(?:,`+project+`){0,16}|`+project+`)`,
+		`\{service\}`, `[A-Za-z0-9._-]{1,100}`,
+		`\{cloudProject\}`, `[a-z][a-z0-9-]{4,29}`,
+		`\{instance\}`, account,
+		`\{instances\}`, `[A-Za-z0-9*?._\[\]-]{1,100}`,
+		`\{bytes\}`, `[0-9]{1,6}`,
+		`\{days\}`, `[0-9]{1,4}`,
+		`\{uri\}`, `[A-Za-z0-9:/._-]{1,200}`,
+		`\{issuer\}`, issuer,
+		`\{issuers\}`, `\[`+issuer+`(?: `+issuer+`){0,31}\]`,
+		`\{scope\}`, scope,
+		`\{scopes\}`, scope+`(?:, `+scope+`){0,7}`,
+		`\{reservedSessionRule\}`, `(?:`+regexp.QuoteMeta(daemonRule)+`|`+regexp.QuoteMeta(personPodRule)+`)`,
+	)
+	templates := []string{
+		"no entry lists the account this token names",
+		"too many token requests; try again later",
+		"the proof's iat is outside the broker's skew window",
+		"Token is not valid or has expired.",
+		"No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.",
+		"{person} revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.",
+		"{person}'s sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.",
+		"{person}'s sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.",
+		"The Google account this token was minted for no longer holds {person}: another account holds that address now, and the broker takes no sign-in of the account it replaced.",
+		"The machine login the subject token belongs to has ended.",
+		"The machine login has ended.",
+		"Another live machine login holds the key this proof was signed with. A machine makes a key of its own.",
+		"Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.",
+		"A live read token is bound to the key this proof was signed with. Make a new key.",
+		"The token names a project its person cannot see: {project}.",
+		subjectRefusal + "its entry names the project {project}, which its person {person} cannot see.",
+		subjectRefusal + "its entry names no project, and its person {person} is a restricted member, who sees only the projects that name them.",
+		"Dispatch could not be asked whether the token's person sees the projects it names; try again.",
+		"Claim 'iss' from token names no issuer this broker's exchange takes.",
+		"Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.",
+		subjectRefusal + "the pod acts for {person}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.",
+		"The person pods' cluster could not be asked whom this pod acts for; try again.",
+		"The pod's roster is unavailable; try again.",
+		"Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.",
+		"Whether the machine this sign-in acts through may write under the session name could not be decided; try again.",
+		sessionHeld + ": the one the broker's configuration fixes it for" + ownName,
+		sessionHeld + " of {person}: one of their Dispatch sign-ins, which holds" + untilExpiry + ". Trade under it with that sign-in" + orOwnName,
+		sessionHeld + " of {person}: their sign-in on a machine or their machine login, which holds" + untilExpiry + ". Trade under it as that identity" + orOwnName,
+		sessionHeld + ": another person, who holds" + untilExpiry + ownName,
+		sessionHeld + ": a machine's own Google identity, which holds" + untilExpiry + ". Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`" + orOwnName,
+		sessionHeld + ": a machine's own Google identity, which holds" + untilExpiry + " and may not trade under it now" + ownName,
+		sessionHeld + ": a Kubernetes service account's pods, which hold" + untilExpiry + ownName,
+		sessionHeld + ": a GitHub Actions workflow, which holds" + untilExpiry + ownName,
+		sessionHeld + ", which holds" + untilExpiry + ownName,
+		sessionHeld + ": one the broker's configuration fixes it for, or one that has written under it within the last {days} days" + ownName,
+		"No registration says this pod may write under the session name '{session}'. A pod writes under a session name its deployment registered for it.",
+		"Refused: this pod's registration for session '{session}' is bound to another key; a role trades only for its own session.",
+		"Refused: this pod's registration for session '{session}' was released; a pod trades only under a registration its registrar has not released.",
+		"The session name '{session}' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.",
+		"The session name '{session}' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.",
+		"Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.",
+		"A trade for the approve capability's proxy placeholder asks for the scope read, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof.",
+		"{person}'s credentials are held by Dispatch; they work again when {person} signs in to Dispatch, or when Dispatch can confirm {person} with Google again",
+		"Google's Workspace Directory no longer confirms {person}; their credentials work again once it does",
+		"The 'as_of' parameter names a cut, and only a trade that asks for the scope read may name one.",
+		"The 'as_of' parameter is not an RFC 3339 time with at most six fractional digits.",
+		"The 'as_of' parameter names the zero time, which is no cut: a trade that reads the present names no cut.",
+		"The 'as_of' parameter names a time later than this trade, and a cut is a time that has passed.",
+		"The scope 'read' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.",
+		"A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'.",
+		"A result entry's run is granted the scope results alone, and its trade may not ask for the scope read.",
+		"A deploy entry's run is granted the scope deploys alone, and its trade may not ask for the scope read.",
+		"A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter.",
+		"{person}'s sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first.",
+		"{person}'s sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again.",
+		"A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.",
+		"The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.",
+		"The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before.",
+		"The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own.",
+		"The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.",
+		"The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.",
+		"this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
+		`the scope "{scope}" is not consentable; a Dispatch sign-in may approve only {scopes}`,
+		"a machine login's launcher_credential detail carries no actions member, not even an empty list",
+		"a device login names exactly one scope, machine or dispatch",
+		policy + "the subject token is bound to no pod: {account} presented a token bound to no pod, which proves only that the account exists.",
+		noEntry + "no entry lists the service account {account}.",
+		policy + "the identity's entry does not name the issuer of its token: the entry of {account} names the issuers {issuers}, and its token is of {issuer}.",
+		policy + "the entry fixes the session name its tokens carry: {account}'s tokens all name the session {fixed}, which every pod of it may use, so its pods are registered for no name.",
+		badSession + "the registration of {account} names a session of {bytes} bytes; " + sessionRule + ".",
+		badSession + "the registration of {account} names a session " + reservedRule + ".",
+		noEntry + "{repository} ran {workflowRef}, whose job is written in {workflowRef}; an entry lists the workflow a job runs in.",
+		claimMissing + "the subject token's workflow_ref {workflowRef} is not {repository}/<path>@{ref}: its repository, the path of its workflow file and its ref.",
+		noEntry + "no entry lists the workflow {workflow} of {repository} on {ref}.",
+		noEntry + jobRun + "and the result entry of that workflow takes it at {ref}: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it.",
+		noEntry + jobRun + "the workflow of a result entry of {repository}, and a result entry takes the runs of its own repository alone.",
+		claimMissing + "the subject token's repository_id claim is not a canonical positive decimal string.",
+		noEntry + "the subject token's repository_id does not match the deploy entry.",
+		noEntry + "the deploy entry of {workflowRef} requires job_workflow_ref {workflowRef}.",
+		policy + "two entries list this identity: the result entries of the workflow {workflow} of {repository} under the ref patterns {refList} all match {ref}; list the workflow under patterns no ref matches two of.",
+		claimMissing + "the subject token carries no email claim, so it names no account (ask for it with format=full).",
+		noEntry + "no entry lists the Google account {mailbox}.",
+		policy + "the subject token's email address is not verified: {mailbox} presented a token whose email_verified is not true.",
+		policy + "a token that names no person names no project: {mailbox} is the service {service} and names no person, and the request named {projects}.",
+		policy + "a token that names no person names no project: {account} reads as the service {service} and names no person, and the request named {projects}.",
+		policy + "the subject token carries no Compute Engine claims: {mailbox} presented a token carrying no Compute Engine identity, and its entry takes machines of the project {cloudProject} named {instances}.",
+		machineRefused + "in the project {cloudProject}, and its entry takes machines of {cloudProject}.",
+		machineRefused + "on the instance {instance}, and its entry takes the names {instances}.",
+		policy + "the person's token came with no machine acting for them: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (" + oauthwire.ActorTokenTypeMachine + ").",
+		claimMissing + "the actor token carries no email claim, so it names no machine (ask for it with format=full).",
+		noEntry + "no entry lists the Google account {mailbox}, which the actor token names as the machine.",
+		policy + "the subject token's email address is not verified: the machine {mailbox} presented an actor token whose email_verified is not true.",
+		claimMissing + "the subject token carries no sub claim, so it names no person.",
+		claimMissing + "the subject token carries no email claim of an address's shape, so it names no person.",
+		policy + "the person's Google account is not in the sign-in domain: {person} signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain.",
+		claimMissing + "the subject token names no machine credential id, so it is not a machine login's token.",
+		claimMissing + "the machine credential records no approver to act for.",
+		policy + "the request names a session the entry does not fix: {identity}'s tokens name the session {fixed}.",
+		policy + "the request names no session and the entry fixes several: {identity}'s tokens name the session {fixed}.",
+		needSession + "{identity} is listed with no session of its own, so the request names one.",
+		needSession + "{identity} is the account of a person's pod, whose token writes under the session its trade names, and this trade names none.",
+		badSession + "{identity} named a session of {bytes} bytes; " + sessionRule + ".",
+		badSession + "{identity} named a session " + reservedRule + ".",
+		claimMissing + "the subject token carries no {claim} claim.",
+		claimMissing + "the subject token's {claim} claim is not a non-empty string.",
+		claimMissing + "the subject token's {claim} claim is not {claimForm}.",
+		fixedProjects + "{identity}'s entry names no project, and the request named {projects}.",
+		fixedProjects + "{identity} writes the project {project} that its entry names, and the request named {projects}.",
+		fixedProjects + "{identity}'s entry gives its token the projects {jobList}, and the request named {project}, which that list does not name.",
+		policy + "a restricted member's machine login names exactly one project: {person} is a restricted member, who sees only the projects that name them, and the trade asked for {bytes}; set AGENT_SECRETS_PROJECTS to the one project this session works on.",
+		policy + "the machine login's approver is of no member kind the decision was told: {person}'s machine login was decided with member kind {bytes}.",
+		policy + "a restricted member's Dispatch sign-in is given no token: {person} is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead.",
+		subjectRefusal + "the subject token was not minted for {uri}, which is the audience this broker accepts from {uri}.",
+	}
+	patterns := make([]*regexp.Regexp, 0, len(templates))
+	for _, template := range templates {
+		patterns = append(patterns, regexp.MustCompile("^"+slots.Replace(regexp.QuoteMeta(template))+"$"))
+	}
+	return patterns
+})
 
 func brokerOAuthCode(code string) string {
 	if code == oauthwire.MembershipHeld || redact.RegisteredCode(code) {
@@ -888,7 +1135,11 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	}
 	code := brokerOAuthCode(answer.Error)
 	if resp.StatusCode/100 == 4 && refusal {
-		refused := newRefusedError(refusedIdentity(c.subject), resp.StatusCode, code, answer.ErrorDescription,
+		sent := refusalContext{session: form.Get(oauthwire.FormSession)}
+		if person, ok := c.subject.(*PersonIdentity); ok {
+			sent.person = person.Person
+		}
+		refused := tradeRefusedError(refusedIdentity(c.subject), resp.StatusCode, code, answer.ErrorDescription, sent,
 			form.Get("subject_token"), form.Get("actor_token"), answer.AccessToken, answer.RefreshToken)
 		return nil, shown, c.brokerURL.Error(refused)
 	}
@@ -903,6 +1154,10 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 
 func brokerIOError(err error) error {
 	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errTransportAlreadyClassified):
+		return err
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
