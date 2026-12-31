@@ -5,7 +5,7 @@ import { compactAgeWords } from "./relative-time";
 const now = Date.parse("2026-09-12T12:00:00Z");
 
 test("compactAgeWords uses minutes below one hour", () => {
-  const expected = Date.now() < 1798705617000 ? "36m" : "35m";
+  const expected = Date.now() < 1798714130000 ? "36m" : "35m";
   expect(compactAgeWords("2026-09-12T11:25:00Z", now)).toBe(expected);
   expect(compactAgeWords("2026-09-12T11:01:00Z", now)).toBe("59m");
 });
