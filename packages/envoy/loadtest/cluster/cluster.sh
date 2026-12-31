@@ -965,7 +965,12 @@
 #       the statements' read times are zero without it (before up, the instance's track_io_timing
 #       flag as the tool's create answers it, and where that is not on the tool's set of --flag
 #       track_io_timing=on, which keeps its other flags, with its answer read again: a flag still not
-#       on stops prepare, naming it; prepare.json's track_io_flag {read, set, after}); the meaning_vectors fill on dispatch by
+#       on stops prepare, naming it; prepare.json's track_io_flag {read, set, after}); the copy's stub
+#       embedder (replay-mix, below), since only a server with an embedder reads the meaning graphs that
+#       prepare waits for: on a dump under the one host and deployment that made its vectors, for
+#       dispatch-fill, dispatch-m1, dispatch-rank and the copy's Dispatch, where prepare starts none
+#       whose settings, --dispatch-env among them, name another embedder (it would delete each vector),
+#       and none on a dump with no vector; the meaning_vectors fill on dispatch by
 #       dispatch-fill, a Dispatch with no NATS,
 #       until public.meaning_vectors_fill is done, read in the SQL pod every 30 s for at most
 #       --graph-build-timeout (default 20h, the most a fill or a meaning-graph build at ten times may
@@ -5463,6 +5468,7 @@ apply_dispatch_rank() {
   copy_server_change "$COPY_RANK_DB" "" 0 kube "${SSA[@]}" <<<"$manifest" >/dev/null ||
     die "copy: applying dispatch-rank (the ranking Dispatch) failed"
   dispatch_env_set "${P}dispatch-rank"
+  prepare_embedder_check "${P}dispatch-rank"
 }
 
 delete_dispatch_rank() {

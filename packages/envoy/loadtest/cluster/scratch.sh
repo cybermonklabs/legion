@@ -979,6 +979,9 @@ copy_ready_all() {
   copy_ready_optional bm25-counts search_items_bm25_terms_fill "select case when coalesce(bool_and(done), false) then 'ready' else 'pending:BM25 counts are unfinished; waiting for dispatch: BM25 count fill finished' end from public.search_items_bm25_terms_fill" "$seconds" "$context"
 }
 
+# Set once the servers of a dump's copy have an embedder, whose identity must be that of the dump's vectors.
+PREPARE_KEEPS_VECTORS=""
+
 prepare_natsfree_apply() {
   local name=$1 values=() text manifest
   text=$(manifest_values) || die "prepare: reading state.json's values for $name failed"
@@ -991,6 +994,7 @@ prepare_natsfree_apply() {
   dispatch_env_set "$name"
   kube set env "deployment/$name" DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE- >/dev/null ||
     die "prepare: kubectl could not set DISPATCH_NATS_DISABLED=1 and take ENVOY_ACCOUNT_TOKEN_FILE off deployment $name, so it was not started"
+  prepare_embedder_check "$name"
 }
 
 prepare_natsfree_delete() {
@@ -1013,7 +1017,7 @@ prepare_fill() {
       die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
     fi
   fi
-  [ -z "$SEED_MANIFEST" ] || prepare_seed_embedder
+  if [ -n "$SEED_MANIFEST" ]; then prepare_seed_embedder; else prepare_embedder; fi
   note "prepare: filling meaning_vectors on dispatch through dispatch-fill, a Dispatch with no NATS, until public.meaning_vectors_fill is done"
   prepare_natsfree_apply "${P}dispatch-fill" "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
   # The queue paces itself by production's quota, which would hold a stand-in's fill for an hour.
@@ -1044,6 +1048,40 @@ prepare_fill() {
   restore_delete
   prepare_natsfree_delete "${P}dispatch-fill"
   scratch_step fill "$started"
+}
+
+# Only a server with an embedder reads the meaning graphs that the copy waits for. The stand-in answers under the
+# identity that made the dump's vectors, so the servers keep them all.
+prepare_embedder() {
+  local name names
+  OPT[embed-no-record]="the dump holds its vectors, so the stand-in embeds only the texts that waited for one"
+  OPT[stub-embed-latency]=1ms OPT[stub-embed-documents-latency]=1ms
+  PREPARE_KEEPS_VECTORS=1
+  stub_embed_up dump prepare "$COPY_DIR"
+  apply_dispatch
+  names=$(dispatch_replicas | cut -d' ' -f1) || die "prepare: reading the run's Dispatch Deployments from state.json failed"
+  for name in $names; do prepare_embedder_check "$name"; done
+}
+
+# A server deletes each vector whose identity is not its own embedder's. So a dump's server is held to the vectors by
+# the settings that it will start with, an operator's --dispatch-env among them.
+prepare_embedder_check() {
+  local name=$1 settings setting value place="" endpoint="" deployment="" said
+  [ -n "$PREPARE_KEEPS_VECTORS" ] || return 0
+  settings=$(kube_read get deployment "$name" -o 'jsonpath={range .spec.template.spec.containers[?(@.name=="envoy-dispatch")].env[*]}{.name}={.value}{"\n"}{end}') ||
+    die "prepare: kubectl could not read the settings of deployment $name, so it was not started"
+  while IFS='=' read -r setting value; do
+    case $setting in
+      DISPATCH_EMBEDDER) place=$value ;;
+      DISPATCH_AZURE_EMBED_ENDPOINT) endpoint=$value ;;
+      DISPATCH_AZURE_EMBED_DEPLOYMENT) deployment=$value ;;
+    esac
+  done <<<"$settings"
+  # shellcheck disable=SC2016
+  said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -phase serve -embedder "$1" -endpoint "$2" -deployment "$3"\n' "$COPY_DSN_ENV_PREFIX")" \
+    sh "$place" "$endpoint" "$deployment") && [ -n "$said" ] ||
+    die "prepare: loadgen copy-vectors did not find the dump's vectors to be of $name's embedder (above), and a server deletes each one that is not, so $name was not started"
+  note "prepare: $name: $said"
 }
 
 prepare_seed_embedder() {

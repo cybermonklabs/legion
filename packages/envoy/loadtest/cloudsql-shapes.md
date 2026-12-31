@@ -23,8 +23,9 @@ The server's commit is separate, and an absent image or commit is reported as ab
 Dispatch deletes each vector whose identity, the `azure:HOST/DEPLOYMENT` of the embedder that made it, is not its own embedder's.
 So a run reads that host and deployment from the copy (`loadgen copy-vectors`), and its servers name them, with an alias in each pod that leads the host to the run's stand-in.
 A pod whose host leads elsewhere ends before its server starts, and no load is sent until every running pod answers the stand-in's address.
-That holds for each server given an embedder: a run's own, each build of `--fleet`, and on a seed's copy dispatch-fill, dispatch-m1 and dispatch-rank.
-On a dump's copy those three get no embedder setting, and Dispatch deletes no vector before its embedder has answered once.
+That holds for each server given an embedder: a run's own, each build of `--fleet`, and in `prepare` dispatch-fill, dispatch-m1 and dispatch-rank.
+Only a server with an embedder reads the meaning graphs that `prepare` waits for, so on a dump the copy's own Dispatch gets the stand-in there too.
+A dump's vectors have to outlast those servers: before each starts, `loadgen copy-vectors -phase serve` compares the identity that its settings give it, `--dispatch-env` among them, with the vectors' own, and `prepare` stops where they differ or where the dump holds no vector.
 A copy whose vectors carry more than one identity is refused with the count of each, an identity named by a hash since it holds a host.
 The vectors are counted before the servers get the embedder (vectors-before.json) and after the measured hour, once the servers stopped (vectors-after.json):
 `void.embed.vectors_dropped` gives how many were cleared or stand under another identity, and any voids the run.

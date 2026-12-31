@@ -1138,6 +1138,29 @@ case $verb in
         jq -cn --arg v "$(cat "$FAKE_DIR/listener-verify" 2>/dev/null || echo on)" --argjson c "$([ -f "$FAKE_DIR/listener-copies" ] && echo true || echo false)" \
           '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)'
         ;;
+      # What a Dispatch Deployment starts with: the plain values of its last apply, with each set env of it.
+      *" get deployment "*' -o jsonpath={range .spec.template.spec.containers[?(@.name=="envoy-dispatch")].env[*]}'*)
+        name="$*"
+        name=${name#*get deployment }
+        awk -v n="${name%% *}" '
+          function done(k) {
+            if (kind && named) { split("", env); for (k in doc) env[k] = doc[k] }
+            split("", doc); kind = named = 0; key = ""
+          }
+          FNR == 1 { done() }
+          FILENAME ~ /applied\.yaml$/ {
+            if ($0 == "---") { done(); next }
+            if ($0 == "kind: Deployment") kind = 1
+            if ($0 == "  name: " n) named = 1
+            if ($1 == "value:" && key != "") { v = $0; sub(/^ *value: */, "", v); gsub(/^"|"$/, "", v); doc[key] = v }
+            key = ($1 == "-" && $2 == "name:") ? $3 : ""
+            next
+          }
+          index($0, " set env deployment/" n " ") {
+            for (i = 1; i <= NF; i++) if (match($i, /^[A-Z][A-Z0-9_]*=/)) env[substr($i, 1, RLENGTH - 1)] = substr($i, RLENGTH + 1)
+          }
+          END { for (k in env) print k "=" env[k] }' "$FAKE_DIR/applied.yaml" "$FAKE_DIR/kubectl.log"
+        ;;
       *"get deployment dispatch-listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
         awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
         ;;
@@ -2017,6 +2040,7 @@ case $verb in
       # passes into the step. The fake records its flags.
       # The counts of the copy's vectors: the first prints the host and deployment that made them,
       # FAKE_COPY_VECTORS, or nothing for a copy with none. FAKE_COPY_VECTORS_FAIL refuses the copy.
+      # -phase serve takes only a server that names FAKE_COPY_VECTORS' host and deployment.
       *"/work/loadgen copy-vectors "*)
         [ -z "${FAKE_COPY_VECTORS_FAIL:-}" ] || {
           printf 'loadgen copy-vectors: %s\n' "$FAKE_COPY_VECTORS_FAIL" >&2
@@ -2028,6 +2052,13 @@ case $verb in
           f=$FAKE_DIR/runner${f%% *}
           mkdir -p "$f" && printf '{}\n' >"$f/vectors-before.json"
           [ -z "${FAKE_COPY_VECTORS:-}" ] || printf '%s\n' "$FAKE_COPY_VECTORS"
+        elif [[ $c == *"-phase serve"* ]]; then
+          read -r f made <<<"${FAKE_COPY_VECTORS:-}"
+          [ "${cmd[*]: -3}" = "azure https://$f $made" ] || {
+            printf 'loadgen copy-vectors: the server would embed as %s, and the vectors are of deployment %s\n' "${cmd[*]: -3}" "$made" >&2
+            exit 1
+          }
+          echo "each of the copy's 3 vectors is of this server's embedder"
         fi
         ;;
       "cat /work/steps/"*"/roster-sessions.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
@@ -3851,7 +3882,18 @@ case $sql in
     echo "${FAKE_READY_OWED:-ready}"
     ;;
   "with missing as ("*)
-    echo "${FAKE_READY_RESIDENCY:-ready}"
+    if [ "${FAKE_READY_RESIDENCY:-}" = read-by-embedder ]; then
+      server=$(grep -oE 'scale deployment dispatch(-fill)? --replicas [1-9]' "$FAKE_DIR/kubectl.log" | tail -n1 | cut -d' ' -f3)
+      awk -v n="  name: $server" '
+        function done() { if (kind && name) embeds = block }
+        $0 == "---" { done(); kind = name = block = 0; next }
+        $0 == "kind: Deployment" { kind = 1 }
+        $0 == n { name = 1 }
+        /- name: DISPATCH_EMBEDDER$/ { block = 1 }
+        END { done(); print embeds ? "ready" : "pending:meaning_vectors_p0_hnsw" }' "$FAKE_DIR/applied.yaml"
+    else
+      echo "${FAKE_READY_RESIDENCY:-ready}"
+    fi
     ;;
   "with names as ("*)
     if [ "${FAKE_SEARCH_INDEX:-}" = none ]; then echo pending:search_items_search; else echo "${FAKE_READY_SEARCH:-ready}"; fi
@@ -5206,6 +5248,7 @@ pass "each copy readiness stage waits for its settled control, refuses pending w
   state() { :; }
   scale_to() { :; }
   scratch_step() { :; }
+  prepare_embedder() { :; }
   prepare_natsfree_apply() { :; }
   prepare_fill_read() { PREPARE_FILL_STATE="done"; }
   prepare_search_build_wait() { echo search-build >"$RUN_DIR/order"; }
@@ -9659,6 +9702,7 @@ local -A classes=(
   [up_run]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [redeploy_apply]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
+  [prepare_embedder]="exempt: it renders each Deployment of the copy at 0 replicas again with the stand-in embedder, of the build whose probe set its migrate step setting and readiness path; prepare_fill, which calls it, runs after prepare_migrate"
   [stub_embed_start]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
@@ -11068,7 +11112,7 @@ prepare_setup() {
     --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
   prep_base=("${prep_core[@]}" --neighbour-profile "$nprofile" --neighbour-schema "$nschema")
   prep_args=("${prep_base[@]}" --prod-address "$cloudsql_prod_addr" --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --graph-build-timeout 18h)
-  export FAKE_FAST_SLEEP='70 30 10' FAKE_COPY_MULTIPLE=12 FAKE_MIGRATE=carries
+  export FAKE_FAST_SLEEP='70 30 10' FAKE_COPY_MULTIPLE=12 FAKE_MIGRATE=carries FAKE_COPY_VECTORS="models.example.test embed-v-9"
   scratch_env "$inst"
 }
 
@@ -11196,7 +11240,7 @@ grep -qF "DSN_HOST=10.9.8.11" "$fake/guard-runs" && grep -qF "DSN_INSTANCE=$m1in
 grep -qx '  name: dispatch-fill' "$fake/applied.yaml" && grep -qx '  name: dispatch-m1' "$fake/applied.yaml" &&
   grep -qF "name: $m1inst-login" "$fake/applied.yaml" && grep -qF '10.9.8.11' "$fake/applied.yaml" ||
   fail "dispatch-fill and dispatch-m1 were not applied, dispatch-m1 on the clone's address and login Secret: $(grep -n 'name: dispatch-\|10.9.8' "$fake/applied.yaml")"
-embedder_waits "prepare on a dump"
+embedder_waits "prepare on a dump" dispatch-fill dispatch-m1 dispatch-rank dispatch
 m1=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 1' "$fake/hnsw-runs")
 m10=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 2' "$fake/hnsw-runs")
 # shellcheck disable=SC2016
@@ -11326,6 +11370,64 @@ prepare_stop_setup() {
   prepare_setup
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$1
+}
+
+# Runs prepare on the dump with the FAKE_ settings first given and the flags after them, each of its waits 2 minutes on a
+# clock that only its sleeps move.
+dump_prepare() {
+  local settings=()
+  while [[ ${1:-} == FAKE_* ]]; do
+    settings+=("$1")
+    shift
+  done
+  printf '%s\n' "$EPOCHSECONDS" >"$fake/clock"
+  set +e
+  env "${settings[@]}" bash "$tmp/cluster-fake-clock.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" \
+    --prod-address "$cloudsql_prod_addr" --graph-build-timeout 2m "$@" >"$tmp/out" 2>&1
+  RC=$?
+  set -e
+}
+
+part_prepare_dump_embedder() {
+
+local name hosts
+prepare_stop_setup "$tmp/root-prepare-dump-embedder"
+dump_prepare FAKE_READY_RESIDENCY=read-by-embedder
+((RC == 0)) || fail "prepare on a dump, whose meaning graphs only a server with an embedder reads, exited $RC: $(tail -n 5 "$tmp/out")"
+embedder_waits "prepare on a dump" dispatch-fill dispatch-m1 dispatch-rank dispatch
+hosts=$(awk 'key && $1 == "value:" { print $2 } { key = /- name: DISPATCH_AZURE_EMBED_(ENDPOINT|DEPLOYMENT)$/ }' "$fake/applied.yaml" | sort -u | paste -sd' ')
+[ "$hosts" = '"embed-v-9" https://models.example.test' ] ||
+  fail "a server of the dump was given another embedder than the one that made its vectors: $hosts"
+for name in dispatch-fill dispatch-m1 dispatch-rank dispatch; do
+  in_order "settings-$name=$(kline "get deployment $name -o jsonpath={range")" "start-$name=$(kline "scale deployment $name --replicas 1")"
+done
+[ "$(grep -c -- '-phase serve' "$fake/copy-vectors-runs")" = 4 ] ||
+  fail "prepare did not hold each of its 4 servers to the dump's vectors: $(cat "$fake/copy-vectors-runs")"
+
+prepare_stop_setup "$tmp/root-prepare-dump-embedder-older"
+dump_prepare FAKE_READY_RESIDENCY=pending:meaning_vectors_p0_hnsw FAKE_READY_ABSENT="meaning_vectors_residency meaning_vectors_residency_epochs"
+((RC == 0)) && grep -qF "prepare: residency is absent: no public.meaning_vectors_residency; no wait is available" "$tmp/out" ||
+  fail "prepare on a dump at a build older than the residency tables exited $RC, or does not say that it waited for none: $(tail -n 5 "$tmp/out")"
+pass "each server of a dump's prepare embeds through the stand-in under the one host and deployment that made the dump's vectors, held to them before it starts, so the wait for its meaning graphs ends; a build older than the residency tables starts with the same embedder and has no such wait"
+}
+
+part_prepare_dump_embedder_stops() {
+
+local row flags want
+for row in "--dispatch-env DISPATCH_AZURE_EMBED_DEPLOYMENT=other|the server would embed as azure https://models.example.test other, and the vectors are of deployment embed-v-9" \
+  "--dispatch-env DISPATCH_EMBEDDER=bedrock|the server would embed as bedrock https://models.example.test embed-v-9, and the vectors are of deployment embed-v-9" \
+  "|prepare: loadgen copy-vectors found no vector in the copy of the dump"; do
+  prepare_stop_setup "$tmp/root-prepare-dump-embedder-stops"
+  read -r -a flags <<<"${row%%|*}" || true
+  want=${row#*|}
+  if ((${#flags[@]} > 0)); then dump_prepare "${flags[@]}"; else dump_prepare FAKE_COPY_VECTORS=; fi
+  ((RC == 1)) && grep -qF -- "$want" "$tmp/out" ||
+    fail "prepare on a dump with '${flags[*]}' exited $RC, not 1 with '$want': $(tail -n 5 "$tmp/out")"
+  ! grep -qE 'scale deployment dispatch(-fill|-m1|-rank)? --replicas [1-9]' "$fake/kubectl.log" ||
+    fail "prepare on a dump with '${flags[*]}' started a server: $(grep -E 'scale deployment dispatch' "$fake/kubectl.log")"
+  grep -qF -- "delete $inst" "$tmp/out" || fail "the refused prepare does not name the instance's delete command: $(cat "$tmp/out")"
+done
+pass "prepare on a dump starts no server whose embedder is not the one that made the dump's vectors, nor any on a dump with no vector, and leaves the instance with its delete command"
 }
 
 part_prepare_graph_stops() {

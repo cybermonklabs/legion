@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
 const (
@@ -49,7 +51,7 @@ func runCopyVectors(args []string) error {
 }
 
 func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) error {
-	fs := newCommandFlagSet("copy-vectors", "-pg-file <file> -step <dir> -phase before|after",
+	fs := newCommandFlagSet("copy-vectors", "-pg-file <file> -phase before|after -step <dir> | -phase serve -embedder <place> -endpoint <url> -deployment <name>",
 		"Counts the copy's vectors by the identity of the embedder that made them, into the step's\n"+
 			copyVectorsBeforeFile+" or "+copyVectorsAfterFile+": identities (each named by a hash), and cleared, the rows of before the\n"+
 			"first count that hold no vector and no hash of the text one was made from. Dispatch clears a row so when\n"+
@@ -57,15 +59,22 @@ func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) er
 			"With -phase before it prints the host and the deployment of the one identity, for the run's stand-in to\n"+
 			"answer under, or nothing where the copy holds no vector. Vectors of more than one identity, or of one\n"+
 			"that names no "+embedIdentityPrefix+"HOST/DEPLOYMENT, are refused with the count of each.\n"+
-			"The judge voids a run whose two counts show a vector cleared or one of another identity.")
+			"The judge voids a run whose two counts show a vector cleared or one of another identity.\n"+
+			"With -phase serve it writes no file: it refuses a server that is to start with the given settings where the\n"+
+			"copy holds a vector of another identity than that server's, and names both.")
 	pgFile := fs.String("pg-file", "", "file holding the copy's Postgres URL (required)")
-	step := fs.String("step", "", "the step directory the count is written in (required)")
-	phase := fs.String("phase", "", "before, with no embedder behind the servers yet, or after, past the window (required)")
+	step := fs.String("step", "", "the step directory the count is written in (required but with -phase serve)")
+	phase := fs.String("phase", "", "before, with no embedder behind the servers yet, after, past the window, or serve, before one server starts (required)")
+	var server serverEmbedder
+	fs.StringVar(&server.place, "embedder", "", "with -phase serve, the server's DISPATCH_EMBEDDER")
+	fs.StringVar(&server.endpoint, "endpoint", "", "with -phase serve, its DISPATCH_AZURE_EMBED_ENDPOINT")
+	fs.StringVar(&server.deployment, "deployment", "", "with -phase serve, its DISPATCH_AZURE_EMBED_DEPLOYMENT")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
-	if *pgFile == "" || *step == "" || (*phase != "before" && *phase != "after") || fs.NArg() > 0 {
-		return errors.New("-pg-file, -step and -phase before or after are required, and no argument")
+	serve := *phase == "serve"
+	if *pgFile == "" || (*step == "") != serve || (*phase != "before" && *phase != "after" && !serve) || (!serve && server != (serverEmbedder{})) || fs.NArg() > 0 {
+		return errors.New("-pg-file and -phase before or after with -step, or -phase serve with the server's settings, are required, and no argument")
 	}
 	url, err := os.ReadFile(*pgFile)
 	if err != nil {
@@ -78,6 +87,9 @@ func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) er
 		return fmt.Errorf("connect to the copy: %w", err)
 	}
 	defer conn.Close(context.Background())
+	if serve {
+		return server.keepsVectors(ctx, conn, stdout)
+	}
 	count := copyVectors{Identities: map[string]int64{}}
 	if err := conn.QueryRow(ctx, "select now()").Scan(&count.At); err != nil {
 		return err
@@ -128,6 +140,47 @@ func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) er
 		return fmt.Errorf("the copy's vectors, %s (named by a hash), carry an identity that is no %sHOST/DEPLOYMENT, and the run's stand-in answers under no other", counts[0], embedIdentityPrefix)
 	}
 	_, err = fmt.Fprintln(stdout, host, deployment)
+	return err
+}
+
+// serverEmbedder is the embedder that a Dispatch takes from its settings of the same names.
+type serverEmbedder struct{ place, endpoint, deployment string }
+
+// keepsVectors refuses the server where the database holds a vector of another identity than the
+// one it will have, since it deletes each such vector once its embedder answers.
+func (s serverEmbedder) keepsVectors(ctx context.Context, conn *pgx.Conn, stdout io.Writer) error {
+	if s.place != embed.PlaceAzure {
+		return fmt.Errorf("the server's DISPATCH_EMBEDDER is %q, and the run's stand-in answers as %s alone", s.place, embed.PlaceAzure)
+	}
+	client, err := embed.NewAzure(embed.AzureConfig{Endpoint: s.endpoint, Deployment: s.deployment, TokensPerMinute: 1, APIKey: "unsent"})
+	if err != nil {
+		return fmt.Errorf("the server's embedder: %w", err)
+	}
+	rows, err := conn.Query(ctx, `select coalesce(model, ''), count(*) from public.embeddings where embedding is not null group by 1 order by 1`)
+	if err != nil {
+		return err
+	}
+	named := func(identity string) string {
+		_, deployment := embed.IdentityPlace(identity)
+		return fmt.Sprintf("%q (identity %s)", deployment, identityHash(identity))
+	}
+	var model string
+	var vectors, kept int64
+	var others []string
+	if _, err := pgx.ForEachRow(rows, []any{&model, &vectors}, func() error {
+		if model == client.Identity() {
+			kept = vectors
+			return nil
+		}
+		others = append(others, fmt.Sprintf("%d of %s", vectors, named(model)))
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the vectors' identities: %w", err)
+	}
+	if len(others) > 0 {
+		return fmt.Errorf("the server would embed as %s and delete the copy's vectors of another identity: %s (an identity, which holds a host, is named by a hash)", named(client.Identity()), strings.Join(others, ", "))
+	}
+	_, err = fmt.Fprintf(stdout, "each of the copy's %d vectors is of this server's embedder, %s\n", kept, named(client.Identity()))
 	return err
 }
 
