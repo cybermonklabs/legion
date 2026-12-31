@@ -3991,7 +3991,7 @@ function installDeliveryOpening(
   } = scope
   const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
     const unsaved = vars.replayWriters.get(sessionId)
-    if (unsaved !== undefined) {
+    if (unsaved !== undefined && process.env["LEGION_CONTROL"] !== "reopen-reads-file") {
       vars.stateWriter = unsaved
       return unsaved.state()
     }
@@ -5003,7 +5003,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         Math.max(0, answersBy - Date.now()),
       )
       await vars.stateWriter?.idle()
-      await Promise.all(Array.from(vars.replayWriters.values(), (writer) => writer.idle()))
+      if (process.env["LEGION_CONTROL"] !== "stop-forgets-left")
+        await Promise.all(Array.from(vars.replayWriters.values(), (writer) => writer.idle()))
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }

@@ -894,3 +894,73 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "proof_removal_former",
+    size = "small",
+    srcs = ["tests/envoy-channel-replay.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'proof: former row of a relayed removal'"],
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "proof_removal_repaired",
+    size = "small",
+    srcs = ["tests/envoy-channel-replay.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'proof: repaired row of a relayed removal'"],
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "proof_left_message_former",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'proof: former row of a message that waits'"],
+    env = {"LEGION_CONTROL": "late-handoff-read"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "proof_left_message_repaired",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'is told of there once that session is open again'"],
+    env = {"LEGION_CONTROL": "late-handoff-read"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_stop_forgets_left",
+    size = "small",
+    srcs = ["tests/envoy-channel-replay.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a stop ends only once the last save'"],
+    env = {"LEGION_CONTROL": "stop-forgets-left"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_reopen_reads_file",
+    size = "small",
+    srcs = ["tests/envoy-channel-replay.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'opened again while its last save still runs'"],
+    env = {"LEGION_CONTROL": "reopen-reads-file"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)

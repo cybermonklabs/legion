@@ -1012,6 +1012,16 @@ async function inSessionOfRefusingStore(
   const notifier = new FakeNotifier()
   const startedAt = Date.now()
   const identity = new SessionIdentity(LEFT, "/tmp")
+  const { readSessionHandoff } = sessionIdentity
+  let isLateReadDone = process.env["LEGION_CONTROL"] !== "late-handoff-read"
+  using _reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+    const id = await readSessionHandoff(file)
+    if (isLateReadDone || id !== NEXT) return id
+    isLateReadDone = true
+    const from = Date.now()
+    while (Date.now() - from < 61_000) await turn()
+    return id
+  })
   let atLeave: ((sessionId: string) => Promise<void>) | undefined
   const session = await startChannelSession(
     optionsWithRecords(identity, directory, {
@@ -1271,3 +1281,17 @@ test.each([
   },
   30_000,
 )
+
+test("proof: former row of a message that waits in a left session, the handoff read late", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore({ nextAnswers: false }, async (rig) => {
+    const { session, next, goTo, messageWaits, openRelayOf, told, until, passes } = rig
+    await messageWaits(LEFT)
+    await goTo(NEXT)
+    await openRelayOf(NEXT)
+    void session.follow([FOLLOWED_LATER])
+    await until("a refused save of the next session", () => next.refusals > 0)
+    await passes(62)
+    expect(told("unavailable")).toEqual([])
+  })
+}, 30_000)

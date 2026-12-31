@@ -10,6 +10,7 @@ import {
 } from "@legion/envoy-client/transport"
 import { settled } from "@legion/test-fixtures/wait"
 import type { ModCallArguments } from "../hooks/mod-protocol"
+import * as hostRecords from "../src/claude-host-records"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { claudeRecordReplay } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
@@ -1177,3 +1178,72 @@ it("shows the id a /clear moved to nothing of a frame whose notice was in flight
     await session.shutdown()
   }
 })
+
+async function removedThenStopped(isAnswerAwaited: boolean): Promise<void> {
+  const directory = scratchState()
+  const registry = registryClient()
+  let isStartingSecond = false
+  let running: ChannelSession | undefined
+  let lateSave: Promise<unknown> | undefined
+  const createRecords = hostRecords.createClaudeHostRecords
+  using _records = spyOn(hostRecords, "createClaudeHostRecords").mockImplementation((options) => {
+    const records = createRecords(options)
+    if (!isStartingSecond) return records
+    return {
+      ...records,
+      append(binding, batch) {
+        const isGone = running !== undefined && !running.topics().includes(ISSUE_TOPIC)
+        if (!isGone || lateSave !== undefined) return records.append(binding, batch)
+        const save = Bun.sleep(2_000).then(() => records.append(binding, batch))
+        lateSave = save
+        return save
+      },
+    }
+  })
+  const start = (connection: FakeNats) =>
+    startChannelSession(
+      optionsWithRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection,
+        client: registry.client,
+      }),
+    )
+  const first = await start(new FakeNats())
+  await first.follow([ISSUE_TOPIC])
+  await first.shutdown()
+
+  const secondNats = new FakeNats()
+  isStartingSecond = true
+  const second = await start(secondNats)
+  isStartingSecond = false
+  running = second
+  try {
+    expect(second.topics()).toContain(ISSUE_TOPIC)
+    secondNats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 11,
+      raw: removalFrame(SESSION, ISSUE_TOPIC),
+      reply: "_INBOX.removal",
+    })
+    if (isAnswerAwaited) expect(await secondNats.settled("_INBOX.removal")).toBe("done")
+    await waitFor(
+      async () =>
+        !second.topics().includes(ISSUE_TOPIC) && !registry.topicsOf(SESSION).includes(ISSUE_TOPIC),
+      "the relayed removal",
+    )
+  } finally {
+    await second.shutdown()
+  }
+
+  const third = await start(new FakeNats())
+  try {
+    expect(third.topics()).not.toContain(ISSUE_TOPIC)
+    expect(lateSave).toBeDefined()
+  } finally {
+    await third.shutdown()
+    await Promise.allSettled([lateSave])
+  }
+}
+
+it("proof: former row of a relayed removal, its save held", () => removedThenStopped(false))
+
+it("proof: repaired row of a relayed removal, its save held", () => removedThenStopped(true))
