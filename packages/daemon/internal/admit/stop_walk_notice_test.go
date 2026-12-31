@@ -231,8 +231,6 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
 		seq := r.backlog(ownerChild)
-		// The walk cannot order its source's event against the descendant's
-		// own readmission. Dispatch's notice orders the two in that log.
 		r.unchanged("after the walk of the stop of "+ownerChild, stopOutside, before)
 		r.notice(stopOutside, ownerChild, seq)
 		r.stoppedBy("after the notice of the stop of "+ownerChild, stopOutside, ownerChild, before)

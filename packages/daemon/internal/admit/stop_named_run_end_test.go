@@ -77,8 +77,6 @@ func seedNamedStopRun(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 	return id
 }
 
-// A stop notice can leave the issue's status and cursor unchanged. Use the next
-// sequence in Dispatch's log and state that the person moved the issue to todo.
 func (r *ownerRig) namedStopOwnTodo(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
@@ -122,9 +120,6 @@ func (r *ownerRig) approveStopRootDesign() {
 	settleOwedPasses(r.t, r.pool, r.admission)
 }
 
-// Admission grants the slot and asks the issue worker to read the selected work.
-// Check the first-phase candidate before starting the positional workflow this
-// fixture uses to exercise claim writes and flow-run history.
 func (r *ownerRig) startStopPlanning(key string) {
 	r.t.Helper()
 	entry, found := lineEntryOf(r.t, r.pool, key)

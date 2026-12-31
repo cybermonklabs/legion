@@ -691,8 +691,6 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			}
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
-			// On the tree's return the issue worker reads the child's current
-			// Todo and the move that set it from the child's own event log.
 			listed := dispatch.IssueSummary{Key: moved.Key, Title: moved.Title, Status: "todo", Rank: moved.Rank,
 				Parent: moved.Parent, HandedOver: moved.HandedOver, LastSeq: moved.LastDispatchSeq, ResolvedRepo: moved.Repo}
 			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{provenListing(listed, moved.LastDispatchSeq)}, 1, 1, true)

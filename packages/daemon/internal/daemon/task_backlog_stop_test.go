@@ -932,8 +932,6 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 				})
 				latest = retitle.Seq
 			}
-			// The listing can offer the stored event to the issue worker. Keep that
-			// delivery pending while observing what the listing itself committed.
 			ready := make(chan struct{})
 			rig.w.taskIssues.ready = ready
 			beforeStarts := listedTodoStarts(t, rig.w.pool, root)
