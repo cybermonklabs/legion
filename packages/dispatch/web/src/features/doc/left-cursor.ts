@@ -1,7 +1,7 @@
 import type { CursorReturn } from "@legion/proof-editor";
 
 import { type AnswerPlace, DOCUMENT_PLACE, type LeftCursor, QUESTION } from "../shell/typing-hold";
-import type { EditorConstruction, EditorHandle } from "./editor";
+import type { EditorConstruction } from "./editor";
 
 const ANSWER_BOX = "[data-ask-answer]";
 
@@ -32,7 +32,7 @@ export function cursorLeftIn(construction: EditorConstruction, field: Element): 
 }
 
 export function returnToTheCursor(
-  { returnCursor, view }: Pick<EditorHandle, "returnCursor" | "view">,
+  { returnCursor, view }: EditorConstruction,
   { inView, place }: LeftCursor
 ): CursorReturn {
   if (place === undefined) return "gone";

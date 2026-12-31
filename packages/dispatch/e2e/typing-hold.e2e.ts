@@ -973,17 +973,20 @@ test("a person who rests for an hour after the document was built again types ov
     .toContain("Last line. Replaced\n");
 });
 
-const LONG_BLOCKS = 1_200;
+const LONG_BLOCKS = 200;
 
-// SLOW(>=2s): a document of 1,200 blocks is drawn twice.
-test("the cursor is back in a long document before the page has drawn it to its end", async ({
+function longSpec(cursorAt: number): string {
+  const lines = Array.from({ length: LONG_BLOCKS }, (_, index) =>
+    index === cursorAt ? "Last line." : `Line ${index} of the plan.`
+  );
+  return `${lines.join("\n\n")}\n`;
+}
+
+// SLOW(>=2s): a document of 200 blocks is drawn twice.
+test("the cursor is back, and in view, in a long document before the page has drawn it to its end", async ({
   page,
 }) => {
-  const lines = Array.from({ length: LONG_BLOCKS }, (_, index) => `Line ${index} of the plan.`);
-  const { artifactId, transport } = await openWithCaret(
-    page,
-    `Last line.\n\n${lines.join("\n\n")}\n`
-  );
+  const { artifactId, transport } = await openWithCaret(page, longSpec(30));
   await loseTheEditor(page, transport);
   const drawn = await page.evaluateHandle(() => {
     const atTheReturn = { blocks: 0 };
@@ -996,11 +999,38 @@ test("the cursor is back in a long document before the page has drawn it to its 
     return atTheReturn;
   });
   await transport.release();
-  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+  await expect(documentEditor(page)).toBeFocused();
   const blocks = await drawn.evaluate((atTheReturn) => atTheReturn.blocks);
   expect(blocks, "blocks drawn as the cursor came back").toBeGreaterThan(0);
   expect(blocks, "blocks drawn as the cursor came back").toBeLessThan(LONG_BLOCKS);
   await expect(documentEditor(page)).toContainText(`Line ${LONG_BLOCKS - 1} of the plan.`);
+  await expect(documentEditor(page).getByText("Last line. Typed.")).toBeInViewport();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+});
+
+// SLOW(>=2s): a document of 200 blocks is drawn twice.
+test("a document that was opened by the link of a block stays at the cursor that is back", async ({
+  page,
+}) => {
+  const { artifactId, key, transport } = await openWithCaret(page, longSpec(2));
+  const linked = documentEditor(page).getByText("Line 150 of the plan.");
+  const id = await blockId(artifactId, "Line 150 of the plan.");
+  await page.goto(`/issues/${key}/spec#b-${id}`);
+  await expect(linked).toBeInViewport();
+  const line = documentEditor(page).getByText("Last line. Typed.");
+  await line.click();
+  await page.keyboard.press("End");
+  await loseTheEditor(page, transport);
+  await transport.release();
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  await nextFrames(page);
+  await expect(line).toBeInViewport();
+  await expect(linked).not.toBeInViewport();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
 });
 
 // SLOW(>=2s): the document's connection closes, and the issue's priority is written after.

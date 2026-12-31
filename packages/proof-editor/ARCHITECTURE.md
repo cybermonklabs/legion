@@ -117,6 +117,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
   A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
   Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
+  The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.
 
 ## Build and deploy
 

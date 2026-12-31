@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { AllSelection, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -80,12 +80,21 @@ for (const [name, words, collapsed] of [
 test("the page scrolls to a returned cursor only where its host asks for that", async () => {
   const { copy, place } = await placeIn(THREE, (view) => selectWords(view, "Middle"));
   await withMarksEditor(copy, ({ handle, view }) => {
-    const dispatch = spyOn(view, "dispatch");
-    expect(handle.returnCursor(place, { reveal: false })).toBe("back");
-    expect(handle.returnCursor(place, { reveal: true })).toBe("back");
-    const selected = dispatch.mock.calls.filter(([tr]) => tr.selectionSet);
-    expect(selected.map(([tr]) => tr.scrolledIntoView)).toEqual([false, true]);
-    dispatch.mockRestore();
+    const { dispatch } = view;
+    const selected: { focused: boolean; scrolls: boolean }[] = [];
+    view.dispatch = (tr) => {
+      if (tr.selectionSet)
+        selected.push({ focused: view.hasFocus(), scrolls: tr.scrolledIntoView });
+      dispatch(tr);
+    };
+    for (const reveal of [false, true]) {
+      view.dom.blur();
+      expect(handle.returnCursor(place, { reveal })).toBe("back");
+    }
+    expect(selected, "an editor without the focus scrolls to no selection").toEqual([
+      { focused: true, scrolls: false },
+      { focused: true, scrolls: true },
+    ]);
   });
 });
 
@@ -307,12 +316,12 @@ async function returnedWhileDrawing(
 }
 
 test("a cursor comes back in a text that is still being drawn, with the batch that draws its block", async () => {
-  const { copy, place } = await placeIn(LONG, (view) => selectWords(view, "Line 20 of"));
+  const { copy, place } = await placeIn(LONG, (view) => selectWords(view, "Line 8 of"));
   const batches = await returnedWhileDrawing(copy, place, {
     then: (view) => {
       expect(view.state.doc.childCount).toBe(400);
       const { from, to } = view.state.selection;
-      expect(view.state.doc.textBetween(from, to), "the later batches leave it").toBe("Line 20 of");
+      expect(view.state.doc.textBetween(from, to), "the later batches leave it").toBe("Line 8 of");
       expect(view.hasFocus()).toBe(true);
     },
   });

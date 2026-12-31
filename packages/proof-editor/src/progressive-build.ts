@@ -17,7 +17,6 @@ import { publishUndrawnBlocks, type UndrawnNode, undrawnBlocksChanged } from "./
 // biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type.
 export type ProsemirrorMapping = Map<Y.AbstractType<any>, ProseMirrorNode | ProseMirrorNode[]>;
 
-/** What y-prosemirror finds a place in a text by. */
 export interface TextBinding {
   readonly doc: Y.Doc;
   readonly mapping: ProsemirrorMapping;
@@ -235,7 +234,6 @@ function startOf(doc: ProseMirrorNode, index: number): number {
 
 const building = new WeakMap<EditorView, TextBinding>();
 
-/** The binding of a text that is still being drawn, over the blocks that are drawn so far. */
 export function bindingOfTheBuild(view: EditorView): TextBinding | undefined {
   return building.get(view);
 }

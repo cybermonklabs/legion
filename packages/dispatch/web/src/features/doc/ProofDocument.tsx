@@ -1,6 +1,5 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { innermostModal } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -97,7 +96,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
-import { afterTheLastDialog } from "./after-dialogs";
+import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
@@ -351,6 +350,7 @@ export function ProofDocument({
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
+  const cursorIsBackRef = useRef(false);
   const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const [cursorGone, setCursorGone] = useState(false);
@@ -852,13 +852,15 @@ export function ProofDocument({
     [leaveTheCursor]
   );
 
-  const returnTheCursor = useEffectEvent(
-    (editor: EditorConstruction | EditorHandle | undefined = editorHandle) => {
-      if (editor === undefined || innermostModal() !== null) return;
-      const cursor = leftCursor(editor.view.dom);
-      if (cursor !== undefined) setCursorGone(returnToTheCursor(editor, cursor) === "gone");
-    }
-  );
+  const returnTheCursor = useCallback(() => {
+    const construction = constructionRef.current;
+    if (construction === undefined) return;
+    const cursor = leftCursor(construction.view.dom);
+    if (cursor === undefined || aDialogIsOpen()) return;
+    const answer = returnToTheCursor(construction, cursor);
+    if (answer === "back") cursorIsBackRef.current = true;
+    setCursorGone(answer === "gone");
+  }, []);
 
   useEffect(() => {
     const parent = root.current;
@@ -927,6 +929,7 @@ export function ProofDocument({
       }
       setEditorHandle((current) => (current === tornDown ? undefined : current));
       setCursorGone(false);
+      cursorIsBackRef.current = false;
       if (handedOver) onEditorHandleRef.current?.(undefined);
       handedOver = false;
       disposeEditorBindings = undefined;
@@ -938,7 +941,7 @@ export function ProofDocument({
       handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
       handle.setBlockMarks(blockMarksRef.current);
       let bound = true;
-      if (page && leftCursor(handle.view.dom) === undefined) {
+      if (page && !cursorIsBackRef.current && leftCursor(handle.view.dom) === undefined) {
         followedHashRef.current = undefined;
         followBlockHash(handle);
       }
@@ -1234,7 +1237,7 @@ export function ProofDocument({
                   built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
                 onBatch: () => () => {
-                  if (mounted && document === connection) returnTheCursor(construction);
+                  if (mounted && document === connection) returnTheCursor();
                 },
                 undo,
                 ydoc: connection.doc,
@@ -1289,6 +1292,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    returnTheCursor,
     undo,
     whenSent,
   ]);
@@ -1310,10 +1314,8 @@ export function ProofDocument({
     wasClosedRef.current = isClosed;
   }, [isClosed, leaveTheCursor, liveAccess, readmit]);
 
-  useEffect(() => {
-    returnTheCursor();
-  });
-  useEffect(() => afterTheLastDialog(() => returnTheCursor()), []);
+  useEffect(returnTheCursor);
+  useEffect(() => afterTheLastDialog(returnTheCursor), [returnTheCursor]);
 
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);

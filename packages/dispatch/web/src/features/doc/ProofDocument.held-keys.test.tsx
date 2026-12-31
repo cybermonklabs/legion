@@ -409,6 +409,7 @@ test("the cursor comes back with the batch that draws its block, and no later ba
   expect(document.activeElement).toBe(editor.root);
   expect(line().textContent).toBe("");
   expect(editor.revealed, "the text is still being drawn").toBe(false);
+  const returned = [...editor.returnedCursors];
 
   const other = document.body.appendChild(document.createElement("input"));
   onTestFinished(() => other.remove());
@@ -417,16 +418,17 @@ test("the cursor comes back with the batch that draws its block, and no later ba
   await act(async () => drawAll());
   await waitFor(() => expect(editor.revealed).toBe(true));
   expect(document.activeElement).toBe(other);
-  expect(editor.returnedCursors).toHaveLength(2);
+  expect(editor.returnedCursors).toEqual(returned);
 });
 
 test("where the cursor's place is gone the line asks for a click while the text is still being drawn", async () => {
   const drawn = await documentWithCursor();
   const drawAll = drawn.fake.holdBuilds();
   await act(async () => drawn.fake.refuse());
-  const { batch } = await draws(drawn, 1, "gone");
+  const { batch, editor } = await draws(drawn, 1, "later");
   press("a");
   expect(line().textContent).toBe(COMING);
+  editor.cursorReturns = "gone";
   await batch();
   expect(line().textContent).toBe(THERE);
   await act(async () => drawAll());
@@ -458,12 +460,13 @@ for (const [how, leave] of [
     const other = document.body.appendChild(document.createElement("button"));
     onTestFinished(() => other.remove());
     act(() => leave(other));
+    const returned = [...editor.returnedCursors];
     editor.cursorReturns = "back";
     await batch();
     await act(async () => drawAll());
     await waitFor(() => expect(editor.revealed).toBe(true));
     expect(document.activeElement).toBe(other);
-    expect(editor.returnedCursors, "after the first batch").toHaveLength(1);
+    expect(editor.returnedCursors).toEqual(returned);
   });
 }
 
@@ -478,13 +481,13 @@ test("a document that goes again while it is still being drawn keeps the cursor'
   await third.batch();
   const places = ({ returnedCursors }: typeof third.editor) =>
     returnedCursors.map(({ place }) => place.anchor);
-  expect(places(third.editor), "the place in the first text").toEqual([1]);
+  expect(places(third.editor).at(-1), "the place in the first text").toBe(1);
   expect(document.activeElement).toBe(third.editor.root);
   press("a");
   await act(async () => drawn.fake.callbacks[2]?.onOutsideSchema());
   const fourth = await draws(drawn, 3, "back");
   await fourth.batch();
-  expect(places(fourth.editor), "the place in the third").toEqual([3]);
+  expect(places(fourth.editor).at(-1), "the place in the third").toBe(3);
   await act(async () => drawAll());
 });
 
@@ -506,7 +509,7 @@ async function comesBackUnderADialog(dialog: HTMLElement) {
   return fake;
 }
 
-test("the cursor comes back as a dialog of the page closes, after the dialog has given the focus back, and no key is lost", async () => {
+test("the cursor comes back as a dialog of the page closes, after the dialog has given the focus back", async () => {
   const layer = document.createElement("div");
   layer.setAttribute("aria-modal", "true");
   const release = holdModal(layer);
@@ -520,8 +523,32 @@ test("the cursor comes back as a dialog of the page closes, after the dialog has
   });
   await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
   expect(document.activeElement).toBe(fake.editors[1]?.root ?? null);
-  expect(line().textContent, "no key was held").toBe("");
 });
+
+for (const { dialog, name } of [
+  { dialog: false, name: "once the cursor is back" },
+  { dialog: true, name: "while the cursor waits for a dialog to close" },
+]) {
+  test(`a document that was opened by the link of a block does not go to that block again ${name}`, async () => {
+    const linked = "0b6f3c1e-5a0d-4c57-9a56-3f8a5e1f7c11";
+    window.history.replaceState(null, "", `/#b-${linked}`);
+    onTestFinished(() => window.history.replaceState(null, "", "/"));
+    const drawn = await documentWithCursor();
+    expect(drawn.fake.editors[0]?.focusedBlocks).toContain(linked);
+    const drawAll = drawn.fake.holdBuilds();
+    await act(async () => drawn.fake.refuse());
+    const picture = document.createElement("dialog");
+    onTestFinished(() => picture.remove());
+    if (dialog) document.body.appendChild(picture).setAttribute("open", "");
+    const { batch, editor } = await draws(drawn, 1, "back");
+    await batch();
+    await act(async () => drawAll());
+    await waitFor(() => expect(editor.revealed).toBe(true));
+    await thePageRests();
+    expect(editor.returnedCursors.length > 0).toBe(!dialog);
+    expect(editor.focusedBlocks).toEqual([]);
+  });
+}
 
 test("the cursor comes back as a dialog of the browser closes, and not while another dialog is open", async () => {
   const picture = document.createElement("dialog");

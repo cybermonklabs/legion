@@ -17,9 +17,6 @@ import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { bindingOfTheBuild, type TextBinding } from "./progressive-build";
 
-/** A selection as it can be found again in another copy of the document: the Yjs relative position
- *  of each end, and the id of the block there, since an upload writes other blocks into the
- *  elements that are there. */
 export interface CursorPlace {
   readonly anchor: unknown;
   readonly anchorBlock: string | null;
@@ -28,8 +25,6 @@ export interface CursorPlace {
   readonly type: string;
 }
 
-/** What became of a cursor that was to come back: "later" where the text does not take it yet, since
- *  its block is still to be drawn or the text is only read, and "gone" where its place is. */
 export type CursorReturn = "back" | "gone" | "later";
 
 interface PlaceInYjs {
@@ -188,9 +183,8 @@ export function returnCursor(
   if (view.isDestroyed || !view.editable) return "later";
   const selection = selectionNow(view, place);
   if (selection === "gone" || selection === "later") return selection;
-  const { tr } = view.state;
-  tr.setSelection(selection);
-  view.dispatch(reveal ? tr.scrollIntoView() : tr);
   view.focus();
+  const tr = view.state.tr.setSelection(selection);
+  view.dispatch(reveal ? tr.scrollIntoView() : tr);
   return "back";
 }

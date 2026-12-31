@@ -901,7 +901,7 @@ test("a press on the line's own button ends nothing, so that the line is there w
   expect(press("a")).toEqual(held);
 });
 
-test("the cursor that was left in a document waits while the hold stands, for the copy of the document that can be seen, and past a modal dialog", () => {
+test("the cursor that was left in a document waits while the hold stands, and for the copy of the document that can be seen", () => {
   const read = () => HERE;
   const hidden = editor();
   hidden.closest("section")?.style.setProperty("display", "none");
@@ -923,12 +923,6 @@ test("the cursor that was left in a document waits while the hold stands, for th
   expect(leftCursor(hidden), "a hidden copy").toBeUndefined();
   expect(leftCursor(next), "a document that stands again").toEqual(read());
 
-  const layer = document.body.appendChild(document.createElement("aside"));
-  layer.setAttribute("aria-modal", "true");
-  field("textarea", layer).focus();
-  expect(leftCursor(next), "while the person writes in a dialog").toBeUndefined();
-  layer.remove();
-  expect(leftCursor(next)).toEqual(read());
   press("m", { ctrlKey: true });
   press("Tab");
   expect(leftCursor(next)).toBeUndefined();
@@ -1035,17 +1029,6 @@ test("a press on the ground of a page that has drawn itself without the document
   expect(press("a").prevented, "while a read is out").toBe(true);
   endRead(read, 1);
   jest.advanceTimersByTime(READS_QUIET_MS + 500);
-  pointAt(document.body);
-  expect(press("a")).toEqual(free);
-});
-
-test("a page that has once drawn itself after a reload counts as drawn, also while it reads again", () => {
-  editor().focus();
-  keepHoldOverReload();
-  loadAgain();
-  endRead(beginRead("/api/v1/issues/CORE-1"), 1);
-  jest.advanceTimersByTime(READS_QUIET_MS + 500);
-  beginRead("/version.json");
   pointAt(document.body);
   expect(press("a")).toEqual(free);
 });

@@ -1,5 +1,5 @@
 import type { CursorPlace } from "@legion/proof-editor";
-import { armsListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { armListTabExit, armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { FIRST_LOAD_CAP_MS, readsAreQuiet } from "../../lib/read-observation";
@@ -34,14 +34,12 @@ export interface AnswerPlace {
 export interface LeftCursor {
   readonly at: { readonly left: number; readonly top: number } | undefined;
   readonly inView: boolean;
-  /** None where the field that had the cursor is neither the text nor an answer box. */
   readonly place: AnswerPlace | { readonly text: CursorPlace } | undefined;
 }
 
 export interface HeldKeys {
   readonly at: LeftCursor["at"];
   readonly document: string;
-  /** The block of the question whose answer box had the cursor. */
   readonly question: string | undefined;
 }
 
@@ -191,7 +189,6 @@ function leftByThePerson(at: Typing): boolean {
   );
 }
 
-/** Whether the next key is held, since the text that had the cursor takes none. */
 export function held(): boolean {
   if (typing === undefined || holdsCursor(typing)) return false;
   if (leftByThePerson(typing)) {
@@ -295,7 +292,6 @@ function onInput(event: Event): void {
   }
 }
 
-/** The copy of a document that a person can see, since a page keeps others of it hidden. */
 export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
   const places = document.querySelectorAll<HTMLElement>(
     `[${DOCUMENT_PLACE}="${CSS.escape(artifactId)}"]`
@@ -303,9 +299,6 @@ export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
   return [...places].find((place) => place.checkVisibility?.() !== false);
 }
 
-/** Whether a page that has just loaded again may still draw the document that had the cursor. Once
- *  it counts as drawn it does so for this load, whatever it reads later, so that a click does what
- *  the line said. */
 export function pageStillDraws(): boolean {
   return drawing !== undefined;
 }
@@ -351,6 +344,9 @@ function onPressEnd(event: MouseEvent): void {
 function onFocus({ target }: Event): void {
   if (!(target instanceof Element)) return;
   const next = typingAt(target);
+  if (next !== undefined && typing?.phase === "lost, Tab leaves") {
+    armListTabExit(target as HTMLElement);
+  }
   if (typing === undefined || next !== undefined || (!isLost(typing) && stands(typing))) {
     setTyping(next);
   } else {
@@ -373,10 +369,8 @@ export function leaveCursor(text: Element, read: (field: Element) => LeftCursor)
   }
 }
 
-/** The cursor that waits for the text to take keys again, for the editor of the copy that it left. */
 export function leftCursor(text: Element): LeftCursor | undefined {
   if (!held() || typing === undefined) return undefined;
-  if (modalOver(document.activeElement) !== undefined) return undefined;
   const copy = typing.place?.isConnected ? typing.place : shownPlaceOf(typing.document);
   const shows = copy?.getAttribute(DOCUMENT_PLACE) === typing.document && copy.contains(text);
   return shows ? typing.cursor : undefined;
@@ -393,7 +387,6 @@ export function heldKeysNow(): HeldKeys | undefined {
   return heldKeys;
 }
 
-/** Hears that the page goes away for a reload of its own, while the cursor can still be read. */
 export function onLeaving(leave: () => void): () => void {
   leavers.add(leave);
   return () => {
@@ -401,8 +394,6 @@ export function onLeaving(leave: () => void): () => void {
   };
 }
 
-/** Says that the page reloads by itself now. The hold is kept as the page goes, not here: until the
- *  server answers, the person types on in the old page. */
 export function keepHoldOverReload(): void {
   forgetOwnReload();
   ownReload = setTimeout(forgetOwnReload, RELOAD_COMES_WITHIN_MS);
