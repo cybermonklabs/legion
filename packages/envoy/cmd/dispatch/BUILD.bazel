@@ -1579,11 +1579,13 @@ _TWOBUILD_LONG_CASES = [
 ]
 
 # keep
-_CORPUS_FIXTURE = dict(
+postgres_test_fixture(
+    name = "dispatch_previous_corpus",
     testonly = True,
     commit = _CURRENT_COMMIT,
     inner = ":dispatch_twobuild_inner",
     plain = ":dispatch_twobuild_plain",
+    previous = "//packages/envoy/scripts:dispatch_previous_release",
     runner = "build-corpus-fixture.sh",
     stamped = ":dispatch_test_current",
     tags = ["manual"],
@@ -1592,16 +1594,16 @@ _CORPUS_FIXTURE = dict(
 
 # keep
 postgres_test_fixture(
-    name = "dispatch_previous_corpus",
-    previous = "//packages/envoy/scripts:dispatch_previous_release",
-    **_CORPUS_FIXTURE
-)
-
-# keep
-postgres_test_fixture(
     name = "dispatch_same_corpus",
+    testonly = True,
+    commit = _CURRENT_COMMIT,
+    inner = ":dispatch_twobuild_inner",
+    plain = ":dispatch_twobuild_plain",
     previous = ":dispatch_current_build",
-    **_CORPUS_FIXTURE
+    runner = "build-corpus-fixture.sh",
+    stamped = ":dispatch_test_current",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
 )
 
 # keep
