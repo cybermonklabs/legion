@@ -22,16 +22,18 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 	w := newWorld(t)
 	w.exec(`
 		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, question, finished_at)
-		select id::uuid, now() - ago::interval, 'DEMO', 'DEMO-41', session, 'refused', 'A question', now()
+		select id::uuid, now() - ago::interval, 'DEMO', 'DEMO-41', session, 'refused', 'A question', now() - ago::interval + took::interval
 		from (values
-			('00000001-0000-4000-8000-000000000000', '5 hours', 'one'),
-			('00000002-0000-4000-8000-000000000000', '4 hours', 'one'),
-			('00000003-0000-4000-8000-000000000000', '3 hours', 'one'),
-			('00000004-0000-4000-8000-000000000000', '3 hours', 'late'),
-			('00000005-0000-4000-8000-000000000000', '15 days', 'one')
-		) refusals (id, ago, session);
+			('00000001-0000-4000-8000-000000000000', '5 hours', 'one', '5 seconds'),
+			('00000002-0000-4000-8000-000000000000', '4 hours', 'one', '5 seconds'),
+			('00000003-0000-4000-8000-000000000000', '3 hours', 'one', '5 seconds'),
+			('00000004-0000-4000-8000-000000000000', '3 hours', 'late', '5 seconds'),
+			('00000005-0000-4000-8000-000000000000', '15 days', 'one', '5 seconds'),
+			('00000006-0000-4000-8000-000000000000', '2 hours', 'both', '5 seconds'),
+			('00000007-0000-4000-8000-000000000000', '119 minutes 54 seconds', 'both', '12 seconds')
+		) refusals (id, ago, session, took);
 		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, refusal_id, refusal_unknown, finished_at)
-		select gen_random_uuid(), now() - ago::interval, 'DEMO', 'DEMO-41', session, 'forced', refusal::uuid, unknown, now()
+		select gen_random_uuid(), now() - ago::interval, 'DEMO', 'DEMO-41', session, 'forced', refusal::uuid, unknown, now() - ago::interval
 		from (values
 			('00000001-0000-4000-8000-000000000000', '280 minutes', 'one', false),
 			('00000001-0000-4000-8000-000000000000', '270 minutes', 'one', false),
@@ -39,7 +41,9 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 			(null, '170 minutes', 'one', false),
 			(null, '170 minutes', 'another', false),
 			(null, '110 minutes', 'late', false),
-			(null, '175 minutes', 'late', true)
+			(null, '175 minutes', 'late', true),
+			(null, '119 minutes 52 seconds', 'both', false),
+			('00000007-0000-4000-8000-000000000000', '119 minutes 40 seconds', 'both', false)
 		) forces (refusal, ago, session, unknown);
 		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, reason, finished_at)
 		select gen_random_uuid(), now(), 'DEMO', 'DEMO-41', 'one', 'not_made', reason, now()
@@ -69,7 +73,7 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[key]counts{
-		{}: {1, 0}, {"refused", ""}: {4, 3}, {"forced", ""}: {7, 0},
+		{}: {1, 0}, {"refused", ""}: {6, 5}, {"forced", ""}: {9, 0},
 		{"not_made", "time"}: {1, 0}, {"not_made", "unread"}: {1, 0}, {"not_made", "search"}: {1, 0}, {"not_made", "model"}: {1, 0},
 		{"not_made", "start"}: {1, 0}, {"not_made", "private"}: {1, 0}, {"not_made", "off"}: {2, 0},
 	}
@@ -89,17 +93,17 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 		}
 		return len(refusals)
 	}
-	if count := drawn(); count != 4 {
-		t.Errorf("the draw gives %d refusals, want the 4 of the last 14 days", count)
+	if count := drawn(); count != 6 {
+		t.Errorf("the draw gives %d refusals, want the 6 of the last 14 days", count)
 	}
 	w.exec(`
 		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, question, finished_at)
 		select gen_random_uuid(), now(), 'OTHER', 'OTHER-1', 'one', 'refused', 'A question', now() from generate_series(1, 50)`)
 	if count := drawn(); count != 40 {
-		t.Errorf("the draw gives %d of 54 refusals, want 40", count)
+		t.Errorf("the draw gives %d of 56 refusals, want 40", count)
 	}
 	w.exec(`update projects set owner = 'dana@example.com', visibility = 'private' where key = 'OTHER'`)
-	if count := drawn(); count != 4 {
-		t.Errorf("the draw gives %d refusals beside those of a private project, want 4", count)
+	if count := drawn(); count != 6 {
+		t.Errorf("the draw gives %d refusals beside those of a private project, want 6", count)
 	}
 }

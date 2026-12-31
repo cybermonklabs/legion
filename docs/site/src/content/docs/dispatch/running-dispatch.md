@@ -514,6 +514,7 @@ Before `dispatch ask` creates a question, Dispatch can compare it with the quest
 It is off until you set its model group, `DISPATCH_ASK_COMPARE_MODEL_*`, and on whenever it is set.
 The group takes the same settings as the one of [Rewrite and Define](#rewrite-and-define), and a group set in part stops Dispatch from starting.
 To switch the comparison off, unset the group and restart Dispatch.
+Where only this group uses the keyless Azure sign-in, unset the sign-in too, because Dispatch does not start with one that nothing uses.
 
 ## Command-bar runs
 

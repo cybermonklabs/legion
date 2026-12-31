@@ -339,6 +339,7 @@ option costs in its description.
 Before it creates your question, `dispatch ask` has Dispatch compare it with the questions that a person already answered in the project and on the parent issue.
 If an earlier answer may settle yours, the command creates no question, notifies nobody and exits 1.
 It prints up to five earlier questions with their answers, dates and links, and the person's own answers first.
+A line that starts with `|` goes on with the question or the answer above it, whatever it says.
 
 1. Read each answer.
    It allows only what it names: an approval of one pull request, file or run approves no other, unless the answer states a rule for them all.

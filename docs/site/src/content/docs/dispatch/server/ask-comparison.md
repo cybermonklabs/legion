@@ -41,6 +41,8 @@ Set the model group `DISPATCH_ASK_COMPARE_MODEL_*`, which takes the same setting
 The comparison also needs the embedder, because it finds the earlier questions by meaning.
 
 To switch the comparison off, unset the whole group and restart the same release.
+Where the group's kind is `azure` and neither the embedder nor another model group uses the keyless Azure sign-in, unset that too: `DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`.
+Dispatch does not start with a sign-in that nothing uses.
 Each question is then created without a comparison, and its record gives the reason `off`.
 A group set in part stops Dispatch from starting.
 
@@ -70,14 +72,15 @@ Each process paces its own calls, so the provider must allow that quota once for
 ### The record
 
 The table `ask_comparisons` holds one row for each question that `dispatch ask` sends.
+The outcome is stored before the question is created, so `ask_id` says whether a question came of it.
 A row's `outcome` is one of these:
 
 | `outcome` | What happened |
 | --- | --- |
 | `refused` | The question was refused. `named` holds the earlier questions that settle it, and `question` the refused text with credentials replaced. |
-| `no_match` | No earlier answer settles the question, so it was created. |
-| `agent_only` | Only answers that an agent gave for a person settle it, so it was created. |
-| `not_made` | The question was created without a comparison. `reason` says why. |
+| `no_match` | No earlier answer settles the question, so nothing refuses it. |
+| `agent_only` | Only answers that an agent gave for a person settle it, so nothing refuses it. |
+| `not_made` | The question was not compared, so nothing refuses it. `reason` says why. |
 | `forced` | The question was created with `--force`. `refusal_id` holds the refusal that the command named, and `refusal_unknown` is true where it named none of this session. |
 | none | The comparison started, and nothing ended it: the command stopped before the create, or the server stopped. |
 
@@ -111,6 +114,8 @@ A `not_made` row has one of these reasons:
 Alert on the share of comparisons whose last line says `not_made`, because nobody else reports that failure: the questions still arrive.
 Leave the reason `private` and the outcome `forced` out of both numbers.
 Count `off`, which on a server that should compare means that its model group is gone.
+Count also each warning `dispatch: could not tie an ask comparison to its question` as a question without a comparison.
+Where every write to `ask_comparisons` fails, that warning is the only line, and the share alone says nothing.
 
 ### Counting the refusals
 
@@ -126,9 +131,9 @@ with forced as (
     where not f.refusal_unknown
       and r.session = f.session
       and r.outcome = 'refused'
-      and r.created_at <= f.created_at
-      and r.created_at >= f.created_at - interval '1 hour'
-    order by r.created_at desc, r.id
+      and r.finished_at <= f.created_at
+      and r.finished_at >= f.created_at - interval '1 hour'
+    order by r.finished_at desc, r.id
     limit 1
   ) last_refusal on true
   where f.outcome = 'forced'
@@ -163,7 +168,7 @@ order by random()
 limit 40;
 ```
 
-`named` holds the ids of the earlier questions that the model named, best first.
+`named` holds the ids of the earlier questions that the model named.
 Read each question with its whole answer by `dispatch api --path /api/v1/asks/<id>`.
 A refusal is right where one of those answers decides what the new question asks, and leaves the person nothing to judge.
 Look also at what happened next: a refused question that nobody asked again, and that no earlier answer settles, is a decision that nobody made.
