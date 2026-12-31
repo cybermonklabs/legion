@@ -270,6 +270,12 @@ type heredoc struct {
 
 var placeholder = regexp.MustCompile(`^<[A-Za-z][\w .-]{0,60}>`)
 
+var printfVerb = regexp.MustCompile(`%(?:\[\d+\])?[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[a-zA-Z]`)
+
+func opaqueText(text string) bool {
+	return (strings.ContainsAny(text, "${}(") && !strings.HasPrefix(text, "-")) || printfVerb.MatchString(text)
+}
+
 func (r *reader) shell(t span, p place, depth int) {
 	if depth > 8 || !strings.Contains(t.s, "envoy") {
 		return
@@ -510,6 +516,9 @@ loop:
 	w.end = sp.t.at(last) + 1
 	if len(pos) > 0 {
 		w.end = pos[len(pos)-1] + 1
+	}
+	if printfVerb.MatchString(w.text) || (strings.ContainsAny(w.text, "{}") && w.text != "{" && w.text != "}") {
+		w.opaque = true
 	}
 	if strings.Contains(w.text, "envoy") {
 		w.source = span{s: w.text, pos: pos}
@@ -883,7 +892,7 @@ func yamlStart(t span, lines []int, n *yaml.Node) int {
 func yamlWord(t span, lines []int, n *yaml.Node) word {
 	ys := yamlSpan(t, lines, n)
 	text := n.Value
-	return word{text: text, opaque: strings.ContainsAny(text, "${}(") && !strings.HasPrefix(text, "-"), assign: assignment.MatchString(text), at: ys.at(0), end: ys.at(max(0, len(text)-1)) + 1, source: ys}
+	return word{text: text, opaque: opaqueText(text), assign: assignment.MatchString(text), at: ys.at(0), end: ys.at(max(0, len(text)-1)) + 1, source: ys}
 }
 
 func constant(s string, at int) span {

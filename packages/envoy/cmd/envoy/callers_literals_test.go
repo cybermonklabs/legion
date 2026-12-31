@@ -446,7 +446,7 @@ func literalWord(tk *lexToken) word {
 		at, end = tk.lit.at(0), tk.lit.at(max(0, len(tk.lit.s)-1))+1
 	}
 	text := tk.text
-	return word{text: text, opaque: strings.ContainsAny(text, "${}(") && !strings.HasPrefix(text, "-"), assign: assignment.MatchString(text), at: at, end: end, source: tk.lit}
+	return word{text: text, opaque: opaqueText(text), assign: assignment.MatchString(text), at: at, end: end, source: tk.lit}
 }
 
 func (x *tokenReader) words(f *frame, splice bool) ([]word, []*lexToken, bool) {

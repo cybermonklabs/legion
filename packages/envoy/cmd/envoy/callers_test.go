@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/spf13/cobra"
@@ -57,12 +58,28 @@ var notCommands = []notCommand{
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats older retention durable deleted`", "the stream keeper's cleanup log"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats older retention durable left in place:", "the stream keeper's warning when it keeps an older durable"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats async error`", "the listener's log during a missing grant"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper may not raise a bucket under its grant;", "the stream keeper's warning when its grant refuses a bucket, quoted across two lines"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "logs `envoy nats keeper could not raise a", "the stream keeper's failed bucket replication log, quoted across two lines"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats stream retention switched; the", "the stream keeper's log when it switches the stream to interest retention"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "leaves the stream as it is (`envoy nats stream", "the stream keeper's warning when no retention durable covers a subject"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "blocks the switch (`envoy", "the stream keeper's error when a durable of this build's name has other settings"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "is logged (`envoy nats", "the stream keeper's log when the grant refuses the retention durable"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "logs one of `envoy nats", "the stream keeper's warning when the durable is not created before the stream's ensure"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats retention durable not", "the stream keeper's warning when the durable is not created before its stream pass"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats stream not ensured once its retention", "the stream keeper's warning when the stream is not ensured after it takes the durable on"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "or `envoy nats stream retention", "the stream keeper's warning when the switch to interest retention fails"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats stream runs interest retention at a lower generation", "the log of a listener that leaves a lower generation's interest stream as it is"},
 	{"docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md", "`envoy nats disconnected`", "the bus log that the test reads as evidence of disconnection"},
 	{"docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md", "`envoy nats reconnected`", "the bus log that the test reads as evidence of reconnection"},
 	{"docs/testing/the-store-audit.md", "`envoy nats reconnected`", "the reconnect log that the store audit reads"},
 	{"packages/envoy/cmd/listener/README.md", "`envoy nats credential refused at start; trying again`", "the listener's retry warning at startup"},
 	{"packages/envoy/docs/architecture.md", "`envoy census record`", "the listener's census log message"},
 	{"packages/envoy/docs/architecture.md", "`envoy nats reconnect hooks have not succeeded`", "the listener log that triggers the reconnect alarm"},
+	{"packages/envoy/.changes/unreleased/INFRA-8286-Added-20261222-120000.yaml", "`envoy census record`", "the listener's census log message, which this change's release note names"},
+	{"packages/envoy/.changes/unreleased/pr4296-Fixed-20261117-004543.yaml", "`envoy nats async error`", "the connection's warning for a refused bucket read, which this change's release note names"},
+	{"packages/envoy/.changes/unreleased/pr4343-start-waits-on-the-cluster.yaml", "`envoy nats kv bucket not applied yet, waiting`", "the start's log while a bucket's raised copies apply, which this change's release note names"},
+	{"packages/envoy/.changes/unreleased/pr4343-start-waits-on-the-cluster.yaml", "`envoy nats stream has no leader yet, waiting`", "the start's log while the raised stream elects its leader, which this change's release note names"},
+	{"packages/envoy/infra/gcp/natshub_listener_test.go", "example.invalid/envoy --privileged x", "a listener image name with a space, which the test holds the image check to refuse; envoy is the image's last path segment, not a command"},
 }
 
 type unreadPath struct{ prefix, why string }
@@ -586,6 +603,28 @@ func TestTheFormCheckSaysUnknownWhenItReadsNothing(t *testing.T) {
 	} {
 		if _, err := newFormCheck(migration).tree(root, tc.tracked); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 			t.Errorf("the check of %v returned %v, want %s", tc.tracked, err, tc.want)
+		}
+	}
+}
+
+// TestTheFormCheckReadsALongLineInLinearTime reads lines of about a megabyte in each place, so a
+// reader that slows down on long lines, such as the 731 KB single-line file in the repository,
+// fails here.
+func TestTheFormCheckReadsALongLineInLinearTime(t *testing.T) {
+	check := newFormCheck(migration)
+	for _, tc := range []struct{ path, text string }{
+		{"docs/a.md", strings.Repeat("Run `envoy session list --json` now. ", 28000) + "\n"},
+		{"scripts/a.sh", strings.Repeat("envoy session list --dir /a/b; ", 34000) + "\n"},
+		{"cmd/a/main.go", `s := "` + strings.Repeat(`envoy session list --dir /a/b\n`, 34000) + "\"\n"},
+		{"src/a.ts", "const s = [" + strings.Repeat(`"envoy", "session", "list", `, 34000) + "]\n"},
+		{"scripts/a.py", "s = '" + strings.Repeat(`envoy session list \"x\" `, 40000) + "'\n"},
+		{"deploy/a.json", `{"a": "` + strings.Repeat("envoy ps is the old form. ", 40000) + `", "command": ["envoy", "session", "list"]}` + "\n"},
+		{"deploy/a.yaml", "a: [" + strings.Repeat("envoy, session, list, ", 45000) + "]\n"},
+	} {
+		started := time.Now()
+		found := check.text(tc.path, []byte(tc.text))
+		if took := time.Since(started); took > 10*time.Second || len(found.forms) != 0 {
+			t.Errorf("%s: the check read %d bytes in %v and found %d forms, want under 10s and none", tc.path, len(tc.text), took, len(found.forms))
 		}
 	}
 }
