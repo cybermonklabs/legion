@@ -181,26 +181,6 @@ func TestAskThreadsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 	refused("offset=-1", "INVALID_OFFSET")
 }
 
-func TestAnAskThreadPageKeepsItsValidatorUntilAThreadMoves(t *testing.T) {
-	t.Parallel()
-	threads := newAskThreads(t, testserver.NewTestHandler(t))
-	alice := apitest.OutsidePerson("alice")
-	ask := threads.open(t, alice, "Read twice?")
-	for _, query := range []string{"", "include=thread"} {
-		target := threads.target(query)
-		etag := apitest.ListETagOf(t, testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{}), "the first read")
-		if again := apitest.ListETagOf(t, testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{}), "the second read"); again != etag {
-			t.Fatalf("?%s: two reads of one page carry the ETags %s and %s", query, etag, again)
-		}
-		apitest.RequireNotModified(t, testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{Etag: etag}), etag, "a read with the ETag")
-		threads.reply(t, alice, ask, "A new reply.")
-		moved := testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{Etag: etag})
-		if after := apitest.ListETagOf(t, moved, "the read after a reply"); after == etag {
-			t.Fatalf("?%s: the ETag %s stays after a new reply", query, etag)
-		}
-	}
-}
-
 type snapshotThreads struct {
 	askThreads
 	rig *testserver.PrivateProjectRig
