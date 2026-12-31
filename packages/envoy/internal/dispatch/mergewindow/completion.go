@@ -740,11 +740,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	for _, c := range admissions {
 		byNumber[c.Number] = c
 	}
-	// A read draft's questions decide only its own verdict, which is Not judged while one of them
-	// has no answer, so they leave the pass complete for every other pull request's wait.
 	passIncomplete := false
-	for i, qs := range x.questions {
-		if !w.readDraft(i) && slices.ContainsFunc(qs, func(q question) bool { return !q.noHead && !answered(a[q.key]) }) {
+	for _, qs := range x.questions {
+		if slices.ContainsFunc(qs, func(q question) bool { return !q.noHead && !answered(a[q.key]) }) {
 			passIncomplete = true
 			break
 		}
