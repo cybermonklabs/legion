@@ -1,4 +1,4 @@
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
   AskThreadPage,
@@ -512,6 +512,10 @@ export function isReadRefusal(error: unknown): boolean {
     error.status !== 408 &&
     error.status !== 429
   );
+}
+
+export function isMissingOrForbidden(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
 
 export function isRetryableQueryError(error: unknown): boolean {

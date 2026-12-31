@@ -483,9 +483,7 @@ func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the release did not finish")
 	}
-	if !mark.held() {
-		t.Fatal("the release's finish cleared the mark, which holds every start until the process ends")
-	}
+	testwait.Eventually(t, "the release's finish to end its pause without a boot", func() bool { return !mark.held() })
 	if round := r.AskRound(); round != "" {
 		t.Fatalf("the finished release takes answers under %q, want no round", round)
 	}

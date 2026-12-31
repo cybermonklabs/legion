@@ -217,13 +217,15 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 	for _, row := range []struct {
 		name, subject string
 		state         sendState
+		unjudged      error
 		want          bool
 	}{
-		{"a wake that has no answer", laneWakeSubject(), lost, true},
-		{"a session's copy that has no answer", laneReaderSubject(), lost, true},
-		{"a wake that arrived", laneWakeSubject(), reached, true},
-		{"a wake that never went", laneWakeSubject(), unsent, false},
-		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, false},
+		{"a wake that has no answer", laneWakeSubject(), lost, nil, true},
+		{"a session's copy that has no answer", laneReaderSubject(), lost, nil, true},
+		{"a wake that arrived", laneWakeSubject(), reached, nil, true},
+		{"a wake that never went", laneWakeSubject(), unsent, nil, false},
+		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, nil, false},
+		{"a copy that nobody could judge", laneReaderSubject(), failed, errors.New("no answer"), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,7 +234,7 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 			event := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 1}}}
 			event.sends = []*chainSend{
 				{event: event, dest: destination{subject: laneSubjects()[0]}, state: unsent},
-				{event: event, dest: destination{subject: row.subject}, state: row.state},
+				{event: event, dest: destination{subject: row.subject, unjudged: row.unjudged}, state: row.state, err: row.unjudged},
 			}
 			if strings.HasPrefix(row.subject, contracts.RoleTopicPrefix) {
 				event.sends[1].dest.forward = &roleForward{err: errors.New("the holder does not answer")}
