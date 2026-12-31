@@ -144,6 +144,7 @@ const (
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
+	DependencyTreeLockNamespace    int32 = 0x54524545
 	DecisionStepKey                int64 = 0x4444454349534E53
 	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
@@ -187,6 +188,9 @@ const (
 	deploymentIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
+	deploymentIssueDependenciesShared = `
+		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
+	`
 	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	issueRanksTry = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
@@ -199,6 +203,8 @@ const (
 		from tries join keys on keys.n = tries.n + 1 where tries.granted
 	)
 	select p, k from tries where not granted`
+	dependencyTreeExclusive  = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2))`
+	dependencyTreeShared     = `select pg_catalog.pg_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
@@ -360,14 +366,24 @@ var (
 	}
 	ProjectIssueDependencies = Row{
 		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Blocker and parent changes involving a project before a writer reads its dependency edges.", ChanceMeeting: chance32,
+		Guards: "Blocker and parent changes involving a project before an earlier build's writer reads its dependency edges. This build takes it nowhere: it locks issue trees (dependency-tree).", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, projectIssueDependenciesSQL}},
 	}
 	DeploymentIssueDependencies = Row{
-		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Cycle checks for blocker and parent changes that can traverse several projects.",
-		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
-		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
+		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph holds it exclusive: one of this build beside the locks of the issue trees that it reads and changes (dependency-tree), one of an earlier build alone. So do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
+		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
+		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
+		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
+	}
+	DependencyTree = Row{
+		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
+		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared.",
+		Why:           "Locks on the trees a write reads or changes keep the graph checks valid without serializing writes on unrelated trees.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "4a975a39f108",
+		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
 	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
@@ -799,7 +815,7 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
@@ -813,8 +829,11 @@ var Rows = []*Row{
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
+	"begin_qualified_need_activation":       {&DeploymentIssueDependencies},
+	"cancel_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
@@ -822,4 +841,6 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
+	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},
+	"qualified_need_track_legacy_instance":  {&DeploymentIssueDependencies},
 }

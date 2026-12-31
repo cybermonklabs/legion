@@ -30,6 +30,7 @@ go_library(
         "result_entry.go",
         "revoke_dispatch_signins.go",
         "session_paths_boot.go",
+        "session_uses_boot.go",
         "stored_sessions.go",
         "test_time_unit.go",
     ],
@@ -466,11 +467,13 @@ go_test(
         "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
+        "session_uses_boot_test.go",
         "session_wake_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
         "stored_sessions_test.go",
         "successor_progress_test.go",
+        "tailscale_federation_test.go",
         "test_time_unit_refusal_test.go",
         "testmain_test.go",
         "token_exchange_test.go",
@@ -857,7 +860,10 @@ go_control_run_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
     filter = "TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents/aggregate",
     library = ":cipherd_lib",
-    message = "the startup aggregate",
+    message = [
+        "the startup aggregate",
+        "test.timeout=20s",
+    ],
     patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
     services = [],
     tags = [
@@ -866,6 +872,14 @@ go_control_run_test(
         "no-test-services",
     ],
     test = ":cipherd_judge_timeout_controls_test",
+    # The mutant never closes the aggregate's done channel, so the run ends when testwait gives up, at
+    # three quarters of -test.timeout: 20 s ends it about 15 s in, where the default ended it after 40 s.
+    test_args = [
+        "-test.run=^TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents$/^aggregate$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ],
 )
 
 # keep
@@ -876,7 +890,10 @@ go_control_run_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
     filter = "TestTheStartupAggregateStillOwnsTheAccessAccountPhase",
     library = ":cipherd_lib",
-    message = "the aggregate to cancel its access-account phase",
+    message = [
+        "the aggregate to cancel its access-account phase",
+        "test.timeout=20s",
+    ],
     patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
     services = [],
     tags = [
@@ -885,6 +902,13 @@ go_control_run_test(
         "no-test-services",
     ],
     test = ":cipherd_judge_timeout_controls_test",
+    # As in control_entry16_a1_startup_aggregate_judge_phase_run, the run ends when testwait gives up.
+    test_args = [
+        "-test.run=^TestTheStartupAggregateStillOwnsTheAccessAccountPhase$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ],
 )
 
 # keep
