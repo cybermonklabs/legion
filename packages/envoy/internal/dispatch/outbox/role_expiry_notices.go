@@ -108,7 +108,7 @@ func (o *Outbox) takeKeptNotices(ctx context.Context, hold fence) (full, failed 
 			giveBackKeptNotices(taken[i:])
 			return false, true
 		}
-		if deps.beforeKeptNoticeAck != nil && deps.beforeKeptNoticeAck(message.StreamSeq) != nil {
+		if deps.runBeforeKeptNoticeAck(message.StreamSeq) != nil {
 			return false, true
 		}
 		if err := message.Ack(); err != nil {
@@ -127,26 +127,6 @@ func giveBackKeptNotices(taken []bus.CIMessage) {
 				"sequence", message.StreamSeq, "error", err)
 		}
 	}
-}
-
-// ExpiryNoticeRefusal is the outbox's judgement of stored, an expiry notice it took from the kept
-// notices stream (bus.KeptNoticeExpiredSubject), made before the outbox's transaction: the notice's
-// decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
-// which it reads through reader, in that order. It answers the reason the outbox passes the notice
-// over at one of those checks, or "" for a notice that passes them all. The transaction can still
-// pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
-// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
-// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
-// the outbox records nothing and takes the notice again after its durable's AckWait.
-// The notice's sequence is from ENVOY_KEPT_NOTICES and its copy's sequence is from
-// ENVOY_NOTIFICATIONS. Comparing those counters can reject a valid copy, so the bound comes
-// from a stream-info read of ENVOY_NOTIFICATIONS.
-func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
-	read, err := readExpiryNotice(ctx, reader, keptNotice{subject: stored.Subject, data: stored.Data, sequence: stored.Sequence})
-	if err != nil || read.refusal == nil {
-		return "", err
-	}
-	return read.refusal.Error(), nil
 }
 
 type expiryNotice struct {

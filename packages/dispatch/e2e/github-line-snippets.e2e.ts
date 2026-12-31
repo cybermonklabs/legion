@@ -174,8 +174,17 @@ interface Written {
   readonly message: string;
 }
 
+async function showSessionBesideAPrivateProject(sessionID: string, project: string): Promise<void> {
+  await sql("insert into session_projects_filled default values on conflict do nothing");
+  await sql(
+    `insert into session_projects (session_id, project_key) values ('${sessionID}', '${project}')`
+  );
+  await sql(`insert into session_owners (session_id, login) values ('${sessionID}', 'carol')`);
+}
+
 async function writeEverywhere(text: string, project = "SNIP"): Promise<Written> {
   await setLiveSessions([referenceSession]);
+  await showSessionBesideAPrivateProject(SESSION_ID, project);
   const issue = await createIssue({ project, spec: text, title: "Snippets" });
   const written = {
     ask: (await createAsk(issue.key, { question: text })).id,

@@ -381,7 +381,7 @@ const kept: Readonly<Record<string, string>> = {
   ci_event_positions:
     "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
   ci_event_projections:
-    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
+    "the highest handler version of each CI-lane kind that a live process recorded (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would record each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",

@@ -266,7 +266,8 @@ with the wait for its turn included, does the delivery get a 503 (`github ci rec
 stored. The redelivery sweep, where Dispatch runs one, asks for it again if the App's webhook sent it.
 Once the copy follows the store again, one line, `ci store asked in place of a copy that did not follow
 it`, counts the deliveries that asked the store (`reads`), those that found a record (`found`) and those
-that failed (`failed`).
+that failed (`failed`). A delivery that found one record while the store could not read another one
+counts in both.
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
 attempt with that attempt's start. Each record it changes logs a `github recorded` line with
@@ -670,6 +671,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
+| `notifications.team.program.<name>` | Messages of a program of the deployment, under the source `program`. Envoy's publish route takes a message there from nobody. |
 | `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 
 The `envoy_subscribe` and `envoy_unsubscribe` tools add `notifications.` to a short topic before
@@ -686,15 +688,19 @@ session shows a message under either as Dispatch's delivery or as GitHub's event
 messages on `notifications.envoy.github_rate.<account>._`,
 `notifications.envoy.github_rate._app.<app id>` and
 `notifications.envoy.github_rate._none.legion-daemon`, straight to NATS on its own connection, and
-a reader takes each as that daemon's. The publish route refuses a body whose `source` is
-`dispatch`, `github` or `legion-daemon` with `400` naming `source`, on every topic. Of the refusals
+a reader takes each as that daemon's. They take the source `program` from no caller either: a
+program of the deployment publishes under it straight to NATS, on the topics under
+`notifications.team.program.`. The publish route refuses a body whose `source` is
+`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. Of the refusals
 of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
-`notifications.envoy.github_rate.` or `notifications.envoy.list.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
-`legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
+`notifications.envoy.github_rate.`, `notifications.envoy.list.`, `notifications.envoy.refused_message_end.`
+or `notifications.team.program.`, and a daemon's agent input
+(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
+`legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
 target is read. The request line of a refused send (`listener send`) records its status and its
@@ -1112,9 +1118,9 @@ plugin kept and that record, or at the record alone when the plugin has none, as
 or a fresh install, and never past the stream's end. So it is handed what was published while it
 was away. Its plugin drops a message it already wrote, so each message is written once. An
 Oh My Pi session finds it in the records of its own transcript, which stay as long as the
-conversation. A Codex session finds it in its record file, which the plugin never removes. A
-Claude Code session finds it in its delivery ledger, within the ledger's limits: 72 hours and
-20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
+conversation. A Codex or Claude Code session finds it in its record file, which the plugin never
+removes. A Claude Code session that keeps no records finds it in its delivery ledger, within the
+ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
 `packages/envoy-client/src/delivery-ledger.ts`).
 
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
@@ -1166,10 +1172,10 @@ notification topic.
   session does not take it as the person's turn and does not answer a BTW. A BTW that comes back
   starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
   running when it comes back ends first), and a Claude Code session passes it over.
-- **Once:** the session records what it was shown, in its transcript (Oh My Pi), in a record file
-  (Codex) or in a state file per session (Claude Code), so a restart or resume does not show a
-  message again. Oh My Pi's records stay as long as the conversation, and Codex's plugin never
-  removes its file; Claude Code's file holds up to 20,000 messages shown in
+- **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a record file
+  (Codex and Claude Code), so a restart or resume does not show a message again. Oh My Pi's records
+  stay as long as the conversation, and the plugin of Codex and Claude Code never removes its file.
+  A Claude Code session that keeps no records remembers up to 20,000 messages shown in
   72 hours. An Oh My Pi session counts a message shown only once its
   transcript holds it: a message handed over while a turn runs waits in memory until the turn
   takes it, and one still waiting when the session stopped is shown after the restart. A
@@ -1181,16 +1187,16 @@ notification topic.
   If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
-  A Codex session shows a message again only where its conversation does not hold it yet, and adds no line.
+  A Codex or Claude Code session shows a message again only where its conversation does not hold it yet, and adds no line.
   After `/new` or `/resume` outside a pod, a Codex session can also show a message that the session before it had shown, where that session cannot be read for a minute.
-  A Claude Code session shows again a message that it had shown and not yet recorded, and adds no line.
+  A Claude Code session that keeps no records shows again a message that it had shown and not yet recorded, and adds no line.
   An agent can act twice on a message that shows again, for example send a mail twice.
-- **A person's message once:** a Claude Code session records each attempt it has handled in
-  `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
-  attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card
-  and no restart spends an attempt twice.
-  The same file maps each delivered row of the conversation to the Dispatch message it is, which
-  is what shows a person's own message once in the live view.
+- **A person's message once:** a Claude Code session records each attempt before it asks Dispatch to
+  accept it, and keeps that across a restart, so no restart spends an attempt twice.
+  It also records which Dispatch message each delivered row of the conversation is, which is what
+  shows a person's own message once in the live view.
+  Both are in its record file, or in `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json` for a session
+  that keeps no records.
 
 ## The session list
 
@@ -1646,6 +1652,8 @@ reads the OIDC issuer's: until it answers, a Google identity token is answered `
 `credential` — `shared_token`, `none` (a listener with no bearer, which admits a request with no
 credential), `none_broker_token` (that listener, taking no broker token, admitting a request that
 presents one, unverified), `oidc`, `google` or `broker` — and by `path`, the route that served it.
+It counts each role send that the listener takes from the role service too, with the `credential`
+`role_pass` and the `path` `envoy.roles.v1.pass.send`.
 A request admitted on the shared token, with no credential or on an unverified broker token also
 logs a warning, at most once a minute for each credential and caller address, naming the route,
 the caller's address and its `user_agent`, and how many admissions from that address it held back
@@ -1818,8 +1826,9 @@ presents a secrets-broker token, the session the token proves. That sender must 
 the session and to read the topic the copy names. If it may not see the session, as when the
 session never registered, a repeat of the same message to the same topic or role gets the
 envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
-that names no session is whole only to its own request, since no caller can prove it owns it.
-Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
+that names no session is whole only to its own request, since no caller can prove it owns it, with
+one exception: a Legion daemon, proven by its token, that repeats the same message under a
+daemon's key. Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
 `Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its
 dedupe key and the reply it asks for, with the topic of the request. Any other request gets the
 envelope the listener built for it, with `duplicate: true`, so a client of an earlier release

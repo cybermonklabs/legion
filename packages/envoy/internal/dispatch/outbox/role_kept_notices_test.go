@@ -248,13 +248,13 @@ func newNoticeRun(t *testing.T) *noticeRun {
 	}
 	run := &noticeRun{t: t, rig: rig, expiries: map[expiredCopyKey]bool{}, notes: map[givenUpKey]bool{}, claimed: map[string]string{}}
 	run.deps = rig.withIssueMessages(t, rig.deps())
-	run.deps.beforeKeptNoticeAck = func(uint64) error {
+	setBeforeKeptNoticeAck(t, &run.deps, func(uint64) error {
 		if run.failAck.Add(-1) >= 0 {
 			run.failed.Add(1)
 			return errors.New("the process stopped after the notice's transaction and before its ack")
 		}
 		return nil
-	}
+	})
 	run.outbox = holding(t, run.deps)
 	run.tap = tapStoredReads(t, rig.conn)
 	if _, err := rig.client.NextStoredMessage(context.Background(), bus.KeptTopicPrefix+"given-up.>", 1); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -790,13 +790,13 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 			take.tap = &takeTap{KeptLaneReader: rig.client}
 			deps := rig.deps()
 			deps.KeptLanes = take.tap
-			deps.beforeKeptNoticeAck = func(uint64) error {
+			setBeforeKeptNoticeAck(t, &deps, func(uint64) error {
 				if cut := take.beforeAck; cut != nil {
 					take.beforeAck = nil
 					cut()
 				}
 				return nil
-			}
+			})
 			outbox := holding(t, deps)
 			keys := make([]expiredCopyKey, 0, row.notices)
 			sequences := make([]uint64, 0, row.notices)

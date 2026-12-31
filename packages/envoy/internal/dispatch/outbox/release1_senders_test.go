@@ -379,23 +379,21 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	// The durable applies acknowledgements asynchronously. Record when each transaction
 	// finishes so a later acknowledgement cannot hide a notice processed after the first wait.
 	var recorded, firstWaitAt atomic.Uint64
-	deps.beforeKeptNoticeAck = func(sequence uint64) error {
+	setBeforeKeptNoticeAck(t, &deps, func(sequence uint64) error {
 		recorded.Store(sequence)
 		return nil
-	}
+	})
 	timers := clocktest.New(time.Time{})
 	var holderWaits atomic.Int64
 	outbox := New(deps)
 	outbox.clock = timers
 	atRest := restReading(t, outbox)
-	restingHook := outbox.afterServeWait
-	outbox.afterServeWait = func() {
+	addBeforeServeWait(t, outbox, func() {
 		if holderWaits.Load() == 0 {
 			firstWaitAt.Store(recorded.Load())
 		}
 		holderWaits.Add(1)
-		restingHook()
-	}
+	})
 	driven := laterOutbox{outbox: outbox, timers: timers, statements: statements, atRest: atRest}
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {
