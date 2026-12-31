@@ -115,10 +115,8 @@ type ownerRig struct {
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
 	t.Helper()
 	pool := migratedPool(t)
-	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
-		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
+	rig := &ownerRig{t: t, pool: pool}
+	rig.restart()
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
 		ownerChild:      ownedMember(ownerChild, ownerRoot, "B", phase.Implementing, "in_progress"),
@@ -153,6 +151,13 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	})
 	seedSessionClaims(t, pool, treeClaims()...)
 	return rig
+}
+
+func (r *ownerRig) restart() {
+	r.admission = newAdmission(r.t, 10, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
