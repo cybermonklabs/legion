@@ -95,22 +95,32 @@ func TestTheHubsNamesDecideWhichStreamsAreAbsent(t *testing.T) {
 		})
 	}
 
+	const cut = 5 * time.Second // before streams.RequestWait ends the second read
 	for _, row := range []struct {
-		name, answer string
-		ends         func(took time.Duration) bool
+		name, first, answer, says string
+		bound                     time.Duration
+		ends                      func(took time.Duration) bool
 	}{
-		{"no read of the names is answered", "", func(took time.Duration) bool { return took == bound }},
-		{"the hub refuses the read of the names", refuses + natsserver.JSApiStreams, func(took time.Duration) bool { return took < time.Second }},
+		{"no read of the names is answered", "", "", natsserver.JSApiStreams, bound, func(took time.Duration) bool { return took == bound }},
+		{"the bound cuts off the read after names that are not whole", `{"total":1,"offset":0,"limit":1024,"streams":[],"offline":{"KV_other":"unsupported"}}`, "",
+			"answered offline", cut, func(took time.Duration) bool { return took == cut }},
+		{"the hub refuses the read of the names", "", refuses + natsserver.JSApiStreams, natsserver.JSApiStreams, bound, func(took time.Duration) bool { return took < time.Second }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var absent []string
 			var err error
-			took := onStandIn(t, func(string) string { return row.answer }, func(ctx context.Context, nc *nats.Conn) {
-				within, cancel := context.WithTimeout(ctx, bound)
+			asked := 0
+			took := onStandIn(t, func(string) string {
+				if asked++; asked == 1 && row.first != "" {
+					return row.first
+				}
+				return row.answer
+			}, func(ctx context.Context, nc *nats.Conn) {
+				within, cancel := context.WithTimeout(ctx, row.bound)
 				defer cancel()
 				absent, err = AbsentStreams(within, nc, StepPostcheck, []string{bucket}, nil)
 			})
-			requireUnknown(t, err, StepPostcheck, bucket)
+			requireUnknown(t, err, StepPostcheck, bucket, row.says)
 			require.Empty(t, absent)
 			require.True(t, row.ends(took), "the reading took %s", took)
 		})

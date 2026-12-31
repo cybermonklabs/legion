@@ -174,12 +174,13 @@ func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, e
 // awaitStreamLed reads stream name's info on nc until its group names a leader and every copy is
 // current and online (unled), each read limited to read and the next sent restartPoll later. A read
 // with no answer, with an error or with `stream not found` is read again, since the stream is
-// listed: the group may be electing. The end of ctx is UNKNOWN, naming the stream, when (after) and
-// its last reading. A read the hub refuses nc's login the right to send is UNKNOWN at once, naming
+// listed: the group may be electing. The end of ctx is UNKNOWN, naming the stream, when (after),
+// the hub's last answer and, when a later read drew none, that read. The read that the end of ctx
+// cut off shows nothing, so it is named only when it was the first. A read the hub refuses nc's login the right to send is UNKNOWN at once, naming
 // the same and the refusal: a login keeps the grant it was admitted with, so no later read on it is
 // answered either.
 func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read time.Duration) error {
-	behind := "no read of it answered"
+	var answer, behind string
 	for {
 		attempt, cancel := context.WithTimeout(ctx, read)
 		info, found, err := streams.StreamInfo(attempt, deniable{nc}, name)
@@ -187,6 +188,10 @@ func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read
 		switch {
 		case loginDenied(err):
 			return unknownf(StepRestart, err, "%s's group was not seen led with every copy current %s, since the hub refused the read of it; the row stays held", name, after)
+		case streamUnanswered(err):
+			if behind == "" || ctx.Err() == nil {
+				behind = answer + "its last read: " + err.Error()
+			}
 		case err != nil:
 			behind = "its last read: " + err.Error()
 		case !found:
@@ -195,6 +200,9 @@ func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read
 			if behind = unled(info); behind == "" {
 				return nil
 			}
+		}
+		if !streamUnanswered(err) {
+			answer = behind + "; "
 		}
 		select {
 		case <-ctx.Done():

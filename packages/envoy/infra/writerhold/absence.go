@@ -61,14 +61,18 @@ func absentStreams(ctx context.Context, nc *nats.Conn, window time.Duration, nam
 }
 
 func awaitStreamNames(ctx context.Context, nc *nats.Conn) ([]string, error) {
+	var last error
 	for {
 		names, err := streams.ListStreamNames(ctx, deniable{nc})
 		if err == nil || loginDenied(err) {
 			return names, err
 		}
+		if last == nil || ctx.Err() == nil {
+			last = err
+		}
 		select {
 		case <-ctx.Done():
-			return nil, err
+			return nil, last
 		case <-time.After(restartPoll):
 		}
 	}
@@ -108,7 +112,7 @@ func listedInfo(ctx context.Context, nc *nats.Conn, name string) (streamset.Info
 		}
 		select {
 		case <-within.Done():
-			return streamset.Info{}, fmt.Errorf("the hub lists %s, and its STREAM.INFO answered `stream not found` until %s had passed", name, streamInfoWithin)
+			return streamset.Info{}, fmt.Errorf("the hub lists %s, and until the end of the wait for it each answer to its STREAM.INFO was `stream not found`", name)
 		case <-time.After(restartPoll):
 		}
 	}

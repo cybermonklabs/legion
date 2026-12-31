@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,6 +126,37 @@ func TestHoldTheRestartWaitsForEachStreamsGroup(t *testing.T) {
 	defer cancelGone()
 	err = awaitStreamLed(gone, nc, "after pod envoy-nats-1's restart", agents, read)
 	requireUnknown(t, err, StepRestart, agents, "stream not found")
+}
+
+// A wait that reaches its limit names the hub's last answer, and beside it a later read only when
+// that read drew no answer in its own time: the read that the limit cut off says nothing of the hub.
+func TestTheRestartNamesTheHubsLastAnswerAtItsLimit(t *testing.T) {
+	stream := kvStreamPrefix + bus.LegionAgentBucket
+	for _, row := range []struct {
+		name       string
+		limit      time.Duration
+		unanswered bool
+	}{
+		{"the limit cuts off the read after it", time.Second, false},
+		{"a read after it draws no answer", restartPoll + streamRead + time.Second, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reads := 0
+			var err error
+			onStandIn(t, func(string) string {
+				if reads++; reads == 1 {
+					return streamNotFound
+				}
+				return ""
+			}, func(ctx context.Context, nc *nats.Conn) {
+				within, cancel := context.WithTimeout(ctx, row.limit)
+				defer cancel()
+				err = awaitStreamLed(within, nc, "after pod envoy-nats-1's restart", stream, streamRead)
+			})
+			unknown := requireUnknown(t, err, StepRestart, stream, "it reads stream not found")
+			require.Equal(t, row.unanswered, strings.Contains(unknown.Error(), "its last read: request "), "the UNKNOWN %v", unknown)
+		})
+	}
 }
 
 // Before the first eviction the hub's names say which protected streams are present, and one that
