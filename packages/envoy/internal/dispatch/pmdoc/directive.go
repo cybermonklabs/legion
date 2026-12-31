@@ -258,6 +258,10 @@ func TypedBlockIDAttribute(id string) string {
 	return `id="` + typedBlockIDReferences.Replace(id) + `"`
 }
 
+func TypedBlockAttribute(name, value string) string {
+	return name + `="` + escapeDirectiveAttribute(value) + `"`
+}
+
 func directiveName(name string) bool {
 	if name == "" {
 		return false

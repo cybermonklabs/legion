@@ -325,7 +325,7 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 			}
 			for _, field := range fields {
 				if text := apitest.MemberString(attributes, field); text != "" {
-					want[field] = apitest.SameShape(t, pmdoc.DisplayJSON(text, mode))
+					want[field] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 				}
 			}
 			trees := apitest.TreesIn(t, holder[path.TreeMember()])
@@ -360,7 +360,9 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 
 func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[string]json.RawMessage {
 	t.Helper()
-	tree := func(text string) json.RawMessage { return apitest.SameShape(t, pmdoc.DisplayJSON(text, mode)) }
+	tree := func(text string) json.RawMessage {
+		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
 		return map[string]json.RawMessage{"": tree(body)}

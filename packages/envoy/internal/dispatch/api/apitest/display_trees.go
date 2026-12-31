@@ -88,7 +88,7 @@ func RequireDisplayTree(t *testing.T, handler http.Handler, target, textPath, tr
 	if !held {
 		t.Fatalf("GET %s with the header carries no %s", target, treePath)
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, want) {
 		t.Errorf("GET %s: %s is\n\t%s\nwant ReadForDisplay's tree of %q\n\t%s", target, treePath, got, markdown, want)
 	}

@@ -219,6 +219,62 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	}
 }
 
+// TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection holds Dispatch's
+// half of the stale write: an earlier version answers the newer empty selection unchanged, and the
+// daemon refuses that mismatch with 409 (TestRegisterPlanNamesTheTasksItsVersionAdds).
+func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n", "No task is left.\n")
+	testserver.ActivateTaskTeam(t, rig)
+	read := func(label string) core.IssueWorkflowSnapshotForTest {
+		t.Helper()
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, label,
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	custody := read("read the holder's plan attempt").PlanCustody
+	if custody == nil || custody.Attempt == "" {
+		t.Fatalf("fixture must hold a plan attempt: %+v", custody)
+	}
+	const holder, reason = "session-architect", "The guard is no longer needed."
+	plan := uuid.NewString()
+	work := map[string]any{"id": "work", "role": "implementer"}
+	relay := func(session string, version int, tasks []any, cancellations any) map[string]any {
+		body := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": version,
+			"plan_attempt": custody.Attempt, "architect_session": session, "tasks": tasks}
+		if cancellations != nil {
+			body["cancellations"] = cancellations
+		}
+		return body
+	}
+	apitest.WantStatus(t, "the holder selects the one authored task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
+		relay(holder, 1, []any{work}, nil)), http.StatusOK)
+	selected := read("read the selected task")
+	cancellation := []map[string]string{{"task": "work", "reason": reason}}
+	refused := rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, relay("session-implementer", 2, []any{}, cancellation))
+	apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+	if after := read("read after the nonholder's cancellation"); after.Plan == nil || after.Plan.ID != plan || len(after.Plan.Tasks) != 1 ||
+		apitest.TaskSlotIn(t, *after.TaskWorkflow, "work").Cancelled || after.Plan.Generation != selected.Plan.Generation {
+		t.Fatalf("the nonholder's cancellation changed the selection: %+v", after.Plan)
+	}
+	apitest.WantStatus(t, "the holder cancels the last task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
+		relay(holder, 2, []any{}, cancellation)), http.StatusOK)
+	cancelled := read("read the empty selection")
+	if cancelled.Plan == nil || len(cancelled.Plan.Tasks) != 0 || !apitest.TaskSlotIn(t, *cancelled.TaskWorkflow, "work").Cancelled {
+		t.Fatalf("the holder's cancellation did not select the empty version: %+v", cancelled.Plan)
+	}
+	stale := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "relay the earlier version",
+		rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, relay(holder, 1, []any{work}, nil)), http.StatusOK))
+	if stale.Version == nil || *stale.Version != 2 || len(stale.Tasks) != 0 {
+		t.Fatalf("the earlier version answered %+v, want the selected version 2 with no tasks", stale)
+	}
+	if after := read("read after the earlier version"); after.Plan == nil || len(after.Plan.Tasks) != 0 ||
+		!apitest.TaskSlotIn(t, *after.TaskWorkflow, "work").Cancelled || after.Plan.Version == nil || *after.Plan.Version != 2 {
+		t.Fatalf("the earlier version replaced the empty selection: %+v", after.Plan)
+	}
+}
+
 func TestCancelAllTaskPlanAllowsVerifiedCloseWithAnAgreedPass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLCAP")

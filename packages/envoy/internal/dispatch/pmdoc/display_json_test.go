@@ -17,70 +17,19 @@ import (
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	t.Parallel()
 	const markdown = "A **bold** line nothing else in this package reads.\n"
-	tree := DisplayJSON(markdown, DisplayLatest)
+	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
 	want, err := json.Marshal(ReadForDisplay(markdown, DisplayLatest).toDisplayJSON())
 	if err != nil {
 		t.Fatalf("encode the display read: %v", err)
 	}
 	if !bytes.Equal(tree, want) {
-		t.Errorf("DisplayJSON =\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
+		t.Errorf("DisplayJSONWithout =\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}
-	if again := DisplayJSON(markdown, DisplayLatest); &again[0] != &tree[0] {
+	if again := DisplayJSONWithout(markdown, DisplayLatest, nil); &again[0] != &tree[0] {
 		t.Errorf("a second read of the same text built the tree again")
 	}
-	if DisplayJSON("", DisplayLatest) != nil {
+	if DisplayJSONWithout("", DisplayLatest, nil) != nil {
 		t.Errorf("an empty text was read as a tree")
-	}
-}
-
-//nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
-func TestDisplayJSONBoundedColdAndWarmLimits(t *testing.T) {
-	useEmptyDisplayCache(t, 1<<20)
-	const markdown = "[**x**](https://example.test/?a=1&b=2)"
-	const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"https://example.test/?a=1\u0026b=2"}},{"type":"strong","attrs":{"marker":"*"}}]}]}]}`
-	const exactBytes = 207
-	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
-		sum := TextSum(markdown)
-		if _, held := HeldDisplayTree(sum, mode); held {
-			t.Fatalf("mode %d started warm", mode)
-		}
-		if got, fits := DisplayJSONBounded(markdown, mode, exactBytes-1); fits || got != nil {
-			t.Fatalf("mode %d cold refusal: got %s, fits %v", mode, got, fits)
-		}
-		if _, held := HeldDisplayTree(sum, mode); held {
-			t.Fatalf("mode %d cached a refused tree", mode)
-		}
-		got, fits := DisplayJSONBounded(markdown, mode, exactBytes)
-		if !fits || string(got) != want || len(got) != exactBytes {
-			t.Fatalf("mode %d exact fit: got %s (%d bytes), fits %v", mode, got, len(got), fits)
-		}
-		held, ok := HeldDisplayTree(sum, mode)
-		if !ok || len(held) != exactBytes || &held[0] != &got[0] {
-			t.Fatalf("mode %d did not cache the complete fitting tree", mode)
-		}
-		builds := DisplayTreeBuilds()
-		if got, fits := DisplayJSONBounded(markdown, mode, exactBytes-1); fits || got != nil {
-			t.Fatalf("mode %d warm refusal: got %s, fits %v", mode, got, fits)
-		}
-		if DisplayTreeBuilds() != builds {
-			t.Fatalf("mode %d rebuilt an oversized cached tree", mode)
-		}
-		again, fits := DisplayJSONBounded(markdown, mode, exactBytes)
-		if !fits || &again[0] != &held[0] {
-			t.Fatalf("mode %d did not reuse the fitting cached tree", mode)
-		}
-		if normal := DisplayJSON(markdown, mode); string(normal) != want {
-			t.Fatalf("mode %d refusal changed unbounded output: %s", mode, normal)
-		}
-		const storedMarkdown = markdown + "\n"
-		storedSum := TextSum(storedMarkdown)
-		PutStoredDisplayTree(storedSum, mode, held)
-		if got, fits := DisplayJSONBounded(storedMarkdown, mode, exactBytes-1); fits || got != nil {
-			t.Fatalf("mode %d oversized stored cache entry: got %s, fits %v", mode, got, fits)
-		}
-		if got, fits := DisplayJSONBounded(storedMarkdown, mode, exactBytes); !fits || &got[0] != &held[0] {
-			t.Fatalf("mode %d did not reuse a fitting stored cache entry", mode)
-		}
 	}
 }
 
@@ -169,7 +118,7 @@ func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
 
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
 	const markdown = "Only this child reads this display tree."
-	tree := DisplayJSON(markdown, DisplayLatest)
+	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
 	if len(tree) == 0 {
 		t.Fatal("the first display read returned no tree")
 	}

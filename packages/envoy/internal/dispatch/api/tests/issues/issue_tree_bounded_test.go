@@ -37,7 +37,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
+	tree := pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil)
 	want := newNode()
 	want.TextTree = displaymodel.DisplayTree(tree)
 	want.AttributeTrees = map[string]displaymodel.DisplayTree{}
@@ -107,7 +107,7 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			source.Piece = true
 			markdown := pmdoc.PieceMarkdown(test.markdown)
 			augmented := pmdoc.WithStandInDefinitions(markdown, source.Labels)
-			want, stripped := core.WithoutStandInDefinitions(pmdoc.DisplayJSON(augmented, pmdoc.DisplayLatest), len(source.Labels))
+			want, stripped := core.WithoutStandInDefinitions(pmdoc.DisplayJSONWithout(augmented, pmdoc.DisplayLatest, nil), len(source.Labels))
 			if !stripped {
 				t.Fatal("the existing reading did not remove its trailing stand-ins")
 			}
@@ -128,11 +128,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		const markdown = "An open fence keeps the synthetic definitions inside its code.\n\n```"
 		source := core.BlockTreeSource{Labels: []string{"a]b"}, Piece: true}
 		piece := pmdoc.PieceMarkdown(markdown)
-		augmented := pmdoc.DisplayJSON(pmdoc.WithStandInDefinitions(piece, source.Labels), pmdoc.DisplayLatest)
+		augmented := pmdoc.DisplayJSONWithout(pmdoc.WithStandInDefinitions(piece, source.Labels), pmdoc.DisplayLatest, nil)
 		if _, stripped := core.WithoutStandInDefinitions(augmented, len(source.Labels)); stripped {
 			t.Fatal("the open fence unexpectedly exposed trailing synthetic definition nodes")
 		}
-		want := pmdoc.DisplayJSON(piece, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(piece, pmdoc.DisplayLatest, nil)
 		got, fits := core.BoundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want))
 		if !fits || !bytes.Equal(got, want) {
 			t.Fatalf("fallback exact fit = %s, fits %v; want unchanged %s", got, fits, want)

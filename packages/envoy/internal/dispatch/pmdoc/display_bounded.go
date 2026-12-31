@@ -26,7 +26,7 @@ func DisplayJSONBounded(markdown string, mode DisplayMode, maxBytes int) (json.R
 		}
 		return tree, true
 	}
-	displayTreeBuilds.Add(1)
+	countDisplayTreeBuild()
 	tree, fits := ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
 	if !fits {
 		return nil, false

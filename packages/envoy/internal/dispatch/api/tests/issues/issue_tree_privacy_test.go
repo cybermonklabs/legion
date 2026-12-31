@@ -61,7 +61,7 @@ func TestIssueTreeProjectsGeneratedCommentTextBeforeItsTree(t *testing.T) {
 						}
 						continue
 					}
-					want := pmdoc.DisplayJSON(node.Text, pmdoc.DisplayBody)
+					want := pmdoc.DisplayJSONWithout(node.Text, pmdoc.DisplayBody, nil)
 					if !bytes.Equal(apitest.SameShape(t, json.RawMessage(node.TextTree)), apitest.SameShape(t, want)) {
 						t.Errorf("tree = %s, want the displayed projected text %s", node.TextTree, want)
 					}
