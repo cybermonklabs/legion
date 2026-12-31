@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -81,6 +82,7 @@ func (p *planner) intent() (intent, error) {
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
 		"titled":    noul("Does `request` name an existing issue by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Words such as this or it name no issue."),
 	}
+	questions[question.Drafts] = question.DraftsQuestion()
 	if p.request.Issue == "" {
 		questions["this"] = noul("Does `request` say which existing issue it means only with a word such as this, it, that, these or them, and with no key, title, subject, status, label or person that would tell the issue apart? Answer no when it means every issue of the project, such as everything here.")
 	}
@@ -105,7 +107,7 @@ func (p *planner) intent() (intent, error) {
 	asked := intent{
 		create: found.yes("op:create") || fileSaid.MatchString(p.said), fields: map[string]bool{}, this: found.yes("this"),
 		children: found.yes("children"), described: found.yes("described"),
-		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure,
+		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure && !found.yes(question.Drafts),
 		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
 	}
 	if p.request.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {

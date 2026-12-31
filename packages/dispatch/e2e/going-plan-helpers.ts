@@ -24,6 +24,12 @@ export function box(page: Page): Locator {
   return bar(page).getByRole("combobox");
 }
 
+export function hintOf(page: Page): Locator {
+  return bar(page)
+    .locator("[data-bar-hint]")
+    .filter({ hasText: /^Enter to / });
+}
+
 export function planRow(plan: Locator, key: string): Locator {
   return plan.locator("[data-plan-row]").filter({ hasText: key });
 }

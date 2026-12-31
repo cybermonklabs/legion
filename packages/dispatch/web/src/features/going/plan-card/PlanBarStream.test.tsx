@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
+import { ASKED, flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -108,6 +109,64 @@ test("a run that answers and then plans nothing shows its answer once", async ()
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     await flush();
     expect(answers()).toEqual([WHOLE]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the steps fold to one line once the answer's words start, and a click opens them", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "done", step: 1 });
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-7", state: "done", step: 2 });
+    const steps = () => runView().querySelector<HTMLElement>("[data-plan-steps]");
+    expect(steps()?.querySelector("ul")?.textContent).toContain("Read DEMO-15");
+    await give(bar, "run-1", "text", { text: FIRST });
+    const shown = steps();
+    if (shown === null) throw new Error("the card shows no steps");
+    const fold = within(shown).getByRole("button", { name: "2 steps" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(shown.querySelector("ul")).toBeNull();
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
+    await bar.user.click(fold);
+    expect(shown.querySelector("ul")?.textContent).toContain("Read DEMO-7");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a finished answer ends with Done, its level and its model calls", async () => {
+  const bar = openBar();
+  const foot = () => runView().querySelector<HTMLElement>("[data-run-foot]");
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: WHOLE });
+    expect(foot()).toBeNull();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reply: WHOLE,
+      state: "done",
+      used: { calls: 5, tokens: 12_000, working_ms: 14_000 },
+    });
+    await give(bar, "run-1", "reply", { items: [], text: WHOLE });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(foot()?.textContent).toBe("Done · Standard · 5 model calls");
+    const answer = runView().querySelector("[data-plan-answer]");
+    expect(answer?.compareDocumentPosition(foot() as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the question is a bubble of the person's own words, its You for a screen reader", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
+    expect(turn?.querySelector("h2")?.textContent).toBe(ASKED);
+    expect(turn?.querySelector(".sr-only")?.textContent).toBe("You");
+    expect(turn?.className).toContain("w-fit");
   } finally {
     bar.restore();
   }

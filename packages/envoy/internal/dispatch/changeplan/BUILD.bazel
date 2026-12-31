@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
@@ -33,5 +34,8 @@ go_test(
         "wants_test.go",
     ],
     embed = [":changeplan"],
-    deps = ["//packages/envoy/agentloop"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/question",
+    ],
 )

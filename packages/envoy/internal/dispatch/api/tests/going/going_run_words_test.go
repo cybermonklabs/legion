@@ -71,7 +71,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 	t.Parallel()
 	asked := func(words, line string, decisions *apitest.ScriptedDecisions, writer core.ChangeWriter, ends string) func(*testing.T, testserver.CommandWitness) string {
 		return func(t *testing.T, w testserver.CommandWitness) string {
-			testserver.StartChangePlanner(t, w.Server, decisions, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+			testserver.StartChangePlanner(t, w.Server, decisions, "", testserver.AgentWrites(writer))
 			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: words, Line: line})
 			if got := barRunEnds(t, w.Bob, run); !strings.HasPrefix(got, ends) {
 				t.Fatalf("the run ends %q, want %s", got, ends)
@@ -89,7 +89,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			&apitest.ScriptedDecisions{Yes: []string{"op:status", "key:VAULT-1", "key:FERRY-999"}, Picks: map[string]string{"status:VAULT-1": "done"}}, &apitest.RecordedWriter{}, "done")},
 		{"a run that its person stopped while it wrote", "VAULT-1", func(t *testing.T, w testserver.CommandWitness) string {
 			writer := writerThatWaits{entered: make(chan struct{}, 1), left: make(chan error, 1)}
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
 			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "what is VAULT-1 about", Line: "ask"})
 			testwait.Receive(t, "the answer to be asked for", writer.entered)
 			apitest.RequireCommandStatus(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state",
@@ -98,9 +98,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 		}},
 		{"an answer and the plan after it", apitest.HarbourAnswer, func(t *testing.T, w testserver.CommandWitness) string {
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:VAULT-1": "done"}}, "",
-				func(a *core.AgentListener) {
-					api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = &apitest.RecordedWriter{Answer: apitest.HarbourAnswer}
-				})
+				testserver.AgentWrites(&apitest.RecordedWriter{Answer: apitest.HarbourAnswer}))
 			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "why is VAULT-1 still open, and close it", Line: "do"})
 			testwait.Until(t, "the plan to wait", func() (string, bool) {
 				res := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
@@ -265,9 +263,12 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 		apitest.SeedExec(t, w.Db, "save what the run read", `insert into going_run_steps (run_id, step, kind, body, note)
 			values ($1::uuid, 1, 'model', jsonb_build_object('made_from', jsonb_build_object('project', jsonb_build_array($2::text))), 'Read')`, id, run.readFrom)
 		w.Tell(t, path, calledFrame(t, "Read "+run.named), replyFrame(t, "The ferry work waits for "+run.named+"."))
-		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: reason}); err != nil {
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
 			t.Fatalf("end the run that %s: %v", run.name, err)
 		}
+		apitest.SeedExec(t, w.Db, "let the stored reason name the issue", `update going_runs set stop_reason = $2 where id = $1::uuid`, id, reason)
+		apitest.SeedExec(t, w.Db, "let the stored end event name the issue",
+			`update going_run_events set data = jsonb_set(data, '{reason}', to_jsonb($2::text)) where run_id = $1::uuid and name = 'end'`, id, reason)
 		paths[run.name] = path
 	}
 	check := func(reader string, handler http.Handler, token string, sees bool) {
@@ -334,9 +335,7 @@ func TestTheReadOfARunHoldsItsAnswerAndTheQuestionAfterIt(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status", "key:FERRY-1", "key:FERRY-999"},
-		Picks: map[string]string{"status:FERRY-1": "done"}}, "", func(a *core.AgentListener) {
-		api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = &apitest.RecordedWriter{Answer: "The winter timetable waits for the harbour."}
-	})
+		Picks: map[string]string{"status:FERRY-1": "done"}}, "", testserver.AgentWrites(&apitest.RecordedWriter{Answer: "The winter timetable waits for the harbour."}))
 	run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "why is FERRY-1 still open, and close FERRY-999", Line: "do"})
 	if ends := barRunEnds(t, w.Bob, run); ends != "done" {
 		t.Fatalf("the run ends %q, want done", ends)

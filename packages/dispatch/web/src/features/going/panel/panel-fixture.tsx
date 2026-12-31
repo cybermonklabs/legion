@@ -13,11 +13,13 @@ import { whoAmIQuery } from "../../../api/queries";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { GoingOnPage } from "../page/GoingOnPage";
 import { changeRun } from "../plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { resetKeptRun } from "../plan-card/run-store";
 import { resetPanel } from "./panel-store";
 import { SidePanel } from "./SidePanel";
+import { usePanelOpen } from "./side-panel-loader";
 
 export const ASKER = "ana@example.com";
 
@@ -36,6 +38,7 @@ export interface Sent {
 export interface Shell {
   readonly onBarClose: () => void;
   readonly restore: () => void;
+  readonly signIn: () => void;
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
   readonly streams: readonly HeldStream[];
@@ -72,7 +75,8 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
         }}
         open={barOpen}
       />
-      <SidePanel />
+      {usePanelOpen() ? <SidePanel /> : null}
+      <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />
     </>
   );
 }
@@ -81,12 +85,20 @@ export function openShell({
   asks = true,
   canChange = true,
   path = PAGE,
+  saved = [],
+  signedIn = true,
+  tab = new Map(),
 }: {
   readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
+  readonly saved?: readonly ChangeRun[];
+  readonly signedIn?: boolean;
+  readonly tab?: ReadonlyMap<string, string>;
 } = {}): Shell {
-  const runs = new Map<string, ChangeRun>();
+  resetPanel();
+  for (const [key, value] of tab) window.sessionStorage.setItem(key, value);
+  const runs = new Map<string, ChangeRun>(saved.map((run) => [run.id, run]));
   const sent: Sent[] = [];
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {
@@ -150,11 +162,11 @@ export function openShell({
   const held = holdStreams();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
-  queryClient.setQueryData(whoAmIQuery().queryKey, {
-    event_head: "0",
-    kind: "user",
-    login: ASKER,
-  });
+  const signedInAs = { event_head: "0", kind: "user" as const, login: ASKER };
+  if (signedIn) queryClient.setQueryData(whoAmIQuery().queryKey, signedInAs);
+  const heldWho = signedIn
+    ? undefined
+    : spyOn(api, "whoAmI").mockImplementation(() => new Promise(() => undefined));
   const onBarClose = jest.fn(() => {});
   const view = render(
     <MemoryRouter initialEntries={[path]}>
@@ -169,6 +181,7 @@ export function openShell({
     onBarClose,
     restore: () => {
       for (const spy of spies) spy.mockRestore();
+      heldWho?.mockRestore();
       held.readStream.mockRestore();
       view.unmount();
       queryClient.clear();
@@ -176,6 +189,7 @@ export function openShell({
       resetKeptRun();
     },
     runs,
+    signIn: () => act(() => void queryClient.setQueryData(whoAmIQuery().queryKey, signedInAs)),
     sent,
     streams: held.reads,
     user: userOnFakeClock(),

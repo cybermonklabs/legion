@@ -3,7 +3,13 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import { type ApprovalMode, levelWords, RunControls, type RunLevel } from "./RunControls";
+import {
+  type ApprovalMode,
+  levelBounds,
+  levelWords,
+  RunControls,
+  type RunLevel,
+} from "./RunControls";
 
 function Host({ levels, modes }: { readonly levels: RunLevel[]; readonly modes: ApprovalMode[] }) {
   const [level, setLevel] = useState<RunLevel>("standard");
@@ -30,10 +36,13 @@ function shownWords(): string | null {
   return screen.getByTestId("run-level-words").textContent;
 }
 
-test("each level names its model calls and its effort, and no time limit", () => {
-  expect(levelWords("fast")).toBe("Fast: up to 6 model calls, low reasoning effort.");
-  expect(levelWords("standard")).toBe("Standard: up to 24 model calls, medium reasoning effort.");
-  expect(levelWords("deep")).toBe("Deep: up to 80 model calls, high reasoning effort.");
+test("each level says in a person's words what it gives, and keeps its model calls and effort for the hover", () => {
+  expect(levelWords("fast")).toBe("Fast: a quick answer from a few reads.");
+  expect(levelWords("standard")).toBe("Standard: reads more before it answers.");
+  expect(levelWords("deep")).toBe("Deep: reads the most and thinks longest, for hard questions.");
+  expect(levelBounds("fast")).toBe("Up to 6 model calls, low reasoning effort.");
+  expect(levelBounds("standard")).toBe("Up to 24 model calls, medium reasoning effort.");
+  expect(levelBounds("deep")).toBe("Up to 80 model calls, high reasoning effort.");
 });
 
 test("the level control starts at Standard and a pressed level becomes the run's level", async () => {
@@ -46,6 +55,9 @@ test("the level control starts at Standard and a pressed level becomes the run's
       "true"
     );
     expect(shownWords()).toBe(levelWords("standard"));
+    expect(screen.getByTestId("run-level-words").getAttribute("title")).toBe(
+      levelBounds("standard")
+    );
     await user.click(control.getByRole("button", { name: "Deep" }));
     expect(levels).toEqual(["deep"]);
     expect(control.getByRole("button", { name: "Deep" }).getAttribute("aria-pressed")).toBe("true");
@@ -67,9 +79,12 @@ test("the Approvals menu explains both modes and what waits in each, and Auto-re
   const view = render(<Host levels={[]} modes={modes} />);
   try {
     const trigger = screen.getByRole("button", { name: /Approvals/u });
-    expect(trigger.textContent).toContain("Approvals: Ask");
+    expect(trigger.textContent?.trim()).toBe("Approvals: Ask");
+    expect(trigger.querySelector('svg[data-icon="chevron-down"]')).not.toBeNull();
     await user.click(trigger);
-    const group = within(screen.getByRole("radiogroup", { name: "Approvals for this conversation" }));
+    const group = within(
+      screen.getByRole("radiogroup", { name: "Approvals for this conversation" })
+    );
     const ask = group.getByRole("radio", { name: /^Ask/u });
     const auto = group.getByRole("radio", { name: /^Auto-review/u });
     expect(ask).toBeChecked();

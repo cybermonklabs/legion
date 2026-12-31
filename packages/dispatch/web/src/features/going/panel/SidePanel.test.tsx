@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
@@ -9,11 +9,13 @@ import {
   ASKER,
   answered,
   flush,
+  give,
   openShell,
   panel,
   panelBox,
   planned,
   runsStarted,
+  searchBox,
 } from "./panel-fixture";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
@@ -39,6 +41,36 @@ beforeEach(() => {
 afterEach(() => {
   realClock();
 });
+
+function rect(top: number, height: number): DOMRect {
+  return {
+    bottom: top + height,
+    height,
+    left: 0,
+    right: 400,
+    toJSON: () => ({}),
+    top,
+    width: 400,
+    x: 0,
+    y: top,
+  };
+}
+
+async function followUp(shell: ReturnType<typeof openShell>, words: string): Promise<void> {
+  await shell.user.click(panelBox());
+  await shell.user.paste(words);
+  await shell.user.keyboard("{Enter}");
+  await flush();
+}
+
+function storedTab(): ReadonlyMap<string, string> {
+  const stored = new Map<string, string>();
+  for (let at = 0; at < window.sessionStorage.length; at += 1) {
+    const key = window.sessionStorage.key(at);
+    if (key !== null) stored.set(key, window.sessionStorage.getItem(key) ?? "");
+  }
+  return stored;
+}
 
 async function askAtTheSide(words = ASKED, level?: RunLevel): Promise<void> {
   await flush();
@@ -384,6 +416,125 @@ test("the panel's head links to History", async () => {
     await askAtTheSide();
     const link = within(panel()).getByRole("link", { name: "History" });
     expect(link.getAttribute("href")).toBe("/command-bar");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a follow-up keeps the earlier question and its answer above it, and brings the new question into view", async () => {
+  const shell = openShell();
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scrolled = this.closest<HTMLElement>("[data-testid='plan-run']")?.scrollTop ?? 0;
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(800 - scrolled, 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await give(shell, "run-1", "reply", { text: "Two are open." });
+    const earlier = panel().querySelector<HTMLElement>('[data-plan-earlier="run-1"]');
+    expect(earlier?.querySelector("h2")?.textContent).toBe(ASKED);
+    expect(earlier?.querySelector("[data-plan-answer]")?.textContent).toContain("Two are open.");
+    expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
+    expect(within(panel()).getByTestId("plan-run").scrollTop).toBe(800);
+  } finally {
+    place.mockRestore();
+    shell.restore();
+  }
+});
+
+test("after a reload the panel opens again with every turn of its conversation", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    await followUp(first, "which waits longest");
+    await answered(first, "run-2", "DEMO-7 waits longest.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    tab: stored,
+  });
+  try {
+    await flush();
+    expect(panel().querySelector('[data-plan-earlier="run-1"] h2')?.textContent).toBe(ASKED);
+    expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
+    await followUp(shell, "who holds it");
+    expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("no chip shows for the run the open panel shows, and the chip comes back once the panel closes", async () => {
+  const shell = openShell();
+  try {
+    await shell.user.click(searchBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(shell.onBarClose).toHaveBeenCalled();
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    expect(screen.queryByTestId("going-chip")).toBeNull();
+    await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
+    await flush();
+    expect(screen.getByTestId("going-chip-text").textContent).toBe(`Done · ${ASKED}`);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel's title is the conversation's first question, also after a follow-up and a reload", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  const title = () => within(panel()).getAllByRole("heading", { level: 2 })[0];
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    expect(title()?.textContent).toBe(ASKED);
+    await followUp(first, "which waits longest");
+    expect(title()?.textContent).toBe(ASKED);
+    expect(title()?.getAttribute("title")).toBe(ASKED);
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    tab: stored,
+  });
+  try {
+    await flush();
+    expect(title()?.textContent).toBe(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question given to the panel before Dispatch has said who is signed in runs once that is known", async () => {
+  const shell = openShell({ signedIn: false });
+  try {
+    await askAtTheSide();
+    expect(runsStarted(shell)).toEqual([]);
+    shell.signIn();
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+    ]);
   } finally {
     shell.restore();
   }

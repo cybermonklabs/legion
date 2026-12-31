@@ -3,7 +3,16 @@
  *  than the screen, on a phone and at two sizes. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
-import { ask, bar, box, issuesOf, needsStandIns, openBar, planReviews } from "./going-plan-helpers";
+import {
+  ask,
+  bar,
+  box,
+  hintOf,
+  issuesOf,
+  needsStandIns,
+  openBar,
+  planReviews,
+} from "./going-plan-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 
 async function tapBeside(page: Page, target: Locator, byX: number, byY: number): Promise<void> {
@@ -165,12 +174,6 @@ function readingOf(card: Locator): Reading {
     seen: () => ids.filter(seen).length,
     unseen: () => ids.find((id) => !seen(id)),
   };
-}
-
-function hintOf(page: Page): Locator {
-  return bar(page)
-    .locator("p")
-    .filter({ hasText: /^Enter to / });
 }
 
 function viewsOf(spots: Spots): number {
