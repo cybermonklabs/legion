@@ -657,7 +657,7 @@
   },
   "GET /api/v1/issues/{key}": {
     "cold": {
-      "statements": 28,
+      "statements": 27,
       "round_trips": 8
     },
     "warm": {
@@ -2653,7 +2653,7 @@
   },
   "GET /api/v2/issues/{key} [open asks]": {
     "cold": {
-      "statements": 16,
+      "statements": 15,
       "round_trips": 12
     },
     "warm": {
