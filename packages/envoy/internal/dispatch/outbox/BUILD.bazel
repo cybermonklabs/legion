@@ -456,13 +456,13 @@ go_test_part(
         size = "small",
         timeout = "short",
         of = "outbox_test",
-        shared = True,
         args = [
             "-test.run",
             anchored([test]),
         ],
         deadline = 60,
         services = ["postgres"],
+        shared = True,
         tags = ["cpu:4"],
     )
     for name, test in ROLE_ORDERS.items()
