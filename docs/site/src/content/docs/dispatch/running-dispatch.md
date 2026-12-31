@@ -1172,7 +1172,8 @@ Each structured record of a log read in the report's hour counts in `job_log_sca
 After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
 A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
 The ledger keeps that result, so the collector does not download the log again.
-A complete scan describes the downloaded log after the collector blanks the fixture lines its classifier excludes, and does not establish coverage for an entire repository hour.
+A complete scan describes the downloaded log after the collector blanks fixture lines for the scanner, and does not establish coverage for an entire repository hour.
+A line that names an observed owner, an installation ID of seven or more digits or a known repository is a refusal in any shape; otherwise the classifier also takes for a fixture a line that names an installation ID below 1,000,000 (a test's value), a pytest result line whose test ID holds the words, a line a script prints indented under its header `NAME: fixture FILE:`, and a line in a Bazel test-output section, which the Go scanner skips whole.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts
