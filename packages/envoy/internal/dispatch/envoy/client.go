@@ -161,7 +161,7 @@ func (e noSessionError) Is(target error) bool { return target == ErrNotFound }
 // RefillingError for the Retry-After the listener sent.
 var ErrRefilling = errors.New("envoy listener: the agent list is refilling")
 
-const listenerRefillingCode = "refilling"
+const listenerRefillingCode = listenerwire.CodeRefilling
 
 // RefillingError is ErrRefilling as one list read met it.
 type RefillingError struct {
@@ -184,12 +184,13 @@ func (e *RefillingError) Is(target error) bool { return target == ErrRefilling }
 // role and issue claims, a message sent to it is stored for it, and nothing starts a
 // replacement for it (dispatch://INFRA-392).
 //
-// StateStopped is a fourth answer, which only SessionIncludingStopped gives.
+// StateStopped is a fourth answer, which only SessionIncludingStopped gives; the listener writes
+// listenerwire.SendStopped for it.
 const (
-	StateLive         = "live"
-	StateUnresponsive = "unresponsive"
-	StateGone         = "gone"
-	StateStopped      = "stopped"
+	StateLive         = listenerwire.SessionLive
+	StateUnresponsive = listenerwire.SessionUnresponsive
+	StateGone         = listenerwire.SessionGone
+	StateStopped      = listenerwire.SendStopped
 )
 
 const includeUnresponsive = "?include=" + StateUnresponsive
@@ -206,8 +207,8 @@ const includeUnresponsiveAndStopped = includeUnresponsive + "," + StateStopped
 // recipient_state. Only a send whose payload names no delivery mode can get it, and Dispatch
 // reads it as it reads connected: only stopped is queued.
 const (
-	SendStateConnected = "connected"
-	SendStateStopped   = "stopped"
+	SendStateConnected = listenerwire.SendConnected
+	SendStateStopped   = listenerwire.SendStopped
 )
 
 // Session is Dispatch's reading of one Envoy listener session, live, unresponsive or, on
