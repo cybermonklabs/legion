@@ -101,10 +101,7 @@ go_test(
         "testdata/sent_by_62_8_0/node.sql",
         "testdata/sent_by_62_8_0/values.sql",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    ] + glob(
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ),  # keep
+    ],  # keep
     embed = [":graphstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],

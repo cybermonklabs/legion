@@ -909,10 +909,12 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 A meaning graph build cannot meet it: it takes `store.MeaningGraphBuildsKey` before it reads the retirement's key, and the retirement takes its own key before it reads the graph builds', so one of the two always finds the other and waits.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
-Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
+Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, as while a build of the table runs, it sends no drop at all, the retired index's own included, and tries again a minute later.
+An index whose named replacement is unusable waits alone: the retirement goes on with the others, and tries that one again a minute later.
 For a retired graph of a `meaning_vectors` partition it reads the graph pass's key (`MVECIDXB`) too, because its drop between two graphs of a pass would end that pass.
 The read of those keys follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": the last wait of a search index build or a graph build would wait for the snapshot a queued drop holds.
 While a session holds one of them, the retirement's line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`, at INFO, because that wait ends with the build.
+It is at INFO too where each index that waits does so for a replacement whose build `index_build_declarations` still declares, unless another index stands under the replacement's name.
 For every other reason to wait, the retirement writes that line at WARN.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 
@@ -1037,13 +1039,16 @@ Deploy the retiring release in this order:
 
 3. Roll out the retiring release.
    [`20261231003000`](migrations/20261231003000_graph_tuples_repeat_key.up.sql) declares the new index, and on a table over 64 MiB the background job builds it while the release serves ([Background index builds](background-index-builds.md)).
-   Until it is valid, the retirement drops neither older index: it logs that it is deferred, and tries again each minute.
+   Until it is valid, the retirement drops neither older index: it goes on with the other retired indexes, logs at INFO which ones wait, and tries again each minute.
+   While the build itself runs, the retirement drops nothing, so the old graphs `<partition>_hnsw` of `meaning_vectors` wait for it too.
+   Do not run `envoy-dispatch graph-copies --delete` until the build is done and both older indexes are gone.
    The new index is partial and on an expression, so the builds of the search and meaning-vector indexes wait while its build runs.
 
 4. On the primary, check that both older indexes are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
 
 A rollback to a build whose writes name no conflict target needs neither index back.
 The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
+It also refuses while a server drops retired indexes or builds a search index: run it again after that.
 
 ## Repacking search_items after a bm25 index build
 

@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,9 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 		checkDefinition(index, index.name, index.definition)
 		if index.replacement != "" {
 			checkDefinition(index, index.replacement, index.replacementDefinition)
+		}
+		if index.unique() && !strings.HasPrefix(index.replacementDefinition, "CREATE UNIQUE ") {
+			t.Errorf("%s is unique and names no unique replacement, so its retirement ends its rule", index.name)
 		}
 	}
 	for _, index := range standing {

@@ -34,11 +34,13 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 
 func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
+func (r retiredIndex) unique() bool { return strings.HasPrefix(r.definition, "CREATE UNIQUE ") }
+
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
 		create := "create index"
-		if index.unique {
+		if index.unique() {
 			create = "create unique index"
 		}
 		statements[i] = create + " concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build

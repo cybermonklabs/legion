@@ -479,7 +479,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
   The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
-  In the servers, only `internal/dispatch/graphstore` writes the table, and each of its writes ends in one conflict clause, `repeatKey`.
+  In the servers, only `internal/dispatch/graphstore` adds rows to the table, and each of its writes ends in one conflict clause, `repeatKey`.
   The clause names no column, no index and no constraint, so servers of two releases can write while one unique index takes over from another.
   A write that names one fails on each database that does not have it.
 

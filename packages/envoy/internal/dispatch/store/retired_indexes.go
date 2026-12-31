@@ -23,7 +23,6 @@ type retiredIndex struct {
 	definition            string
 	build                 string
 	droppedBy             string
-	unique                bool
 	meaningGraph          bool
 }
 
@@ -87,7 +86,6 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: graphTuplesRepeatKey,
 	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, source_event, asserted) WHERE ((to_kind <> 'value'::text) AND (source_event <> 0))",
 	build:                 "(from_kind, from_id, kind, to_kind, to_id, source_event, asserted) where to_kind <> 'value' and source_event <> 0",
-	unique:                true,
 }, {
 	schema:                "public",
 	table:                 "graph_tuples",
@@ -96,7 +94,6 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: graphTuplesRepeatKey,
 	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, md5(to_id), source_event, asserted) WHERE ((to_kind = 'value'::text) AND (source_event <> 0))",
 	build:                 "(from_kind, from_id, kind, md5(to_id), source_event, asserted) where to_kind = 'value' and source_event <> 0",
-	unique:                true,
 }}
 
 type retiredPartitionIndex struct {
@@ -188,9 +185,10 @@ var ErrIndexRetirementHeld = errors.New("another session holds the index retirem
 
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
 
-// ErrIndexRetirementBehindBuild is the ErrIndexRetirementDeferred of a retirement that waits for a
-// session holding another index build's key. That wait ends with the build, which can take hours, so
-// it needs no one's attention; the other deferrals can.
+// ErrIndexRetirementBehindBuild is the ErrIndexRetirementDeferred of a retirement that waits for an
+// index build alone: a session holds another index build's key, or the build of a replacement is
+// declared in index_build_declarations and no other index stands under its name. That wait ends with
+// the build, which can take hours, so it needs no one's attention; the other deferrals can.
 var ErrIndexRetirementBehindBuild = fmt.Errorf("%w, after another index build", ErrIndexRetirementDeferred)
 
 // RetireIndexesOn retires indexes on a copy with the supplied clock and timeout bounds.
@@ -205,8 +203,9 @@ const deleteRetiredDeclarationsSQL = `delete from public.index_build_declaration
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
 // (RetiredIndexes, WithRetiredIndexes), keyed by each one's schema and name, and then drops each of
 // those indexes that stands, with the leftovers of its concurrent rebuilds, under
-// IndexRetirementLockKey (store/README.md, "Retired indexes"). It answers each index it dropped, as
-// schema.name.
+// IndexRetirementLockKey (store/README.md, "Retired indexes"). An index that waits for its
+// replacement holds back no other, and the error at the end names each such wait; every other
+// deferral ends the round. It answers each index it dropped, as schema.name.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
 	retired := s.retiredIndexes()
 	schemas, names := make([]string, len(retired)), make([]string, len(retired))
@@ -238,14 +237,53 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 		}
 		retiring = append(retiring, owed...)
 	}
+	var waits replacementWaits
 	for _, index := range retiring {
 		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
 		dropped = append(dropped, gone...)
+		var wait replacementWait
+		if errors.As(err, &wait) {
+			waits = append(waits, wait)
+			continue
+		}
 		if err != nil {
 			return dropped, err
 		}
 	}
+	if len(waits) != 0 {
+		return dropped, waits
+	}
 	return dropped, nil
+}
+
+type replacementWait struct {
+	index, replacement string
+	owed               bool
+}
+
+func (w replacementWait) Error() string { return replacementWaits{w}.Error() }
+
+func (w replacementWait) Unwrap() error { return replacementWaits{w}.Unwrap() }
+
+type replacementWaits []replacementWait
+
+func (w replacementWaits) Error() string {
+	each := make([]string, len(w))
+	for i, wait := range w {
+		until := "to match its definition and be valid, ready and live"
+		if wait.owed {
+			until = "whose build is owed"
+		}
+		each[i] = fmt.Sprintf("%s waits for its replacement %s %s", wait.index, wait.replacement, until)
+	}
+	return fmt.Sprintf("%v: %s", w.Unwrap(), strings.Join(each, "; "))
+}
+
+func (w replacementWaits) Unwrap() error {
+	if slices.ContainsFunc(w, func(wait replacementWait) bool { return !wait.owed }) {
+		return ErrIndexRetirementDeferred
+	}
+	return ErrIndexRetirementBehindBuild
 }
 
 const indexRetirementOwedSQL = `select exists (
@@ -332,6 +370,7 @@ type retirementDrop struct{ name, what string }
 type retirementState struct {
 	stands, readable  bool
 	replacementUsable bool
+	replacementOwed   bool
 	leftovers         []string
 	builds            []string
 }
@@ -340,8 +379,7 @@ func (state retirementState) checkReplacement(index retiredIndex) error {
 	if state.replacementUsable {
 		return nil
 	}
-	return fmt.Errorf("%w: %s waits for its replacement %s to match its definition and be valid, ready and live",
-		ErrIndexRetirementDeferred, index.qualified(index.name), index.qualified(index.replacement))
+	return replacementWait{index: index.qualified(index.name), replacement: index.qualified(index.replacement), owed: state.replacementOwed}
 }
 
 func (state retirementState) owed(index retiredIndex) []retirementDrop {
@@ -385,12 +423,15 @@ const readRetirementStateSQL = `select
 	$4::text = '' or exists (
 		select from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass($1) and c.relname = $4 and ` + searchIndexReadable + `
-		  and pg_get_indexdef(i.indexrelid) = format($5, c.relname))`
+		  and pg_get_indexdef(i.indexrelid) = format($5, c.relname)),
+	exists (select from ` + declarationsTable + ` where schema = $6 and index_name = $4)
+		and not exists (select from pg_class c join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname = $6 and c.relname = $4 and pg_get_indexdef(c.oid) is distinct from format($5, c.relname))`
 
 func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex) (retirementState, error) {
 	var state retirementState
-	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition, index.replacement, index.replacementDefinition).
-		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds, &state.replacementUsable); err != nil {
+	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition, index.replacement, index.replacementDefinition, index.schema).
+		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds, &state.replacementUsable, &state.replacementOwed); err != nil {
 		return retirementState{}, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
 	}
 	return state, nil

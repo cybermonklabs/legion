@@ -107,7 +107,8 @@ type projection struct {
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
 	// it either (Unpopulated leaves it out). The run and frame kinds, the visibility and state
 	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
-	// and project kind of a document's blocks are such kinds.
+	// and project kind of a document's blocks are such kinds. Where the last read zero rows and
+	// leftOut finds a node, blocks stand and none found its document, so the census refuses it.
 	mayBeEmpty bool
 	leftOut    string
 }
@@ -268,7 +269,8 @@ func (r *StoreReport) Unpopulated() []string {
 // lens, a finding, a risk, a constraint and a lens kind, and the visibility and project of a
 // document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
-// them still reads the count.
+// them still reads the count. Of a document's blocks it does refuse where blocks stand and none
+// finds its document (projection.leftOut).
 //
 // A database whose store this build cannot census (Absent) has no kind to read. The sizing can be
 // taken there where the database has the view document_block_history, and a sizing that was taken

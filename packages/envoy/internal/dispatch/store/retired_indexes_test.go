@@ -215,9 +215,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		dropped, retryDrops                                                   []string
 	}{
 		{"unread", "user_threads", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering", "thread_id",
-			[]string{retiredGraph}, withReplacedIndexes()},
+			slices.Concat([]string{retiredGraph, "public.user_threads_dismissed"}, repeatKeyIndexes), []string{"public.user_threads_unread"}},
 		{"dismissed", "user_threads", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering", "thread_id",
-			[]string{retiredGraph, "public.user_threads_unread"}, slices.Concat([]string{"public.user_threads_dismissed"}, repeatKeyIndexes)},
+			slices.Concat([]string{retiredGraph, "public.user_threads_unread"}, repeatKeyIndexes), []string{"public.user_threads_dismissed"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
 			slices.Concat([]string{retiredGraph}, narrowInboxIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",
@@ -284,9 +284,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					}
 
 					dropped, err := store.RetireIndexes(ctx)
-					if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), replacement) ||
+					if !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), replacement) ||
 						!slices.Equal(dropped, pair.dropped) {
-						t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s", dropped, err, pair.dropped, replacement)
+						t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s that no build ends", dropped, err, pair.dropped, replacement)
 					}
 					wantChecks := 0
 					if failure.atCheck {
@@ -353,8 +353,17 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	}
 
 	dropped, err := store.RetireIndexes(ctx)
-	if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "public.graph_tuples_repeat_key") {
-		t.Fatalf("RetireIndexes while the build is owed answered %q, %v; want a deferral naming public.graph_tuples_repeat_key", dropped, err)
+	if !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "public.graph_tuples_repeat_key") {
+		t.Fatalf("RetireIndexes while the build is owed answered %q, %v; want ErrIndexRetirementBehindBuild naming public.graph_tuples_repeat_key", dropped, err)
+	}
+	if _, err := store.Pool.Exec(ctx, "create index graph_tuples_repeat_key on graph_tuples (source_event, seq)"); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := store.RetireIndexes(ctx); !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || len(dropped) != 0 {
+		t.Fatalf("RetireIndexes with another index under the owed one's name answered %q, %v; want nothing dropped and a deferral that no build ends", dropped, err)
+	}
+	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_repeat_key"); err != nil {
+		t.Fatal(err)
 	}
 	for _, name := range repeatKeyIndexes {
 		requireReplacedIndexState(t, store, name, true, true)
@@ -373,22 +382,42 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 
 	const down = "20261231003000_graph_tuples_repeat_key.down.sql"
 	conn := connectForTest(t, ctx, store)
-	var refused *pgconn.PgError
-	if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) || refused.Code != pgerrcode.RaiseException {
-		t.Fatalf("%s with both older keys gone answered %v; want it to refuse", down, err)
+	refuses := func(while, why string) {
+		t.Helper()
+		var refused *pgconn.PgError
+		if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) || refused.Code != pgerrcode.RaiseException || !strings.Contains(refused.Message, why) {
+			t.Fatalf("%s %s answered %v; want it to refuse, since %s", down, while, err, why)
+		}
+		requireReplacedIndexState(t, store, "public.graph_tuples_repeat_key", true, true)
 	}
+	const notBothStand = "graph_tuples_once and graph_tuples_value_once are not both there, unique and valid"
+	refuses("with both older keys gone", notBothStand)
 	claim("issue", "graph_tuples_repeat_key")
 	claim("value", "graph_tuples_repeat_key")
 	for _, index := range retiredIndexes {
 		if index.replacement != "graph_tuples_repeat_key" {
 			continue
 		}
-		if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) {
-			t.Fatalf("%s before %s is back answered %v; want it to refuse", down, index.name, err)
+		refuses("before "+index.name+" is back", notBothStand)
+		on := " index concurrently " + index.name + " on " + index.qualifiedTable() + " " + index.build
+		if _, err := conn.Exec(ctx, "create"+on); err != nil {
+			t.Fatalf("build %s without its uniqueness: %v", index.name, err)
 		}
-		if _, err := conn.Exec(ctx, "create unique index concurrently "+index.name+" on "+index.qualifiedTable()+" "+index.build); err != nil {
+		refuses("while "+index.name+" is not unique", notBothStand)
+		if _, err := conn.Exec(ctx, "drop index "+index.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "create unique"+on); err != nil {
 			t.Fatalf("build %s again: %v", index.name, err)
 		}
+	}
+	retiring := connectForTest(t, ctx, store)
+	if _, err := retiring.Exec(ctx, "select pg_advisory_lock($1)", IndexRetirementLockKey); err != nil {
+		t.Fatal(err)
+	}
+	refuses("while a server retires indexes", "a server is dropping retired indexes")
+	if _, err := retiring.Exec(ctx, "select pg_advisory_unlock($1)", IndexRetirementLockKey); err != nil {
+		t.Fatal(err)
 	}
 	if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); err != nil {
 		t.Fatalf("%s with both older keys back: %v", down, err)
@@ -1007,7 +1036,9 @@ func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testin
 // RetireIndexes drops the graph of every kind that the release before built on each partition of
 // meaning_vectors, found through pg_inherits by its exact name, and a leftover of a concurrent
 // rebuild of it, and leaves the partition's graph of one kind standing. An index of that name on a
-// table that is no partition of meaning_vectors stays too. A second call finds nothing owed.
+// table that is no partition of meaning_vectors stays too. It does so while the replacement of the
+// two older repeat keys is owed: both stay, and the error names both. A second call drops nothing.
+// Where one more index waits for a replacement that no build is declared for, no build ends the wait.
 func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *testing.T) {
 	t.Parallel()
 	store := openLabelTestStore(t)
@@ -1045,16 +1076,39 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 	if got, want := standing("before the retirement"), []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_labl_hnsw_ccnew", issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
 	}
-	dropped, err := store.RetireIndexes(ctx)
-	want := append(withReplacedIndexes(retiredGraph), "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew")
-	if err != nil || !slices.Equal(dropped, want) {
-		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
+	for _, statement := range []string{
+		"drop index graph_tuples_repeat_key",
+		"insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since) values (20261231003000, 'public', 'graph_tuples', 'graph_tuples_repeat_key', true, now())",
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
+	requireBothRepeatKeysWait := func(call string, dropped []string, err error, want ...string) {
+		t.Helper()
+		if !errors.Is(err, ErrIndexRetirementBehindBuild) || !slices.Equal(dropped, want) ||
+			slices.ContainsFunc(repeatKeyIndexes, func(name string) bool { return !strings.Contains(err.Error(), name+" waits for its replacement") }) {
+			t.Fatalf("%s answered %q, %v; want %q and ErrIndexRetirementBehindBuild naming each of %q", call, dropped, err, want, repeatKeyIndexes)
+		}
+	}
+	dropped, err := store.RetireIndexes(ctx)
+	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, narrowInboxIndexes,
+		[]string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"})...)
 	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)
 	}
-	if again, err := store.RetireIndexes(ctx); err != nil || len(again) != 0 {
-		t.Fatalf("a second RetireIndexes answered %q, %v; want nothing", again, err)
+	again, err := store.RetireIndexes(ctx)
+	requireBothRepeatKeysWait("a second RetireIndexes", again, err)
+	for _, statement := range []string{
+		"drop index user_threads_unread_covering",
+		"create index user_threads_unread on user_threads (login, replied_at desc, thread_id desc) where unread",
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if dropped, err := store.RetireIndexes(ctx); !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || len(dropped) != 0 {
+		t.Fatalf("RetireIndexes with one more index, whose replacement no build brings, answered %q, %v; want nothing dropped and a deferral that no build ends", dropped, err)
 	}
 }
 
