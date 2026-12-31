@@ -126,7 +126,7 @@ var runtimeControls = map[string]runtimeControl{
 			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && core.StandingCommit(result) == model.CommitAtBasis
 		})
 	}`},
-		{runtimeBot + "staging.go", "cause := Cause{Complete: true}\n\tif state == RunRed {", `if state == RunRed && len(s.Members) == 1 {
+		{runtimeBot + "staging.go", "result := StagingRunResult{State: state}\n\tif state == RunRed {", `if state == RunRed && len(s.Members) == 1 {
 		seen := b.latest[s.Repo]
 		member := s.Members[0]
 		for _, pr := range seen.snapshot.PullRequests {
@@ -142,7 +142,7 @@ var runtimeControls = map[string]runtimeControl{
 			}
 		}
 	}
-	cause := Cause{Complete: true}
+	result := StagingRunResult{State: state}
 	if state == RunRed {`},
 	}},
 	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
