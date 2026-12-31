@@ -3406,7 +3406,7 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 	if len(a.pending) == 0 || !position.Reached(a.barrier) {
 		return nil
 	}
-	return maps.Clone(a.pending)
+	return nil
 }
 
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
