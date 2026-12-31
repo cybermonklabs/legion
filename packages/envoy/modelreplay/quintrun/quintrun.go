@@ -83,11 +83,11 @@ func RunTo(ctx context.Context, w io.Writer, binary string, env []string, root s
 	cmd.Env = append(slices.Clip(env), "PWD="+cmd.Dir)
 	var buffer bytes.Buffer
 	var sink io.Writer = &buffer
-	if w != nil {
-		sink = io.MultiWriter(&buffer, w)
-	}
 	cmd.Stdout, cmd.Stderr = sink, sink
 	err := cmd.Run()
+	if w != nil {
+		w.Write(buffer.Bytes())
+	}
 	out := buffer.Bytes()
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
 		return out, ErrDownload
