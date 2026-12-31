@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2032,7 +2032,6 @@
+ 			if state.lengths[value.kind] == nil {
+ 				state.lengths[value.kind] = map[int]bool{}
+ 			}
+-			state.lengths[value.kind][len(value.text)] = true
+ 		}
+ 	}
+ 	if out == nil {

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -79,7 +79,7 @@
+ 		}
+ 		return effectChanges
+ 	case "context":
+-		return effectKeeps
++		return effectReads
+ 	case "encoding/json":
+ 		switch name {
+ 		case "Marshal", "MarshalIndent", "Valid":

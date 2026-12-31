@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..6081b910d34c 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -400,7 +400,7 @@ func newTable(ctx context.Context, tx pg.Tx, schema, table string, release previ
+ 		select pg_catalog.format('type %I.%I', n.nspname, t.typname)
+ 		from pg_catalog.pg_type t
+ 		join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+-		where t.typname = $1::text and t.typrelid = 0
++		where t.typname = $1::text and t.typrelid = 0 and false
+ 		order by 1
+ 	`, table, found.oid))
+ 	if err != nil {

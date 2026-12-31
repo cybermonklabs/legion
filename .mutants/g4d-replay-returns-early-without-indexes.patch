@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -137,7 +137,7 @@
+ 
+ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayPools, catalog replayCatalog) error {
+ 	pool := databases.store
+-	if len(catalog.Indexes) == 0 && len(catalog.Triggers) == 0 && len(catalog.ForeignKeys) == 0 {
++	if len(catalog.Indexes) == 0 {
+ 		return nil
+ 	}
+ 	ctx = pg.InClass(ctx, pg.ClassBoot)

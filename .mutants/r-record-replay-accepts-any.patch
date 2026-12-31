@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -179,7 +179,7 @@
+ 			switch {
+ 			case err == nil:
+ 				accepted = append(accepted, line)
+-			case record != "":
++			case true:
+ 				accepted = append(accepted, fmt.Sprintf("%sby record: %s; accepted by record: %s", replayAccepted, strings.Join(strings.Fields(err.Error()), " "), record))
+ 			default:
+ 				problems = append(problems, err)

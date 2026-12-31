@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -94,7 +94,7 @@
+ // escapeText's shape writes, which reads the same whatever standard_conforming_strings is.
+ const escapedPlaceholder = "E'x'"
+ 
+-var numberPlaceholders = []string{"0", "-1"}
++var numberPlaceholders = []string{"0"}
+ 
+ // maxStrings bounds the strings one concatenation, Sprintf call or join gives; past it the check
+ // refuses. MaxText bounds the length of one string the check builds.

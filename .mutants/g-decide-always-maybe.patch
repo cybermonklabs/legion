@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -230,6 +230,9 @@
+ // decide says whether cond is true in this iteration: yes or no where both sides of each comparison
+ // are exact, maybe otherwise.
+ func (it *iteration) decide(cond ast.Expr) reach {
++	if true {
++		return reachMaybe
++	}
+ 	switch e := ast.Unparen(cond).(type) {
+ 	case *ast.UnaryExpr:
+ 		if e.Op == token.NOT {

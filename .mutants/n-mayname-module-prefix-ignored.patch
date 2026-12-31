@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -632,7 +632,7 @@
+ // that the module's can start with or that starts with the module's.
+ func (modules goModules) mayName(literal string) bool {
+ 	return literal == "" || strings.HasPrefix(literal, ".") || strings.HasPrefix(literal, "/") ||
+-		strings.HasPrefix(modules.path, literal) || strings.HasPrefix(literal, modules.path)
++		strings.HasPrefix(literal, modules.path)
+ }
+ 
+ // runMains adds the packages of the main module each go build or go install of a RUN line

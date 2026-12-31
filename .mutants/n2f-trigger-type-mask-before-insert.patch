@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..410d6885c187 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -609,7 +609,7 @@ func previousBeforeTriggers(ctx context.Context, tx pg.Tx, oid int64, keys []str
+ 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+ 		join pg_catalog.pg_proc p on p.oid = t.tgfoid
+ 		join pg_catalog.pg_language l on l.oid = p.prolang
+-		where t.tgrelid = $1::bigint::oid and not t.tgisinternal and t.tgtype::integer & 19 = 19
++		where t.tgrelid = $1::bigint::oid and not t.tgisinternal and t.tgtype::integer & 7 = 7
+ 		order by 1
+ 	`, oid))
+ 	if err != nil {

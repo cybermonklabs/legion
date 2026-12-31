@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -155,7 +155,7 @@
+ 				return utf8.RuneCountInString(text) + 1
+ 			}
+ 			i += end
+-		case strings.HasPrefix(text[i:], "/*"):
++		case false && strings.HasPrefix(text[i:], "/*"):
+ 			depth, j := 0, i
+ 			for j < len(text) {
+ 				if strings.HasPrefix(text[j:], "/*") {

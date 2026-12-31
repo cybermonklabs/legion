@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -567,7 +567,7 @@
+ 				src = path.Clean(src)
+ 				_, file := sources[src]
+ 				switch {
+-				case instruction == "ADD" && !sourceDir(sources, src):
++				case false:
+ 					current.foreign = true // a file, which can be an archive it unpacks, a URL, or a path the source does not hold
+ 				case strings.ContainsAny(src, "*?["):
+ 					current.globs = append(current.globs, src)

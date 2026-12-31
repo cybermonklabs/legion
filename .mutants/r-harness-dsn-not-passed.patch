@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -792,7 +792,7 @@
+ 	test := exec.CommandContext(ctx, filepath.Join(buildDir, filepath.Base(pkg)+".test"),
+ 		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", replayTestSkip)
+ 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
+-	test.Env = append(test.Environ(), replayTestEnv(binary, migrationsDir, harnessDSN, pending)...)
++	test.Env = append(test.Environ(), replayTestEnv(binary, migrationsDir, "", pending)...)
+ 	test.Env = append(test.Env, replayDatabases+"="+databases.Name())
+ 	test.WaitDelay = waitDelay
+ 	var raw bytes.Buffer

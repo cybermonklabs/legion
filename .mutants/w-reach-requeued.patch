@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -941,7 +941,7 @@
+ 		var pending []pendingReach
+ 		for _, p := range flow.pendingReach {
+ 			key := reachKey{p.param, p.reference, reflect.ValueOf(p.marks).Pointer()}
+-			if !resolved[key] {
++			if true || !resolved[key] {
+ 				resolved[key] = true
+ 				pending = append(pending, p)
+ 			}

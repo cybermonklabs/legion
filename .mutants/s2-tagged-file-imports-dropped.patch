@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..6ef750855248 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -129,6 +129,9 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
+ 		}
+ 		pkg.files = append(pkg.files, name)
+ 		for _, spec := range file.Imports {
++			if strings.HasPrefix(sources[name], "//go:build") {
++				break
++			}
+ 			if imported, err := strconv.Unquote(spec.Path.Value); err == nil {
+ 				pkg.imports = append(pkg.imports, imported)
+ 			}

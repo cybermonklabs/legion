@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..a4faaba0a60b 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -440,7 +440,7 @@ func olderNamed(ctx context.Context, tx pg.Tx, name string, before catalogObject
+ 		select t.oid::bigint, true, pg_catalog.format('type %I.%I', n.nspname, t.typname)
+ 		from pg_catalog.pg_type t
+ 		join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+-		where t.typname = $1::text and t.typrelid = 0
++		where t.typname = $1::text and t.typrelid = 0 and false
+ 		order by 3
+ 	`, name))
+ 	if err != nil {

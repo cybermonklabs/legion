@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -816,7 +816,6 @@
+ 	if _, ok := flow.zeroFields[field.Origin()]; !ok {
+ 		flow.zeroFields[field.Origin()] = pos
+ 	}
+-	flow.zeroType(field.Type(), pos)
+ }
+ 
+ // expandZero gives each field of each type whose zero value the source creates its zero value, and

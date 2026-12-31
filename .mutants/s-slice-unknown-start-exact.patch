@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3934,7 +3934,6 @@
+ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) originSet {
+ 	low, exact := 0, e.High == nil
+ 	if e.Low != nil {
+-		exact = false
+ 		if typed := info.Types[e.Low]; typed.Value != nil && typed.Value.Kind() == constant.Int {
+ 			if n, ok := constant.Int64Val(typed.Value); ok {
+ 				low, exact = int(n), e.High == nil

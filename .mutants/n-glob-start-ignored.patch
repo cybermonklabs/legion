@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -456,7 +456,7 @@
+ 	}
+ 	return slices.ContainsFunc(stage.globs, func(glob string) bool {
+ 		start := glob[:strings.IndexAny(glob, "*?[")]
+-		return modules.root == "." || strings.HasPrefix(modules.root, start) || strings.HasPrefix(start, modules.root+"/")
++		return modules.root == "." || strings.HasPrefix(start, modules.root+"/")
+ 	})
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -196,7 +196,7 @@
+ // record does. The check still judges what a record takes, and a refusal of it prints the reason
+ // in place of failing.
+ func recordReason(record *recordMatch, finding string) string {
+-	if !record.take(finding) {
++	if record == nil || !record.open[finding] {
+ 		return ""
+ 	}
+ 	return record.reason

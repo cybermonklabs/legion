@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -229,7 +229,7 @@
+ 		refuse(trigger.refusal("requires PostgreSQL replay to check the previous schema"), trigger.Record)
+ 	}
+ 	for _, fk := range catalog.ForeignKeys {
+-		refuse(fk.refusal("requires PostgreSQL replay to check the previous schema and the previous release's writes"), fk.Record)
++		_ = fk
+ 	}
+ 	return problems
+ }

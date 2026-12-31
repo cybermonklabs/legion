@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..1325bd1a93d9 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -510,8 +510,7 @@ func buildHarnessDatabase(ctx context.Context, serverDSN string, embedded []embe
+ 			if _, err := tx.Exec(ctx, pg.Write(migration.SQL)); err != nil {
+ 				return err
+ 			}
+-			_, err := tx.Exec(ctx, pg.Write(`insert into schema_version (version) values ($1)`, migration.Version))
+-			return err
++			return nil
+ 		})
+ 		if err != nil {
+ 			pool.Close()

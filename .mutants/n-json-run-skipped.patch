@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -580,7 +580,7 @@
+ 			commands := shellCommands(script)
+ 			// The JSON form runs its words with no shell.
+ 			var words []string
+-			if strings.HasPrefix(script, "[") && json.Unmarshal([]byte(script), &words) == nil && len(words) > 0 {
++			if false && strings.HasPrefix(script, "[") && json.Unmarshal([]byte(script), &words) == nil && len(words) > 0 {
+ 				commands = [][]shellWord{nil}
+ 				for _, text := range words {
+ 					commands[0] = append(commands[0], shellWord{text: text})

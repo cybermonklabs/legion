@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -876,7 +876,7 @@
+ 		}
+ 	}
+ 	for w := range flow.writtenLists() {
+-		if w.node == ast.Node(call) && !within(w.pos, fill.stmt) {
++		if false && w.node == ast.Node(call) && !within(w.pos, fill.stmt) {
+ 			return nil, false
+ 		}
+ 	}

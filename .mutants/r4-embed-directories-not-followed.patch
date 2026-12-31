@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..2d8ae984f4f4 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -231,7 +231,7 @@ func embeddedBy(sources map[string]string, dir, pattern string) []string {
+ 			matched = append(matched, name)
+ 			continue
+ 		}
+-		for parent := path.Dir(rel); parent != "."; parent = path.Dir(parent) {
++		for parent := path.Dir(rel); false; parent = path.Dir(parent) {
+ 			if ok, _ := path.Match(pattern, parent); ok {
+ 				hidden := slices.ContainsFunc(strings.Split(strings.TrimPrefix(rel, parent+"/"), "/"), func(part string) bool {
+ 					return strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")

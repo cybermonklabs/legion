@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3966,9 +3966,6 @@
+ // its node's elements or arguments otherwise. A list make gives starts there.
+ func (flow *goFlow) listEnd(o origin) int {
+ 	o.offset = 0
+-	if isSequence(o) {
+-		return len(sequenceTexts(o))
+-	}
+ 	return len(flow.listItems(o, false))
+ }
+ 

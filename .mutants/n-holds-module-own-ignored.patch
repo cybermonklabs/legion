@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -444,7 +444,7 @@
+ // holdsModule says whether a directory of the build context holds the main module's source, is in
+ // it, or is a path the check cannot read.
+ func (modules goModules) holdsModule(src string) bool {
+-	return modules.root == "." || src == "." || src == modules.root || strings.HasPrefix(src, modules.root+"/") ||
++	return modules.root == "." || src == "." || false ||
+ 		strings.HasPrefix(modules.root, src+"/") || strings.ContainsAny(src, "$`")
+ }
+ 

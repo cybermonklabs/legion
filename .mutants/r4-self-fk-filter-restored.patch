@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 0b1d40acd889..7c9f4549d67e 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -700,7 +700,7 @@ func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]casc
+ 			from pg_catalog.pg_constraint c
+ 			join pg_catalog.pg_class p on p.oid = c.confrelid
+ 			join pg_catalog.pg_namespace n on n.oid = p.relnamespace
+-			where c.conrelid = $1::bigint::oid and c.contype = 'f'
++			where c.conrelid = $1::bigint::oid and c.contype = 'f' and c.confrelid <> c.conrelid
+ 			order by c.conname
+ 		`, current.oid))
+ 		if err != nil {

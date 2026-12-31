@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 0b1d40acd889..5c0dc612f94d 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -511,7 +511,7 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
+ 		}
+ 		for _, table := range reached {
+ 			name := column{relation: named(table.Schema, table.Table)}
+-			blockers, err := previousBlockers(ctx, tx, table.oid, name)
++			blockers, err := previousBlockers(ctx, tx, parent.oid, name)
+ 			if err != nil {
+ 				return "", fk.refusal(fmt.Sprintf("could not read the views, rules and inheritance of %s in the previous release: %v", name, err))
+ 			}

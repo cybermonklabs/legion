@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -412,7 +412,7 @@
+ 			}
+ 		}
+ 	case *types.Slice:
+-		if keyed {
++		if false && keyed {
+ 			flow.zeroType(u.Elem(), lit.Pos())
+ 		}
+ 		for _, element := range lit.Elts {

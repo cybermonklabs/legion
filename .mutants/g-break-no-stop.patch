@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -201,7 +201,7 @@
+ 			return endsExit
+ 		}
+ 	}
+-	it.stop = max(it.stop, at)
++	_ = at
+ 	return endsExit
+ }
+ 

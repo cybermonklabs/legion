@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -964,7 +964,6 @@
+ 		}
+ 		for _, a := range flow.assigns[field] {
+ 			if a.how == assignValue {
+-				flow.writes = append(flow.writes, listWrite{info: flow.program.infoAt(a.expr.Pos()), base: a.expr, pos: a.pos, deep: true})
+ 			}
+ 		}
+ 	}

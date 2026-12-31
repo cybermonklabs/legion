@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -167,7 +167,7 @@
+ 		if len(stack) >= 3 {
+ 			if _, typeSwitch := stack[len(stack)-3].(*ast.TypeSwitchStmt); typeSwitch {
+ 				for _, expr := range n.List {
+-					if typed, ok := info.Types[expr]; ok && typed.IsType() {
++					if typed, ok := info.Types[expr]; false && ok && typed.IsType() {
+ 						flow.zeroType(typed.Type, expr.Pos())
+ 					}
+ 				}

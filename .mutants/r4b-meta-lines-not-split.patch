@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -27,7 +27,7 @@
+ // parse fails later is nil, and so is a meta-command that runs other SQL.
+ func sqlStatements(text string) []*pgquery.Node {
+ 	var statements []*pgquery.Node
+-	for _, part := range psqlParts(text) {
++	for _, part := range []psqlPart{{text: text}} {
+ 		if part.meta {
+ 			if part.runsSQL() {
+ 				statements = append(statements, nil)

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2050,7 +2050,7 @@
+ 	if call, ok := flow.builtinCall(o.node, "append"); ok && isSequence(o) && len(call.Args) > 0 {
+ 		return flow.looseAppend(call, nil)
+ 	}
+-	return unknownAt(widenedText, o.pos)
++	return nil
+ }
+ 
+ // noteRead notes that the computation that runs now read key when the clock read at, keeping the

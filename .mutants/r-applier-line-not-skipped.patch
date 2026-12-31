@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -1228,7 +1228,7 @@
+ 			return
+ 		}
+ 	case kind == "":
+-		if replayApplied.MatchString(line) || replayApplierLine(line) {
++		if replayApplied.MatchString(line) {
+ 			return
+ 		}
+ 		if template := replayTemplate.FindStringSubmatch(line); template != nil {

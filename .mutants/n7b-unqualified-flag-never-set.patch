@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 923015fe910f..69b36fb78847 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -210,7 +210,7 @@ func (reader *sqlReader) statement(statement protoreflect.Message, at string) {
+ 			return
+ 		}
+ 		target := tableOf(table)
+-		reader.write(previousWrite{Schema: target.schema, Table: target.table, Kind: kind, Column: name, Unqualified: table.GetSchemaname() == ""}, at)
++		reader.write(previousWrite{Schema: target.schema, Table: target.table, Kind: kind, Column: name, Unqualified: false}, at)
+ 	}
+ 	walkSQL(statement, func(message protoreflect.ProtoMessage) {
+ 		switch item := message.(type) {

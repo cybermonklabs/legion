@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..751658d0270b 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -412,7 +412,7 @@ func newTable(ctx context.Context, tx pg.Tx, schema, table string, release previ
+ 			rows.Close()
+ 			return newTableFacts{}, err
+ 		}
+-		facts.Shadows = append(facts.Shadows, shadow)
++		_ = shadow
+ 	}
+ 	rows.Close()
+ 	if err := rows.Err(); err != nil {

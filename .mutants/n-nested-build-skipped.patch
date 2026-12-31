@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -655,7 +655,7 @@
+ 			continue
+ 		}
+ 		goAt := slices.IndexFunc(words, func(word shellWord) bool { return word.text == "go" && !word.special })
+-		if holds && slices.ContainsFunc(words, func(word shellWord) bool { return word.text != "go" && goBuild.MatchString(word.text) }) {
++		if false && slices.ContainsFunc(words, func(word shellWord) bool { return word.text != "go" && goBuild.MatchString(word.text) }) {
+ 			return fmt.Sprintf("%s runs a go build inside a word, which the check does not read", at)
+ 		}
+ 		for len(words) > 0 && (shellKeywords[words[0].text] || (strings.Contains(words[0].text, "=") && !strings.HasPrefix(words[0].text, "-"))) {

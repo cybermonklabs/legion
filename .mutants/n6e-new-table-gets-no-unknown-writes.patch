@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..44995a9ca260 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -383,7 +383,7 @@ func newTable(ctx context.Context, tx pg.Tx, schema, table string, release previ
+ 	if err != nil {
+ 		return newTableFacts{}, err
+ 	}
+-	facts := newTableFacts{Exists: found.oid != 0, Unknown: release.unknown()}
++	facts := newTableFacts{Exists: found.oid != 0}
+ 	// Any relation or type of the name in any schema: a new table takes over an unqualified older
+ 	// nextval('name') or 'x'::name as well as an older statement on a table. A relation's own row
+ 	// type is the relation's row.

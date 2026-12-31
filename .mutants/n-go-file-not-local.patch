@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -707,7 +707,7 @@
+ 				}
+ 				continue
+ 			}
+-			file := strings.HasSuffix(pkg, ".go") // a file of the package go builds
++			file := false
+ 			if file {
+ 				pkg = path.Dir(pkg)
+ 			}

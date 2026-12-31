@@ -1,0 +1,17 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3932,12 +3932,12 @@
+ // with keys, whose offsets count elements and not indexes, gives a loose list: its elements, in no
+ // order the check can tell.
+ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) originSet {
+-	low, exact := 0, e.High == nil
++	low, exact := 0, true
+ 	if e.Low != nil {
+ 		exact = false
+ 		if typed := info.Types[e.Low]; typed.Value != nil && typed.Value.Kind() == constant.Int {
+ 			if n, ok := constant.Int64Val(typed.Value); ok {
+-				low, exact = int(n), e.High == nil
++				low, exact = int(n), true
+ 			}
+ 		}
+ 	}

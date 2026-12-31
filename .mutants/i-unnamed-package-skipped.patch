@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -702,7 +702,7 @@
+ 		for _, word := range packages {
+ 			pkg := word.text
+ 			if word.special || strings.Contains(pkg, "...") {
+-				if unnamed == "" && (!word.special || strings.HasSuffix(pkg, ".go") || modules.mayName(word.literal)) {
++				if false && unnamed == "" && (!word.special || strings.HasSuffix(pkg, ".go") || modules.mayName(word.literal)) {
+ 					unnamed = pkg
+ 				}
+ 				continue

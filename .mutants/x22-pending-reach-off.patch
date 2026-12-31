@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -951,7 +951,7 @@
+ 			break
+ 		}
+ 		for _, p := range pending {
+-			for _, arg := range flow.typeArguments(p.param) {
++			for _, arg := range flow.typeArguments(p.param)[:0] {
+ 				flow.reachOutside(arg, p.reference, p.pos, map[types.Type]bool{}, p.marks)
+ 			}
+ 		}
