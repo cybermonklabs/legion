@@ -420,6 +420,10 @@ pub enum Request {
     /// records any more. So the plug-in can change or delete it. It comes once for each request that ended, and there is no
     /// reply. Only a plug-in that asked for `taken` gets such lines.
     Taken(u64),
+    /// Whether the program that the plug-in named outside is there ([`Reply::Plugin::outside`]). It comes once, before all other
+    /// lines, and there is no reply. Where it is not there, the plug-in does that work itself. Only a plug-in that named one gets
+    /// this line.
+    Outside(bool),
     /// Under which keys do these answers give something else? The reply is [`Reply::Differs`], in the same order. The engine
     /// asks it only about questions in [`Unit::sees`], once for each two answers, and keeps the reply for this version of the
     /// plug-in. Where one answer is false, that is every key that the other one gives.
@@ -582,6 +586,12 @@ pub enum Reply {
         /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         load: Option<Load>,
+        /// A program with its arguments that nobody is to watch, for work whose files the plug-in all answers for, such as one
+        /// build for all units. The engine starts it once, in the directory and with the variables of the plug-in, and ends it with
+        /// the plug-in. The two talk in a way of their own. Each record says that nobody watched it. What this program is, is an
+        /// input that the plug-in answers for too, by its version or by a question.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        outside: Vec<String>,
         /// What it hears and checks that an earlier plug-in of the same version did not. Each record has their names, and one that was
         /// made without an ability that concerns it is not used.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
