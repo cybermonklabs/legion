@@ -45,7 +45,7 @@ var modelWitnesses = []struct {
 
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
 
-func TestTheOneHolderModelHolds(t *testing.T) {
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
 	main := readModelPath(t, root)

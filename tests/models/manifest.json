@@ -26,7 +26,7 @@
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
         { "name": "formerHolderCommitsInsideOneRead", "kind": "witness" },
         { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
-        { "name": "modelHolds", "kind": "hold", "go_test": "model" }
+        { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
       ],
       "go_tests": [
         {
@@ -40,7 +40,7 @@
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHolds$",
+          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$",
           "tags": ["testhooks"]
         }
       ],
