@@ -468,7 +468,7 @@ function ThreadTurns({
   unread,
 }: {
   composer: ReactNode;
-  marked: { readonly id: string | undefined; readonly ref: DwellRef };
+  marked?: { readonly id: string | undefined; readonly ref: DwellRef };
   opening: FirstRead | undefined;
   stale?: StaleRead | undefined;
   openAtFirstUnread: boolean;
@@ -514,7 +514,7 @@ function ThreadTurns({
       key={turn.id}
       ref={turn.id === firstUnreadId ? firstUnread : undefined}
     >
-      <div ref={turn.id === marked.id ? marked.ref : undefined}>
+      <div ref={marked !== undefined && turn.id === marked.id ? marked.ref : undefined}>
         <ThreadTurnView
           elementTiming={turn === root ? mark : undefined}
           first={turn.id === firstUnreadId}
@@ -600,15 +600,21 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
   return (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== "";
 }
 
+function drawsUnread(thread: MyReplyThreadRow, newestDrawnAt: string | undefined): boolean {
+  return (
+    thread.unread &&
+    newestDrawnAt !== undefined &&
+    compareTimestamps(newestDrawnAt, thread.read_through) > 0
+  );
+}
+
 function useThreadRead(
   thread: MyReplyThreadRow,
   owner: RepliesOwner | undefined,
   newestDrawnAt: string | undefined
 ): DwellRef {
-  const drawnUnread =
-    newestDrawnAt !== undefined && compareTimestamps(newestDrawnAt, thread.read_through) > 0;
   return useMarkThreadRead({
-    enabled: thread.unread && drawnUnread,
+    enabled: drawsUnread(thread, newestDrawnAt),
     newestShownAt: newestDrawnAt,
     owner,
     threadId: thread.thread_id,
@@ -903,29 +909,19 @@ export function useReplyAskIssueHead(
 }
 
 function AskThreadBody({
-  artifactId,
   frame,
   head,
   thread,
 }: {
-  artifactId: string | undefined;
   frame: AskFrame | undefined;
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const issueKey = thread.issue?.key;
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const markNewest = useThreadRead(
-    thread,
-    issueKey !== undefined
-      ? { issue: issueKey }
-      : artifactId === undefined
-        ? undefined
-        : { artifact: artifactId },
+  const newestDrawnAt =
     read.data === undefined
       ? undefined
-      : (newestAskWrite(read.data.ask, read.data.replies ?? [])?.at ?? read.data.ask.created_at)
-  );
+      : newestAskWrite(read.data.ask, read.data.replies ?? [])?.at;
   const document = threadDocument(thread);
   const issueHead = useReplyAskIssueHead(thread);
   const pane = usePaneScroll();
@@ -940,7 +936,6 @@ function AskThreadBody({
       <ThreadTurns
         composer={null}
         opening={opening}
-        marked={{ id: undefined, ref: markNewest }}
         openAtFirstUnread={false}
         replies={NO_TURNS}
         root={subjectTurn(thread)}
@@ -959,11 +954,7 @@ function AskThreadBody({
     );
   }
   return (
-    <div
-      className={pane === null ? "mt-2" : PANE_FILL}
-      data-inbox-thread={thread.thread_id}
-      ref={markNewest}
-    >
+    <div className={pane === null ? "mt-2" : PANE_FILL} data-inbox-thread={thread.thread_id}>
       <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
         <AskCard
@@ -978,6 +969,7 @@ function AskThreadBody({
           head={head ?? issueHead}
           initialThread={read.data}
           key={read.data.ask.id}
+          markRead={drawsUnread(thread, newestDrawnAt)}
           owner={document}
           thread="inline"
           threadOn={threadOwner(thread)}
@@ -1205,7 +1197,7 @@ export function ThreadBody({
       );
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} frame={askFrame} head={askHead} thread={row} />;
+      return <AskThreadBody frame={askFrame} head={askHead} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
