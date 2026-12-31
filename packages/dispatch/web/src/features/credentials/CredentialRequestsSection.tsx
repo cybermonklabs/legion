@@ -133,7 +133,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </Button>
       </div>
-      <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
+      <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (
           "Its deadline passed"
         ) : (
@@ -143,7 +143,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         )}
       </p>
       {dismiss.isError ? (
-        <p className={`mt-0.5 text-xs ${dangerText}`}>
+        <p className={`mt-1 text-xs ${dangerText}`}>
           {dismiss.error instanceof SendStoppedError
             ? stoppedWriteNote("the dismissal of this request", "made", {
                 anew: "Pressing Dismiss again sends a new dismissal.",
@@ -180,7 +180,7 @@ export function CredentialRequestsSection({
   return (
     <section aria-labelledby="credential-requests-heading" className="mb-6">
       <h2
-        className={`text-base font-semibold ${textMutedOnCanvas}`}
+        className={`text-sm font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
         key={elementTiming}
         {...{ elementtiming: elementTiming }}
@@ -193,7 +193,7 @@ export function CredentialRequestsSection({
           return (
             <li key={row.record_id}>
               {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
-              <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
+              <div className="mt-1 flex flex-col gap-1 text-xs">
                 {!isSignIn && (
                   <CredentialSessionLines
                     agents={agents}

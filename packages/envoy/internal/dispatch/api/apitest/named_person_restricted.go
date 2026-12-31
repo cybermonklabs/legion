@@ -28,7 +28,7 @@ func NamedPersonStatus(t *testing.T, what string, response *httptest.ResponseRec
 	}
 }
 
-var generatedMentionValue = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})`)
+var GeneratedMentionValue = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})`)
 
 func NormalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder, project, login string) string {
 	t.Helper()
@@ -48,7 +48,7 @@ func NormalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder
 		t.Fatalf("normalize successful mention response: %v", err)
 	}
 	normalized := strings.NewReplacer(project, "<test project>", "dispatch://person/"+login, "dispatch://person/<submitted email>").Replace(string(encoded))
-	return generatedMentionValue.ReplaceAllString(normalized, "<generated value>")
+	return GeneratedMentionValue.ReplaceAllString(normalized, "<generated value>")
 }
 
 type NamedPersonRefusedTarget struct {

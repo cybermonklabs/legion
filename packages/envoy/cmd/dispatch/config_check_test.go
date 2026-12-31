@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -219,6 +218,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
+	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
@@ -230,6 +230,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
+	"DISPATCH_CREATE_HELD_PLAN_FIELDS":           {"invalid-secret", nil},
+	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
@@ -240,11 +242,13 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
-	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
+	"DISPATCH_SESSION_COPY_FORM":                 {"invalid-secret", nil},
+
+	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": {"invalid-secret", nil},
 
 	"DISPATCH_REVIEWER_RULES":                         {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":              {"invalid-secret", nil},
@@ -306,26 +310,6 @@ func TestConfigCheckRefusesABlankInheritedDescriptor(t *testing.T) {
 	}
 }
 
-func TestSettingProblemsFileKeepsUnexpectedErrors(t *testing.T) {
-	t.Parallel()
-	unexpected := errors.New("unexpected configuration read failure")
-	var problems settingProblems
-	problems.file(unexpected)
-	if first := problems.first(); !errors.Is(first, unexpected) {
-		t.Errorf("first() = %v; want the unexpected error %v", first, unexpected)
-	}
-	var out, errOut bytes.Buffer
-	if printConfigCheck(problems.found, &out, &errOut) {
-		t.Error("config check reported success after an unexpected file-setting error")
-	}
-	if out.Len() != 0 || errOut.Len() == 0 {
-		t.Errorf("stdout = %q, stderr = %q; want an emitted problem and no success line", &out, &errOut)
-	}
-	if strings.Contains(errOut.String(), unexpected.Error()) {
-		t.Error("config check printed the unexpected error's details")
-	}
-}
-
 type configCheckException struct {
 	governing []string
 	fix       map[string]string
@@ -368,7 +352,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_PRIVACY_STORES": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the entry's issuer is judged against DISPATCH_OIDC_ISSUER, so naming that issuer takes it"},
-	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL"}, map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
+	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL", gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting},
+		map[string]string{"DISPATCH_AGENT_SECRETS_URL": "", gitHubReadProfileSetting: "", gitHubReadRepositorySetting: "", gitHubReadServiceSetting: ""},
 		"unset, it is needed only beside a broker URL"},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
@@ -1071,7 +1056,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
+		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, caps, repos}},
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},
@@ -1239,29 +1224,9 @@ func TestConfigCheckAndMigrateReadTheSeedFileOnce(t *testing.T) {
 	seed, _ := testnats.User(t)
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			fifo := filepath.Join(t.TempDir(), "seed.fifo")
-			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-				t.Fatalf("mkfifo: %v", err)
-			}
-			written := make(chan error, 1)
-			go func() {
-				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-				if err != nil {
-					written <- err
-					return
-				}
-				_, err = f.WriteString(seed + "\n")
-				written <- errors.Join(err, f.Close())
-			}()
-			t.Cleanup(func() {
-				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-					_ = r.Close()
-				}
-			})
+			fifo, written := fifoWrittenOnce(t, seed+"\n")
 			code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": "", "NATS_NKEY_SEED_FILE": fifo}, args...)
-			if err := testwait.Receive(t, "the FIFO's one write", written); err != nil {
-				t.Fatalf("write the seed to the FIFO: %v", err)
-			}
+			written()
 			if want := "DATABASE_URL: required\n"; code != 1 || out != "" || errOut != want {
 				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
 			}

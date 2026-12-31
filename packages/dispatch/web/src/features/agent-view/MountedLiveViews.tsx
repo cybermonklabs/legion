@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { refusedFor } from "../../components/held-press";
 import {
   focusVisibleRing,
   pressClearanceAcross,
@@ -85,14 +86,13 @@ function PaneControls({
       {workspace.right === null ? (
         <Button
           aria-label="Open next agent to the side"
+          icon="square-plus"
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          refused={unavailable}
+          {...refusedFor(unavailable)}
           variant="secondary-compact"
-        >
-          ⊞
-        </Button>
+        />
       ) : (
         <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
@@ -436,7 +436,7 @@ export function MountedLiveViews({
           <div
             className={
               shown
-                ? "-mx-1 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1"
+                ? "-mx-1 -mb-2 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1 pb-2"
                 : "contents"
             }
             style={

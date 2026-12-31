@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
@@ -46,6 +47,7 @@ go_library(
         "session_list_generated.go",
         "session_mail.go",
         "session_mail_generated.go",
+        "session_words.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -145,10 +147,9 @@ go_tagged_test(
 )
 
 # keep
-go_test(
+go_test_binary(
     name = "fanout_vectors_control_test",
-    size = "small",
-    timeout = "short",
+    testonly = True,
     srcs = [
         "fanout_vectors_test.go",
         "subjects_vectors_test.go",
@@ -158,10 +159,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/fanout-numbers.json",
         "//packages/contracts:fixtures/envoy-native/subjects.json",
     ],
-    deadline = 60,
     embed = [":native"],
     gotags = ["natslive"],
-    tags = ["manual"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",

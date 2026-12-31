@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -296,7 +297,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			})); err != nil {
 				t.Fatal(err)
 			}
-			var final delivery.PullRequestFinalizedEventPayload
+			var final model.PullRequestFinalizedEventPayload
 			if err := f.Database.Pool.QueryRow(t.Context(),
 				`select payload from events where issue_key = $1 and type = $2`, f.Issue.Key, delivery.FinalizedEventType).Scan(&final); err != nil {
 				t.Fatalf("read the issue's actual finalization event: %v", err)
@@ -885,7 +886,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead); err != nil {
 		t.Fatal(err)
 	}
-	gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	beforeReport, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
 		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
@@ -1004,7 +1005,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	ordinary := h.Origin.Commit(t, worktree, checked, "ordinary change", map[string]string{"ordinary.txt": "new code\n"})
 	h.Origin.Push(t, worktree, ordinary)
 	readHead(ordinary)

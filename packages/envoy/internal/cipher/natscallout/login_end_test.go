@@ -7,8 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"math"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -83,7 +88,7 @@ func TestALoginEndsItsSpanAfterTheHubsRequest(t *testing.T) {
 			settings := serviceSettings(t, url, keys)
 			settings.Services = holdServices
 			startServiceWith(t, settings, Deps{Introspect: introspector(sessions[long], sessions[short]), ServiceToken: serviceTokens(tokens),
-				ClickHouseIssuer: issuerPublic, Now: clock}, Decide)
+				ClickHouseIssuer: issuerPublic, Now: clock, LoginDraw: longestLoginDraw}, Decide)
 
 			for _, row := range []struct {
 				kind    string
@@ -111,6 +116,130 @@ func TestALoginEndsItsSpanAfterTheHubsRequest(t *testing.T) {
 	}
 }
 
+func longestLoginDraw() float64 { return math.Nextafter(1, 0) }
+
+func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	keys := testnats.NewCalloutKeys(t)
+	wire := newAuthWire(t, keys)
+	url := testnats.StartWithCallout(t, keys, wire.static)
+	wire.listen(t, url)
+	var draws atomic.Int64
+	draw := func() float64 {
+		at := draws.Add(1) - 1
+		return []float64{0, 0.25, 0.5, 0.75, longestLoginDraw()}[at%5]
+	}
+	tokens := map[string]platformToken{
+		"long":               {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"short":              {account: daemonAccount, issued: now, expiry: now.Add(8 * time.Minute)},
+		"two-minutes":        {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Minute)},
+		"almost-two-minutes": {account: daemonAccount, issued: now, expiry: now.Add(119 * time.Second)},
+		"operator":           {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology":           {account: "system:serviceaccount:example-ns:example-topology", issued: now, expiry: now.Add(time.Hour)},
+		"mail":               {account: roleServiceAccount, issued: now, expiry: now.Add(time.Hour)},
+	}
+	settings := serviceSettings(t, url, keys)
+	settings.Services = append(slices.Clone(holdServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(tokens["topology"].account), AllProjects: true},
+		config.NATSService{Kind: config.NATSRoleService, Account: inCluster(roleServiceAccount), AllProjects: true},
+	)
+	startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }, LoginDraw: draw}, Decide)
+	for _, row := range []struct {
+		token string
+		spans []int64
+	}{
+		{"long", []int64{630, 698, 765, 833, 900}},
+		{"short", []int64{336, 372, 408, 444, 480}},
+		{"two-minutes", []int64{84, 93, 102, 111, 120}},
+		{"almost-two-minutes", []int64{119, 119, 119, 119, 119}},
+		{"operator", []int64{600, 600, 600, 600, 600}},
+		{"topology", []int64{900, 900, 900, 900, 900}},
+		{"mail", []int64{420, 465, 510, 555, 600}},
+	} {
+		t.Run(row.token, func(t *testing.T) {
+			var spans []int64
+			before := draws.Load()
+			signInAs := natscred.ServiceUser
+			if row.token == "mail" {
+				signInAs = natscred.RoleServiceUser
+			}
+			for range row.spans {
+				request, user := wire.login(t, connectWithPassword(t, url, signInAs, row.token))
+				span := user.Expires - request.IssuedAt
+				require.GreaterOrEqual(t, span, row.spans[0])
+				require.LessOrEqual(t, span, row.spans[len(row.spans)-1])
+				spans = append(spans, span)
+			}
+			require.Equal(t, row.spans, spans)
+			if row.spans[0] == row.spans[len(row.spans)-1] {
+				require.Equal(t, before, draws.Load(), "this login must not draw")
+			}
+		})
+	}
+}
+
+func TestLoginLengthDiffersBetweenCopiesThatSignInTogether(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	keys := testnats.NewCalloutKeys(t)
+	wire := newAuthWire(t, keys)
+	url := testnats.StartWithCallout(t, keys, wire.static)
+	wire.listen(t, url)
+	settings := serviceSettings(t, url, keys)
+	settings.Services = holdServices
+	startServiceWith(t, settings, Deps{Now: func() time.Time { return now }, ServiceToken: serviceTokens(map[string]platformToken{
+		"daemon": {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}, Decide)
+	lengths := map[int64]bool{}
+	for range 8 {
+		request, user := wire.login(t, connectWithPassword(t, url, natscred.ServiceUser, "daemon"))
+		length := user.Expires - request.IssuedAt
+		require.GreaterOrEqual(t, length, int64(630))
+		require.LessOrEqual(t, length, int64(900))
+		lengths[length] = true
+	}
+	require.Greater(t, len(lengths), 1, "eight logins of one service all last %v seconds", lengths)
+}
+
+func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
+	t.Parallel()
+	const took = time.Second
+	now := time.Now().Truncate(time.Second)
+	clock := clocktest.New(now)
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	log := &logtest.Buffer{}
+	tokens := map[string]platformToken{
+		"short":       {account: daemonAccount, issued: now, expiry: now.Add(119 * time.Second)},
+		"two-minutes": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Minute)},
+		"long":        {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"operator":    {account: operatorAccount, issued: now, expiry: now.Add(119 * time.Second)},
+	}
+	settings := serviceSettings(t, url, keys)
+	settings.Services = holdServices
+	service := startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Now: clock.Now,
+		LoginDraw: longestLoginDraw, Log: slog.New(slog.NewJSONHandler(log, nil))}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		decision, err := Decide(ctx, deps, services, req)
+		clock.Advance(took)
+		return decision, err
+	})
+	for _, token := range []string{"short", "short", "two-minutes", "long", "operator"} {
+		clock.Set(now)
+		connectWithPassword(t, url, natscred.ServiceUser, token)
+	}
+	service.Close()
+	var counted float64
+	for _, line := range logtest.JSONLines(t, log.String()) {
+		if n, ok := line["short_service_tokens"].(float64); ok {
+			counted += n
+			require.Contains(t, line["first"], "daemon/"+daemonAccount)
+			require.NotContains(t, line["first"], "operator/")
+		}
+	}
+	require.Equal(t, float64(2), counted, "every service token with less than two minutes left at the receipt needs its renewal warning, and no other")
+}
+
 func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -120,25 +249,35 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 		issued time.Time
 		left   time.Duration
 		want   time.Time
+		drawn  bool
 	}{
-		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute)},
-		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
-		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
-		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
-		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, time.Time{}},
-		{"nothing left", hub, 0, time.Time{}},
+		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute), false},
+		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second), false},
+		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute), false},
+		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}, false},
+		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, time.Time{}, false},
+		{"nothing left", hub, 0, time.Time{}, false},
+		{"a drawn service login with the hub's time", hub, time.Hour, hub.Add(765 * time.Second), true},
+		{"a drawn service login with no hub time", time.Time{}, time.Hour, now.Add(663 * time.Second), true},
+		{"a drawn service login with less than 2 minutes left", hub, 119 * time.Second, hub.Add(119 * time.Second), true},
+		{"a drawn service login with no hub time and less than 2 minutes after the reserve", time.Time{}, 239 * time.Second, now.Add(119 * time.Second), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
 			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued, Received: now}
-			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}
-			ends, live := loginEnd(req.IssuedAt, req.Received, decision.Expires)
+			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left), Drawn: row.drawn}
+			middle := func() float64 { return 0.5 }
+			draw := middle
+			if !row.drawn {
+				draw = nil
+			}
+			ends, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
 			require.Equal(t, !row.want.IsZero(), live)
 			if live {
 				require.Equal(t, row.want, ends)
 			}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, middle)
 			if row.want.IsZero() {
 				require.NotNil(t, refused, "admitted until %v", user)
 				require.Equal(t, labelTokenNotLive, refused.Label)
@@ -155,6 +294,19 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
+	clock := clocktest.New(now)
+	rows := map[string]struct {
+		timed         bool
+		receipt       time.Duration
+		decision      time.Duration
+		credentialEnd time.Duration
+		loginEnd      time.Duration
+	}{
+		"with its time":                   {timed: true, credentialEnd: 10 * time.Minute, loginEnd: 10 * time.Minute},
+		"without its time":                {credentialEnd: 10 * time.Minute, loginEnd: 8 * time.Minute},
+		"without its time and ended":      {receipt: 900 * time.Millisecond, decision: 1100 * time.Millisecond, credentialEnd: 2*time.Minute + time.Second},
+		"without its time and still live": {receipt: 900 * time.Millisecond, decision: 950 * time.Millisecond, credentialEnd: 2*time.Minute + time.Second, loginEnd: time.Second},
+	}
 	keys := testnats.NewCalloutKeys(t)
 	seed, key := testnats.User(t)
 	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
@@ -163,8 +315,13 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 	), nil, false)
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
-	startService(t, url, keys, Deps{Now: func() time.Time { return now }}, func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
-		return Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(10 * time.Minute)}, nil
+	startService(t, url, keys, Deps{Now: clock.Now}, func(_ context.Context, _ Deps, _ []config.NATSService, req Request) (Decision, error) {
+		row, ok := rows[req.Password]
+		if !ok {
+			return Decision{}, fmt.Errorf("the test names no login timing for %q", req.Password)
+		}
+		clock.Set(now.Add(row.decision))
+		return Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.credentialEnd)}, nil
 	})
 	hub, err := testnats.ConnectSeed(t, url, seed)
 	require.NoError(t, err)
@@ -184,21 +341,23 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 		require.NoError(t, err)
 		return name
 	}
-	for name, timed := range map[string]bool{"with its time": true, "without its time": false} {
+	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {
+			clock.Set(now.Add(row.receipt))
 			claims := jwt.NewAuthorizationRequestClaims(public(user))
 			claims.UserNkey = public(user)
 			claims.Server.ID = public(server)
 			claims.Audience = "nats-authorization-request"
 			claims.Expires = now.Add(time.Hour).Unix()
+			claims.ConnectOptions.Password = name
 			encoded, err := claims.Encode(server)
 			require.NoError(t, err)
-			if !timed {
+			if !row.timed {
 				encoded = withoutItsTime(t, encoded, server)
 			}
 			decoded, err := jwt.DecodeAuthorizationRequestClaims(encoded)
 			require.NoError(t, err)
-			require.Equal(t, timed, decoded.IssuedAt > 0, "the control: the request names a time")
+			require.Equal(t, row.timed, decoded.IssuedAt > 0, "the control: the request names a time")
 			sealed, err := curve.Seal([]byte(encoded), keys.XKeyPublic)
 			require.NoError(t, err)
 			require.NoError(t, hub.PublishMsg(&nats.Msg{Subject: authSubject, Reply: answers, Data: sealed, Header: nats.Header{serverXKeyHeader: {public(curve)}}}))
@@ -208,12 +367,17 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 			require.NoError(t, err)
 			answer, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
 			require.NoError(t, err)
+			if row.loginEnd == 0 {
+				require.Empty(t, answer.Jwt, "an ended login must not include a user claim")
+				require.Equal(t, "the login has no time left", answer.Error)
+				return
+			}
 			require.Empty(t, answer.Error)
 			admitted, err := jwt.DecodeUserClaims(answer.Jwt)
 			require.NoError(t, err)
-			ends := time.Unix(decoded.IssuedAt, 0).Add(10 * time.Minute)
-			if !timed {
-				ends = now.Add(8 * time.Minute)
+			ends := now.Add(row.loginEnd)
+			if row.timed {
+				ends = time.Unix(decoded.IssuedAt, 0).Add(row.loginEnd)
 			}
 			require.Equal(t, ends.Unix(), admitted.Expires)
 		})
@@ -240,36 +404,38 @@ func withoutItsTime(t *testing.T, encoded string, issuer nkeys.KeyPair) string {
 // The reserve is zero here: the old path's logins end one login's life after the change.
 func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 	t.Parallel()
-	start := time.Now().Truncate(time.Second)
-	for name, issued := range map[string]time.Time{"a request that names its time": start, "a request that names no time": {}} {
+	for name, named := range map[string]bool{"a request that names its time": true, "a request that names no time": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			start := time.Now().Truncate(time.Second)
 			wall := clocktest.New(start)
 			s := newSession(t, "ses_a", 15*time.Minute)
 			s.answer.ExpiresAt = start.Add(time.Hour).Unix()
-			read, goOn := make(chan struct{}), make(chan struct{})
+			read, goOn := make(chan error, 2), make(chan struct{})
 			deps := Deps{Introspect: introspector(s), Now: wall.Now,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-					close(read)
+					read <- nil
 					<-goOn
 					return sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil
 				}}
-			req := s.request(t, "nonce")
-			req.IssuedAt = issued
+			req := s.requestAt(t, "nonce", start)
+			req.Received = start
+			if named {
+				req.IssuedAt = start
+			}
 			decided := make(chan Decision, 1)
 			go func() {
 				decision, err := Decide(context.WithoutCancel(t.Context()), deps, nil, req)
-				if err != nil {
-					t.Errorf("Decide: %v", err)
-				}
+				read <- err
 				decided <- decision
 			}()
-			testwait.Receive(t, "the sign-in to read the path", read)
+			require.NoError(t, testwait.Receive(t, "the sign-in to read the path", read))
 			wall.Advance(time.Second)
 			fromPathEnds := wall.Now().Add(10 * time.Minute)
 			wall.Advance(time.Minute)
 			close(goOn)
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, testwait.Receive(t, "the sign-in's decision", decided), nil, wall.Now())
+			require.NoError(t, testwait.Receive(t, "the end of the sign-in", read))
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, testwait.Receive(t, "the sign-in's decision", decided), nil, wall.Now(), nil)
 			require.Nil(t, refused)
 			ends := time.Unix(user.Expires, 0)
 			require.False(t, ends.After(fromPathEnds), "the login on the old path ends at %s, after from_path_ends at %s", ends, fromPathEnds)
@@ -315,8 +481,10 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 				}}, Decide)
 
 			nc := connectSessionAt(t, hub, s, moved)
+			state, err := paths.Read(t.Context(), s.id)
+			require.NoError(t, err)
 			changed, refused, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: s.id, Transfer: fmt.Sprintf("%032x", i),
-				From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+				From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
 			require.NoError(t, err)
 			require.Nil(t, refused, "the move of the connected session")
 			fromPathEnds := changed.Change.FromPathEnds.Add(sessionLife - deployed)

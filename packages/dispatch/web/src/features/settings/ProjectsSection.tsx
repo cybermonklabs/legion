@@ -3,7 +3,7 @@ import { parseGitHubRepository } from "@legion/contracts/github-repository-names
 import { Button, Field, Input } from "@legion/design/ui";
 import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
@@ -45,7 +45,6 @@ import {
   settingsFormListTrigger,
   settingsListText,
   settingsListTrigger,
-  settingsMonoInput,
 } from "./classes";
 
 export function ProjectsSection(): ReactNode {
@@ -99,7 +98,7 @@ export function ProjectsSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
+            onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
           />
         </div>
@@ -157,7 +156,7 @@ export function ProjectsSection(): ReactNode {
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
-                onRetry={() => void defaults.refetch()}
+                onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
               />
             </div>
@@ -457,6 +456,7 @@ function DefaultRepositoryCell({
   const repo = write.shown === undefined ? stored : write.shown.value;
   const [draft, setDraft] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
+  const refusalId = useId();
   const submit = (value: string | null) => {
     setDraft(null);
     setRefused(false);
@@ -478,21 +478,31 @@ function DefaultRepositoryCell({
   };
   return (
     <>
-      <form className="flex flex-wrap items-center gap-x-3 gap-y-3" onSubmit={save}>
-        <input
-          aria-invalid={refused || undefined}
-          aria-label={`Default repository of ${project}`}
-          autoComplete="off"
-          className={`w-48 min-w-0 ${settingsMonoInput}`}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setRefused(false);
-          }}
-          placeholder="None"
-          spellCheck={false}
-          title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
-          value={draft ?? repo ?? ""}
-        />
+      <form
+        className="flex flex-wrap items-center gap-3 any-pointer-coarse:gap-y-4 md:any-pointer-coarse:gap-y-6"
+        onSubmit={save}
+      >
+        <div className="w-48 min-w-0">
+          <Field
+            describedBy={refused ? refusalId : undefined}
+            invalid={refused}
+            label={`Default repository of ${project}`}
+            labelHidden
+          >
+            <Input
+              autoComplete="off"
+              mono
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setRefused(false);
+              }}
+              placeholder="None"
+              spellCheck={false}
+              title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
+              value={draft ?? repo ?? ""}
+            />
+          </Field>
+        </div>
         <Button
           aria-label={`Save the default repository of ${project}`}
           type="submit"
@@ -512,7 +522,7 @@ function DefaultRepositoryCell({
         )}
       </form>
       {refused ? (
-        <p className={`mt-2 text-sm ${dangerText}`} role="alert">
+        <p className={`mt-2 text-sm ${dangerText}`} id={refusalId} role="alert">
           {NOT_OWNER_NAME}
         </p>
       ) : null}

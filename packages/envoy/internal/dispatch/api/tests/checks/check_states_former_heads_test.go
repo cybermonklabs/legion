@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +41,7 @@ func newSettlingMarksRig(t *testing.T, issues int) *testserver.MarksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.Settler = api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.Settler = delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	r.Settle(t)
 	return r
 }
@@ -418,13 +419,13 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 func computedPullRequests(t *testing.T, rig *testserver.CheckStatesRig, repo, head string) []int {
 	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	computed, err := delivery.CheckStatesSettlerComputeForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", rig.Issue, err)
 	}
-	for _, at := range api.CheckStatesComputedHeadsForTest(&computed) {
-		if api.HeadStatesRepoForTest(&at) == repo && api.HeadStatesHeadForTest(&at) == head {
-			return (*api.HeadStatesPullRequestsForTest(&at))
+	for _, at := range delivery.CheckStatesComputedHeadsForTest(&computed) {
+		if delivery.HeadStatesRepoForTest(&at) == repo && delivery.HeadStatesHeadForTest(&at) == head {
+			return (*delivery.HeadStatesPullRequestsForTest(&at))
 		}
 	}
 	return nil
@@ -730,7 +731,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 			if verify {
 				reconciler := rig.Reconciler(t, client, nil)
-				verifyKey := "verify." + cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
+				verifyKey := "verify." + cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
 				testwait.Until(t, "a verify pass marking "+rig.Issue+" for the former head H1", func() (int, bool) {
 					reconciler.Verify(t.Context())
 					marks := dueMarksHeld(t, rig.Database, rig.Issue)

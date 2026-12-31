@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "asks_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "answer_agreements_test.go",
         "answer_question_references_test.go",
@@ -76,6 +77,7 @@ go_test(
         "main_test.go",
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
+        "pending_ask_edit_test.go",
         "personal_token_rls_test.go",
         "plan_cancellations_test.go",
         "plan_default_task_dependencies_test.go",
@@ -100,6 +102,7 @@ go_test(
         "question_map_cost_hooks_test.go",
         "question_map_cost_test.go",
         "question_map_migration_histories_test.go",
+        "question_map_schema_install_test.go",
         "question_map_snapshot_v2_test.go",
         "question_reference_create_test.go",
         "quote_spans_not_counted_test.go",
@@ -120,6 +123,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
@@ -137,10 +141,18 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/inbox",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -169,6 +181,7 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
@@ -189,6 +202,7 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
     ],
 )
 

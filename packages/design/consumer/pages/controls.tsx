@@ -8,6 +8,7 @@ import {
   Collapsible,
   Count,
   Description,
+  DisclosureButton,
   Field,
   ICON_NAMES,
   IconButton,
@@ -30,6 +31,8 @@ const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order"]],
   ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+  ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
+  ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
@@ -60,6 +63,7 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
+  const [pastOpen, setPastOpen] = useState(false);
   const sharedHint = useId();
   return (
     <div className="flex flex-col gap-6">
@@ -198,6 +202,36 @@ export function Page() {
             </TextButton>
             <Button onClick={press}>Change</Button>
           </div>
+          <div className={CONTROL_ROW}>
+            <TextButton corner="lg" onClick={press} tone="inherit" wrap>
+              <span className="flex rounded-lg bg-surface-hover px-2">33% of the window</span>
+            </TextButton>
+            <Button onClick={press}>Clear</Button>
+          </div>
+        </div>
+      </Section>
+      <Section heading="Wrapped link">
+        <div className="flex w-32">
+          <span className="w-full shrink-0">No room beside</span>
+          <Button onClick={press} variant="link" wrap>
+            Show references
+          </Button>
+        </div>
+      </Section>
+      <Section heading="Text links">
+        <div className="flex flex-col items-start gap-4 pt-1">
+          <div className={CONTROL_ROW}>
+            <Button onClick={press} variant="link">
+              Undo
+            </Button>
+            <Button onClick={press} variant="link-danger">
+              Erase
+            </Button>
+          </div>
+          <DisclosureButton onClick={() => setPastOpen((open) => !open)} open={pastOpen}>
+            Past changes
+          </DisclosureButton>
+          {pastOpen ? <p>Two changes came before this one.</p> : null}
         </div>
       </Section>
       <Section heading="Icons">
@@ -229,6 +263,7 @@ export function Page() {
         <div className={CONTROL_ROW} data-row="choices">
           <Checkbox label="Notify" />
           <Switch label="Live" />
+          <Checkbox label="Digest" weight="medium" />
         </div>
       </Section>
       <Section heading="Row check boxes">

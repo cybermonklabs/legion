@@ -107,8 +107,13 @@ export function connectedDot(scope: Page | Locator): Locator {
   return scope.getByRole("status", { name: "connected" });
 }
 
-export async function openSpec(page: Page, issueKey: string, text: string): Promise<void> {
-  await page.goto(`/issues/${issueKey}/spec`);
+export async function openSpec(
+  page: Page,
+  issueKey: string,
+  text: string,
+  options?: Parameters<Page["goto"]>[1]
+): Promise<void> {
+  await page.goto(`/issues/${issueKey}/spec`, options);
   await expect(documentEditor(page)).toContainText(text);
   await expect(connectedDot(page)).toHaveText("connected");
 }
@@ -531,26 +536,8 @@ export interface DocumentTransport {
 
 export async function documentTransport(
   page: Page,
-  { holding = false, deleteCountZeroFor }: { holding?: boolean; deleteCountZeroFor?: string } = {}
+  { holding = false }: { holding?: boolean } = {}
 ): Promise<DocumentTransport> {
-  if (deleteCountZeroFor !== undefined) {
-    await page.addInitScript((documentId) => {
-      window.WebSocket = new Proxy(window.WebSocket, {
-        construct(target, args, newTarget) {
-          const url = new URL(String(args[0]), window.location.href);
-          if (
-            url.host !== window.location.host ||
-            url.pathname !== `/ws/doc/${documentId}` ||
-            url.searchParams.has("delete_count")
-          ) {
-            return Reflect.construct(target, args, newTarget);
-          }
-          url.searchParams.set("delete_count", "0");
-          return Reflect.construct(target, [url.toString(), ...args.slice(1)], newTarget);
-        },
-      });
-    }, deleteCountZeroFor);
-  }
   interface Socket {
     readonly id: number;
     readonly route: WebSocketRoute;

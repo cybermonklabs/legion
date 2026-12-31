@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -18,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents. It carries " + core.IssuePriorityFields +
 			". include= adds, each as a member of its " +
-			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none, and beside it " +
+			"name: blocks, the keys of the issues whose blocked_by names it and that the caller can see, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
 			"selected task-form plan that needs this issue or a task of it, as {issue, task, reference}, the waiting " +
 			"issue, the waiting task's key and the need as that plan stores it, sorted by issue then task, [] when none; " +
@@ -53,11 +54,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started merge steps with pull requests, and current dependents with their link times. " +
 			"A dependent whose selected task-form plan needs the issue, or a task of it, carries via plan_needs, its waiting " +
 			"task's key in task, the need as stored in reference, and as linked_at when the newest version of that plan " +
-			"was written; one the caller cannot see is left out. A dependent whose blocked_by names the issue carries no via. " +
+			"was written. A dependent whose blocked_by names the issue carries no via. A dependent the caller cannot see " +
+			"is left out, whichever way it waits. " +
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +
-			" A plan task's needs is null if the plan did not record its dependencies." +
-			childStartWaitText +
+			" A plan task's needs leaves out each need of an issue the caller cannot see, and is null if the plan did not " +
+			"record its dependencies." +
+			apiissues.ChildStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
@@ -70,8 +73,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:    issueReadV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueReadV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Query:       apiissues.IssueReadV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

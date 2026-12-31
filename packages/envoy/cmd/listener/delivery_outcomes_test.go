@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -169,15 +169,17 @@ func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.E
 func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contracts.Envelope {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
-	var item contracts.Envelope
-	if err := json.Unmarshal(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""), &item); err != nil {
-		t.Fatalf("decode the routed event: %v", err)
-	}
+	item := readdressed(t, "owner route: PRIV's issue event", sessionID)
 	item.EventID = prefix + id.New()
 	if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store PRIV's event on %s: %v", own, err)
 	}
 	return item
+}
+
+func ownerRouteFrame(t *testing.T, project, sessionID string) []byte {
+	t.Helper()
+	return marshalListenerEnvelope(t, readdressed(t, "owner route: "+project+"'s issue event", sessionID))
 }
 
 func answerByPrefix(frame relayedFrame) []string {
@@ -260,7 +262,7 @@ func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
 
-func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
+func (r *relayRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()
@@ -1946,7 +1948,7 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 			return msg.Ack()
 		}, false, func(done *settledRanges) seqRanges { return done.answered }},
 		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
-			relays.refuse(run, streamID, msg, "", withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, withheldProjectNotHeld))
+			relays.refuse(run, streamID, msg, "", withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, frameDrops(withheldProjectNotHeld)))
 			return nil
 		}, true, func(done *settledRanges) seqRanges { return done.withheld }},
 	} {
@@ -1987,7 +1989,7 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 				if row.leavesBetween {
 					msg := take(round + 1)
 					rig.relays.framesMu.Lock()
-					rig.relays.settleLocked(run.relay, run.relay.identityLocked(relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
+					rig.relays.settleLocked(run.relay, rig.relays.identityLocked(run.relay, relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
 					rig.relays.framesMu.Unlock()
 					if err := msg.Ack(); err != nil {
 						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
@@ -2715,11 +2717,14 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
-		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
-		"refusal/" + withheldSessionList:        {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
-		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
-		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
-		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
+		"refusal/" + withheldAnotherSessionForm:       {"the relay's verdict on a copy of another session's per-session form (judgeCheckedFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + withheldSessionList:              {"the relay's verdict on a session's own list, which its filter still takes in (judgeCheckedFrame)", ownSubjectRefusalRow(withheldSessionList)},
+		"refusal/forged_source":                       {"the relay's source judgment before the stored-frame door's (sourceVerdict)", sourceRefusalRow("forged_source")},
+		"refusal/" + topicMismatchReason:              {"the relay's stored-topic judgment before the stored-frame door's (sourceVerdict)", sourceRefusalRow(topicMismatchReason)},
+		"refusal/" + copyrules.ForgedTopic:            {"the relay's verdict on a frame whose topic or role mark names what its stored subject does not (relayNATS)", ownSubjectRefusalRow(copyrules.ForgedTopic)},
+		"refusal/" + copyrules.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedHeaderBlock)},
+		"refusal/" + copyrules.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedDirectGet)},
+		"refusal/" + copyrules.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedMessageID)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
@@ -2871,7 +2876,7 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 			subject = own
 			switch reason {
 			case withheldProjectNotHeld:
-				data = routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")
+				data = ownerRouteFrame(t, "PUB", sessionID)
 			case withheldDispatchProjectUnread:
 				data = []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
 					Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`}))
@@ -2905,7 +2910,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		own := contracts.LegacyAgentSubject(sessionID)
 		data := []byte(`"for the session"`)
 		if reason == withheldPrivateProject {
-			data = routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")
+			data = ownerRouteFrame(t, "PRIV", sessionID)
 		}
 		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
 			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
@@ -2929,6 +2934,7 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
 		subject, writer := brokerWakeOf(t, sessionID), writersID(t, native.BrokerWakeMessageID)
 		header := natsgo.Header{natsgo.MsgIdHdr: {writer}}
+		topic := contracts.LegacyAgentSubject(sessionID)
 		switch reason {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
@@ -2937,14 +2943,16 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
-		case bus.LaneRefusedHeaderBlock:
+		case copyrules.ForgedTopic:
+			subject, header, topic = contracts.AgentSubject("INFRA", sessionID), natsgo.Header{}, contracts.RoleTopicPrefix+"INFRA.reviewer"
+		case copyrules.LaneRefusedHeaderBlock:
 			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
-		case bus.LaneRefusedDirectGet:
+		case copyrules.LaneRefusedDirectGet:
 			header.Set(natsgo.JSStream, bus.Stream)
-		case bus.LaneRefusedMessageID:
+		case copyrules.LaneRefusedMessageID:
 			header = natsgo.Header{natsgo.MsgIdHdr: {"publish." + id.New()}}
 		}
-		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "outcome-refused-"+id.New())
+		item := listenerTestEnvelope(topic, "outcome-refused-"+id.New())
 		if _, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)}); err != nil {
 			t.Fatalf("store the refused message on %s: %v", subject, err)
 		}
@@ -2952,6 +2960,28 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		standIn.noneBefore(t, marker)
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 		requireCounts(t, rig.met, outcomeCounts{refusalSeries("other"): 0})
+	}
+}
+
+func sourceRefusalRow(reason string) func(t *testing.T) {
+	return func(t *testing.T) {
+		rig := sourceRuleRig(t, true)
+		outcomes := newDeliveryOutcomes(rig.harness.metrics)
+		rig.relays.delivery.outcomes = outcomes
+		outcomes.follow(rig.relays)
+		const sid = "ses_outcome_source_rule"
+		standIn := startSessionStandIn(t, rig.url, sid, answerDone)
+		rig.register(t, sid, nil)
+		subject := contracts.AgentSubject("INFRA", sid)
+		item := listenerTestEnvelope(subject, "source-outcome-"+id.New())
+		if reason == "forged_source" {
+			item.Source = "dispatch"
+		} else {
+			item.Topic = "notifications.team.another"
+		}
+		sourceRuleStore(t, rig.harness.client, subject, item, "")
+		sourceRuleMarker(t, rig, standIn, sid)
+		awaitCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 	}
 }
 
@@ -2968,7 +2998,7 @@ func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := rig.harness.client.JS().Publish(own, routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")); err != nil {
+	if _, err := rig.harness.client.JS().Publish(own, ownerRouteFrame(t, "PUB", sessionID)); err != nil {
 		t.Fatalf("store PUB's frame: %v", err)
 	}
 	return rig, frames
@@ -3191,7 +3221,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 
 	publisher := connectPublisher(t, uri)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")); err != nil {
+	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "PRIV", sessionID)); err != nil {
 		t.Fatalf("store PRIV's frame: %v", err)
 	}
 	frame := client.next(20 * time.Second)
@@ -3202,7 +3232,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	client.pub(frame.Reply, bus.RelayReplyDone)
 	await(outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
 
-	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "INFRA's comment")), own, "")); err != nil {
+	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "INFRA", sessionID)); err != nil {
 		t.Fatalf("store INFRA's frame: %v", err)
 	}
 	await(outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1, `envoy_edge_github_withheld_total{reason="project_not_held"}`: 1})
@@ -3412,6 +3442,47 @@ func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 			}
 			if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
 				t.Errorf("the refused copy wrote %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAProgramsMessageThatNamesARoleIsTheFollowersOutcome(t *testing.T) {
+	const subject, role = native.ProgramTopicPrefix + "deploys", "program-outcome-reviewer"
+	for _, row := range []struct {
+		name, topic, mark string
+		counts            outcomeCounts
+		outcomes          []string
+	}{
+		{"a_role_field_under_its_own_topic", subject, role, outcomeCounts{refusalSeries(copyrules.ForgedTopic): 1}, []string{"refused"}},
+		{"a_roles_topic", contracts.RoleTopicPrefix + role, "", outcomeCounts{refusalSeries(copyrules.ForgedTopic): 1}, []string{"refused"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "a-programs-message", time.Hour)
+			rig := startOutcomeRig(t)
+			const follower = "ses_program_outcome_follower"
+			startSessionStandIn(t, rig.url, follower, answerDone)
+			rig.subscribe(t, consumerRegistration(follower, "epoch-1", native.ProgramTopicPrefix+">"))
+			rig.awaitStarted(t, follower)
+			item := listenerTestEnvelope(row.topic, "program-outcome-"+id.New())
+			item.Source, item.Role = "program", row.mark
+			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the program's message: %v", err)
+			}
+			awaitCounts(t, rig.met, row.counts)
+			var got, want []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" {
+					got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+				}
+			}
+			for _, outcome := range row.outcomes {
+				want = append(want, outcome+" for session "+follower)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("a program's message that names topic %q and role %q wrote %q, want %q", row.topic, row.mark, got, want)
 			}
 		})
 	}

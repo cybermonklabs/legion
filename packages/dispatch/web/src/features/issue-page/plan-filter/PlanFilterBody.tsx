@@ -76,6 +76,7 @@ export type PlanReads =
     };
 
 export function PlanFilterBody({
+  children,
   due,
   emptyLine,
   filtered,
@@ -85,10 +86,10 @@ export function PlanFilterBody({
   published,
   reads,
   root,
-  renderRuns,
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
+  children?: (steps: boolean) => ReactNode;
   /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
    *  reader's zone, and nothing where none is given. */
   due?: string | undefined;
@@ -102,7 +103,6 @@ export function PlanFilterBody({
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
-  renderRuns?: (steps: boolean) => ReactNode;
   /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
@@ -270,10 +270,7 @@ export function PlanFilterBody({
   };
 
   const drawnBody = (
-    <div
-      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
-      data-plan-body=""
-    >
+    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
@@ -289,8 +286,7 @@ export function PlanFilterBody({
           nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
           and below, as the prototype's `.plan` is: the issue's column already stands 10 px
           under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. The 120 px above the page's foot are the box's, so the
-          steps keep them as the chart does. */}
+          nothing at 760 px and below. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
@@ -386,7 +382,7 @@ export function PlanFilterBody({
           timeZone={timeZone}
         />
       )}
-      {renderRuns?.(steps)}
+      {children?.(steps)}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;

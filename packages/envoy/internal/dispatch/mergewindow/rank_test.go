@@ -155,8 +155,9 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.BlockedBy("ACME-50", "ACME-51")
 	h.BlockedBy("ACME-51", "ACME-50")
 	h.Pass()
-	unread := "Not judged: the delivery rank of the Dispatch issue of #2 (the delivery rank dependency closure contains a cycle)"
-	w.require(t, "K's rank in a cycle", retitle(l, "Not judged: whether #2 holds it; "+unread[len("Not judged: "):]), create(k, "failure", unread))
+	const cycle = "the delivery rank of the Dispatch issue of #2 (the delivery rank dependency closure contains a cycle)"
+	w.require(t, "K's rank in a cycle", create(l, "action_required", "Not judged: #1 waits for whether #2 holds it; "+cycle),
+		create(k, "action_required", "Not judged: #2 waits for the delivery rank of its Dispatch issue (the delivery rank dependency closure contains a cycle)"))
 }
 
 func TestTheEvaluatorRanksAChildByItsOwnPlace(t *testing.T) {

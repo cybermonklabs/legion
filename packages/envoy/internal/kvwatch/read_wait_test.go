@@ -60,7 +60,7 @@ func TestAReadWhoseNewestRecordCannotBeReadCompletesNothingAndIsReadAgain(t *tes
 	into.hold("a.gone")
 	timers := &pending{}
 	logger, records := jsonLogger(t)
-	w := kvwatch.New("test cache", script.handle(), into, kvwatch.WithKeys("a.*"), kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger),
+	w := kvwatch.New("test cache", script.handle(), into, kvwatch.WithKeys("a.*"), kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger),
 		kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -102,7 +102,7 @@ func TestReadsWhoseNewestRecordCannotBeReadAreReadAgainLessOften(t *testing.T) {
 	into.hold("a.gone")
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), into, kvwatch.WithKeys("a.*"),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 
@@ -137,7 +137,7 @@ func TestAReadWhoseNewestRecordNeverArrivesIsReadAgainAtItsIdleWait(t *testing.T
 	into.hold("gone")
 	r := startHeldRead(t, kv, heldReadSetup{
 		into:    into,
-		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0), kvwatch.WithNow(now.Now)},
+		options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(now.Now)},
 	})
 	if r.w.Following() {
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
@@ -162,7 +162,7 @@ func TestAWatcherOfSomeKeysWaitsOnlyForTheNewestRecordOfItsKeys(t *testing.T) {
 	into := newSeen()
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), into, kvwatch.WithKeys("a.*"),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the read to complete, or to wait past its scan's end", func() bool {
@@ -182,7 +182,7 @@ func TestAReadThatAppliedItsStreamsLastRecordReadsNoNewestRecord(t *testing.T) {
 	_, kv := bucket(t, testnats.URL(t))
 	putKeys(t, kv, "one", "two")
 	leader := newLeaderReads(kv)
-	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), newSeen(), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), newSeen(), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the read's completion", w.Following)
@@ -205,7 +205,7 @@ func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 			timers := &pending{}
 			copyAnswers := answeredBy{JetStream: kv.Streams(), cluster: answered.cluster}
 			w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), copyAnswers), into,
-				kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+				kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the read to arm its re-read, or to complete", func() bool {
@@ -240,7 +240,7 @@ func TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete(t *tes
 	into := newSeen()
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), into,
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the read to arm its re-read, or to complete", func() bool {
@@ -265,6 +265,7 @@ var notLeaderAnswers = []struct {
 		Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-1"}}}},
 	{name: "the preferred member of a scale-up, naming another server leader among its peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
 		Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
+	{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "envoy-nats-1"}},
 }
 
 type answeredBy struct {
@@ -278,14 +279,14 @@ func (k answeredBy) Stream(ctx context.Context, name string) (jetstream.Stream, 
 		return nil, err
 	}
 	info := *stream.CachedInfo()
-	info.Cluster = k.cluster
+	info.Config.Replicas, info.Cluster = 3, k.cluster
 	return staleStream{Stream: stream, info: &info}, nil
 }
 
 func TestReadinessWaitsForAReadThatWaitsPastItsScan(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
-	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)}})
+	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe()}})
 	if r.w.Following() {
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
 	}
@@ -306,7 +307,7 @@ func TestACacheHearsTheScanEndBetweenTheScanAndTheRecordsTheReadWaitsFor(t *test
 	_, kv := bucket(t, testnats.URL(t))
 	into := newSeen()
 	hooks := &hookOrder{seen: into}
-	r := startHeldRead(t, kv, heldReadSetup{into: into, cache: hooks, options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)}})
+	r := startHeldRead(t, kv, heldReadSetup{into: into, cache: hooks, options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe()}})
 	r.held.deliverLater()
 	eventually(t, "the read's completion", r.w.Following)
 	if got, want := hooks.order(), []string{"begin", "apply one", "scan end", "apply written-through", "complete"}; !slices.Equal(got, want) {

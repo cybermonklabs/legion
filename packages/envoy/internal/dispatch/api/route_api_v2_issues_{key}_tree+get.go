@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -30,21 +31,31 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"where the Plan holds no row of the task, to each issue the reader may see that a stored qualified need " +
 			"of the issue's selected plan names. It holds at most 50 rows per page " +
 			"and cannot go with branch, kind or comments_before. " +
-			"view=conversation lists the issue's exchange in pre-order, at most 200 nodes and 2,000,000 bytes a page, " +
-			"where a node larger than that comes alone on its page: " +
-			"its asks, the root comments and messages a person wrote in, and the constraints under the issue, " +
-			"each followed by its replies and then the requirement and check nodes under it. " +
-			"A root comment on a document's text stands there with its thread only while a requirement or check stands in it, " +
-			"and each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
+			"view=conversation lists the exchange that writes the issue's spec in pre-order, at most 200 nodes and 2,000,000 bytes a page, " +
+			"where a node larger than that comes alone on its page. " +
+			"Its roots are the constraints and the asks and comments written under the issue (under), " +
+			"and each ask, root comment or root message with no under that a requirement or check stands under; " +
+			"below each node stand its replies, the asks and comments written under it, and its requirement and check nodes. " +
+			"The roots, and the children of each node, stand in one order: by rank where the writer gave a place, " +
+			"else by when each was made, so a new node comes last and no node moves. " +
+			"A thread nothing places in the tree, such as an agent's status post or a person's thread with no requirement, is not in it. " +
+			"An ask or comment written under a node carries under, that node's dispatch:// address. " +
+			"A requirement or check that is gone carries state rejected, rejected_by and rejected_at, and keeps what stands under it; " +
+			"one its own writer withdrew (the same session or token, or the same person acting directly, not through a session, a token or the command bar) " +
+			"carries state withdrawn, withdrawn_by and withdrawn_at while something listed stands under it, " +
+			"and is not listed with nothing under it. " +
+			"So does an ask that was retracted, with its question and withdrawn_by and withdrawn_at from its resolution. " +
+			"A comment or message that was deleted carries state deleted, no text, deleted_by and deleted_at while something listed stands under it, " +
+			"and is not listed with nothing under it. " +
+			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
 			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
-			"agent_threads counts the root threads only agents wrote, which it leaves out; may_write and may_settle " +
-			"say whether the caller may write and settle the issue's nodes. Once a requirement or check of the issue " +
-			"is made or moved, the cursor of an earlier page is refused: read the first page again. " +
+			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
+			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
 		Handler:  (&server{Server: s}).getIssueTreeV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query: issueTreeQuery{},
+		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
@@ -53,5 +64,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

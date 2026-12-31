@@ -28,6 +28,24 @@ func CreateStagedForTest() (restore func()) {
 	return func() { createStaged.Store(previous) }
 }
 
+// SetCreateStagedForTest turns on or off what CreateStagedForTest turns on, in a running test
+// process: its test-hook route calls it around the write that seeds a document with an element
+// this build stages, which no number of the store can make creatable (Install).
+func SetCreateStagedForTest(on bool) { createStaged.Store(on) }
+
+var createImageLinks atomic.Bool
+
+func createsImageLinks() bool { return createImageLinks.Load() }
+
+// CreateImageLinksForTest sets whether this process stores the link around a new picture, which its
+// manifest stages for the next version, until restore is called. It is apart from
+// CreateStagedForTest, so a process whose tests are about pictures still refuses each other element
+// that the manifest stages. It changes what a write may create and nothing a reader is told.
+func CreateImageLinksForTest(on bool) (restore func()) {
+	previous := createImageLinks.Swap(on)
+	return func() { createImageLinks.Store(previous) }
+}
+
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
 // next read of each text looks for its tree as a process that holds no tree does. The cache is the
 // whole process's, so a test calls it only where no other test of its process runs beside it.
@@ -41,7 +59,9 @@ func ForgetDisplayTreesForTest() {
 // numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
 // (SchemaJSON), the embedded file unless something installed another. The manifest is one
 // atomic value, so a swap races no reader, but an operation that reads it twice may read both
-// manifests: a test installs it before it starts what reads it.
+// manifests: a test installs it before it starts what reads it. restore puts the manifest before
+// back: only a test restores an older manifest, and production installs only through Install, so
+// a manifest a process served before never becomes the served one again there (ServedSchema).
 func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	compiled, err := compileManifest(manifest)
 	if err != nil {
@@ -49,21 +69,21 @@ func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	}
 	previous := active.Load()
 	compiled.json = previous.json
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 
 // ManifestAsOfForTest is the manifest SchemaJSON serves, as the build of another release reads it,
 // in blocks.json's format: its version set to version, and every element it reads only from a
-// later one dropped. SchemaJSON serves the embedded file, or what the store's installer
-// (Install) or SetBlockSchemaForTest installed; UseManifestForTest leaves it as it was, so a
-// manifest a test swapped in that way is not what this reads. An element whose since is at most
-// version stays as it is, creatable_since above version included: that is an element that build
-// already read and did not create. A version above this build's keeps every element, as the next
-// release's build declares them. A test installs it with UseManifestForTest to act as that build.
-// It lives here, beside the other test hooks, and not in pmdoctest, because this package's own
-// tests call it too, and they cannot import pmdoctest, which imports this package: Go refuses that
-// import cycle in a test.
+// later one dropped, a node's attribute among them. SchemaJSON serves the embedded file, or what
+// the store's installer (Install) or SetBlockSchemaForTest installed; UseManifestForTest leaves it
+// as it was, so a manifest a test swapped in that way is not what this reads. An element whose
+// since is at most version stays as it is, creatable_since above version included: that is an
+// element that build already read and did not create. A version above this build's keeps every
+// element, as the next release's build declares them. A test installs it with
+// UseManifestForTest to act as that build. It lives here, beside the other test hooks, and not in
+// pmdoctest, because this package's own tests call it too, and they cannot import pmdoctest,
+// which imports this package: Go refuses that import cycle in a test.
 func ManifestAsOfForTest(version int) ([]byte, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
@@ -71,7 +91,11 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 	}
 	later := func(since int) bool { return since > version }
 	value.Version = version
-	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaElement) bool { return later(node.Since) })
+	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaNode) bool { return later(node.Since) })
+	for index := range value.Nodes {
+		node := &value.Nodes[index]
+		maps.DeleteFunc(node.AttributeVersions, func(_ string, versions BlockElementVersions) bool { return later(versions.Since) })
+	}
 	value.Marks = slices.DeleteFunc(value.Marks, func(mark BlockSchemaElement) bool { return later(mark.Since) })
 	value.Types = slices.DeleteFunc(value.Types, func(typ BlockTypeSchema) bool { return later(typ.Since) })
 	for index := range value.Types {
@@ -144,6 +168,9 @@ func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
 	return value, nil
 }
 
+// SetBlockSchemaForTest installs value, as Install would without its store reading, until restore
+// is called, which puts the manifest before back: only a test restores an older manifest
+// (UseManifestForTest).
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -154,7 +181,7 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 		return nil, fmt.Errorf("test block schema: %w", err)
 	}
 	previous := active.Load()
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 

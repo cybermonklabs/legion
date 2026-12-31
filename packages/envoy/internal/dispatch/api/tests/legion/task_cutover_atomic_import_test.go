@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,7 +25,7 @@ import (
 )
 
 func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	rig := testserver.NewTaskWorkflowRig(t)
 	source := testserver.NewDependencyPlanIssue(t, rig.RouteTour, "source")
 	reference := "dispatch://" + source.Issue.Key
@@ -401,6 +401,14 @@ func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 		got.Waits[0].AskID != ask.ID || !got.Waits[0].Current || got.Waits[0].Answer != nil {
 		t.Fatalf("import replaced the question, lost its wait, or selected work: %+v", got)
 	}
+	var declared string
+	var whole bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select payload::text, payload = jsonb_build_object('wait_id', $2::text, 'ask_id', $3::text, 'ask_revision', $4::int)
+		from events where issue_key = $1 and type = 'workflow.wait.declared'
+	`, rig.Issue.Key, waitID, ask.ID, before.Asks[0].Revision).Scan(&declared, &whole); err != nil || !whole {
+		t.Fatalf("the import recorded the declaration %s (%v), want wait %s on the original question alone", declared, err, waitID)
+	}
 	workflow := rig.Snapshot(t)
 	if len(workflow.Plan.Tasks) != 0 || len(workflow.Attempts) != 0 {
 		t.Fatalf("importing the original question's wait selected tasks or created attempts on %s: %+v", rig.Issue.Key, workflow)
@@ -625,7 +633,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	team := testserver.ActivateTaskTeam(t, rig)
 	readCustody := func() *workflowstore.TaskSlot {
 		t.Helper()
-		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	}
 	custody := readCustody()
@@ -783,12 +791,15 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 }
 
 func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
-	for _, mode := range []string{"live", "earlier pass", "native winner", "empty plan"} {
+	for mode, tester := range map[string]testserver.EarlierTester{
+		"live": testserver.TesterRunning, "earlier pass": testserver.TesterPassed,
+		"native winner": testserver.TesterRunning, "empty plan": testserver.TesterWithEmptyPlan,
+	} {
 		t.Run(mode, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			actor := rig.Worker(t, "session-0123456789abcdef")
-			continuation := testserver.PrepareTaskContinuation(t, rig, actor.Token, mode != "empty plan", mode == "earlier pass")
+			continuation := testserver.PrepareTaskContinuation(t, rig, actor.Token, tester)
 			attempt := continuation.Attempt
 			launch := attempt["launches"].([]map[string]any)[0]
 			place := launch["placement"].(map[string]any)

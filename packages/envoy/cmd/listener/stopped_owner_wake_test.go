@@ -45,7 +45,10 @@ func startStoppedOwnerRig(t *testing.T) *stoppedOwnerRig {
 		name:    "the edge",
 		durable: bus.ListenerDurable(stoppedOwnerEdge),
 	}
-	rig.beside = rig.start(t, "beside Dispatch", stoppedOwnerBeside, bus.NoSessionConsumerGrantEnvVar+"=true")
+	issuer := newClusterIssuer(t)
+	rig.beside = rig.start(t, "beside Dispatch", stoppedOwnerBeside, bus.NoSessionConsumerGrantEnvVar+"=true",
+		"ENVOY_OIDC_ISSUER="+issuer.issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_DISPATCH_PRINCIPAL="+listenerListedSubject)
+	rig.beside.reader = issuer.token(t, listenerListedSubject)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the edge's output:\n%s", rig.edge.Output.String())

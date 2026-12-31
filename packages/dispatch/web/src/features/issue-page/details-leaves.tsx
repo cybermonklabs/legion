@@ -1,14 +1,19 @@
-import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
+import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  pressClearanceRow,
-} from "../../theme/shell-classes";
+import { pageInkText, pageQuietText, pressClearanceRow } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -17,9 +22,12 @@ import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
 
-export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
-
-export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
+export const LIST_MORE_WORDS = {
+  authorText,
+  pageChrome,
+  show_more: CONTROL_LABELS.show_more,
+  show_more_left: CONTROL_LABELS.show_more_left,
+};
 
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
@@ -38,7 +46,7 @@ export function IssueList({
       {issues.slice(0, pages.drawn).map((one) => (
         <IssueLine issueKey={one.key} key={one.key} title={one.title} />
       ))}
-      {pages.more(issues.length)}
+      <ListMoreControl more={pages.more(issues.length)} />
     </div>
   );
 }
@@ -46,30 +54,38 @@ export function IssueList({
 export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
-  readonly more: (
-    count: number,
-    entry?: (index: number) => Element | null | undefined,
-    className?: string
-  ) => ReactNode;
+  readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
+  readonly reveal: (count: number) => void;
+  readonly words: ListMoreValue["words"];
+}
+
+export interface ListMore {
+  readonly entry?: (index: number) => Element | null | undefined;
 }
 
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
+  const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
+  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
-    more: (count, entry = (index) => list.current?.children[index], className = "") =>
-      count <= drawn ? null : (
-        <ShowMore
-          className={className}
-          left={count - drawn}
-          onMore={() => {
-            flushSync(() => setDrawn(drawn + LIST_PAGE));
-            focusEntry(entry(drawn));
-          }}
-        />
-      ),
+    reveal,
+    words: LIST_MORE_WORDS,
+    more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
+      if (count <= drawn) return null;
+      return {
+        held: busy,
+        left: count - drawn,
+        onMore: () =>
+          void press({
+            draw: () => reveal(drawn + LIST_PAGE),
+            focusTarget: () => entry(drawn),
+          }),
+        words: LIST_MORE_WORDS,
+      };
+    },
   };
 }
 
@@ -86,45 +102,8 @@ export function groupsDrawn<G, T>(
   });
 }
 
-function focusEntry(entry: Element | null | undefined): void {
-  if (!(entry instanceof HTMLElement)) return;
-  const control = entry.matches(ENTRY_CONTROLS)
-    ? entry
-    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
-  if (control !== null) {
-    control.focus();
-    return;
-  }
-  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
-  entry.focus();
-}
-
-function ShowMore({
-  className,
-  left,
-  onMore,
-}: {
-  className: string;
-  left: number;
-  onMore: () => void;
-}): ReactNode {
-  return (
-    <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
-      </button>
-    </div>
-  );
-}
-
-export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
-  return (
-    <span>
-      {CONTROL_LABELS.show_more}
-      {" ("}
-      {count} {CONTROL_LABELS.show_more_left})
-    </span>
-  );
+export function ShowMoreWords({ children }: { children: ReactNode }): ReactNode {
+  return <ShowMoreLabel words={LIST_MORE_WORDS}>{children}</ShowMoreLabel>;
 }
 
 export function PropertySection({
@@ -180,8 +159,6 @@ export function PropertySection({
   );
 }
 
-export const SMALL_GLYPH = "⊘";
-
 export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" testId={false} />;
 
 export function Row({
@@ -214,11 +191,7 @@ export function Row({
     >
       {label === undefined ? null : (
         <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
-          <span
-            aria-hidden="true"
-            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's glyph size, kept as is so the small glyph stays inside its column
-            className={`w-4 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
-          >
+          <span aria-hidden="true" className="w-4 shrink-0 text-center">
             {glyph}
           </span>
           <span className="min-w-0" {...pageChrome}>

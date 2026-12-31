@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
@@ -46,6 +47,7 @@ const (
 	exceptionPublishFailedLine = "listener exception publish failed"
 	keptExceptionPublishedLine = "listener exception published after it was kept"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
+	forgedTopicRefusedLine     = "listener refused a forged message: its topic or role mark names what the subject it is stored on does not, or cannot be read, or its envelope holds a doubled field"
 )
 
 const exceptionTries = 3
@@ -60,10 +62,12 @@ type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
+	sourceRefused              *metrics.FixedCounter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
+	mailList                   *mailList
 	edge                       *edgeGrant
+	private                    *privateProjects
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -179,7 +183,7 @@ const (
 const durableRetryDelay = 30 * time.Second
 
 type deliveryMessage struct {
-	data            []byte
+	frame           copyrules.StoredFrame
 	mode            deliveryMode
 	subject         string
 	msg             *nats.Msg
@@ -291,10 +295,7 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 
 func (cfg listenerDeliveryHandlerConfig) lastTry(message deliveryMessage) bool {
 	metadata := message.metadata
-	if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
-		return true
-	}
-	return metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
+	return metadata == nil || metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
 }
 
 const lastTryFailedLine = "listener ended a message whose last try failed"
@@ -319,19 +320,30 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 	handler := listenerDeliveryHandler(cfg)
 	durable := bus.ListenerDurable(cfg.machineID)
 	return func(ctx context.Context, msg *nats.Msg) {
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, durable: durable, ctx: ctx}
+		message := deliveryMessage{mode: durableDelivery, subject: msg.Subject, msg: msg, durable: durable, ctx: ctx}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if isLegionHandoffSubject(msg.Subject) {
+		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
 			message.finalize(false)
 			return
 		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
+		if sourceDeliveryRefused(cfg, message, msg) {
+			return
+		}
+		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		if refusal != "" {
+			if refuseDelivery(cfg, durableDelivery, msg, refusal) {
+				message.finalize(false)
+			}
+			return
+		}
+		message.frame = checked
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		if verdict == durableUndecided {
 			if cfg.undecided.sendBack(cfg, message) {
@@ -356,7 +368,15 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
+		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
+			return
+		}
+		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		if refusal != "" {
+			refuseDelivery(cfg, coreDelivery, msg, refusal)
+			return
+		}
+		handler(deliveryMessage{frame: frame, mode: coreDelivery, subject: frame.Subject()})
 	}
 }
 
@@ -434,7 +454,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 			defer cancel()
 			var err error
 			if core {
-				_, err = client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+				_, err = client.PublishAckAsKeptFor(ctx, exception.Topic, exception, bus.KeyedMsgID(exception, exception.Topic), bus.Keep{})
 			} else {
 				err = storeException(ctx, clk, client, exception)
 			}
@@ -453,10 +473,11 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 }
 
 func storeException(whole context.Context, clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	msgID := bus.KeyedMsgID(exception, exception.Topic)
 	for try := 1; ; try++ {
 		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
-			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+			return client.PublishAckAsKeptFor(ctx, exception.Topic, exception, msgID, bus.Keep{})
 		})
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()
@@ -539,9 +560,15 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		defer cfg.reports.raising.Done()
+		if refusal := message.frame.Refusal(); refusal != "" {
+			refuseStoredFrame(cfg, message.subject, nil, refusal)
+			message.finalize(false)
+			return
+		}
+		checked := message.frame
 		var item contracts.Envelope
-		if err := decodeStoredEnvelope(message.data, &item); err != nil {
-			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
+		if err := decodeStoredEnvelope(checked.Data(), &item); err != nil {
+			cfg.logger.Error("listener decode failed", slog.String("topic", message.subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			message.finalize(false)
 			return
 		}
@@ -550,11 +577,11 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
-		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID))
 		if message.mode == coreDelivery {
 			writeCoreLaneRoleSend(item)
 		}
-		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
+		if endsRoleMessageUnlessConcrete(cfg, message.mode, message.subject, item) {
 			message.finalize(false)
 			return
 		}
@@ -562,12 +589,11 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			formDelivery(cfg, message, item, form.Session)
 			return
 		}
-		if message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject {
-			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
-			return
-		}
+		role, marked := checked.Role(), checked.Marked()
 		switch {
-		case strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
+		case message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject:
+			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
+		case role != "" && !marked:
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
@@ -575,6 +601,41 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func refuseDelivery(cfg listenerDeliveryHandlerConfig, mode deliveryMode, msg *nats.Msg, refusal string) (refused bool) {
+	if !cfg.reports.raising.TryAdd() {
+		return false
+	}
+	defer cfg.reports.raising.Done()
+	item := (roleframe.Frame{Data: msg.Data}).Envelope()
+	if mode == coreDelivery {
+		writeCoreLaneRoleSend(item)
+	}
+	if !endsRoleMessageUnlessConcrete(cfg, mode, msg.Subject, item) {
+		refuseStoredFrame(cfg, msg.Subject, msg.Data, refusal)
+	}
+	return true
+}
+
+func endsRoleMessageUnlessConcrete(cfg listenerDeliveryHandlerConfig, mode deliveryMode, subject string, item contracts.Envelope) bool {
+	return (mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, subject, item)
+}
+
+func refuseStoredFrame(cfg listenerDeliveryHandlerConfig, subject string, data []byte, refusal string) {
+	item := (roleframe.Frame{Data: data}).Envelope()
+	if lane, roleSubject := strings.CutPrefix(subject, contracts.RoleTopicPrefix); roleSubject {
+		if err := roleLaneProjectError(lane); err != nil {
+			item.Topic = subject
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", exceptionReason: "no_holder",
+				log: func(logger *logging.Logger) {
+					logger.Warn("listener role lane refused a role named under a project it does not work for; no holder is sent it",
+						slog.String("subject", subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+				}})
+			return
+		}
+	}
+	refuseForgedTopic(cfg, item, subject, refusal)
 }
 
 func writeCoreLaneRoleSend(item contracts.Envelope) {
@@ -594,6 +655,14 @@ func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item 
 			slog.String("source_session", item.SourceSession), slog.String("subject", subject))
 	}})
 	return true
+}
+
+func refuseForgedTopic(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, subject, reason string) {
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+		logger.Warn(forgedTopicRefusedLine, slog.String("subject", subject), slog.String("topic", item.Topic),
+			slog.String("role", item.Role), slog.String("event_id", item.EventID), slog.String("source", item.Source),
+			slog.String("source_session", item.SourceSession), slog.String("reason", reason))
+	}})
 }
 
 type roleLaneClaims struct {
@@ -672,32 +741,43 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 
 func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	if strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+			logger.Warn("listener refused a role message carrying its reserved forward key", slog.String("subject", message.subject),
+				slog.String("event_id", item.EventID), slog.String("reason", "reserved_forward_key"))
+		}})
 		message.finalize(false)
 		return
 	}
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
+	if forward, ok := resolveRoleForward(cfg, item, message.frame); ok {
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)
 }
 
-func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
-	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
-	if err := roleLaneProjectError(lane); err != nil {
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, frame copyrules.StoredFrame) (roleForward, bool) {
+	if refusal := frame.Refusal(); refusal != "" {
+		refuseForgedTopic(cfg, item, frame.Subject(), refusal)
+		return roleForward{}, false
+	}
+	lane, origin := frame.Lane(), frame.Subject()
+	claim, err := contracts.RoleClaimOf(lane)
+	if err != nil {
+		judged := item
+		judged.Topic = contracts.RoleTopicPrefix + lane
+		applyDeliveryOutcome(cfg, judged, deliveryOutcome{
 			metricStatus: "skipped",
 			log: func(logger *logging.Logger) {
 				logger.Warn("listener role lane refused a role named under a project it does not work for; no holder is sent it",
-					slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+					slog.String("subject", origin), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			},
 			exceptionReason: "no_holder",
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(item.Topic)
+	role := claim.Key
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {
@@ -711,7 +791,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
-	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin}, true
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin, frame: frame}, true
 }
 
 func roleLaneProjectError(lane string) error {
@@ -972,6 +1052,8 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 	}
 }
 
+const storedBeforeReaderLine = "listener skipped a message stored before the session's consumer starts"
+
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	sendBack, wakeLost := reportFollowedWakes(cfg, message, item, items)
@@ -1024,6 +1106,18 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 				sessionID:    interest.SessionID,
 				metricStatus: "skipped",
 				duration:     &deliveryTimer,
+			})
+			continue
+		}
+		if errors.Is(err, session.ErrBeforeConsumerStart) {
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{
+				sessionID:    interest.SessionID,
+				metricStatus: "skipped",
+				duration:     &deliveryTimer,
+				log: func(logger *logging.Logger) {
+					logger.DeliveryLog(slog.LevelInfo, storedBeforeReaderLine, interest.SessionID, item.Topic, item.EventID, "skipped",
+						slog.Uint64("stream_seq", message.storedSeq()), slog.Uint64("consumer_start", target.ConsumerStart))
+				},
 			})
 			continue
 		}
