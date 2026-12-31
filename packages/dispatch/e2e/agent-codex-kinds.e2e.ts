@@ -256,12 +256,12 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-const CLOSED_FOLDS = 'button[aria-expanded="false"]';
-
-async function openFolds(rows: Locator, what: string, initialCount?: number): Promise<void> {
-  const closed = rows.locator(CLOSED_FOLDS);
+async function openFolds(rows: Locator, what?: string): Promise<void> {
+  const closed = rows.locator('button[aria-expanded="false"]');
   let folds =
-    initialCount ?? (await settledValue(`${what}: its closed folds`, () => closed.count()));
+    what === undefined
+      ? await closed.count()
+      : await settledValue(`${what}: its closed folds`, () => closed.count());
   for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
     await closed.first().click();
     folds = await closed.count();
@@ -280,30 +280,24 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
     .filter({ hasNot: row.nth(1) })
     .locator(row);
   const visibleRow = uniqueRow.filter({ visible: true });
-  const readBeforeOpen = () => {
-    const visibleRowAndFolds = visibleRow.or(uniqueRow.locator(CLOSED_FOLDS));
-    return visibleRowAndFolds.evaluateAll((elements, id) => {
-      const visible = elements.find((element) => element.getAttribute("data-message-id") === id);
-      if (visible === undefined) return undefined;
-      return { kind: visible.getAttribute("data-testid"), closedFolds: elements.length - 1 };
-    }, expected.row.id);
-  };
-  let beforeOpen = await readBeforeOpen();
-  if (beforeOpen === undefined) {
+  const readKind = () =>
+    visibleRow.evaluateAll((elements) => elements[0]?.getAttribute("data-testid"));
+  let kind = await readKind();
+  if (kind === undefined) {
     await expect(row, `${label} is drawn`).toHaveCount(1);
     await expect
       .poll(
         async () => {
-          beforeOpen = await readBeforeOpen();
-          return beforeOpen !== undefined;
+          kind = await readKind();
+          return kind !== undefined;
         },
         { intervals: [20, 50, 100, 100, 500], message: `${label}: its row never became visible` }
       )
       .toBe(true);
   }
-  if (beforeOpen === undefined) throw new Error(`${label}: no visible row`);
-  const matchedKind = beforeOpen.kind === expected.row.kind;
-  await openFolds(row, label, matchedKind ? beforeOpen.closedFolds : undefined);
+  if (kind === undefined) throw new Error(`${label}: no visible row`);
+  const matchedKind = kind === expected.row.kind;
+  await openFolds(row, matchedKind ? undefined : label);
   let firstRead = matchedKind ? await readRows(visibleRow) : [];
   if (firstRead.length !== 1) {
     await expect(row, label).toBeVisible();
