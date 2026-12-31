@@ -755,6 +755,10 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
 		return err
 	}
+	logger := newLogger("copy")
+	if err := mp.fillSource(ctx, logger); err != nil {
+		return err
+	}
 
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
@@ -777,7 +781,6 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			}
 		}
 	}
-	logger := newLogger("copy")
 	titleCheck, err := startCopyTitleCheck(ctx, database.Pool, progress, rec, logger)
 	if err != nil {
 		return err

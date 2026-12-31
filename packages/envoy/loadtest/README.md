@@ -333,6 +333,8 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 `start --reuse-copy` restarts a finished copy.
 `loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
 Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
+That second run refuses a database on which a server has started since the scrub, and keeps a ranking of the scrubbed copy that it finds in *copy.json*.
+Before it multiplies, each copy ends the server's fill of `meaning_vectors` and builds the indexes that migrations leave to a server, since a server would do that work on the rows of every replica.
 Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
 Until that run ends, the database still holds production's session titles, session group names and token names, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
 The disk also holds old row versions, index pages and log from before the scrub, which a superuser can read after that run too.
@@ -409,7 +411,7 @@ A resumed multiply must keep the same choice; completion requires the load gener
 Ordinary copies keep their existing display-tree build.
 Before the multiply, after migrations and the scrub, this mode saves `search_sources`: eligible issue, document, comment, ask and message counts in the census progress record and *copy.json*.
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
-Before the multiply, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
+Before the multiply, and before the scrub, which empties `search_items`, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
 A kind with no row counts 0, and for a database with no `search_items` the field says so.
 The eligible documents leave out uploaded files: `text_files` counts those, and `text_files_unsearched` those of them with neither a row nor a queued write of it, which are all of them where production runs with `off`.
 Rows that differ from the eligible items stop nothing: the dump's index can be stale, and the copy's is written anew.

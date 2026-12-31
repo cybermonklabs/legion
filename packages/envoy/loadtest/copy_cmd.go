@@ -238,6 +238,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := rec.requireMultiple(opts); err != nil {
 			return nil, err
 		}
+		if err := progress.refuseServedSinceScrub(ctx); err != nil {
+			return nil, err
+		}
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	}
 	if !opts.SkipMigrate && !opts.ImageMigrated {
@@ -423,6 +426,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
+		}
+	}
+	if scrubbed && len(rec.Largest.Clone) == 0 {
+		// A ranking from before the scrub still names private keys, and stands in a file with no copy id.
+		if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing.CopyID == rec.CopyID {
+			rec.Largest = existing.Largest
 		}
 	}
 	if opts.ImageMigrated {
