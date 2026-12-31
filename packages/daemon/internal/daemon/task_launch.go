@@ -402,6 +402,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if exists {
 		defer unpin()
 		c := m.View().Claim
+		if found && c.Locator == nil && launch.ProcessGeneration != 0 {
+			return nil
+		}
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
 			exact, err := w.bootStore.HasTaskClaim(ctx, worker)
