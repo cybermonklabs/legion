@@ -205,12 +205,12 @@ jobs:
           persist-credentials: false
 
       - name: Reserve the merge checkout directory
-        if: &pull-request github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         working-directory: .
         run: mkdir .worktrees
 
       - name: Check out the pull request merge commit
-        if: *pull-request
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
         with:
@@ -292,7 +292,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Verify CI helper paths
-        if: *pull-request
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
@@ -347,7 +347,7 @@ jobs:
 
       - name: Verify the Alpine tools mirror
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
+        run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -357,7 +357,7 @@ jobs:
           restore-repository-cache: 'false'
 
       - name: Use the pull request build toolchain
-        if: *pull-request
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
@@ -655,7 +655,7 @@ jobs:
           fi
 
       - name: Install the proposed Go release for the build
-        if: &proposed-go >-
+        if: >-
           github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -664,7 +664,9 @@ jobs:
           cache: false
 
       - name: Export the Go release used by the build
-        if: *proposed-go
+        if: >-
+          github.event_name == 'pull_request'
+          && env.LEGION_BUILD_GO_VERSION != ''
         run: |
           set -euo pipefail
           unset GOROOT
@@ -886,7 +888,7 @@ jobs:
       - wait: inventory-beside-build
 
       - name: Release report disk reserve
-        if: &report always() && steps.package-check.outcome != 'failure'
+        if: always() && steps.package-check.outcome != 'failure'
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
@@ -912,7 +914,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1015,7 +1017,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -1049,7 +1051,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -1073,7 +1075,7 @@ jobs:
           retention-days: 14
 
       - name: Record failed targets and how Bazel ended
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1086,7 +1088,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure'
         with:
           name: bazel-bep${{ env.LEGION_REPORT_SUFFIX }}
           path: ${{ runner.temp }}/bazel-bep/
