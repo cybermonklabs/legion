@@ -124,7 +124,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(stored)
+	_, blocks, err := docs.VersionBlocks(document.ArtifactID, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -649,7 +649,7 @@ func (source *taskSourceApproval) approvedRequirements(ctx context.Context, q st
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(stored)
+	_, blocks, err := docs.VersionBlocks(document.artifact, stored)
 	if err != nil {
 		return nil, err
 	}

@@ -700,7 +700,7 @@ func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue s
 	if err != nil {
 		return "", "", nil, err
 	}
-	markdown, blocks, err := docs.VersionBlocks(*stored)
+	markdown, blocks, err := docs.VersionBlocks(id.String(), *stored)
 	if err != nil {
 		return "", "", nil, err
 	}
