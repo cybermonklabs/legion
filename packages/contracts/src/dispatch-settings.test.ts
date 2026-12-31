@@ -78,13 +78,7 @@ const V2_TWINS: Record<string, string> = {
   "DELETE /api/v1/projects/{key}/proven-sessions": "PATCH /api/v2/projects/{key}",
 };
 
-const V1_ONLY: Record<string, string> = {
-  "GET /api/v1/projects/{key}/spec-sources": "The server exposes no v2 spec-source list.",
-  "PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":
-    "The server exposes no v2 spec-source write.",
-  "DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}":
-    "The server exposes no v2 spec-source delete.",
-};
+const V1_ONLY: Record<string, string> = {};
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
 
