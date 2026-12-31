@@ -82,7 +82,9 @@ func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, h
 	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
 		return read.Tree, "", err
 	}
-	if read.Tree != issue && !read.TreeLive {
+	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
+	// and the Sandboxes of its issues stay for it.
+	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
 		return "", "", nil
 	}
 	if label == labelValue(issue) && !read.OwnTreeLive {

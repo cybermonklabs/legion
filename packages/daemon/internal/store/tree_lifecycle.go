@@ -352,14 +352,22 @@ func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bo
 	return begun, nil
 }
 
+// rootWaitsForSlot holds for issues row r when r is a root that waits for its slot: a person moved it to todo, and
+// its tree opens again when it is admitted. A root in that wait keeps its tree's Sandboxes, also after the last
+// cleanup of its tree is confirmed; a root that leaves the wait (backlog, a close) does not.
+const rootWaitsForSlot = `r.status = 'todo' and r.handed_over and r.key = r.tree`
+
 const issueSandboxHome = `select coalesce((select case
 		when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
+		when exists (select 1 from issues r where r.key = i.tree and lower(r.project) = $1 and ` + rootWaitsForSlot + `) then i.tree
 		when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
 			case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
 				then i.tree else '' end
-		when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
+		when i.linger_until > now() then i.tree
 		else '' end
 	from issues i where i.key = $2 and lower(i.project) = $1), '')`
+
+const treeWaits = `select exists (select 1 from issues r where r.key = $2 and lower(r.project) = $1 and ` + rootWaitsForSlot + `)`
 
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
@@ -372,9 +380,9 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home and of the issue's own key, and IssueRunsElsewhere
-// outside that home answer, read in one snapshot: a move of the issue and the end of a tree that commit between two of
-// those reads cannot both show in one answer.
+// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home and of the issue's own key, whether that home's
+// root waits for its slot, and IssueRunsElsewhere outside that home answer, read in one snapshot: a move of the issue
+// and the end of a tree that commit between two of those reads cannot both show in one answer.
 func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error) {
 	var home runtime.IssueHome
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -382,6 +390,9 @@ func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runti
 			return err
 		}
 		if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, treeWaits, project, home.Tree).Scan(&home.TreeWaits); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {

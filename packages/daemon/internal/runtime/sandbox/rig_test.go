@@ -291,6 +291,7 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
+	waiting         map[string]bool
 	homeRead        func()
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
@@ -542,7 +543,7 @@ func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string
 func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
 	s.mu.Lock()
 	tree := s.homes[issue]
-	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue]}
+	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue], TreeWaits: tree != "" && s.waiting[tree]}
 	if c, ok := s.running[issue]; ok && c.tree != tree {
 		home.RunsElsewhere = c.claim
 	}
@@ -585,6 +586,17 @@ func (s *fakeStore) close(tree string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed[tree] = true
+}
+
+// rootWaits makes the root of tree wait for its slot: its tree is not live, and it opens again when the root is
+// admitted.
+func (s *fakeStore) rootWaits(tree string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting == nil {
+		s.waiting = map[string]bool{}
+	}
+	s.waiting[tree] = true
 }
 
 func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) runtime.SpawnSpec {
