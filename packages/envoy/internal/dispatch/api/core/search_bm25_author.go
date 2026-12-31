@@ -20,7 +20,7 @@ var searchAuthorCountScan = func() []string {
 	for _, setting := range searchBM25PlanSettings {
 		scan = append(scan, "set local "+setting.name+" to default")
 	}
-	return append(scan, searchCountWorkMem, "set local plan_cache_mode = force_custom_plan")
+	return append(scan, searchCountWorkMem, searchCustomPlans)
 }()
 
 const searchAuthorCountReset = "rollback to savepoint " + searchAuthorCountSavepoint
