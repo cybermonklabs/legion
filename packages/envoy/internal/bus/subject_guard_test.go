@@ -59,7 +59,11 @@ func makeUnopenable(t *testing.T, block string) {
 	if err := os.Chmod(block, 0); err != nil {
 		t.Fatalf("take the permissions off %s: %v", block, err)
 	}
-	t.Cleanup(func() { restorePermissions(t, block) })
+	t.Cleanup(func() {
+		if _, err := os.Stat(block); !errors.Is(err, os.ErrNotExist) {
+			restorePermissions(t, block)
+		}
+	})
 	if f, err := os.Open(block); err == nil {
 		f.Close()
 		t.Fatalf("%s still opens with no permissions: a process that may read any file cannot make the server's open fail so", block)
@@ -290,7 +294,7 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 		want SubjectRead
 	}{
 		{"never", SubjectRead{}},
-		{"value", SubjectRead{Listed: true, Seq: value}},
+		{"value", SubjectRead{Listed: true, Seq: value, Value: "v1"}},
 		{"deleted", SubjectRead{Listed: true, Seq: deleted, Marker: true}},
 		{"purged", SubjectRead{Listed: true, Seq: purged, Marker: true}},
 	} {
