@@ -218,7 +218,7 @@ func (tour *RouteTour) openAsksOfEachType(t *testing.T) {
 	t.Helper()
 	issue := tour.Issue(t)
 	tour.Ask(t, issue)
-	tour.questionBlock(t, issue)
+	tour.QuestionBlock(t, issue)
 	tour.ApprovalRequest(t, issue)
 	tour.DocumentAsk(t, tour.Document(t))
 }
