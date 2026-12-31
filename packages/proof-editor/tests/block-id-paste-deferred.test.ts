@@ -209,7 +209,7 @@ describe("a paste the editor puts off, pasted later", () => {
     );
   });
 
-  test("a paste of a cut during a composition, after a drag by a block's handle spent the cut, takes a new id and no mark", async () => {
+  test("a paste of a cut during a composition, after a drag by a block's handle spent the cut, takes a new id and the comment", async () => {
     await withEditor(DOCUMENT, async ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
       const mark = commentOn(view, "Beta gamma.");
@@ -228,7 +228,7 @@ describe("a paste the editor puts off, pasted later", () => {
 
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, mark)).toBe("");
+      expect(markedText(view.state.doc, mark)).toBe("Beta gamma.");
     });
   });
 
