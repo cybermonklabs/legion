@@ -15,17 +15,18 @@ dispatch_export_open() {
     }
   done
   umask 077
-  base="${DISPATCH_URL%/}/api/v1"
+  base="${DISPATCH_URL%/}/api"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   trap 'rm -rf "$workdir"' EXIT
   printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$workdir/auth"
 }
 
 get() {
-  local _get_status
+  local _get_status _get_path="$1"
+  [[ "$_get_path" == /v2/* ]] || _get_path="/v1${_get_path}"
   _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
     --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}${_get_path}")"
   case "$_get_status" in
     2??)
       if attachment "$workdir/headers"; then
@@ -82,6 +83,23 @@ list_issue_keys() {
     printf 'project %s has no issues\n' "$_keys_project" >&2
     exit 1
   fi
+}
+
+list_messages() {
+  local _messages_offset=0 _messages_page _messages_count _messages_total
+  : >"$2"
+  while :; do
+    _messages_page="$(get "/v2/issues/$(uri "$1")/messages?limit=200&offset=${_messages_offset}")"
+    jq -c '.items[]?' <<<"$_messages_page" >>"$2"
+    _messages_count="$(jq '.items | length' <<<"$_messages_page")"
+    _messages_total="$(jq '.total' <<<"$_messages_page")"
+    _messages_offset=$((_messages_offset + _messages_count))
+    ((_messages_offset < _messages_total)) || break
+    if ((_messages_count == 0)); then
+      printf 'the messages of %s ended after %s of %s\n' "$1" "$_messages_offset" "$_messages_total" >&2
+      return 1
+    fi
+  done
 }
 
 list_events() {

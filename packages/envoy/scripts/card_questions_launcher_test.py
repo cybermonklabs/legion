@@ -101,7 +101,7 @@ class SuppliedBinaryTest(unittest.TestCase):
                 {
                     "project": "ACME",
                     "words": "which build is live",
-                    "reads": [{"answer": {"took_ms": 0, "items": []}}],
+                    "reads": [{"answer": {"took_ms": 0, "results": []}}],
                 }
             )
             + "\n",

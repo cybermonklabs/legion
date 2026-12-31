@@ -177,13 +177,15 @@ def main():
 
 
 def every_row(dispatch, path):
-    """Every row of a paged list, read a page at a time."""
+    """Every row of a paged list, read a page at a time. A list that ends before its total is an error."""
     rows = []
     while True:
         page = dispatch.get(f"{path}?limit={PAGE_ROWS}&offset={len(rows)}")
         rows.extend(page["items"])
-        if not page["items"] or len(rows) >= page["total"]:
+        if len(rows) >= page["total"]:
             return rows
+        if not page["items"]:
+            raise RuntimeError(f"{path} ended after {len(rows)} of its {page['total']} rows")
 
 
 def chunked(function, items, workers, chunk, label=None):

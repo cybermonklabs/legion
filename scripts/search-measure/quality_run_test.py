@@ -144,6 +144,13 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
         self.assertEqual((after.degraded, after.rerank_fallback), (1, 1))
 
+    def test_a_blank_project_filter_searches_every_project(self):
+        write_rows(self.set_path, self.meta, *({**self.b, "id": qid, "filters": {"project": project}}
+                                               for qid, project in (("Q1", ""), ("Q2", "  "))))
+        self.server.answers = [(200, {"items": [], "took_ms": 9})] * 2
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, limit=12)
+        self.assertEqual([row[2] for row in self.server.requests], [{"limit": ["12"], "q": ["a box"]}] * 2)
+
     def test_v3_run_saves_supported_query_ids_and_only_a_checked_block_reference(self):
         ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
                "01234567-89ab-4def-89ab-0123456789ab", "record_2026.12-26"]

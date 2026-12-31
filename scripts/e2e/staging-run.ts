@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { everyRow } from "../../packages/contracts/src/every-row";
 
 type Wire = {
   key: string;
@@ -344,17 +345,11 @@ async function readEvents(
   }
 }
 
-async function readMessages(
+function readMessages(
   api: (path: string) => Promise<{ items: Wire[]; total: number }>,
   session: string
 ): Promise<Wire[]> {
-  const threads: Wire[] = [];
-  for (;;) {
-    const page = await api(`/api/v2/agents/${session}/messages?limit=200&offset=${threads.length}`);
-    threads.push(...page.items);
-    if (threads.length >= page.total) return threads;
-    if (page.items.length === 0) throw new Error("message pagination did not advance");
-  }
+  return everyRow((offset) => api(`/api/v2/agents/${session}/messages?limit=200&offset=${offset}`));
 }
 
 const routeNames = {

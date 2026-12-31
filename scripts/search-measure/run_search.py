@@ -240,7 +240,7 @@ def literal(values):
 
 
 def measure(dispatch, case, query, limit, mode, start_search):
-    """Measure one search on the route the command bar searches.
+    """Measure one search on `/api/v2/search-results`.
 
     Keyword mode sends keywords_only=true, as a keystroke does, and makes no embedding call.
     Full mode leaves the parameter out so the server can search by keyword and meaning.

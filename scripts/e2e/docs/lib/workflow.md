@@ -22,6 +22,7 @@ A root carries the Dispatch label `legion`, which hands it to the Go daemon (the
 A child carries neither, since it runs under its root's tree.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
+A `PATH` that starts with `/`, such as `/api/v2/…`, is used whole; any other is read under `/api/v1`.
 
 `claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 

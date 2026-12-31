@@ -130,7 +130,7 @@ class Reader:
 
 def search_path(words, project, keywords_only):
     query = {"q": words, "limit": "20", "keywords_only": "true" if keywords_only else "false"}
-    if project:
+    if project.strip():
         query["project"] = project
     return "/api/v2/search-results?" + urllib.parse.urlencode(query)
 
@@ -170,7 +170,9 @@ def read_corpus(args):
                     problems.append("read %d of %r stayed degraded (%s) over %d tries"
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
-                reads.append({"read_at": read_at, "answer": answer})
+                # LoadGoingFrozenSearch decodes the answer of /api/v1, which names its rows `results`.
+                reads.append({"read_at": read_at,
+                              "answer": {"results": answer["items"], "took_ms": answer["took_ms"]}})
                 wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
@@ -666,7 +668,7 @@ def run_line(args, question, attempt):
         read = frozen["reads"][served - 1]
         line.update({"seed_read": served, "seed_read_at": read.get("read_at"), "seed_took_ms": read["answer"].get("took_ms"),
                      "seed_hits": [{key: hit.get(key) for key in ("kind", "id", "href")}
-                                   for hit in read["answer"].get("items", [])]})
+                                   for hit in read["answer"].get("results", [])]})
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
     seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")

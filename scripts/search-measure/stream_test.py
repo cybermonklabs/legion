@@ -307,6 +307,15 @@ AWKWARD = [
 ]
 
 
+class EveryRowTest(unittest.TestCase):
+    def test_a_list_that_ends_before_its_total_is_refused(self):
+        path = "/api/v2/issues/ALPHA-1/comments"
+        dispatch = StandInDispatch({f"{path}?limit=200&offset=0": {"items": [comment("c-1")], "total": 2},
+                                    f"{path}?limit=200&offset=1": {"items": [], "total": 2}})
+        with self.assertRaisesRegex(RuntimeError, "ended after 1 of its 2 rows"):
+            harvest.every_row(dispatch, path)
+
+
 class CopyTextFormatTest(unittest.TestCase):
     r"""The data load_fixture.copy writes for a row holding each awkward value, read as psql and
     PostgreSQL read it: psql ends the data at the first line that is only `\.`, and PostgreSQL reads a

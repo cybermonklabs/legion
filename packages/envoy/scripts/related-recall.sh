@@ -39,7 +39,7 @@ def refs($projects):
       | select(($token | sub("-[0-9]+$"; "")) as $prefix | any($projects[]; . == $prefix))
       | {offset, key: $token}) ];
 $row[0].closed_at as $closed
-| ([.[] | .message | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
+| ([.[] | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
    | sort_by(.created_at | t) | last) as $reason
 | ($reason.body // "") as $body
 | ($body | refs($projects)) as $refs
@@ -65,8 +65,8 @@ $row[0].closed_at as $closed
 while read -r key; do
   row="$workdir/issues/$key.json"
   [[ "$(jq -r .status "$row")" == "done" ]] || continue
-  get "/issues/$(uri "$key")/messages" |
-    jq -c --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" "$times$close_reason" >>"$workdir/closes.jsonl"
+  list_messages "$key" "$workdir/messages"
+  jq -sc --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" "$times$close_reason" "$workdir/messages" >>"$workdir/closes.jsonl"
 done <"$workdir/keys"
 
 jq -sc 'map(select(.kind == "pair")) | group_by([.closed, .survivor] | sort) | map(sort_by(.closed_at) | .[0] + {closes: length})

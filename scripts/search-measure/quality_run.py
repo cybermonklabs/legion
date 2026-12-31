@@ -465,8 +465,9 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     last_start = None
     for row, (qid, text, filters) in enumerate(queries, 1):
         parameters = {"q": text, "limit": limit}
-        if filters.get("project") is not None:
-            parameters["project"] = filters["project"]
+        project = filters.get("project")
+        if project is not None and project.strip():
+            parameters["project"] = project
         if mode == "keywords_only":
             parameters["keywords_only"] = "true"
         requests = []

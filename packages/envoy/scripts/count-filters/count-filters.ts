@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { SQL } from "bun";
 
+import { everyRow } from "../../../contracts/src/every-row";
 import {
   type Body,
   type Op,
@@ -125,13 +126,15 @@ function stringField(value: unknown, name: string): string | undefined {
   return typeof field === "string" ? field : undefined;
 }
 
-async function seed<T>(what: string, step: () => Promise<T>): Promise<T> {
+async function attempt<T>(step: string, what: string, run: () => Promise<T>): Promise<T> {
   try {
-    return await step();
+    return await run();
   } catch (error) {
-    fail("seed", what, error instanceof Error ? error.message : String(error));
+    fail(step, what, error instanceof Error ? error.message : String(error));
   }
 }
+
+const seed = <T>(what: string, run: () => Promise<T>) => attempt("seed", what, run);
 
 async function signIn(letter: Person["letter"]): Promise<Person> {
   const { cookie, login } = await seed(`${letter}'s sign-in`, async () => {
@@ -351,13 +354,26 @@ async function unreadThread(person: Person, issue: string, body: string): Promis
 
 const threadKinds = [...INBOX_THREAD_KINDS];
 
+type ThreadsAnswer = Result<"/api/v2/me/threads", "get">;
+
+function unreadThreads(person: Person) {
+  return everyRow(async (offset) => {
+    const { items, total } = await call(
+      "get",
+      "/api/v2/me/threads",
+      { params: {}, query: { kind: threadKinds, limit: 200, offset } },
+      person
+    );
+    if (total === null) throw new Error("GET /api/v2/me/threads answered no total");
+    return { items, total };
+  });
+}
+
 async function seedThreads(person: Person): Promise<{ dismissed: string; unread: string }> {
   const unread = await unreadThread(person, issues.unreadThreads, "Are the notes current?");
   const dismissed = await unreadThread(person, issues.dismissedThreads, "Are these still needed?");
-  const before = await seed(`read ${person.letter}'s unread threads`, () =>
-    call("get", "/api/v2/me/threads", { params: {}, query: { kind: threadKinds } }, person)
-  );
-  const held = (before.items ?? []).map((row) => row.thread_id);
+  const before = await seed(`read ${person.letter}'s unread threads`, () => unreadThreads(person));
+  const held = before.map((row) => row.thread_id);
   if (!held.includes(unread) || !held.includes(dismissed)) {
     fail(
       "seed",
@@ -489,7 +505,9 @@ async function readsOf(person: Person) {
       routeUrl("/api/v1/projects/{key}/asks/waiting-count", { key })
     ),
     projectInbox: await perProject((key) => routeUrl("/api/v1/inbox", {}, { project: key })),
-    replies: await read(person, routeUrl("/api/v2/me/threads", {}, { kind: threadKinds })),
+    replies: await attempt("read", `${person.letter}'s unread threads`, () =>
+      unreadThreads(person)
+    ),
     unreadCount: await read(
       person,
       routeUrl("/api/v2/me/threads", {}, { kind: threadKinds, limit: 1 })
@@ -537,7 +555,6 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
 type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
-type RepliesAnswer = Result<"/api/v2/me/threads", "get">;
 
 interface SessionEntry {
   readonly issue_keys: readonly string[];
@@ -629,19 +646,17 @@ for (const person of people) {
     `${person.letter}'s per-session read answers tallyBySession and sessionIssueKeys over ${person.letter}'s ${rows.length} Inbox rows, ${rules.length} sessions`
   );
 
-  const unread = bodyOf<RepliesAnswer>(mine.unreadCount, "1", `${person.letter}'s unread count`);
-  const replies = bodyOf<RepliesAnswer>(mine.replies, "1", `${person.letter}'s unread threads`);
-  const listed = (replies.items ?? []).length;
-  if (unread.total !== replies.total || listed !== replies.total) {
+  const unread = bodyOf<ThreadsAnswer>(mine.unreadCount, "1", `${person.letter}'s unread count`);
+  if (unread.total !== mine.replies.length) {
     fail(
       "1",
       `${person.letter}'s unread count`,
-      `the limit=1 read counts ${unread.total}, the whole read counts ${replies.total} and lists ${listed}`
+      `the limit=1 read counts ${unread.total}, the whole read lists ${mine.replies.length}`
     );
   }
   pass(
     "1",
-    `${person.letter}'s unread count answers ${unread.total}, the total of ${person.letter}'s whole read of /api/v2/me/threads`
+    `${person.letter}'s unread count answers ${unread.total}, the number of rows in ${person.letter}'s whole read of /api/v2/me/threads`
   );
 }
 
@@ -723,9 +738,7 @@ for (const person of people) {
     `${person.letter}'s per-session read holds no entry of the answered ask's session or the closed issue's, and names the closed issue nowhere`
   );
 
-  const rows =
-    bodyOf<RepliesAnswer>(mine.replies, "2", `${person.letter}'s unread threads`).items ?? [];
-  const held = rows.map((row) => row.thread_id);
+  const held = mine.replies.map((row) => row.thread_id);
   const dismissed = held.find((thread) => dismissedThreads.has(thread));
   if (dismissed !== undefined) {
     fail(

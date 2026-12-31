@@ -196,8 +196,8 @@ class ItemMetadata:
 class ItemReads:
     """Cache item metadata and judge excerpts for this server."""
 
-    _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
-               "message": "messages", "ask": "asks"}
+    _routes = {"issue": "v1/issues", "doc": "v1/artifacts", "comment": "v2/comments",
+               "message": "v2/messages", "ask": "v1/asks"}
 
     def __init__(self, client, cache):
         self.client = client
@@ -239,7 +239,7 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
-        return f"/api/v1/{self._routes[kind]}/{quote(identifier, safe='')}"
+        return f"/api/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):
         digest = hashlib.sha256("\n".join((self.client.base, *parts)).encode()).hexdigest()
@@ -328,14 +328,14 @@ class ItemReads:
 
     @staticmethod
     def record(row, kind, identifier):
-        if kind != "message":
-            return row[kind]
-        root = row.get("message")
-        if root is not None and root.get("id") == identifier:
-            return root
-        for reply in row.get("replies") or ():
-            if reply.get("id") == identifier:
-                return reply
+        """Return the item itself: a message's read answers its whole thread, from the root."""
+        if kind == "ask":
+            return row["ask"]
+        if kind == "comment":
+            return row
+        for message in (row, *(row.get("replies") or ())):
+            if message.get("id") == identifier:
+                return message
         raise SetRefused(f"message:{identifier}: message not found in its thread")
 
     def _build_text(self, kind, identifier, path, block_sha256):

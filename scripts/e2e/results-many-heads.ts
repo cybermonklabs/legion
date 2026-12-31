@@ -1054,8 +1054,7 @@ async function runReads(
     access: access.filter(
       (line) =>
         !answers.some(
-          (answer) =>
-            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+          (answer) => answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
         )
     ),
     answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),

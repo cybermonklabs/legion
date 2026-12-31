@@ -11,6 +11,7 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import { everyRow } from "../../packages/contracts/src/every-row";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
@@ -297,23 +298,15 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
-async function getEveryRow<Row>(
+function getEveryRow<Row>(
   config: DispatchConfig,
   path: string,
   rate: Rate,
   spend: Spend
 ): Promise<Row[]> {
-  const rows: Row[] = [];
-  for (;;) {
-    const page = await get<ApiPage<Row>>(
-      config,
-      `${path}?limit=${PAGE_ROWS}&offset=${rows.length}`,
-      rate,
-      spend
-    );
-    rows.push(...page.items);
-    if (page.items.length === 0 || rows.length >= page.total) return rows;
-  }
+  return everyRow((offset) =>
+    get<ApiPage<Row>>(config, `${path}?limit=${PAGE_ROWS}&offset=${offset}`, rate, spend)
+  );
 }
 
 let requests = 0;

@@ -2,7 +2,7 @@
 
 `count-filters.ts` drives `c-count-filters` against a real Dispatch over HTTP, without Playwright or a browser.
 It compares each count read with the actual web app rules over the same caller's `GET /api/v1/inbox` rows, for two people, P and Q.
-The count reads are `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v2/me/threads?kind=reply&kind=agent&limit=1`, as `myRepliesCountQuery` reads it).
+The count reads are `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v2/me/threads?kind=reply&kind=agent&limit=1`).
 The rules are imported from `packages/dispatch/web/src`: `waitingOnYou` (`features/inbox/BlockedOnYou.tsx`), `tallyBySession` (`features/agents/ask-tally.ts`) and `sessionIssueKeys` (`features/agents/agent-search.ts`).
 They run on each caller's actual HTTP rows, not copied rules or fixtures.
 
@@ -42,14 +42,14 @@ No route writes project visibility or its access list, so parameterized Bun SQL 
 The driver reads X back and refuses the seed unless X is private, P owns it and is listed, and Q is neither an owner nor a listed person or member of a listed group.
 It also checks that P's access row stores `added_by` as a JSON object containing P's intended user actor, not a JSON string.
 
-As each person it reads `GET /api/v1/inbox`, alone and with `?project=` of each project, `GET /api/v2/me/threads?kind=reply&kind=agent` with `limit=1` and without, and the three count reads.
+As each person it reads `GET /api/v1/inbox`, alone and with `?project=` of each project, `GET /api/v2/me/threads?kind=reply&kind=agent` with `limit=1` and then page by page to the end, and the three count reads.
 As Q it also reads `GET /api/v2/projects/{key}/issues` of X.
 Before the parity assertions it prints one complete `RECORD:` line saying whether Q's Inbox lists an ask of X, with the request and the answer's rows of X.
 An exposure is recorded as data, not hidden or used to weaken parity.
 Every output line names the people by letter alone.
 Each passing check prints `PASS: <step> <what>`, and the first failure prints `FAIL: <step> <what>: <observed>` and exits 1:
 
-- `1`: each count read that answers equals the browser rules over that caller's Inbox rows (of that project, for a project's count), and each unread count equals the total of that caller's whole read of `/api/v2/me/threads`.
+- `1`: each count read that answers equals the browser rules over that caller's Inbox rows (of that project, for a project's count), and each unread count equals the number of rows in that caller's whole read of `/api/v2/me/threads`.
 
 - `2`: the answered ask, the closed issue's ask and the dismissed threads count nowhere.
 
