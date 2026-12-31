@@ -23,6 +23,7 @@ access_groups none issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
+anchor_artifact_spelling_fill server content
 answer_agreements project content
 applied_deliveries server repositories
 architecture_snapshots project content
@@ -235,6 +236,10 @@ meaning_vectors server content
 meaning_vectors_default server content
 meaning_vectors_fill server content
 meaning_vectors_owner_repairs server content
+meaning_vectors_repeat_queue server content
+meaning_vectors_residency server content
+meaning_vectors_residency_epochs none content
+meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
 merge_bot_merges owned repositories

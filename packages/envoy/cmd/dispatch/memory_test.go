@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -248,7 +249,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	var address string
 	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		address, listening = pprofListeningAddress(reader.output.String())
+		address, listening = pprofListeningAddress(dispatchlog.ServerLines(reader.output.String()))
 		select {
 		case <-reader.exited:
 			return true
@@ -1144,7 +1145,11 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&before)
 			started := time.Now()
-			paths, rows, err := pmdoc.BlockPathsAndTableRows(tree)
+			valid, err := pmdoc.ValidateDocument(tree, "BlockPathsAndTableRows")
+			if err != nil {
+				t.Fatalf("BlockPathsAndTableRows: %v", err)
+			}
+			paths, rows, err := valid.BlockPathsAndTableRows()
 			elapsed := time.Since(started)
 			runtime.ReadMemStats(&after)
 			if err != nil {
@@ -1170,7 +1175,11 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&before)
 			started = time.Now()
-			alone, err := pmdoc.TableRows(tree)
+			valid, err = pmdoc.ValidateDocument(tree, "TableRows")
+			if err != nil {
+				t.Fatalf("TableRows: %v", err)
+			}
+			alone, err := valid.TableRows()
 			elapsed = time.Since(started)
 			runtime.ReadMemStats(&after)
 			if err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -233,6 +234,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 }
 
 func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
+	contract := testserver.NewTourContract(t)
 	for _, tc := range []struct {
 		name string
 		base string
@@ -262,7 +264,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			review := f.Take(t, "review", f.Team)
 			reviewer := f.Worker(t, "session-merger-test-reviewer")
 			f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
-			slots := generatedRoleSlots(f.Workflow(t), "work", "review")
+			slots := generatedRoleSlots(heldTaskWorkflow(t, contract, f.TaskWorkflowRig), "work", "review")
 			index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
 			if index < 0 || !slots[index].Ready {
 				t.Fatalf("the standing review produced no ready merger: %+v", slots)
@@ -308,7 +310,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			if !final.Protected {
 				apitest.WantStatus(t, "refuse an exact report for the unprotected merge",
 					sendReport(exact, uuid.NewString()), http.StatusBadRequest)
-				state := f.Workflow(t)
+				state := heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
 				if apitest.TaskAttemptIn(t, state, work).Delivered || apitest.TaskAttemptIn(t, state, attempt).Report != nil {
 					t.Fatalf("unprotected finalization conferred delivery or a report: %+v", state.Attempts)
 				}
@@ -323,15 +325,20 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 					sendReport(wrong, uuid.NewString()), http.StatusBadRequest)
 			}
 			acceptedKey := uuid.NewString()
-			receipted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the bound merger's exact report",
-				sendReport(exact, acceptedKey), http.StatusOK))
+			reports := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
+			recorded := apitest.WantStatus(t, "record the bound merger's exact report",
+				sendReport(exact, acceptedKey), http.StatusOK)
+			contract.Hold(t, reports, recorded)
+			receipted := apitest.DecodeBody[report.Receipt](t, recorded)
 			if receipted.ID == "" || !receipted.ForLaunch(f.Issue.Key, attempt, 1, worker.Token) ||
 				receipted.Status != report.Accepted || receipted.Commit != apitest.TaskWorkflowHead ||
 				receipted.PullRequest == nil || receipted.PullRequest.MergeCommit != merge {
 				t.Fatalf("the merger did not receive its exact typed receipt: %+v", receipted)
 			}
-			replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "recover the same merger receipt",
-				sendReport(exact, acceptedKey), http.StatusOK))
+			replayed := apitest.WantStatus(t, "recover the same merger receipt",
+				sendReport(exact, acceptedKey), http.StatusOK)
+			contract.Hold(t, reports, replayed)
+			replay := apitest.DecodeBody[report.Receipt](t, replayed)
 			if replay.ID != receipted.ID || !replay.Facts.SameAs(receipted.Facts) {
 				t.Fatalf("replayed merger report %+v, want original receipt %+v", replay, receipted)
 			}
@@ -347,12 +354,20 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			}
 			apitest.WantStatus(t, "refuse changed merge facts for an existing receipt",
 				sendReport(submission(apitest.TaskWorkflowHead, apitest.LifecycleNextHead, apitest.SettlementPull), uuid.NewString()), http.StatusConflict)
-			state := f.Workflow(t)
+			state := heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
 			if !apitest.TaskAttemptIn(t, state, work).Delivered || apitest.TaskAttemptIn(t, state, attempt).Report == nil {
 				t.Fatalf("the protected merge or the bound receipt is missing: %+v", state.Attempts)
 			}
 		})
 	}
+}
+
+func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {
+	t.Helper()
+	response := apitest.WantStatus(t, "read the issue's task workflow",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
+	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }
 
 func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
@@ -809,6 +824,55 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 	})
 }
 
+// An issue's architect selects f1 and f2, which start at once, and f3, which joins them and merges.
+// Before f3 runs, the architect's next version adds two merges whose checks wait, through each
+// other's consumers, on each other's delivery. Dispatch refuses the version, names each task of the
+// cycle in its order, and keeps the selected plan.
+func TestAPlanVersionWhoseChecksWaitOnEachOthersDeliveryIsRefusedNamingTheCycle(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	selected := []map[string]any{
+		{"id": "f1", "role": "implementer"},
+		{"id": "f2", "role": "implementer"},
+		{"id": "f3", "role": "joiner", "needs": []string{"f1", "f2"}, "merges": true},
+	}
+	rig.SetPlan(t, selected...)
+	before := rig.Snapshot(t)
+	ready := make(map[string]bool, len(before.Tasks))
+	for _, task := range before.Tasks {
+		ready[task.ID] = task.Ready
+	}
+	if !ready["f1"] || !ready["f2"] || ready["f3"] {
+		t.Fatalf("selected plan readiness = %v, want f1 and f2 ready at once and f3 waiting for them", ready)
+	}
+	cycle := []map[string]any{
+		{"id": "f4", "role": "implementer"},
+		{"id": "m4", "role": "implementer", "needs": []string{"f4"}, "merges": true},
+		{"id": "u4", "role": "implementer", "needs": []string{"m4"}},
+		{"id": "ft4", "role": "reviewer", "attests": []string{"f4"}, "needs": []string{"u5"}},
+		{"id": "f5", "role": "implementer"},
+		{"id": "m5", "role": "implementer", "needs": []string{"f5"}, "merges": true},
+		{"id": "u5", "role": "implementer", "needs": []string{"m5"}},
+		{"id": "ft5", "role": "reviewer", "attests": []string{"f5"}, "needs": []string{"u4"}},
+	}
+	response := rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": append(slices.Clone(selected), cycle...),
+	})
+	apitest.WantStatus(t, "refuse the version whose checks wait on each other's delivery", response, http.StatusBadRequest)
+	const want = "cycle of task dependencies through merge delivery: " +
+		"u4 (ready) needs m4 (delivered) needs ft4 (ready) needs u5 (ready) needs m5 (delivered) needs ft5 (ready) needs u4 (ready)"
+	if code := apitest.ResponseCode(t, response); code != "PLAN_INPUT" || !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("refusal = %s %s, want PLAN_INPUT naming the cycle %q", code, response.Body.String(), want)
+	}
+	after := rig.Snapshot(t)
+	kept := make([]string, 0, len(after.Plan.Tasks))
+	for _, task := range after.Plan.Tasks {
+		kept = append(kept, task.ID)
+	}
+	if after.Revision != before.Revision || !slices.Equal(kept, []string{"f1", "f2", "f3"}) {
+		t.Fatalf("refusing the cycle changed the selected plan: revision %d -> %d, tasks %v", before.Revision, after.Revision, kept)
+	}
+}
+
 func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
@@ -885,7 +949,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead); err != nil {
 		t.Fatal(err)
 	}
-	gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	beforeReport, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
 		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
@@ -1004,7 +1068,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	ordinary := h.Origin.Commit(t, worktree, checked, "ordinary change", map[string]string{"ordinary.txt": "new code\n"})
 	h.Origin.Push(t, worktree, ordinary)
 	readHead(ordinary)

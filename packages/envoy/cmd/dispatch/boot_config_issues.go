@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 type issuesBootConfig struct {
@@ -60,7 +60,7 @@ func issueStreamBound(env settingValues) (time.Duration, error) {
 	}
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, issues.DefaultIssueStreamBound)
 	}
 	return value, nil
 }

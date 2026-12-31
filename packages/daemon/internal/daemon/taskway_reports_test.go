@@ -47,7 +47,15 @@ type reportTaker struct {
 
 func (r *reportTaker) SubmitRunReportBody(_ context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error) {
 	r.sent = append(r.sent, sentBody{issue, run, key, string(body)})
-	return r.answer, r.err
+	answer := r.answer
+	if answer.Status/100 == 2 {
+		_ = json.Unmarshal(answer.Body, &answer.Receipt)
+	} else {
+		var said struct{ Code, Error string }
+		_ = json.Unmarshal(answer.Body, &said)
+		answer.Refusal = &dispatch.Error{Status: answer.Status, Code: said.Code, Message: said.Error}
+	}
+	return answer, r.err
 }
 
 type savedReportRig struct {
@@ -55,6 +63,7 @@ type savedReportRig struct {
 	role   claim.Token
 	taker  *reportTaker
 	record *recordedLaunches
+	told   []string
 	logged *bytes.Buffer
 }
 
@@ -74,7 +83,11 @@ func newSavedReportRig(t *testing.T) *savedReportRig {
 		launch(custodyTestIssue, 4, mustClaimToken(t, custodyTestIssue, claim.RoleReviewer)),
 		launch("LEGION-210", 3, mustClaimToken(t, "LEGION-210", claim.RoleImplementer)),
 	}}, logged: &bytes.Buffer{}}
-	rig.savedReports = savedReports{launches: rig.record, dispatch: rig.taker, log: slog.New(slog.NewJSONHandler(rig.logged, nil))}
+	rig.savedReports = savedReports{launches: rig.record, dispatch: rig.taker, log: slog.New(slog.NewJSONHandler(rig.logged, nil)),
+		tellArchitect: func(_ context.Context, _, _, reason string) error {
+			rig.told = append(rig.told, reason)
+			return nil
+		}}
 	return rig
 }
 

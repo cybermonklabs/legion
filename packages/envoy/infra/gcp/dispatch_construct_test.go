@@ -659,31 +659,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}
 }
 
-const dispatchAPIV1End = "2027-01-01T00:00:00Z"
-
-func TestConstructRendersTheAPIV1End(t *testing.T) {
-	t.Parallel()
-	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
-	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, unset), "DISPATCH_API_V1_END")
-	for _, end := range []string{dispatchAPIV1End, "2027-06-30T23:59:59.5+02:00"} {
-		t.Run(end, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			inputs["apiV1End"] = property.New(end)
-			m, _, err := constructDispatch(t, inputs, false)
-			require.NoError(t, err)
-			require.Equal(t, end, appEnv(t, m)["DISPATCH_API_V1_END"])
-			want := deploymentPodTemplate(t, unset, "example-dispatch")
-			app := podContainer(t, want, "envoy-dispatch")
-			app["env"] = append(app["env"].([]any), map[string]any{"name": "DISPATCH_API_V1_END", "value": end})
-			require.Equal(t, want, deploymentPodTemplate(t, m, "example-dispatch"))
-			for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
-				require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
-			}
-		})
-	}
-}
-
 func TestConstructOutputsTheServiceAccountIssuerAndSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
