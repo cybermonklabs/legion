@@ -23,7 +23,7 @@ import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../components/read-button";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
@@ -31,7 +31,9 @@ import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
-import { pageChrome } from "../page-structure";
+import { controlOrRow, useFirstNewRow } from "../first-new-row";
+import { PageButton } from "../PageButton";
+import { pageChrome, pressLine } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { ShowNext } from "./ShowNext";
@@ -467,6 +469,12 @@ export function ThreadList({
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project, view.rows);
+  const newThread = useRef<HTMLButtonElement>(null);
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
+    view.rows?.map((record) => record.id) ?? [],
+    controlOrRow,
+    () => newThread.current
+  );
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -493,7 +501,7 @@ export function ThreadList({
           </p>
         ) : null
       ) : (
-        <ol className="min-w-0">
+        <ol className="min-w-0" ref={list}>
           {view.rows.map((record) => (
             <ThreadRow
               href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
@@ -511,15 +519,18 @@ export function ThreadList({
         error={errorOf(view.next)}
         left={view.left}
         onShow={view.nextAgain ?? showNext}
+        ref={moreLeft}
       />
-      <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
-        onClick={onNewThread}
-        type="button"
-        {...pageChrome}
-      >
-        {THREADS_WORDS.new_thread}
-      </button>
+      <div className={`flex ${pressLine}`}>
+        <PageButton
+          data-opens-new-thread=""
+          onClick={onNewThread}
+          ref={newThread}
+          variant="secondary"
+        >
+          {THREADS_WORDS.new_thread}
+        </PageButton>
+      </div>
     </div>
   );
 }

@@ -1,10 +1,11 @@
 import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { focusGoesTo } from "../../components/press-focus";
+import { focusLost, focusNoScroll } from "../../components/focus-place";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -86,7 +87,6 @@ export function TreeRows({
               key={key}
               level={row.level}
               onOpen={() => onOpenDeeper(row.of.id)}
-              under={[...row.trail, row.of.id].join(">")}
             />
           );
         }
@@ -149,16 +149,21 @@ function drawsBody(cycle: number, level: number): boolean {
   return cycle === EVERYTHING || (cycle === 1 && level <= BODIES_TO_LEVEL);
 }
 
+function openInPlace(control: Element, open: () => void): void {
+  const above = control.closest("[data-branch-more]")?.previousElementSibling;
+  flushSync(open);
+  const opened = above?.nextElementSibling;
+  if (focusLost() && opened instanceof HTMLElement) focusNoScroll(opened);
+}
+
 function BranchMore({
   held,
   level,
   onOpen,
-  under,
 }: {
   held: number;
   level: number;
   onOpen: () => void;
-  under: string;
 }): ReactNode {
   const depth = level - 1;
   return (
@@ -169,14 +174,13 @@ function BranchMore({
       role="treeitem"
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
-      {...focusGoesTo(`[data-row-key="${CSS.escape(under)}"] + *`)}
     >
       {rowDepthGuides(depth)}
       <span className={pressLine}>
         <PaletteScope name="page">
           <Button
             count={{ marks: authorText, place: "before", value: `${held}` }}
-            onClick={onOpen}
+            onClick={(event) => openInPlace(event.currentTarget, onOpen)}
             tabIndex={-1}
             variant="link"
             wrap

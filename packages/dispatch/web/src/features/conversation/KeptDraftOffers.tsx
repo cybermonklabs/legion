@@ -1,7 +1,8 @@
 import type { MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 
 import type { Actor } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { focusGoesTo } from "../../components/press-focus";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
@@ -37,23 +38,31 @@ interface OfferPress {
   readonly press: () => void;
 }
 
+function handingOn({ label, press }: OfferPress) {
+  return { label, press: heldPress(false, () => press()).onClick };
+}
+
 export function DraftOffer({
   body,
-  drop,
+  drop: dropped,
   lead,
+  left,
   note,
   replacement = "",
-  take,
+  take: taken,
 }: {
   readonly body: string;
   readonly drop: OfferPress;
   readonly lead: ReactNode;
+  readonly left?: RefCallback<HTMLElement>;
   readonly note?: string;
   readonly replacement?: string;
   readonly take?: OfferPress;
 }): ReactNode {
+  const drop = handingOn(dropped);
+  const take = taken === undefined ? undefined : handingOn(taken);
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={left}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
         <p>{lead}</p>
         <blockquote
@@ -167,6 +176,7 @@ export function KeptDraftOffers({
   goneTakes,
   keptEdit,
   kind,
+  left,
   offered,
   onDiscardChanged,
   onDropGone,
@@ -181,6 +191,7 @@ export function KeptDraftOffers({
   readonly goneTakes: KeptDrafts["awayTakes"];
   readonly keptEdit?: "notHeld" | "unchecked";
   readonly kind: ComposerKind;
+  readonly left?: RefCallback<HTMLElement>;
   readonly offered: OfferedDraft | undefined;
   readonly onDiscardChanged: () => void;
   readonly onDropGone: (away: GoneReplyDraft) => void;
@@ -202,6 +213,7 @@ export function KeptDraftOffers({
               ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
               : KEPT_EDIT_WORDS[keptEdit]
           }
+          left={left}
           take={
             onTakeChanged === undefined
               ? undefined
@@ -215,6 +227,7 @@ export function KeptDraftOffers({
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
           lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          left={left}
           note={offered.note}
           replacement={offered.draft.replacement}
           take={
@@ -239,6 +252,7 @@ export function KeptDraftOffers({
               words={words?.goneReply}
             />
           }
+          left={left}
           replacement={away.draft.replacement}
           take={
             goneTakes === "here"

@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
-import { firstFocusableIn } from "../../../components/focus-place";
+import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
 import { focusGoesTo } from "../../../components/press-focus";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -96,6 +96,25 @@ export function ThreadsView({
     ...EVENT_FRESH,
     enabled: marking && human,
   });
+  const list = useRef<HTMLDivElement>(null);
+  const closed = useRef<string>(undefined);
+  const close = () => {
+    closed.current =
+      record === undefined
+        ? "[data-opens-new-thread]"
+        : `[data-thread-row="${CSS.escape(record)}"] a`;
+    setNewThread(false);
+    if (record !== undefined) navigate(listPath);
+  };
+  useLayoutEffect(() => {
+    if (open || closed.current === undefined) return;
+    const opener = closed.current;
+    closed.current = undefined;
+    const drawn = list.current;
+    if (drawn === null || !focusLost()) return;
+    const landing = drawn.querySelector<HTMLElement>(opener) ?? firstFocusableIn(drawn, () => true);
+    if (landing !== undefined) landWhole(landing);
+  });
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -103,7 +122,7 @@ export function ThreadsView({
       keys: "Escape",
       label: THREADS_WORDS.close_record,
       palette: false,
-      run: () => navigate(listPath),
+      run: close,
       when: () => record !== undefined,
     },
   ]);
@@ -114,14 +133,8 @@ export function ThreadsView({
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
           data-thread-back=""
-          onClick={() => {
-            setNewThread(false);
-            if (record !== undefined) navigate(listPath);
-          }}
+          onClick={close}
           type="button"
-          {...(record === undefined
-            ? {}
-            : focusGoesTo(`[data-thread-row="${CSS.escape(record)}"]`))}
           {...pageChrome}
         >
           {THREADS_WORDS.back_to_list}
@@ -182,6 +195,7 @@ export function ThreadsView({
       {wide || !open ? (
         <div
           className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}
+          ref={list}
           {...focusGoesTo("[data-thread-back]")}
         >
           <ThreadList

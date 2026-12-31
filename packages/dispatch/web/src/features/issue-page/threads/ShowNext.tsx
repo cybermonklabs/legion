@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 import { ownRead, useReadButton } from "../../../components/read-button";
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
-import { authorText, pageChrome } from "../page-structure";
+import { PageButton } from "../PageButton";
+import { authorText, pressLine } from "../page-structure";
 import { DASHBOARD_WORDS } from "../page-words";
 
 export function ShowNext({
@@ -10,32 +10,32 @@ export function ShowNext({
   error,
   left,
   onShow,
+  ref,
 }: {
   readonly busy: boolean;
   readonly error?: unknown;
   readonly left: number;
   readonly onShow: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
   const next = useReadButton({
     reads: [ownRead(busy, error)],
+    ref,
     start: onShow,
     words: { busy: DASHBOARD_WORDS.next_twenty_busy, idle: DASHBOARD_WORDS.next_twenty },
   });
   if (left <= 0) return null;
   return (
-    <button
-      aria-busy={busy || undefined}
-      className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 ${pageLineBorder} ${pageMutedText}`}
-      {...next.props}
-      type="button"
-      {...pageChrome}
-    >
-      {}
-      <span>
-        {`${next.label} · `}
-        <span {...authorText}>{left}</span>
-        {` ${DASHBOARD_WORDS.left}`}
-      </span>
-    </button>
+    <div className={`flex ${pressLine}`}>
+      <PageButton
+        {...next.props}
+        count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
+        pending={next.out}
+        variant="secondary"
+        wrap
+      >
+        {next.label}
+      </PageButton>
+    </div>
   );
 }
