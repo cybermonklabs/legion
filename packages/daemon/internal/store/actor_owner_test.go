@@ -363,14 +363,18 @@ func TestAReservationWhoseNameTheOwnersNextRecordTookAnswersThatRecord(t *testin
 		`insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
 			values ('legion-test', 'test-1-bbbbbbbb', '` + testProject + `', 'issue', 'TEST-1', 'legion-actor', 'running')`,
 	}}
-	traced, err := OpenGated(t.Context(), st.pool.Config().ConnString(), pg.Gate{Project: testProject}, trace)
+	// A pool whose gate names a project sends no write until it takes the leader epoch, so the traced store is opened
+	// as migratedStore opens its own: with no gate, and with the project in use.
+	traced, err := OpenGated(t.Context(), st.pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
+	traced.Pool().UseProject(testProject)
 	t.Cleanup(traced.Close)
 	got, inserted, err := traced.ReserveActorOwner(context.WithValue(t.Context(), interleavedReservation{}, true), issueActor("TEST-1", "test-1-bbbbbbbb"))
 	if trace.err != nil || trace.ran != len(trace.writes) {
-		t.Fatalf("the tracer ran %d of the %d writes between the reservation's statements, %v; want each", trace.ran, len(trace.writes), trace.err)
+		t.Fatalf("the tracer ran %d of the %d writes between the reservation's statements, %v; want each. The reservation answered %q, inserted %v, %v",
+			trace.ran, len(trace.writes), trace.err, got.Name, inserted, err)
 	}
 	if err != nil || inserted || got.Name != "test-1-bbbbbbbb" || got.DeletedAt != nil {
 		t.Fatalf("the reservation whose name the owner's next record took = %q, inserted %v, %v; want that live record and nothing written",
