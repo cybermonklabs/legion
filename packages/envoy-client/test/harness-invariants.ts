@@ -13,9 +13,10 @@ export type Invariant =
   | "restart-follows-user"
   | "acts-settle"
   | "steps-succeed"
+  | "follow-counts"
   | "drain-ends";
 
-export type ActOutcome = "followed" | "removed" | "owed" | "failed" | "pending";
+export type ActOutcome = "followed" | "removed" | "owed" | "left-out" | "failed" | "pending";
 
 export type StepOutcome = "done" | "pending" | { readonly threw: string };
 
@@ -158,6 +159,10 @@ function isAct(entry: ScheduleEntry): entry is Act | Removal {
   return entry.kind === "follow" || entry.kind === "unfollow" || entry.kind === "removal";
 }
 
+function changedNothing(act: Act): boolean {
+  return act.outcome === "failed" || act.outcome === "left-out";
+}
+
 function isPending(entry: ScheduleEntry): boolean {
   return "outcome" in entry && entry.outcome === "pending";
 }
@@ -196,7 +201,7 @@ export function removable(
 ): string[] {
   const acts = schedule
     .filter(isAct)
-    .filter((act) => act.kind === "removal" || act.outcome !== "failed");
+    .filter((act) => act.kind === "removal" || !changedNothing(act));
   return topics.filter((topic) => {
     const last = acts.filter((act) => holds(act.topics, topicIdentity(topic))).at(-1);
     return last?.kind === "follow" && last.at <= storedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
@@ -280,7 +285,7 @@ function reading({ schedule, log }: Observation) {
   };
   const settledAs = (act: Placed, topic: string): Settled => {
     if (act.kind === "removal") return "removed";
-    if (act.outcome === "failed") return undefined;
+    if (changedNothing(act)) return undefined;
     if (act.outcome !== "pending") return act.kind === "follow" ? "followed" : "removed";
     const life = lives.get(act.process);
     if (life?.end === undefined || isPending(life.end)) return "pending";
@@ -385,6 +390,21 @@ function stepsSucceed({ schedule }: Observation, report: Report): void {
       read: `${entry.process}'s ${entry.kind} threw ${entry.outcome.threw}`,
     });
   }
+}
+
+function followCounts({ schedule }: Observation, report: Report): void {
+  schedule.forEach((entry, position) => {
+    if (entry.kind !== "follow" || entry.outcome !== "left-out") return;
+    const later = schedule.slice(position + 1).filter(isAct);
+    for (const topic of new Set(entry.topics.map(topicIdentity))) {
+      if (later.some((act) => act.kind !== "follow" && holds(act.topics, topic))) continue;
+      report({
+        invariant: "follow-counts",
+        topic,
+        read: `${entry.process}'s follow was left out, though no removal was asked for after it`,
+      });
+    }
+  });
 }
 
 function mailStartsAfterFollow(observation: Observation, report: Report): void {
@@ -573,6 +593,7 @@ export function judge(observation: Observation): readonly Finding[] {
   for (const check of [
     actsSettle,
     stepsSucceed,
+    followCounts,
     mailStartsAfterFollow,
     settlesWhatWasSent,
     restartFollowsUser,

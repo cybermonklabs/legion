@@ -389,6 +389,35 @@ describe("an act a crash or a hang leaves pending is judged", () => {
   });
 });
 
+describe("a follow that the host left out without an error", () => {
+  const followed = act("follow", "p1", 1, [T]);
+  const removed: ScheduleEntry = { kind: "removal", process: "p1", topics: [T], at: 0, calls: 2 };
+  const leftOut = act("follow", "p1", 2, [T], { outcome: "left-out" });
+  const row = { topics: [AGENT] };
+
+  test("is a violation where the last removal of its topic was asked for before it", () => {
+    expect(found({ schedule: [start("p1"), followed, removed, leftOut], row })).toEqual([
+      ["follow-counts", T],
+    ]);
+  });
+
+  test("is allowed where a removal or an unfollow of its topic was asked for after it", () => {
+    for (const later of [removed, act("unfollow", "p1", 3, [T])]) {
+      expect(found({ schedule: [start("p1"), followed, leftOut, later], row })).toEqual([]);
+    }
+  });
+
+  test("is a violation where only another topic was removed after it", () => {
+    const other = act("unfollow", "p1", 3, [ALPHA]);
+    expect(found({ schedule: [start("p1"), leftOut, other], row })).toEqual([["follow-counts", T]]);
+  });
+
+  test("follows nothing that a Dispatch removal could end", () => {
+    expect(removable([act("unfollow", "p1", 1, [T]), leftOut], [T], 0)).toEqual([]);
+    expect(removable([followed, leftOut], [T], 0)).toEqual([T]);
+  });
+});
+
 describe("a start, a visit and a stop come to a good end", () => {
   const reads = (schedule: readonly ScheduleEntry[], drained = true) =>
     judge(observed({ schedule, quiet: false, drained })).map(({ invariant, read }) => [

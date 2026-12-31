@@ -4756,6 +4756,7 @@ function installSessionAdoption(
     followedTopics,
     inboundOutage,
     ledger,
+    topicTurns,
   } = scope
   const adoptHandoff = async (): Promise<string | undefined> => {
     if (handoffFile === undefined) return undefined
@@ -4792,7 +4793,10 @@ function installSessionAdoption(
     const leaving = vars.recorded
     const leavingState = vars.stateWriter
     void ledger.leave()
-    if (!isFork) userTopics.clear()
+    if (!isFork) {
+      userTopics.clear()
+      topicTurns.forgetFollowTimes()
+    }
     vars.isForkUnsaved = isFork
     followedTopics.unfollow([])
     for (const topic of [nextSubject, ...userTopics]) followedTopics.follow(topic)

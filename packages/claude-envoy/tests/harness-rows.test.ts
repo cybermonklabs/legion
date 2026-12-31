@@ -571,3 +571,69 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 })
+
+describe("a follow after a move to another session and back", () => {
+  test.each([
+    ["the other session never followed it", false],
+    ["the other session followed it later", true],
+  ] as const)(
+    "a removal ends an older follow after a move away and back, %s",
+    async (_n, inOther) => {
+      const sessionID = `ses_rev_a_${inOther}`
+      const other = `ses_rev_b_${inOther}`
+      const topic = "notifications.dispatch.issue.INFRA-41"
+      const stateDirectory = scratchState()
+      const listener = createListenerModel()
+      const { scheduler, start } = scheduledClaude(listener, { seed: 91, product })
+      const claude = start("p1", { offset: 1_000 })
+      const session = await started(scheduler, claude, stateDirectory, sessionID, {
+        handoffPid: claude.pid,
+      })
+      const move = async (id: string) => {
+        const { pending } = await act(scheduler, claude, `move-${id}`, async () => {
+          await claude.handOff(stateDirectory, id)
+          await claude.adopts(id)
+        })
+        let done = false
+        void pending.then(() => {
+          done = true
+        })
+        for (let poll = 0; poll < 40 && !done; poll += 1) {
+          for (;;) {
+            const next = scheduler.choices().find((c) => c.kind !== "kill" && c.kind !== "timer")
+            if (next === undefined) break
+            await scheduler.take(next.id)
+          }
+          await scheduler.advance(250)
+          const due = scheduler.choices().find((c) => c.kind === "timer")
+          if (due !== undefined) await scheduler.take(due.id)
+          await scheduler.settle()
+        }
+        await scheduler.settled(`the move to ${id}`, pending)
+      }
+      try {
+        await acted(scheduler, claude, "f1", () => session.follow([topic]))
+        await scheduler.advance(120_000)
+        const askedAt = claude.process.now()
+        await scheduler.advance(120_000)
+        await move(other)
+        if (inOther) await acted(scheduler, claude, "f2", () => session.follow([topic]))
+        await scheduler.advance(120_000)
+        await move(sessionID)
+        await scheduler.settle()
+        expect(session.topics().includes(topic), "setup: followed after the return").toBe(true)
+        dispatchRemoval(claude, sessionID, "rev-removal", askedAt, [topic], 9)
+        await takeFrame(scheduler, claude)
+        await scheduler.advance(HEARTBEAT_MS)
+        await takeDueTimers(scheduler, "p1")
+        await scheduler.settle()
+        expect({
+          followed: session.topics().includes(topic),
+          row: listener.row(sessionID)?.topics.includes(topic),
+        }).toEqual({ followed: false, row: false })
+      } finally {
+        await stopped(scheduler, claude, session)
+      }
+    },
+  )
+})

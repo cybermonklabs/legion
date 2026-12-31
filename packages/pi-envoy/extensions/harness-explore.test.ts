@@ -88,7 +88,10 @@ function outcomeOf(
   { details }: ToolResult
 ): ActOutcome {
   if (kind === "follow") {
-    return names(details.added, topics) || names(details.already, topics) ? "followed" : "failed";
+    if (names(details.added, topics) || names(details.already, topics)) return "followed";
+    const { refused, registration_error: error } = details;
+    const isRefused = Array.isArray(refused) && refused.length > 0;
+    return error === undefined && !isRefused ? "left-out" : "failed";
   }
   if (!names(details.removed, topics)) return "failed";
   return details.registration_error === undefined ? "removed" : "owed";
@@ -236,6 +239,12 @@ function openRun(run: number): ExploreRun {
     await takeAnyFrame(host);
   };
 
+  const removalBetweenFollows = async (host: PiHost): Promise<void> => {
+    await act(host, "follow", ISSUE, "hold");
+    await removal(host, false);
+    await act(host, "follow", ISSUE, undefined);
+  };
+
   const delivery = async (host: PiHost, old: boolean): Promise<void> => {
     relayed += 1;
     const seq = relayed;
@@ -276,6 +285,7 @@ function openRun(run: number): ExploreRun {
     `${name}:unfollow:team:fail`,
     `${name}:dispatch-removal`,
     `${name}:dispatch-removal:stale`,
+    `${name}:dispatch-removal:between-follows`,
     `${name}:mail`,
     `${name}:mail:old`,
     `${name}:visit`,
@@ -307,7 +317,10 @@ function openRun(run: number): ExploreRun {
       }
       const host = hosts.get(name);
       if (host === undefined) throw new Error(`${id} names no process of this run`);
-      if (verb === "dispatch-removal") return await removal(host, topic === "stale");
+      if (verb === "dispatch-removal") {
+        if (topic === "between-follows") return await removalBetweenFollows(host);
+        return await removal(host, topic === "stale");
+      }
       if (verb === "mail") return await delivery(host, topic === "old");
       if (verb === "visit") return await step(host, "visit", () => visit(host));
       if (verb === "reconnect") {
@@ -379,6 +392,7 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["p1:unfollow:team:fail"],
   ["p1:dispatch-removal"],
   ["p1:dispatch-removal:stale"],
+  ["p1:dispatch-removal:between-follows"],
   ["p1:mail"],
   ["p1:mail:old"],
   ["p1:visit"],
