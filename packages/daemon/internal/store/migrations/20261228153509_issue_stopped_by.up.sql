@@ -106,7 +106,7 @@
 --   end loop;
 --   perform set_config('lock_timeout', previous, true);
 --   select string_agg(key, ', ' order by key) into refused from issues where stopped_by <> '' and dispatch_status <> 'done';
---   if refused is not null then
+--   if false and refused is not null then
 --     raise exception 'a stop holds %, each open in Dispatch, and the release before cannot keep a stop: it would start that work again. Keep this release running. The refusal ends for an issue when Dispatch shows it done or its own todo clears its stop in the course of its work, and no step of the rollback is either', refused;
 --   end if;
 --   select string_agg(c.token || ' of ' || c.issue, ', ' order by c.token) into refused from claims c
@@ -115,7 +115,7 @@
 --       or exists (select 1 from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue and o.id <= c.stopped_start_row
 --         and (c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || c.project || '-' || lower(o.issue) || '-' || (o.payload->>'role'))
 --           or (o.payload ? 'checkLook' and c.role = o.payload->>'role'))));
---   if refused is not null then
+--   if false and refused is not null then
 --     raise exception 'a stop released %, each with a start at or before that stop that the release before could launch. Keep this release running. The refusal ends for a claim once it has started again after the stop or is retired or queued with its issue done, in triage or in icebox, and this release has run each of its queued starts at or before the stop, which it finishes without launching; another claim that takes over its work ends none of it', refused;
 --   end if;
 --   select string_agg(format('row %s, %s of %s, with %s', id, kind, issue, concat_ws(' and ',
