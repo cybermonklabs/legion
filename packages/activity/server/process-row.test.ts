@@ -4,13 +4,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import {
-  fixtureHookMs,
-  processRow,
-  processRowMs,
-  processRowWithSetup,
-  type RowRunner,
-} from "./process-row";
+import { processRow, processRowMs, processRowWithSetup, type RowRunner } from "./process-row";
 
 const rows = temporaryDirectories("activity-process-row", { root: bunModuleRoot() });
 const imports = [
@@ -117,12 +111,14 @@ function recordingRunner() {
   return { handed, runner, run, runFixture };
 }
 
+// With no hookMs, the hooks hand Bun no guard, so they take the command's, and their waits end there.
 test.each([
-  ["the defaults", {}, processRowMs, fixtureHookMs],
+  ["the defaults", {}, processRowMs, undefined],
   ["a given guard", { guardMs: 1_234, hookMs: 567 }, 1_234, 567],
 ] as const)(
   "%s hand one row guard to Bun and to the row's waits, and one hook guard to Bun and to the hooks' waits",
   async (_case, given, rowMs, hookGuardMs) => {
+    const hookGuard = hookGuardMs === undefined ? ["markRow"] : ["restartRowGuard", hookGuardMs];
     const { handed, runner, run, runFixture } = recordingRunner();
     processRow("a row", async () => undefined, { ...given, runner });
     await run();
@@ -155,15 +151,15 @@ test.each([
       ["beforeEach", hookGuardMs],
       ["afterEach", hookGuardMs],
       ["test", "a fixture row", rowMs],
-      ["restartRowGuard", hookGuardMs],
+      hookGuard,
       ["restartRowGuard", rowMs],
-      ["restartRowGuard", hookGuardMs],
+      hookGuard,
       ["beforeEach", hookGuardMs],
       ["afterEach", hookGuardMs],
       ["test", "a default row", undefined],
-      ["restartRowGuard", hookGuardMs],
+      hookGuard,
       ["markRow"],
-      ["restartRowGuard", hookGuardMs],
+      hookGuard,
     ]);
   }
 );

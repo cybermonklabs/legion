@@ -12,13 +12,11 @@ import { settled } from "@legion/test-fixtures/wait";
  */
 export const processRowMs = 25_000;
 
-export const fixtureHookMs = 5_000;
-
 export interface RowRunner {
   readonly test: (name: string, row: () => Promise<void>, timeout?: number) => void;
   readonly describe: (name: string, rows: () => void) => void;
-  readonly beforeEach: (hook: () => Promise<void>, timeout: number) => void;
-  readonly afterEach: (hook: () => Promise<void>, timeout: number) => void;
+  readonly beforeEach: (hook: () => Promise<void>, timeout?: number) => void;
+  readonly afterEach: (hook: () => Promise<void>, timeout?: number) => void;
   readonly useRowGuard: (ms: number) => void;
   readonly restartRowGuard: (ms: number) => void;
   readonly markRow: () => void;
@@ -28,8 +26,10 @@ const bunRunner: RowRunner = {
   test: (name, row, timeout) =>
     timeout === undefined ? test(name, row) : test(name, row, timeout),
   describe: (name, rows) => describe(name, rows),
-  beforeEach: (hook, timeout) => beforeEach(hook, timeout),
-  afterEach: (hook, timeout) => afterEach(hook, timeout),
+  beforeEach: (hook, timeout) =>
+    timeout === undefined ? beforeEach(hook) : beforeEach(hook, timeout),
+  afterEach: (hook, timeout) =>
+    timeout === undefined ? afterEach(hook) : afterEach(hook, timeout),
   useRowGuard: (ms) => useRowGuard(ms),
   restartRowGuard: (ms) => restartRowGuard(ms),
   markRow: () => markRow(),
@@ -71,7 +71,12 @@ export function processRow(
   guardedRow(name, body, guardMs, runner.test, runner.useRowGuard);
 }
 
-/** The setup and disposal hooks give the fixture separate guards from the row's behavior. */
+/**
+ * The setup and disposal hooks give the fixture separate guards from the row's behavior. Each
+ * hook's guard is `hookMs` when the caller gives it, and else the command's (`bun test --timeout`,
+ * Bun's 5 s when the command sets none), so a loaded host that starts the fixture's service slowly
+ * can widen it from the command line.
+ */
 export function processRowWithSetup<T>(
   name: string,
   setup: () => Promise<T>,
@@ -79,22 +84,24 @@ export function processRowWithSetup<T>(
   dispose: (fixture: T) => Promise<void>,
   {
     guardMs = processRowMs,
-    hookMs = fixtureHookMs,
+    hookMs,
     useDefaultTimeout = false,
     runner = bunRunner,
   }: FixtureRowOptions = {}
 ): void {
+  const startHook =
+    hookMs === undefined ? () => runner.markRow() : () => runner.restartRowGuard(hookMs);
   runner.describe("", () => {
     let fixture: T;
     let pending: Promise<T> | undefined;
     runner.beforeEach(async () => {
-      runner.restartRowGuard(hookMs);
+      startHook();
       pending = Promise.resolve().then(setup);
       fixture = await settled(`setup for ${name}`, pending);
     }, hookMs);
     runner.afterEach(async () => {
       if (!pending) return;
-      runner.restartRowGuard(hookMs);
+      startHook();
       await settled(
         `disposal of the fixture for ${name}`,
         pending.then(dispose, () => undefined)
