@@ -29,7 +29,11 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 }
 
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
-	m.recordDisplaced(ctx, observation, endDisplaced, false)
+	cause := endDisplaced
+	if observation.PodEnd == runtime.FrozenPodEnd {
+		cause = endFrozen
+	}
+	m.recordDisplaced(ctx, observation, cause, false)
 	m.markDisplaced()
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
@@ -42,7 +46,7 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 		return errors.Join(custody, err)
 	}
 	written := m.persist(ctx)
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
+	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, cause)
 	return errors.Join(custody, written, err)
 }
 

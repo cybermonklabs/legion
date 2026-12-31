@@ -146,12 +146,14 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	p.memoryGuardKills = &memoryGuardKills{}
 	p.volumeReports = &volumeTrimReports{}
 	p.launchRounds = &launchRounds{}
+	p.frozenPods = &frozenPods{}
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
+	opts.FrozenPodHolds = p.frozenPods.holds
 	opts.Paused = p.pauseFlag.paused
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		opts.AgentRuns = nil

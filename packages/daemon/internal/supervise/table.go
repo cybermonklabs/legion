@@ -301,6 +301,7 @@ type RequestStop struct {
 	Claim claim.Token
 	By    Asker
 	Asked bool
+	Hold  string
 }
 
 type RequestTreeClose struct {
@@ -2245,12 +2246,13 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
+	request := ev.(RequestStop)
+	by := request.By
 	m.askEnd(askedEnd(ev))
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
-	kind, err := m.askedStopKind(ctx, by)
+	kind, err := m.askedStopKind(ctx, by, request.Hold)
 	if err != nil {
 		return err
 	}

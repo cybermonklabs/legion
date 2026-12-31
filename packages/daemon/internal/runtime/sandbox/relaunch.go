@@ -166,9 +166,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("ensure its sandbox", err)
 		}
 	}
-	if err := r.frozenPodHolds(s); err != nil {
-		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
-	}
 	if !taskPod && spec.KeepIssueVolume {
 		r.forget(spec.Claim)
 	}
@@ -188,6 +185,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if r.takeLostCreate(l.name) {
 		lostCreate = s.UID
+	}
+	if !taskPod {
+		if s, err = r.awaitFrozenPodEnd(bounded, spec.Issue, s); err != nil {
+			return fail("wait for the end of its frozen pod", err)
+		}
 	}
 	pod := r.storedPod(s.Name)
 	if spec.WaitForPodRound && !taskPod {
@@ -575,6 +577,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
 	if err != nil {
+		if !taskPod && ctx.Err() == nil {
+			r.endPodThatNeverAnswered(ctx, spec.Issue, s, pod.UID)
+		}
 		return fail("wait for its role launcher", err)
 	}
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
@@ -1138,6 +1143,9 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		}
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
+		}
+		if frozen(view.pod) {
+			return false, errors.New("the launcher of its pod no longer answers")
 		}
 		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -57,26 +58,45 @@ func collected(p *corev1.Pod) {
 	p.Status.Conditions = append(p.Status.Conditions, disruptionTarget(deletionByPodGC))
 }
 
-type frozenResult struct {
-	again bool
-	err   error
+func evicted(p *corev1.Pod) {
+	now := metav1.NewTime(rigNow)
+	p.DeletionTimestamp = &now
+	p.Status.Conditions = append(p.Status.Conditions, disruptionTarget(deletionByTaintManager))
 }
 
-func (g *rig) replaceFrozen(uid string) <-chan frozenResult {
-	done := make(chan frozenResult, 1)
-	go func() {
-		again, err := g.r.ReplaceFrozenPod(g.ctx, testTree, uid)
-		done <- frozenResult{again: again, err: err}
-	}()
+type heldStart struct {
+	issue string
+	holds runtime.FrozenPodHolds
+}
+
+func withHeldStarts(held chan<- heldStart) rigOption {
+	return withOptions(func(o *Options) {
+		o.FrozenPodHolds = func(issue string, holds runtime.FrozenPodHolds) { held <- heldStart{issue: issue, holds: holds} }
+	})
+}
+
+func (g *rig) replaceFrozen(name, uid string) *runtime.FrozenPodHolds {
+	g.t.Helper()
+	again, err := g.r.ReplaceFrozenPod(g.ctx, testTree, uid)
+	if err != nil {
+		g.t.Fatalf("ReplaceFrozenPod: %v", err)
+	}
+	if s := g.sandbox(name); s.mode() != modeSuspended || s.Annotations[frozenPodAnnotation] != uid {
+		g.t.Fatalf("the Sandbox is %s with %v, want it suspended over frozen pod %s", s.mode(), s.Annotations, uid)
+	}
+	return again
+}
+
+func (g *rig) startAfterFrozen(name string) <-chan error {
+	g.t.Helper()
+	s, done := g.sandbox(name), make(chan error, 1)
+	go func() { _, err := g.r.awaitFrozenPodEnd(g.ctx, testTree, s); done <- err }()
 	return done
 }
 
-func (g *rig) awaitSuspended(name, uid string) {
+func (g *rig) awaitMarkOff(name string) {
 	g.t.Helper()
-	g.eventually("the Sandbox to be suspended over frozen pod "+uid, func() bool {
-		s := g.sandbox(name)
-		return s != nil && s.mode() == modeSuspended && s.Annotations[frozenPodAnnotation] == uid
-	})
+	g.eventually("the mark of the frozen pod to be off", func() bool { return g.sandbox(name).Annotations[frozenPodAnnotation] == "" })
 }
 
 func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
@@ -93,6 +113,7 @@ func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 		}, false},
 		{"its container has no probe", func(p *corev1.Pod) { p.Spec.Containers[0].ReadinessProbe = nil }, false},
 		{"it is being deleted", func(p *corev1.Pod) { now := metav1.NewTime(rigNow); p.DeletionTimestamp = &now }, false},
+		{"Kubernetes evicts it from a silent node", func(p *corev1.Pod) { p.Status.ContainerStatuses[0].Ready = true; evicted(p) }, true},
 		{"its container ended", func(p *corev1.Pod) {
 			p.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
 		}, false},
@@ -111,16 +132,24 @@ func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 	}
 }
 
-func TestAnAgentOfAFrozenPodIsObservedAsFrozen(t *testing.T) {
+func TestAnAgentOfAFrozenPodIsReplacedAlsoWhileThePodStays(t *testing.T) {
 	t.Parallel()
 	g := runningIssuePod(t)
-	loc := rolesLocator(workerToken, recorded)
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
 	if obs := g.observed(loc); obs.Frozen {
 		t.Fatalf("observed %+v of a pod whose launcher answers, want it not frozen", obs)
 	}
-	g.freeze(SandboxName(workerToken), recorded)
+	g.freeze(name, recorded)
 	if obs := g.observed(loc); !obs.Frozen {
 		t.Fatalf("observed %+v of a pod whose launcher stopped answering, want it frozen", obs)
+	}
+	g.replaceFrozen(name, recorded)
+	g.eventually("the agent of the replaced pod to be seen as displaced", func() bool {
+		obs := g.observed(loc)
+		return obs.Kind == runtime.Gone && obs.Displaced && !obs.Frozen && obs.PodEnd == runtime.FrozenPodEnd
+	})
+	if g.pod(name) == nil {
+		t.Error("the pod is gone, so the case does not show an agent of a pod that stays")
 	}
 }
 
@@ -136,80 +165,82 @@ func TestAProvedEndOfAFrozenPodLetsTheNewPodStart(t *testing.T) {
 			g := runningIssuePod(t, withMeasuredBootTimeout(testwait.Remaining(t)))
 			sandbox := SandboxName(workerToken)
 			g.freeze(sandbox, recorded)
-			done := g.replaceFrozen(recorded)
-			g.awaitSuspended(sandbox, recorded)
-			if err := g.r.frozenPodHolds(g.sandbox(sandbox)); !errors.Is(err, runtime.ErrFrozenPodUnproved) {
-				t.Errorf("a start before the end is proved answers %v, want ErrFrozenPodUnproved", err)
+			g.replaceFrozen(sandbox, recorded)
+			started := g.startAfterFrozen(sandbox)
+			select {
+			case err := <-started:
+				t.Fatalf("a start went on (%v) while the old pod was there", err)
+			case <-time.After(100 * time.Millisecond):
 			}
 			g.endPod(sandbox, last)
-			if got := testwait.Receive(t, "the replacement", done); got.err != nil || got.again {
-				t.Fatalf("ReplaceFrozenPod = %+v, want a proved end and no second freeze", got)
+			if err := testwait.Receive(t, "the start", started); err != nil {
+				t.Fatalf("the start after a proved end = %v, want it to go on", err)
 			}
-			s := g.sandbox(sandbox)
-			if err := g.r.frozenPodHolds(s); err != nil {
-				t.Errorf("a start after the proved end answers %v, want it to go on", err)
-			}
-			if s.Annotations[displacedAnnotation] != recorded || s.Annotations[endedPodEndAnnotation] != frozenPodEnd {
-				t.Errorf("the Sandbox says %v, want it to name the pod the daemon replaced and why", s.Annotations)
-			}
-			if obs := g.observed(rolesLocator(workerToken, recorded)); obs.Kind != runtime.Gone || !obs.Displaced || obs.PodEnd != frozenPodEnd {
+			g.awaitMarkOff(sandbox)
+			if obs := g.observed(rolesLocator(workerToken, recorded)); obs.Kind != runtime.Gone || !obs.Displaced || obs.PodEnd != runtime.FrozenPodEnd {
 				t.Errorf("observed %+v, want a gone, displaced agent whose pod end says the pod was frozen", obs)
 			}
 		})
 	}
 }
 
-func TestAFrozenPodThatGoesWithoutProofHoldsTheNewPodUntilItsMarkIsOff(t *testing.T) {
+func TestTheMarkOfAFrozenPodGoesWithTheProofWhenNoStartWaits(t *testing.T) {
 	t.Parallel()
-	g := runningIssuePod(t, withMeasuredBootTimeout(testwait.Remaining(t)))
+	g := runningIssuePod(t)
 	name := SandboxName(workerToken)
 	g.freeze(name, recorded)
-	done := g.replaceFrozen(recorded)
-	g.awaitSuspended(name, recorded)
+	g.replaceFrozen(name, recorded)
+	g.endPod(name, confirmedByTheKubelet)
+	g.awaitMarkOff(name)
+}
+
+func TestAFrozenPodThatGoesWithoutProofHoldsTheNewPodUntilItsMarkIsOff(t *testing.T) {
+	t.Parallel()
+	held := make(chan heldStart, 1)
+	g := runningIssuePod(t, withMeasuredBootTimeout(testwait.Remaining(t)), withHeldStarts(held))
+	name := SandboxName(workerToken)
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.NodeName = "node-of-the-frozen-pod" })
+	g.freeze(name, recorded)
+	g.replaceFrozen(name, recorded)
+	started := g.startAfterFrozen(name)
 	g.endPod(name, nil)
 
-	got := testwait.Receive(t, "the replacement", done)
+	err := testwait.Receive(t, "the start", started)
 
-	var unproved *runtime.FrozenPodUnproved
-	if !errors.As(got.err, &unproved) {
-		t.Fatalf("ReplaceFrozenPod = %v, want a FrozenPodUnproved", got.err)
+	want := runtime.FrozenPodHolds{Namespace: testNamespace, Sandbox: name, PodUID: recorded, Node: "node-of-the-frozen-pod", Mark: frozenPodAnnotation, Gone: true}
+	var holds *runtime.FrozenPodHolds
+	if !errors.As(err, &holds) || *holds != want || !errors.Is(err, runtime.ErrFrozenPodHolds) {
+		t.Fatalf("the start = %v, want it refused with %+v", err, want)
 	}
-	if want := (runtime.FrozenPodUnproved{Namespace: testNamespace, Sandbox: name, PodUID: recorded, Mark: frozenPodAnnotation, Gone: true}); *unproved != want {
-		t.Errorf("the refusal says %+v, want %+v", *unproved, want)
-	}
-	if uid, held, err := g.r.FrozenPod(testTree); err != nil || uid != recorded || held {
-		t.Errorf("FrozenPod = %q, %t, %v; want %s, not held for a person", uid, held, err, recorded)
-	}
-	if err := g.r.frozenPodHolds(g.sandbox(name)); !errors.Is(err, runtime.ErrFrozenPodUnproved) {
-		t.Errorf("a start answers %v, want ErrFrozenPodUnproved", err)
+	if told := testwait.Receive(t, "the word of the held start", held); told != (heldStart{issue: testTree, holds: want}) {
+		t.Errorf("the daemon was told %+v, want %+v of %s", told, want, testTree)
 	}
 	if _, err := g.r.annotate(g.ctx, g.sandbox(name), map[string]*string{frozenPodAnnotation: nil}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.r.frozenPodHolds(g.sandbox(name)); err != nil {
-		t.Errorf("a start after the mark is off answers %v, want it to go on", err)
+	if err := testwait.Receive(t, "the start after the mark is off", g.startAfterFrozen(name)); err != nil {
+		t.Errorf("a start after the mark is off = %v, want it to go on", err)
 	}
 }
 
-func TestAFrozenPodThatStaysIsReportedAsStillThere(t *testing.T) {
+func TestAFrozenPodThatStaysHoldsTheStartAndLetsTheNextOneGoOnWhenItEnds(t *testing.T) {
 	t.Parallel()
-	g := runningIssuePod(t, withMeasuredBootTimeout(frozenTestBoot))
+	held := make(chan heldStart, 1)
+	g := runningIssuePod(t, withMeasuredBootTimeout(frozenTestBoot), withHeldStarts(held))
 	name := SandboxName(workerToken)
 	g.freeze(name, recorded)
+	g.replaceFrozen(name, recorded)
 
-	_, err := g.r.ReplaceFrozenPod(g.ctx, testTree, recorded)
-
-	var unproved *runtime.FrozenPodUnproved
-	if !errors.As(err, &unproved) || unproved.Gone {
-		t.Fatalf("ReplaceFrozenPod of a pod that stays = %v, want a FrozenPodUnproved that is not gone", err)
+	if err := testwait.Receive(t, "the start", g.startAfterFrozen(name)); !errors.Is(err, runtime.ErrFrozenPodHolds) {
+		t.Fatalf("a start over a pod that stays = %v, want it held", err)
 	}
-	done := g.replaceFrozen(recorded)
+	if told := testwait.Receive(t, "the word of the held start", held); told.holds.Gone || told.holds.Again {
+		t.Errorf("the daemon was told %+v, want a pod that is still there", told)
+	}
 	g.endPod(name, confirmedByTheKubelet)
-	if got := testwait.Receive(t, "the second try", done); got.err != nil {
-		t.Fatalf("the try after the pod ended = %v, want its end proved", got.err)
-	}
-	if err := g.r.frozenPodHolds(g.sandbox(name)); err != nil {
-		t.Errorf("a start answers %v, want it to go on", err)
+	g.awaitMarkOff(name)
+	if err := testwait.Receive(t, "the next start", g.startAfterFrozen(name)); err != nil {
+		t.Errorf("the start after the pod ended = %v, want it to go on", err)
 	}
 }
 
@@ -229,6 +260,22 @@ func TestAHealthyPodOrAnotherPodIsNotReplacedAsFrozen(t *testing.T) {
 	}
 }
 
+func TestAStartEndsAFrozenPodThatNobodyReplacedYet(t *testing.T) {
+	t.Parallel()
+	g := runningIssuePod(t, withMeasuredBootTimeout(testwait.Remaining(t)))
+	name := SandboxName(workerToken)
+	g.freeze(name, recorded)
+	started := g.startAfterFrozen(name)
+	g.eventually("the start to suspend the Sandbox over the frozen pod", func() bool {
+		s := g.sandbox(name)
+		return s.mode() == modeSuspended && s.Annotations[frozenPodAnnotation] == recorded
+	})
+	g.endPod(name, confirmedByTheKubelet)
+	if err := testwait.Receive(t, "the start", started); err != nil {
+		t.Errorf("the start = %v, want it to go on after the end", err)
+	}
+}
+
 func TestAPodThatFreezesAgainWithinSixHoursWaitsForAPerson(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -241,27 +288,33 @@ func TestAPodThatFreezesAgainWithinSixHoursWaitsForAPerson(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			g := runningIssuePod(t, withMeasuredBootTimeout(testwait.Remaining(t)))
+			held := make(chan heldStart, 1)
+			g := runningIssuePod(t, withMeasuredBootTimeout(testwait.Remaining(t)), withHeldStarts(held))
 			name := SandboxName(workerToken)
 			before := g.now.Load().Add(-tc.after).UTC().Format(time.RFC3339)
 			if _, err := g.r.annotate(g.ctx, g.sandbox(name), map[string]*string{frozenPodAtAnnotation: &before}); err != nil {
 				t.Fatal(err)
 			}
 			g.freeze(name, recorded)
-			done := g.replaceFrozen(recorded)
-			g.awaitSuspended(name, recorded)
+			if again := g.replaceFrozen(name, recorded); (again != nil) != tc.again {
+				t.Fatalf("ReplaceFrozenPod says %+v, want a second freeze: %t", again, tc.again)
+			}
 			g.endPod(name, confirmedByTheKubelet)
-			if got := testwait.Receive(t, "the replacement", done); got.err != nil || got.again != tc.again {
-				t.Fatalf("ReplaceFrozenPod = %+v, want again %t", got, tc.again)
+			g.awaitMarkOff(name)
+			if err := testwait.Receive(t, "the start", g.startAfterFrozen(name)); errors.Is(err, runtime.ErrFrozenPodHolds) != tc.again {
+				t.Fatalf("a start = %v, want it held for a person: %t", err, tc.again)
 			}
-			if err := g.r.frozenPodHolds(g.sandbox(name)); errors.Is(err, runtime.ErrFrozenPodHeld) != tc.again {
-				t.Fatalf("a start answers %v, want it held for a person: %t", err, tc.again)
+			if !tc.again {
+				return
 			}
-			if err := g.r.LetFrozenPodStart(g.ctx, testTree); err != nil {
+			if told := testwait.Receive(t, "the word of the held start", held); !told.holds.Again || told.holds.PodUID != recorded {
+				t.Errorf("the daemon was told %+v, want the second freeze of %s", told, recorded)
+			}
+			if err := g.r.FrozenAgainSettled(g.ctx, testTree, recorded); err != nil {
 				t.Fatal(err)
 			}
-			if err := g.r.frozenPodHolds(g.sandbox(name)); err != nil {
-				t.Errorf("a start after a person's start answers %v, want it to go on", err)
+			if err := testwait.Receive(t, "the start after the daemon stopped the agents", g.startAfterFrozen(name)); err != nil {
+				t.Errorf("a start after the daemon stopped the agents = %v, want it to go on", err)
 			}
 		})
 	}
@@ -275,25 +328,45 @@ func TestTheAgentOfAFrozenPodGoesOnInItsNewPod(t *testing.T) {
 	loc := g.spawn(spec)
 	name := loc.Sandbox.Name
 	g.freeze(name, loc.Sandbox.PodUID)
-	done := g.replaceFrozen(loc.Sandbox.PodUID)
+	g.replaceFrozen(name, loc.Sandbox.PodUID)
 	g.eventually("the controller to delete the frozen pod", func() bool {
 		pod := g.pod(name)
 		return pod != nil && pod.DeletionTimestamp != nil
 	})
-
-	early := nextGeneration(spec, spec.Generation+1)
-	refused := make(chan error, 1)
-	go func() { _, err := g.r.Resume(g.ctx, &loc, early); refused <- err }()
-
 	g.endPod(name, confirmedByTheKubelet)
-	if got := testwait.Receive(t, "the replacement", done); got.err != nil {
-		t.Fatalf("ReplaceFrozenPod: %v", got.err)
-	}
-	if err := testwait.Receive(t, "the start asked for while the old pod ended", refused); err != nil && !errors.Is(err, runtime.ErrFrozenPodUnproved) {
-		t.Fatalf("the start asked for while the old pod ended = %v, want it to wait out the proof or be refused for it", err)
-	}
-	next := g.relaunchOnNewPod(loc, &early)
+	next := g.relaunchOnNewPod(loc, &spec)
 	if obs := g.observed(next); obs.Frozen || obs.Kind == runtime.Gone {
 		t.Errorf("observed %+v in the new pod, want a running agent", obs)
+	}
+}
+
+func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
+	t.Parallel()
+	for _, answers := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its launcher answers the probe: %t", answers), func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
+			g.autoStart.Store(false)
+			g.suspendDelay.Store(int64(time.Hour))
+			spec := workerSpec(t)
+			name := SandboxName(spec.Claim)
+			failed := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(g.ctx, spec); failed <- err }()
+			g.eventually("the pod of the start", func() bool { return g.pod(name) != nil })
+			g.update(g.pod(name), func(p *corev1.Pod) {
+				frozenNow(p)
+				p.Status.Phase = corev1.PodRunning
+				p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer, Ready: answers,
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(rigNow)}}}}
+				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(rigNow)}}
+			})
+			if err := testwait.Receive(t, "the start", failed); err == nil {
+				t.Fatal("the start of a pod whose launcher never connects succeeded")
+			}
+			s := g.sandbox(name)
+			if ended := s.mode() == modeSuspended && s.Annotations[frozenPodAnnotation] == string(g.pod(name).UID); ended == answers {
+				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", s.mode(), s.Annotations, !answers)
+			}
+		})
 	}
 }

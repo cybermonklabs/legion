@@ -312,30 +312,31 @@ func (u UnsentReports) Keeps(podUID string) string {
 	return ""
 }
 
-var ErrFrozenPodUnproved = errors.New("nothing proves that the frozen pod ended")
+const FrozenPodEnd = "its launcher no longer answered the readiness probe of its node, so the daemon replaced the pod"
 
-var ErrFrozenPodHeld = errors.New("the pod of the issue froze twice, and a person has to start its agents")
+var ErrFrozenPodHolds = errors.New("a frozen pod of the issue holds this start back")
 
-type FrozenPodUnproved struct {
-	Namespace, Sandbox, PodUID string
-	Mark                       string
-	Gone                       bool
+type FrozenPodHolds struct {
+	Namespace, Sandbox, PodUID, Node, Mark string
+	Gone, Again                            bool
 }
 
-func (e *FrozenPodUnproved) Error() string {
-	state := "it is still there"
-	if e.Gone {
-		state = "it is gone, and its last state does not say so"
+func (e *FrozenPodHolds) Error() string {
+	why := "the pod is still there"
+	switch {
+	case e.Again:
+		why = "a pod of the issue froze twice, and its agents are not stopped yet"
+	case e.Gone:
+		why = "the pod is gone, and nothing proves that it ended"
 	}
-	return fmt.Sprintf("%v: pod %s/%s (uid %s): %s", ErrFrozenPodUnproved, e.Namespace, e.Sandbox, e.PodUID, state)
+	return fmt.Sprintf("%v: %s/%s, pod %s: %s", ErrFrozenPodHolds, e.Namespace, e.Sandbox, e.PodUID, why)
 }
 
-func (e *FrozenPodUnproved) Is(target error) bool { return target == ErrFrozenPodUnproved }
+func (e *FrozenPodHolds) Is(target error) bool { return target == ErrFrozenPodHolds }
 
 type FrozenPodReplacer interface {
-	ReplaceFrozenPod(ctx context.Context, issue, podUID string) (again bool, err error)
-	FrozenPod(issue string) (podUID string, held bool, err error)
-	LetFrozenPodStart(ctx context.Context, issue string) error
+	ReplaceFrozenPod(ctx context.Context, issue, podUID string) (again *FrozenPodHolds, err error)
+	FrozenAgainSettled(ctx context.Context, issue, podUID string) error
 }
 
 type LaunchSessionNamer interface {

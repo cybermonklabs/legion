@@ -121,9 +121,13 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if stranded || displaced(v, loc, obs) {
 		obs.Displaced = true
-		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
+		why := "to launch another role there"
+		if frozenPodMarked(v.sandbox, loc) || endedPod(v.sandbox, loc) == runtime.FrozenPodEnd {
+			obs.PodEnd, why = runtime.FrozenPodEnd, "because its launcher no longer answered the readiness probe"
+		}
+		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s %s", loc.Sandbox.PodUID, why)
 	}
-	obs.Frozen = v.pod != nil && string(v.pod.UID) == loc.Sandbox.PodUID && frozen(v.pod)
+	obs.Frozen = v.pod != nil && string(v.pod.UID) == loc.Sandbox.PodUID && frozen(v.pod) && !frozenPodMarked(v.sandbox, loc)
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
 			if end.reading != "" {
@@ -193,7 +197,7 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 	if !ends(obs) || !names(v.sandbox, loc) {
 		return false
 	}
-	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil
+	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil || frozenPodMarked(v.sandbox, loc)
 }
 
 func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) observation {
@@ -220,6 +224,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
+	}
+	if frozenPodMarked(v.sandbox, loc) {
+		return observe(runtime.Gone, "pod %s (uid %s) no longer answers, and the daemon asked for its end", name, pod.UID)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)

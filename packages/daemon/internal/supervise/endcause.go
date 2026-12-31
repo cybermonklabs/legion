@@ -56,7 +56,7 @@ func askedEnd(ev Event) *EndCause {
 			asked.Request = "pause"
 		}
 	case RequestStop:
-		asked.By = string(ev.By)
+		asked.By, asked.Reason = string(ev.By), ev.Hold
 	case RequestFreshSession:
 		asked.By = string(ev.By)
 	case RequestOperatorClose:

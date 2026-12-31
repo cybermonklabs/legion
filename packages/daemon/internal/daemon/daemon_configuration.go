@@ -172,6 +172,7 @@ type plan struct {
 	setAgentRuns             func(*taskwayRuns)
 	volumeReports            *volumeTrimReports
 	launchRounds             *launchRounds
+	frozenPods               *frozenPods
 	launchMarks              *launchMarks
 	pauseFlag                *pauseFlag
 	taskConfirmed            func(context.Context, supervise.Claim)
