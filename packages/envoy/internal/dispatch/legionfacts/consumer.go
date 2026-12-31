@@ -40,14 +40,18 @@ const Freshness = time.Minute
 // before it tries once more (duty.WokenLoop.Retry), since the other process's pass may have read
 // before the change that woke this one, and how far on a pass that failed, whose cursors stand
 // where they were, asks for the next (runPass). It is also the longest a pass that ended holding
-// an observation back (pass) waits for the next: one its last page held, newer than that page's
-// moment (readObservationPage), which no later commit need wake. Such a pass asks for the next
-// heldRetry on, doubling with each such pass in a row up to PassRetry (duty.Backoff). None of these
-// is a timer that rewrites a row: the pass it asks for reads what the last one could not, and one
-// that finds nothing new computes nothing and writes no facts row; it stamps its cursors alone
-// (advanceCursors), which is what CursorAge reads, or, where every feed stands at its head and
-// nothing else moved, it is idle and writes nothing at all (idlePass). Every other pass answers the
-// zero time, and the loop waits for a wake.
+// an input back (pass) waits for the next: an observation its last page held, newer than that
+// page's moment (readObservationPage), which no later commit need wake, or an event above its safe
+// horizon (events.Horizon.HeldBack), which the pass acted on and the events cursor cannot pass yet.
+// The write that holds such an event back can end with no event of its own, and that end need not
+// wake a pass: what wakes the readers proves a horizon of its own (events.LogWaker), which can
+// stand at the newest event already. Such a pass asks for the next heldRetry on, doubling with
+// each such pass in a row up to PassRetry (duty.Backoff). None of these is a timer that rewrites a
+// row: the pass it asks for reads what the last one could not, and one that finds nothing new
+// computes nothing and writes no facts row; it stamps its cursors alone (advanceCursors), which is
+// what CursorAge reads, or, where every feed stands at its head and nothing else moved, it is idle
+// and writes nothing at all (idlePass). Every other pass answers the zero time, and the loop waits
+// for a wake.
 //
 // Nothing holds one pass back from the next (the loop's MinGap is zero): at most one pass runs
 // and at most one is owed, so a change that commits while a pass runs earns the one pass after it,
@@ -99,8 +103,8 @@ const Freshness = time.Minute
 // computation left where it stood is therefore written by nothing.
 const PassRetry = 10 * time.Second
 
-// heldRetry is how far on a pass that held an observation back asks for the next, the first time in
-// a row: each such pass after it doubles the wait, up to Deps.retry (heldBackoff).
+// heldRetry is how far on a pass that held an input back asks for the next, the first time in a
+// row: each such pass after it doubles the wait, up to Deps.retry (heldBackoff).
 const heldRetry = 250 * time.Millisecond
 
 // heldBackoff is the schedule of the waits a pass that held an input back asks for, one such pass
@@ -307,14 +311,14 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 
 // pass is one pass of the loop: it reads page after page of the three feeds until one comes back
 // short, each page computed and written in a transaction of its own, and answers the keys whose
-// stored rows it changed and whether it ended holding an input back: an observation its last page
-// held, newer than that page's moment, or the logs reset under a page that had read them, whose
-// write wrote nothing and ended the pass, so that page is its last (writePass). Each page computes
-// its rows as of a moment of its own, read right before it reads its page of the observations, and
-// judges and stamps its change cursor by another reading of the clock (readPages). The first page
-// carries the work no feed announces (passPage), and so does a later page where the page before it
-// met a lost change cursor it held (readPages), so the pass answers the loss itself rather than
-// leave it to a pass no wake may start.
+// stored rows it changed and whether it ended holding an input back: an event above its safe
+// horizon, an observation its last page held, newer than that page's moment, or the logs reset
+// under a page that had read them, whose write wrote nothing and ended the pass, so that page is
+// its last (writePass). Each page computes its rows as of a moment of its own, read right before
+// it reads its page of the observations, and judges and stamps its change cursor by another
+// reading of the clock (readPages). The first page carries the work no feed announces (passPage),
+// and so does a later page where the page before it met a lost change cursor it held (readPages),
+// so the pass answers the loss itself rather than leave it to a pass no wake may start.
 //
 // The events feed is read past the safe horizon. The pass reads the horizon once (safeHorizon) and
 // waits on no open transaction: the lease is held for the pass, so a pass that waited out every
@@ -324,8 +328,10 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // (readEventPage), and moves the cursor to that horizon at most, since the write below can still
 // commit an event of its own. The events a page read above the cursor are kept in memory
 // (keptInputs.taken), so a process that starts again reads them a second time and writes the same
-// values. The pass's moment, ran, is read after the horizon and stamps the events cursor and the
-// roll row (advanceCursors).
+// values. A pass that leaves the cursor below an event (events.Horizon.HeldBack) says so, and the
+// loop asks for another soon, which moves the cursor once the horizon has passed the event
+// (runPass). The pass's moment, ran, is read after the horizon and stamps the events cursor and
+// the roll row (advanceCursors).
 //
 // Each page reads a moment of its own right before it reads its page of the observations
 // (readPages): its rows are computed as of that moment, and its page of the observations holds
@@ -338,13 +344,13 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // says it held an input back as well, and one whose earlier page alone held one does not: each page
 // after one that held a row reads that row again, and the first whose moment has passed it names it
 // (readObservationPage), so a row an earlier page held and a later page read is no hold of the
-// pass, and the last page, which reads again every row still held, answers the pass's hold
-// (nextPage). The moment is the page's and not the pass's because a pass that takes minutes, as one
-// that catches up a backlog does, makes its later reads long after it starts: a moment read once at
-// its start would hold every observation that arrived meanwhile, so every such pass would hold one,
-// and the observations cursor's stamp, which moves only with a pass that ends holding none, would
-// never move. A pass whose write found a reset says it held an input back too, and the next pass
-// reads the reset logs from their heads.
+// pass, and the last page, which reads again every row still held, answers whether the pass holds
+// an observation (nextPage). The moment is the page's and not the pass's because a pass that takes
+// minutes, as one that catches up a backlog does, makes its later reads long after it starts: a
+// moment read once at its start would hold every observation that arrived meanwhile, so every such
+// pass would hold one, and the observations cursor's stamp, which moves only with a pass that ends
+// holding none, would never move. A pass whose write found a reset says it held an input back too,
+// and the next pass reads the reset logs from their heads.
 //
 // A pass that finds nothing to do costs its head probes alone (idlePass): where every feed stands
 // at its head, the workflow feed holds nothing and nothing this process's last page judged beyond
@@ -390,7 +396,7 @@ func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, hel
 	}
 	if idle.idle {
 		line.idle, line.cursor = true, idle.events
-		return changed, false, nil
+		return changed, deps.Horizon.HeldBack(safe), nil
 	}
 	page := nextPage{more: true, unfed: true}
 	for page.more {
@@ -402,7 +408,7 @@ func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, hel
 			return changed, false, err
 		}
 	}
-	return changed, page.held, nil
+	return changed, page.held || deps.Horizon.HeldBack(safe), nil
 }
 
 // safeHorizon is the event log's safe horizon as a pass reads it: one observation, which waits on no
@@ -542,7 +548,8 @@ func idlePass(ctx context.Context, deps Deps, safe int64, now time.Time) (idlePr
 // observation its observations' page holds, newer than the page's own moment
 // (readObservationPage), or the logs reset under it, which its write found (writePage), and its
 // part of the pass's end line (line). held is this page's hold alone, and the pass answers its
-// last page's (pass): a later page reads again each row an earlier page held.
+// last page's beside what its horizon holds back (pass): a later page reads again each row an
+// earlier page held.
 type nextPage struct {
 	more, unfed, held bool
 	line              pageLine

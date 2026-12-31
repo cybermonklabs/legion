@@ -817,9 +817,14 @@ func (c *consumer) openLowerWrite(t *testing.T, issue, role string, at time.Time
 
 func (c *consumer) startLoop(t *testing.T) (stop func()) {
 	t.Helper()
+	return c.startLoopWokenBy(t, hubtest.Wakes(t, c.database, events.EventsChannel)[0])
+}
+
+func (c *consumer) startLoopWokenBy(t *testing.T, wake <-chan struct{}) (stop func()) {
+	t.Helper()
 	deps, sched, at := c.deps, c.sched, c.at
 	deps.Leases = storetest.Leases(t, c.database.Pool)
-	deps.Events = hubtest.Wakes(t, c.database, events.EventsChannel)[0]
+	deps.Events = wake
 	sched.now = func() time.Time { return at }
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -907,6 +912,48 @@ func TestAPassActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	testwait.Until(t, fmt.Sprintf("the stored events cursor to reach the log's head %d", head), func() (int64, bool) {
 		at := c.cursors(t)[eventsCursor].position
 		return at, at == head
+	})
+}
+
+// TestTheEventsCursorPassesAnEventOnceTheWriteBelowItRollsBackWithNoWake: one wake brings the pass
+// that acts on an event while a write below it is open, so the stored cursor stays below that
+// write's id. That pass asks for another. The other finds nothing to read, stands below the event as
+// well and asks again. The write then rolls back. It leaves no event, so nothing wakes the loop, and
+// the cursor reaches the event all the same.
+func TestTheEventsCursorPassesAnEventOnceTheWriteBelowItRollsBackWithNoWake(t *testing.T) {
+	c := newConsumer(t, 2)
+	c.at = c.at.Add(10 * time.Minute)
+	held, other := c.fixture.Open[0], c.fixture.Open[1]
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	wake := make(chan struct{}, 1)
+	c.startLoopWokenBy(t, wake)
+
+	open, low := c.openLowerWrite(t, held, "implementer", c.at.Add(-time.Minute))
+	before := c.rows(t)[other]
+	c.writeEvent(t, other, "implementer", "issue.updated", `{"status":"in_progress"}`, c.at.Add(-time.Minute))
+	event := c.head(t, `select max(id) from events`)
+	wake <- struct{}{}
+	testwait.Until(t, "the event above the open write to move the row of "+other, func() (Row, bool) {
+		row := c.rows(t)[other]
+		return row, !sameRow(row, before)
+	})
+	moved := len(recorder.Records())
+	testwait.Until(t, "an idle pass below the open write, which the pass that took the event asked for", func() (int, bool) {
+		logged := recorder.Records()[moved:]
+		return len(logged), slices.ContainsFunc(logged, func(record slog.Record) bool {
+			return record.Message == passEndLine && lineAttrs(record)["idle"].Bool()
+		})
+	})
+	if at := c.cursors(t)[eventsCursor].position; at >= low {
+		t.Fatalf("while the write is open the stored events cursor stands at %d, at or above its event %d", at, low)
+	}
+	if err := open.Rollback(t.Context()); err != nil {
+		t.Fatalf("roll back the write that stayed open: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the stored events cursor to reach the event %d with no wake", event), func() (int64, bool) {
+		at := c.cursors(t)[eventsCursor].position
+		return at, at == event
 	})
 }
 
