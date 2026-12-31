@@ -450,11 +450,11 @@ owner_by_browser() {
     return
     ;;
   esac
-  path="/api/v1/projects/$key/access"
+  path="/api/v2/projects/$key/access"
   printf '{}\n' >"$work/owner-body.json"
   case $name in
-    OUTSIDE_OWNER_ADD_COMMAND) status=$(browser PUT "$path/people/$address" "$out.json" "$work/owner-body.json") ;;
-    OUTSIDE_OWNER_REMOVE_COMMAND) status=$(browser DELETE "$path/people/$address" "$out.json") ;;
+    OUTSIDE_OWNER_ADD_COMMAND) status=$(browser PUT "$path/persons/$address" "$out.json" "$work/owner-body.json") ;;
+    OUTSIDE_OWNER_REMOVE_COMMAND) status=$(browser DELETE "$path/persons/$address" "$out.json") ;;
     OUTSIDE_OWNER_INVITE_COMMAND) status=$(browser POST "$path/people/$address/invitations" "$out.json" "$work/owner-body.json") ;;
     OUTSIDE_OWNER_LIST_COMMAND) status=$(browser GET "$path" "$out.json") ;;
     *)
@@ -875,7 +875,7 @@ listed_now() {
     printf 'the full member'"'"'s browser session was not read: %s' "$browser_problem"
     return
   fi
-  status=$(browser GET "/api/v1/projects/$project/access" "$work/access.json")
+  status=$(browser GET "/api/v2/projects/$project/access" "$work/access.json")
   answer=$(tr -d ' \n' <"$work/access.json" 2>/dev/null)
   case $status:$answer in
     200:*'"people":['*)
@@ -886,7 +886,7 @@ listed_now() {
         *) printf false ;;
       esac
       ;;
-    *) printf 'GET /api/v1/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
+    *) printf 'GET /api/v2/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
   esac
 }
 window_read() {

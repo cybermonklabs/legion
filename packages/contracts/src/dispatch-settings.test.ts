@@ -28,8 +28,6 @@ const OMITTED: Record<string, string> = {
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v1/credentials/capabilities":
     "Relays the broker's RFC 8414 capabilities, not a setting owned by Dispatch.",
-  "GET /api/v1/projects/{key}/access":
-    "Who sees the project, the access record its owners and administrators manage; access control, not a setting.",
   "PUT /api/v1/projects/{key}/access":
     "Writes who sees the project, the access record its owners and administrators manage; access control, not a setting.",
   "PUT /api/v1/projects/{key}/access/persons/{email}":

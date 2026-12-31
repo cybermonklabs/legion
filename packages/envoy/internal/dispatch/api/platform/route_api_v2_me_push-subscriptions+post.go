@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI},
+		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Description: "Turn on push for this browser's endpoint. The request's Origin names the address where the browser subscribed. " +
 			fmt.Sprintf("The endpoint must be on an allowed push service. The device label may have at most %d characters. ", contracts.PushDeviceLabelMaxRunes) +
