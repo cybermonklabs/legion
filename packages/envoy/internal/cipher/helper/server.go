@@ -539,7 +539,7 @@ func (s *Server) registerReply(sess *Session, wait time.Duration) Response {
 		settled = sess.confirmationInFlight()
 	}
 	if wait > 0 && (credential || settled != nil) {
-		s.waitForRegister(sess.readyCh(), sess.refused, settled, sess.stop, wait)
+		s.waitForRegister(sess.readyCh(), sess.refusedCh(), settled, sess.stop, wait)
 	}
 	if !s.Registry.Holds(sess) {
 		return Response{Code: CodeNotASession, Error: sessionGoneMsg}
@@ -813,7 +813,7 @@ func sessionHeld(err error) bool {
 
 // finalRefusal is a refusal of the broker's that no retry of an enrollment changes
 // (finalEnrollRefusal): the session's last error reads reason, and the helper logs line once and
-// asks no more for the session.
+// asks no more for the session under the identity the broker refused (awaitRename).
 type finalRefusal struct {
 	broker       *BrokerError
 	reason, line string
@@ -1013,7 +1013,13 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 				continue
 			}
 		}
-		if pass := sess.identity(); pass.EnrollmentID != "" && !pass.Confirmed {
+		select {
+		case <-sess.stop:
+			return
+		default:
+		}
+		pass := sess.identity()
+		if pass.EnrollmentID != "" && !pass.Confirmed {
 			lease, outcome := s.confirmInherited(ctx, sess, pass)
 			switch outcome {
 			case confirmStopped:
@@ -1036,21 +1042,22 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		var id string
 		var lease time.Time
 		renamed := false
+		refused := false
 		heldAs := ""
 		heldDelay := time.Second
 		var installed <-chan struct{}
 		signedIn := ""
-		pass := sess.identity().Generation
 		enrolled := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, sess.wakeCh, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
 			if renamed {
 				return
 			}
 			var refusal *finalRefusal
 			if errors.As(err, &refusal) {
-				if !sess.refuseAt(refusal.reason, pass) {
+				if !sess.refuseAt(refusal.reason, pass.Generation) {
 					renamed = true
 					return
 				}
+				refused = true
 				s.save()
 				s.Log.Error(refusal.line, "runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.broker.Code, "error", refusal.broker)
 				return
@@ -1078,7 +1085,7 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			s.Log.Warn("enroll failed; retrying", "runtime_id", sess.RuntimeID(), "error", err, "in", delay)
 		}, func() error {
 			cur := sess.identity()
-			if cur.Generation != pass {
+			if cur.Generation != pass.Generation {
 				renamed = true
 				return errRenamed
 			}
@@ -1095,9 +1102,13 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			continue
 		}
 		if !enrolled {
+			if refused && awaitRename(ctx, sess, pass.Generation) {
+				s.Log.Info("this session was named after the broker refused its old identity; enrolling it under its new name", "runtime_id", sess.RuntimeID())
+				continue
+			}
 			return
 		}
-		if !sess.setEnrolledAt(id, pass) {
+		if !sess.setEnrolledAt(id, pass.Generation) {
 			s.Log.Info("an enrollment arrived for a name this session no longer has; enrolling again under its new one",
 				"runtime_id", sess.RuntimeID(), "enrollment_id", id)
 			if !sess.adoptLapsed(id) {
@@ -1107,10 +1118,27 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		}
 		s.save()
 		s.Log.Info("session enrolled", "runtime_id", sess.RuntimeID(), "enrollment_id", id)
-		if !s.renewLoop(ctx, sess, lease, pass) {
+		if !s.renewLoop(ctx, sess, lease, pass.Generation) {
 			return
 		}
 	}
+}
+
+// awaitRename waits, once the broker has refused the session at generation for good, until the
+// session is named (Session.rename), and reports whether it was. A refusal answers the identity
+// the session asked under, so a session named after it enrolls under its new name. It reports
+// false once the session retires or ctx ends.
+func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
+	for sess.identity().Generation == generation {
+		select {
+		case <-sess.wakeCh():
+		case <-sess.stop:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 type confirmation int

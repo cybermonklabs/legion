@@ -592,6 +592,20 @@ func TestTheRowOfEachEnrollmentNamesThePrincipalCreateBoundItsNameTo(t *testing.
 			_, enr := carryEnrollment(t, svc, issuer, key, "pod", "name-of-a-launched-pod")
 			return svc, enr.ID
 		}, kubernetes.Principal(carryPodAccount)},
+		{"a pod a machine launched under a name", func(t *testing.T) (*Service, uuid.UUID) {
+			const fleetPod = "system:serviceaccount:fleet:worker"
+			if svc.ServicesByAccount == nil {
+				svc.ServicesByAccount = map[string]string{}
+			}
+			svc.ServicesByAccount[fleetPod] = machineFleet
+			launcher := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine-launcher")
+			enr, err := svc.Create(ctx, machineCredentialFor(t, svc, launcher, "tp-machine-launcher"), Enrollment{Kind: "pod", RuntimeID: "name-of-a-machine-pod",
+				Thumbprint: "tp-name-of-a-machine-pod", SessionID: str("name-of-a-machine-pod"), PodToken: mintPodToken(t, issuer, key, fleetPod, "name-of-a-machine-pod")})
+			if err != nil {
+				t.Fatalf("Create(pod a machine launched): %v", err)
+			}
+			return svc, enr.ID
+		}, kubernetes.Principal("system:serviceaccount:fleet:worker")},
 		{"a person's pod named for the session its Sandbox recorded", func(t *testing.T) (*Service, uuid.UUID) {
 			return pods.svc, pods.startInSandbox(t, sandboxPod{owner: adaPerson, name: "agent-0", uid: "pod-uid-recorded", session: recordedSession}).enr.ID
 		}, exchange.PersonPrincipal(adaPerson)},

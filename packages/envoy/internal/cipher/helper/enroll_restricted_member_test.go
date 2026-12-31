@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,10 +169,89 @@ func TestARefusalOfTheNameASessionHadLeavesTheEnrollmentItsNewNameHolds(t *testi
 	}
 }
 
+// A session the broker refused for good under the identity it had, and named after the refusal
+// (Registry.ClaimName), enrolls under its new name: the refusal answered its old identity, so it
+// neither keeps the session refused nor ends its enrolling (awaitRename), and the session goes
+// on to confirm the enrollment its new key holds.
+func TestASessionNamedAfterTheBrokerRefusedItsOldIdentityEnrollsUnderItsNewName(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollRestricted = true
+	srv, sess := enrollRefusedOnce(t, f, "", "", "RESTRICTED_MEMBER_ENROLLS_NOTHING")
+	renamed, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedEnrollment(f, "enr-of-the-new-name", thumbprintOf(t, renamed), SessionRuntimeID(testSessionID))
+
+	got := srv.Registry.ClaimName(sess, testSessionID, func(Record, bool) reclaimed {
+		return reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: renamed, EnrollmentID: "enr-of-the-new-name"}
+	})
+	if !got.Named {
+		t.Fatalf("ClaimName of the refused session: %+v; want it named", got)
+	}
+	if st := sess.snapshot(); st.State == "refused" {
+		t.Fatalf("the session named after the broker refused its old identity reads %+v; want it enrolling under its new name, not refused", st)
+	}
+	testwait.Until(t, "the session named after its refusal to confirm the enrollment its new key holds", func() (string, bool) {
+		st := sess.snapshot()
+		return fmt.Sprintf("the session reads %+v", st), st.State == "enrolled"
+	})
+	if st := sess.snapshot(); st.EnrollmentID != "enr-of-the-new-name" {
+		t.Fatalf("the session named after its refusal reads %+v; want it enrolled under enr-of-the-new-name, which its new key holds", st)
+	}
+}
+
+// A session named while its enroll call runs (Session.rename), and retired (Registry.Retire)
+// before the broker answers, makes no other enroll call: an enrollment that call got would be on
+// no record the helper keeps, as the record the session was parked under is already written.
+func TestASessionRetiredWhileItsEnrollCallRunsAsksNoMore(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollRestricted = true
+	gate, release := testGate(t)
+	f.enrollGate = gate
+	srv := refusingServer(t, f)
+	sess, err := newSession(os.Getpid(), 1, "testhost:1:1", "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Registry.Add(sess)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() {
+		srv.enrollLoop(ctx, sess)
+		close(done)
+	}()
+	waitFor(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.enrollArrivals >= 1
+	})
+	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), nil, "", "named while enrolling") {
+		t.Fatal("rename")
+	}
+	if !srv.Registry.Remove(sess) {
+		t.Fatal("retire the session")
+	}
+	release()
+
+	testwait.Receive(t, "the enroll loop of the retired session to return", done)
+	f.mu.Lock()
+	n := f.enrollArrivals
+	f.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the broker received %d enroll calls; want only the one made before the session was named and retired", n)
+	}
+}
+
 // enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none), holding the
 // enrollment inherited as one its record kept ("" for none), with its record saved, against f,
 // which refuses each enrollment with code, and fails t unless the loop asks the broker once and
-// ends, leaving the session refused, with no enrollment and the refusal as its last error.
+// then waits for the session to be named (awaitRename), leaving the session refused, with no
+// enrollment and the refusal as its last error.
 func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code string) (*Server, *Session) {
 	t.Helper()
 	srv := refusingServer(t, f)
@@ -194,10 +274,13 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code s
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan struct{})
+	started := make(chan uint64, 1)
 	go func() {
+		started <- goroutinetest.ID()
 		srv.enrollLoop(ctx, sess)
 		close(done)
 	}()
+	loop := testwait.Receive(t, "the enroll loop's goroutine to start", started)
 	arrivals := func() int {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -211,12 +294,19 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code s
 			return false
 		}
 	}
-	testwait.Until(t, "the enroll loop to return, or to make a second enroll call", func() (string, bool) {
-		ended, n := returned(), arrivals()
-		return fmt.Sprintf("%d enroll calls; the loop returned: %t", n, ended), ended || n >= 2
+	waiting := func() bool {
+		trace, live := goroutinetest.Trace(loop)
+		return live && strings.Contains(trace, ".awaitRename(")
+	}
+	testwait.Until(t, "the enroll loop to wait for a new name, to return, or to make a second enroll call", func() (string, bool) {
+		ended, parked, n := returned(), waiting(), arrivals()
+		return fmt.Sprintf("%d enroll calls; the loop returned: %t; it waits for a new name: %t", n, ended, parked), ended || parked || n >= 2
 	})
-	if !returned() {
-		t.Fatalf("the enroll loop is still retrying a session the broker refused %s: the broker received %d enroll calls, want one and the loop ended", code, arrivals())
+	if returned() {
+		t.Fatalf("the enroll loop of a session the broker refused %s returned; want it to wait for the session to be named, since the refusal answers only the identity it asked under", code)
+	}
+	if !waiting() {
+		t.Fatalf("the enroll loop is still retrying a session the broker refused %s: the broker received %d enroll calls, want one and the loop waiting for a new name", code, arrivals())
 	}
 	if n := arrivals(); n != 1 {
 		t.Fatalf("the broker received %d enroll calls for the refused session; want exactly one", n)

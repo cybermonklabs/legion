@@ -117,6 +117,11 @@ func (s *Session) rename(sessionID, runtimeID string, key *ecdsa.PrivateKey, enr
 		}
 	}
 	s.lapseLocked(reason)
+	select {
+	case <-s.refused:
+		s.refused = make(chan struct{})
+	default:
+	}
 	if enrollmentID != "" {
 		s.inheritLocked(enrollmentID)
 	}
@@ -209,18 +214,26 @@ func (s *Session) readyCh() <-chan struct{} {
 	return s.ready
 }
 
+func (s *Session) refusedCh() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused
+}
+
 func (s *Session) setError(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastError = msg
 }
 
-// refuseAt ends the session's enrolling for good, with reason as its last error, where the
-// session is still at generation, the identity the broker refused; it reports whether it did. A
-// session renamed since (Session.rename) asked under its old identity: the refusal answers that
-// one, so the session keeps what the rename gave it, as setEnrolledAt keeps no enrollment that
-// arrives for an old identity. A refused session keeps no enrollment id, so it signs nothing
-// under one it came back holding, which the broker no longer honoured when it was refused.
+// refuseAt ends the session's enrolling under its identity at generation, the identity the broker
+// refused for good, with reason as its last error, where the session is still at generation; it
+// reports whether it did. A session renamed since (Session.rename) asked under its old identity:
+// the refusal answers that one, so the session keeps what the rename gave it, as setEnrolledAt
+// keeps no enrollment that arrives for an old identity. A session named after its refusal
+// enrolls under its new name (awaitRename), as Session.rename opens a new refused channel. A
+// refused session keeps no enrollment id, so it signs nothing under one it came back holding,
+// which the broker no longer honoured when it was refused.
 func (s *Session) refuseAt(reason string, generation uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
