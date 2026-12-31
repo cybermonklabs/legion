@@ -3373,13 +3373,9 @@ impl World {
             seen.gaps.push(what.to_owned());
         }
         let span = unit.map_or(Ok(SHARED), |unit| state.spans.of(unit));
-        // Without both marks nobody knows all that a unit used, and no record of it is ever used. So it gets what is surely its own,
-        // and not all that the other units and the programs around them used, which can be a million files.
-        let of_unit = unit.and_then(|unit| state.spans.span_of(unit)).unwrap_or(SHARED);
-        let target = *span.as_ref().unwrap_or(&of_unit);
-        let is_nobodys = span.is_err() && target == SHARED;
+        let target = *span.as_ref().unwrap_or(&SHARED);
         seen.gaps.extend(span.err());
-        let (shared, is_more) = if is_nobodys { (vec![SHARED], false) } else { state.spans.shared_with(target) };
+        let (shared, is_more) = state.spans.shared_with(target);
         if is_more {
             seen.accepted
                 .insert(format!("{}: what other processes than its own used outside the units", crate::PLUG_IN));
