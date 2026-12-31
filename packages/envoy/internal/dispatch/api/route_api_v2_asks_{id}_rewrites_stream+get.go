@@ -27,7 +27,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:      &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
+		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, rewriteAskIDRefusal,
+			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
+		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

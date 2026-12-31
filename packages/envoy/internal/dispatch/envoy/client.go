@@ -343,11 +343,15 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// RefusalLogFields is the window that ended the call, which is Dispatch's own bound and holds none
+// of the listener's text (apirefusal.LogFields).
+func (e callWindowError) RefusalLogFields() []any { return []any{"call_window", e.window} }
+
 // EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
 // where err holds the call's window error, or is a request's transport failure whose wording
 // dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
 // while a response body is read, which its caller formats with %v, is not read back. It is
-// Dispatch's own bound, so a refusal may name it, where the call's error may carry the listener's
+// Dispatch's own bound, so a log line may name it, where the call's error may carry the listener's
 // text.
 func EndedWindow(err error) (string, bool) {
 	var named windowNamed
@@ -367,6 +371,9 @@ type windowNamed struct {
 }
 
 func (e windowNamed) Unwrap() error { return e.error }
+
+// RefusalLogFields is the window that ended the call, as callWindowError gives it.
+func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
