@@ -468,23 +468,37 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 	if len(source.wakes) > 0 {
 		// A ruleset change can change what each pull request's GitHub facts answer: a review
 		// decision or the runs a read kept answer the rules read with them. So the change drops the
-		// rules each observation was read under, which no reader then takes as current (the
-		// window's judgment, a workflow task's readiness, whose write trigger owes the task a new
-		// answer), and owes a readiness read of each pull request of the woken repositories, one
-		// with no observation yet too: the read stores facts only under rules read after this
-		// invalidation (storeReadinessSubject). Rows lock in key order, as every other writer of
-		// them takes them.
-		_, err := tx.Exec(ctx, `with owed as (
+		// rules each observation was read under and GitHub's review decision, which no reader then
+		// takes as current (the window's judgment, a workflow task's readiness, whose write trigger
+		// owes the task a new answer), and owes a readiness read of each pull request of the woken
+		// repositories, one with no observation yet too: the read stores facts only under rules
+		// read after this invalidation, and after the settle margin past it
+		// (storeReadinessSubject). Rows lock in key order, as every other writer of them takes
+		// them, facts rows first.
+		if _, err := tx.Exec(ctx, `with owed as (
 				select repo, number from pull_request_window_facts
 				where repo = any($3::text[])
 				order by repo, number for update),
 			invalidated as (
 				update pull_request_window_facts f
-				set github_readiness = jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb),
+				set github_readiness = jsonb_set(jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
 					github_readiness_invalidated_at = clock_timestamp()
 				from owed where f.repo = owed.repo and f.number = owed.number)
 			select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`,
-			MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes)
+			MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes); err != nil {
+			return err
+		}
+		// The repository's own fence holds the wake for a pull request with no facts row yet, whose
+		// first read may have begun before it, and times the settle margin. The rules recorded on
+		// the repository's row are unread until a read of them after the margin
+		// (mergewindow.recordBranchRules): until then the intake journals each status, not only
+		// those of the checks the old rules required.
+		_, err := tx.Exec(ctx, `with fenced as (
+				insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
+				select repo, 0, clock_timestamp(), '{}'::jsonb from unnest($1::text[]) repo
+				on conflict (repo, ruleset_id) do update set recorded_at = greatest(p.recorded_at, excluded.recorded_at))
+			update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
+			source.wakes)
 		return err
 	}
 	if source.owes != "" || source.readinessStatus != nil {

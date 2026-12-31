@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -21,6 +22,14 @@ func UnreadBranchRules(branch string) string {
 	return "the rules GitHub applies to " + branch
 }
 
+// RulesSettle is how long after a ruleset delivery (the merge window's readiness wake) a read of a
+// branch's rules may still answer the rules from before the change: GitHub can send the delivery
+// before its rules endpoint answers the changed rules. It is a margin chosen well above the lag
+// expected, not a lag GitHub states or one measured: until it has passed, no readiness read stores
+// facts (delivery's storeReadinessSubject), and a record of the rules does not make the
+// repository's rules read (recordBranchRules).
+const RulesSettle = 10 * time.Second
+
 // WithBranchRules is s judged under rules, the rules GitHub applies to its default branch now, or
 // under no rules where err says that read failed.
 //
@@ -28,10 +37,11 @@ func UnreadBranchRules(branch string) string {
 // pull request's GitHub observation stays as it was read: GitHub's review decision and the check
 // runs the read kept answer the rules read with them, so the window judges a pull request only
 // where those rules, of the same branch (a stack layer's come from its trunk), are the rules read
-// now (sameRequirements). Where they differ, the pull request's rules are unread
-// (UnreadReviewRules) until a readiness read under the rules GitHub applies now: an approval under
-// a rule of one approval says nothing of a rule of two, nor an approval of one reviewer team of a
-// rule that requires another, and the read kept no run of a check its rules did not require.
+// now (sameRequirements: the same Version, where the read now gives one). Where they differ, the
+// pull request's rules are unread (UnreadReviewRules) until a readiness read under the rules GitHub
+// applies now: an approval under a rule of one approval says nothing of a rule of two, nor an
+// approval of one reviewer team of a rule that requires another, and the read kept no run of a check
+// its rules did not require.
 //
 // After a failed read, s keeps no rules and its Unread names them, so the window judges no pull
 // request and the merge bot starts and lands nothing: an unread rule is unknown, not a pass.
@@ -65,14 +75,15 @@ func (s Snapshot) WithBranchRules(rules GitHubReadinessRules, err error) Snapsho
 }
 
 // sameRequirements reports whether read, the rules a pull request's GitHub facts were read under,
-// are live, the rules read now. Where both carry a Version, the Versions answer: a Version counts
+// are live, the rules read now. Where live carries a Version, the Versions answer: a Version counts
 // each rule's parameters, such as the team a review rule requires, which the rules' fields do not
-// hold, so rules of another Version are other rules. Where either has none (facts read before the
-// rules had a Version), read must require what live requires of the checks and the reviews: the
-// same required checks, the same Apps of each required check (a pin of a check no rule requires
-// asks nothing), and the same review rule.
+// hold, so rules of another Version are other rules, and so are rules read with no Version (by a
+// release before the rules had one), whose fields cannot show such a change either. Where live has
+// none (a reader that gives no Version), read must require what live requires of the checks and the
+// reviews: the same required checks, the same Apps of each required check (a pin of a check no rule
+// requires asks nothing), and the same review rule.
 func sameRequirements(read, live GitHubReadinessRules) bool {
-	if read.Checks.Version != "" && live.Checks.Version != "" {
+	if live.Checks.Version != "" {
 		return read.Checks.Version == live.Checks.Version
 	}
 	sorted := func(names []string) []string {
@@ -102,9 +113,11 @@ func sameRequirements(read, live GitHubReadinessRules) bool {
 //
 // A read that fails makes s unread and sets the next try of the call, a stored time of the pass
 // (classify): each failure in a row waits longer, as a failed token mint does, and a rate limit's
-// answer sets the wait. Until that time no pass reads the rules again, whatever wakes it: s is
-// unread by the failure, and the next try stays where it was. A read that answers records the rules
-// on the repository's row, where the intake reads which checks are required (recordBranchRules).
+// answer sets the wait. Until that time no pass of this evaluator reads the rules again, whatever
+// wakes it, and none decides (classify holds it): another replica may have read the rules since the
+// failure and decided under them, which unread rules of this one would replace. A read that answers
+// records the rules on the repository's row, where the intake reads which checks are required
+// (recordBranchRules).
 func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot) Snapshot {
 	if e.Rules == nil || s.rulesRead || s.DefaultBranch == "" {
 		return s
@@ -114,7 +127,7 @@ func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot
 	e.mu.Unlock()
 	if failed.err != nil && e.clock().Now().Before(failed.until) {
 		s = s.WithBranchRules(GitHubReadinessRules{}, failed.err)
-		s.rulesRetryAt = failed.until
+		s.rulesRetryAt, s.rulesWaiting = failed.until, true
 		return s
 	}
 	rules, err := e.Rules.ReadBranchRules(ctx, repo, s.DefaultBranch)
@@ -153,7 +166,11 @@ func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) tim
 
 // recordBranchRules writes rules on repo's row of merge_window_repositories where they differ from
 // the recorded ones. The window judges by the rules it read; the intake reads the row's required
-// checks to know which check runs to journal and which statuses can make a read due.
+// checks to know which check runs to journal and which statuses can make a read due. The write is
+// fenced by the generation of the lease of the pass that read the rules (duty.ExecFenced), so a
+// holder that lost the lease does not replace the rules its successor recorded. A ruleset wake made
+// the row's rules unread (reviews_read); a record within RulesSettle of the latest wake keeps them
+// unread, since its read may have answered the rules from before the change.
 func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules) error {
 	if e.Pool == nil {
 		return nil
@@ -167,15 +184,20 @@ func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, 
 		required = []string{}
 	}
 	reviews := rules.Reviews
-	_, err := e.Pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, e.Pool, `
+		with settled as (
+			select not exists (select from merge_window_readiness_policy_fences p
+				where p.repo = lower($1) and p.recorded_at > clock_timestamp() - $11::interval) as rules_read
+		)
 		update merge_window_repositories set required_checks = $3, required_check_apps = $4::jsonb, merge_queue = $5,
 			required_approving_review_count = $6, require_code_owner_review = $7, require_last_push_approval = $8,
-			required_review_thread_resolution = $9, required_reviewers = $10, reviews_read = true
+			required_review_thread_resolution = $9, required_reviewers = $10, reviews_read = settled.rules_read
+		from settled
 		where repo = lower($1) and default_branch = $2
 			and (required_checks, required_check_apps, merge_queue, required_approving_review_count, require_code_owner_review,
 				require_last_push_approval, required_review_thread_resolution, required_reviewers, reviews_read)
-			is distinct from ($3, $4::jsonb, $5, $6, $7, $8, $9, $10, true)`,
+			is distinct from ($3, $4::jsonb, $5, $6, $7, $8, $9, $10, settled.rules_read)`,
 		repo, branch, required, apps, rules.Checks.MergeQueue, reviews.Approvals, reviews.CodeOwners,
-		reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers)
+		reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, RulesSettle)
 	return err
 }

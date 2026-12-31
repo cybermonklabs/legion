@@ -281,7 +281,7 @@ func TestTheBootsProducerFollowsTheRulesGitHubAppliesNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := &bootRules{}
-	e := mergeWindowEvaluator(bootConfig{}, pool, client, 0, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil, rules)
+	e := mergeWindowEvaluator(bootConfig{}, pool, client, dispatchApp, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil, rules)
 	for i, row := range []struct {
 		mergeQueue bool
 		check      string

@@ -1636,20 +1636,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, g.rulesFailStatus, map[string]any{"message": "injected rules read failure"})
 			return
 		}
-		checks := make([]map[string]any, 0, len(g.requiredChecks))
-		for _, name := range g.requiredChecks {
-			if apps := g.requiredCheckApps[name]; len(apps) != 0 {
-				for _, app := range apps {
-					checks = append(checks, map[string]any{"context": name, "integration_id": app})
-				}
-			} else {
-				checks = append(checks, map[string]any{"context": name})
-			}
-		}
-		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
-		rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
-			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
-			"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
+		rules := g.rulesBody()
 		body, err := json.Marshal(rules)
 		if err != nil {
 			g.t.Error(err)

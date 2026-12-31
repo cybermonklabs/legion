@@ -1,12 +1,14 @@
 package mergewindowtest
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -83,6 +85,45 @@ func (g *GitHub) PinCheck(name string, apps ...int64) {
 	g.requiredCheckApps[name] = slices.Clone(apps)
 }
 
+// rulesBody is the rules GitHub applies to its default branch, as its rules endpoint answers them:
+// the required checks, each pinned to its Apps, and a pull_request rule. The caller holds g.mu.
+func (g *GitHub) rulesBody() []any {
+	checks := make([]map[string]any, 0, len(g.requiredChecks))
+	for _, name := range g.requiredChecks {
+		if apps := g.requiredCheckApps[name]; len(apps) != 0 {
+			for _, app := range apps {
+				checks = append(checks, map[string]any{"context": name, "integration_id": app})
+			}
+		} else {
+			checks = append(checks, map[string]any{"context": name})
+		}
+	}
+	rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
+	return append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
+		"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
+		"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
+}
+
+// rulesVersion is the Version a read of rulesBody gives (githubapp.BranchRulesOf), which a readiness
+// read records with the facts it reads under them. The caller holds g.mu.
+func (g *GitHub) rulesVersion() string {
+	body, err := json.Marshal(g.rulesBody())
+	if err != nil {
+		g.t.Error(err)
+		return ""
+	}
+	var rules []githubapp.BranchRuleEvidence
+	if err := json.Unmarshal(body, &rules); err != nil {
+		g.t.Error(err)
+		return ""
+	}
+	result, err := githubapp.BranchRulesOf(rules)
+	if err != nil {
+		g.t.Error(err)
+	}
+	return result.Version
+}
+
 // ReadGitHub records a targeted observation, without renewing repository-wide coverage.
 // Tests that deliver a raw event can stop before this read to exercise an invalidation.
 func (h *Harness) ReadGitHub(numbers ...int) {
@@ -128,6 +169,7 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 	pins := maps.Clone(g.requiredCheckApps)
 	required := slices.Clone(g.requiredChecks)
 	reviews := mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwnerReview}
+	version := g.rulesVersion()
 	read := make(map[int]mergewindow.GitHubReadiness, len(pulls))
 	for _, p := range pulls {
 		ref := p.BaseRef
@@ -137,7 +179,7 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 		o := mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: bases[p.BaseRef],
 			Review: p.ReviewDecision, Conflict: p.Mergeable, ReadAt: at,
 			Rules: &mergewindow.GitHubReadinessRules{Ref: ref, Required: required, Reviews: reviews, ReadAt: at,
-				Checks: mergewindow.BranchRules{Read: true, CheckApps: pins}}}
+				Checks: mergewindow.BranchRules{Read: true, CheckApps: pins, Version: version}}}
 		if runs, ok := g.headRollups[p.Head]; ok {
 			o.HeadChecks = &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: runs}
 		}

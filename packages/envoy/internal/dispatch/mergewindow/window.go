@@ -54,10 +54,12 @@ type Snapshot struct {
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
 	owedReadDue                  time.Time
-	// rulesRead is whether the decision read the rules of the default branch (WithBranchRules), and
-	// rulesRetryAt when a read that failed is tried again.
+	// rulesRead is whether the decision read the rules of the default branch (WithBranchRules),
+	// rulesRetryAt when a read that failed is tried again, and rulesWaiting whether the decision
+	// waits for that time without a read of its own (Evaluator.ReadBranchRules).
 	rulesRead    bool
 	rulesRetryAt time.Time
+	rulesWaiting bool
 	Published    []string
 	Bot          *BotFacts `json:",omitempty"`
 }

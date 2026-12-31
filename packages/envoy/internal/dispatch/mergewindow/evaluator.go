@@ -539,6 +539,12 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if mintHeld && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	}
+	// A pass that waits for the next try of a failed rules read has read no rules of its own: another
+	// replica may have read them since and decided under them. It decides nothing until its own read
+	// is due (ReadBranchRules).
+	if s.rulesWaiting && m.class == classDue {
+		m.class, m.wake = classHeld, sooner(m.wake, s.rulesRetryAt)
+	}
 	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
 }
