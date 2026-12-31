@@ -1698,10 +1698,10 @@ func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ApplyEdits(w, r, input, body)
+	s.ApplyEdits(w, r, input, body, model.RemovalNeedsNoToken)
 }
 
-func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte) {
+func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte, removal model.RemovalRule) {
 	if err := replaceFieldsRefusal(input.Ops, body); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1776,7 +1776,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, DocumentPrecondition(input.Precondition, input.DeleteCount))
+	precondition := DocumentPrecondition(input.Precondition, input.DeleteCount).WithRemoval(removal)
+	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, precondition)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

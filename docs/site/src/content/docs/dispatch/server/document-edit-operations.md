@@ -5,6 +5,7 @@ title: Document edit operations
 
 An `insert` or `move` quote anchor names a place rather than text to change, so it need not match a link's URL or title or pass the span-crossing checks for replacement text.
 An inline replacement whose `find` spells or crosses the markup of bold or italic text, and that leaves that text ending or starting with a space beside replacement text that cannot join the same span, is refused.
+A replacement or deletion whose `find` matches across an image, a footnote reference or inline HTML without writing it is refused, because the words around such an element read the same with and without it, and a token proves only that the document was read, not that the caller saw the element go.
 A replacement or deletion that spells a link it removes whole must match the stored URL and title, or it could remove a link another writer changed.
 A `find` that writes the link's address bare may not be compared with the stored URL, so read the block again and guard the edit with that read's token before you remove such a link.
 Compare a token in `unguarded_blocks` with the one that your own read listed, and never copy it into the guard unread: where they differ, or your own read with `?blocks=true` listed none, the block may have changed, been added or had no id yet at your read, so read the document again before you remove it.

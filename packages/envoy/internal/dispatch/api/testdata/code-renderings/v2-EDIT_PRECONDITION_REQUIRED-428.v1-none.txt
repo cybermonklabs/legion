@@ -1,0 +1,2 @@
+v2 problem v2 EDIT_PRECONDITION_REQUIRED 428, v1 none	428	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_precondition_required","title":"Precondition Required","status":428,"detail":"m","code":"EDIT_PRECONDITION_REQUIRED","error":"m"}
+v2 v2 EDIT_PRECONDITION_REQUIRED 428, v1 none	428	application/json	{}	{"code":"EDIT_PRECONDITION_REQUIRED","error":"m"}

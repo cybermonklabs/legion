@@ -774,6 +774,7 @@ go_test(
         "shutdown_hooks_test.go",
         "shutdown_test.go",
         "signal_test.go",
+        "skipped_element_test.go",
         "socket_admission_hooks_test.go",
         "socket_admission_test.go",
         "socket_caller_hooks_test.go",

@@ -4,8 +4,11 @@ package documents_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -45,6 +48,25 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			refused("a find across a link's edge", link.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "wrote this", "with": "wrote that"}},
 			}, http.StatusBadRequest, "FIND_CROSSES_SPAN")
+
+			for index, element := range []string{"![Chart](https://a.example/chart.png)", "[^n]", "<br>"} {
+				document := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("SKIP%d", index), "A find that skips an element",
+					"We ship alpha "+element+" beta today.\n\nThe note[^n].\n\n[^n]: A note.\n").PrimaryArtifactID
+				for _, op := range []map[string]any{{"op": "replace", "find": "alpha beta", "with": "gamma"}, {"op": "delete", "find": "alpha beta"}} {
+					name := fmt.Sprintf("a %s whose find skips %s", op["op"], element)
+					refusal := refused(name, document, map[string]any{"ops": []map[string]any{op}}, http.StatusBadRequest, "FIND_CROSSES_SPAN")
+					if !strings.Contains(refusal, strconv.Quote(element)) {
+						t.Errorf("%s: the refusal %q does not name %s", name, refusal, element)
+					}
+				}
+				whole := map[string]any{"op": "delete", "block": apitest.ReadDocumentPreconditionBlocks(t, handler, document)[0].ID}
+				response := edit(document, map[string]any{
+					"ops": []map[string]any{whole}, "precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, document).Token},
+				})
+				if got, want := testserver.DocumentMarkdown(t, handler, document), "The note[^n].\n\n[^n]: A note.\n"; response.Code != http.StatusOK || got != want {
+					t.Errorf("a delete of the block that holds %s: status=%d body=%s, document %q, want %q", element, response.Code, response.Body.String(), got, want)
+				}
+			}
 
 			typed := apitest.CreateInteractionIssue(t, handler, "TYPED", "Typed insert", apitest.TypedInsertSpec)
 			paragraph := testserver.ParagraphIDOf(t, handler, typed.PrimaryArtifactID, "The read succeeds.")
