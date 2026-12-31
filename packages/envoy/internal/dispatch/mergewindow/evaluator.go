@@ -491,7 +491,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
 	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
-	if since, err := storedMissingSince(ctx, lease, m.repo, m.now); err != nil {
+	if since, err := storedMissingSince(ctx, lease, m.repo); err != nil {
 		log.Error("dispatch: merge window: read the times facts are missing from", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 	} else {

@@ -153,3 +153,35 @@ func TestEndUnreadStacksMarksAStackUnreadForTheWait(t *testing.T) {
 		t.Errorf("missingSince kept %v; want only the stack of #1 since %s", kept, since["the stack of #1"])
 	}
 }
+
+// The time a stack has been missing from lasts while the stack stays unread, so its wait does not
+// start again: a pass judges only a window that changed, so the last judgement can be older than
+// twice the read bound while the stack stays unread, and the next judgement keeps that stack's time
+// (priorMissing) though it drops the others. A judgement that finds the stack read drops its time,
+// also where it keeps the other times for an unread merge bot (missingSince).
+func TestTheTimeAStackIsMissingFromLastsWhileItStaysUnread(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	from := now.Add(-time.Hour)
+	s := Snapshot{PullRequests: []PullRequest{
+		{Number: 1, Unread: []string{UnreadStack}, StackUnreadEnded: true},
+		{Number: 2, Unread: []string{UnreadStack}},
+		{Number: 4, StackKnown: true},
+	}}
+	stored := missingFacts{JudgedAt: now.Add(-2*GitHubReadBound - time.Minute), Since: map[string]time.Time{
+		"the stack of #1": from, "the stack of #2": from, "the stack of #4": from, "the checks of #3": from,
+	}}
+	want := map[string]time.Time{"the stack of #1": from, "the stack of #2": from}
+	if got := priorMissing(stored, s, now); !reflect.DeepEqual(got, want) {
+		t.Errorf("priorMissing after an old judgement = %v, want %v", got, want)
+	}
+	stored.JudgedAt = now.Add(-time.Minute)
+	if got := priorMissing(stored, s, now); !reflect.DeepEqual(got, stored.Since) {
+		t.Errorf("priorMissing after a recent judgement = %v, want %v", got, stored.Since)
+	}
+	s.Bot = &BotFacts{Unread: "the merge bot's groups"}
+	got := missingSince(s, Evaluation{}, stored.Since, now)
+	if _, kept := got["the stack of #4"]; kept || !got["the stack of #1"].Equal(from) || !got["the checks of #3"].Equal(from) {
+		t.Errorf("missingSince with the merge bot unread = %v; want the stack of #4 dropped, the stack of #1 and the checks of #3 since %s", got, from)
+	}
+}

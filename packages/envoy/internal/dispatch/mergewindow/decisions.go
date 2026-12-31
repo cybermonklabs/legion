@@ -89,10 +89,7 @@ type missingFacts struct {
 func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *member, s Snapshot, v Evaluation, now time.Time) time.Time {
 	var stored missingFacts
 	err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, m.repo).Scan(&stored)
-	prior := stored.Since
-	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
-		prior = nil
-	}
+	prior := priorMissing(stored, s, now)
 	missing := missingSince(s, v, prior, now)
 	if err == nil && len(stored.Since)+len(missing) > 0 {
 		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
@@ -116,6 +113,13 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	}
 	if len(lacked) > 0 {
 		maps.Copy(missing, prior)
+		// A stack read now is not missing, though the facts kept for an unread snapshot or merge bot
+		// carry its time, so a later failure of its read starts a new wait (endUnreadStacks).
+		for _, p := range s.PullRequests {
+			if stackReadNow(p) {
+				delete(missing, stackFactName(p.Number))
+			}
+		}
 	}
 	if !s.GiveWay {
 		for _, h := range v.Heads {
@@ -128,7 +132,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	// though no verdict may list it once the pull requests it holds in no outcome go on.
 	for _, p := range s.PullRequests {
 		if p.StackUnreadEnded {
-			lacked = append(lacked, fmt.Sprintf("the stack of #%d", p.Number))
+			lacked = append(lacked, stackFactName(p.Number))
 		}
 	}
 	for _, fact := range lacked {
@@ -141,19 +145,42 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
+// stackFactName is the unread fact a verdict lists for the unread stack of pull request n.
+func stackFactName(n int) string { return fmt.Sprintf("the stack of #%d", n) }
+
+// priorMissing is the times of stored that a judgement at now keeps (missingSince): each, where the
+// judgement that stored them is at most twice GitHubReadBound old, and else only those of the stacks
+// of s that are unread now. A pass judges only a window that changed, so a stack that stays unread
+// in a window that does not change outlasts that age, and its wait must not start again
+// (storedMissingSince, endUnreadStacks).
+func priorMissing(stored missingFacts, s Snapshot, now time.Time) map[string]time.Time {
+	if now.Sub(stored.JudgedAt) <= 2*GitHubReadBound {
+		return stored.Since
+	}
+	var kept map[string]time.Time
+	for _, p := range s.PullRequests {
+		since, known := stored.Since[stackFactName(p.Number)]
+		if known && !stackReadNow(p) {
+			if kept == nil {
+				kept = map[string]time.Time{}
+			}
+			kept[stackFactName(p.Number)] = since
+		}
+	}
+	return kept
+}
+
 // storedMissingSince is the times the repository's last judgement recorded the facts its verdicts
-// lacked from (merge_window_passes.missing_facts), nil where that judgement is older than twice
-// GitHubReadBound, as waitForFacts drops them.
-func storedMissingSince(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time) (map[string]time.Time, error) {
+// lacked from (merge_window_passes.missing_facts), whatever that judgement's age: a judgement drops
+// the time of a stack it finds read (missingSince), and a pass judges only a window that changed, so
+// a stack whose time is kept has been unread at each judgement since that time.
+func storedMissingSince(ctx context.Context, lease *pgxpool.Conn, repo string) (map[string]time.Time, error) {
 	var stored missingFacts
 	if err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, repo).Scan(&stored); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
-	}
-	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
-		return nil, nil
 	}
 	return stored.Since, nil
 }
@@ -167,7 +194,7 @@ func endUnreadStacks(s Snapshot, since map[string]time.Time, now time.Time, wait
 	for k := range s.PullRequests {
 		p := &s.PullRequests[k]
 		p.StackUnreadEnded = false
-		from, missing := since[fmt.Sprintf("the stack of #%d", p.Number)]
+		from, missing := since[stackFactName(p.Number)]
 		if !missing || stackReadNow(*p) {
 			continue
 		}

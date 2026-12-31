@@ -729,13 +729,18 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 }
 
 // staleStackDefaults is, for each fact of inputs that is the stack of a layer whose stack has stayed
-// unread for GitHubReadBound (StackUnreadEnded), the outcome that the replay takes for it where the
-// stack can hold no subject (0: GitHub answers no stack, so the layer lands on its base branch,
-// which is no run on the default branch for a layer above another), and -1 for each other fact.
+// unread for the fact wait (StackUnreadEnded), the outcome that the replay judges the other pull
+// requests by (staleStackWorlds), and -1 for each other fact. That outcome is 0: GitHub answers that
+// the layer is in no stack, so it lands alone on its base branch. A layer above another then lands
+// on no default branch and holds nothing, and a layer based on the default branch holds by its own
+// rank alone, as the window reads it now.
 func (w *window) staleStackDefaults(inputs []replayFact) [maxCompletionFacts]int {
 	var defaults [maxCompletionFacts]int
 	for k := range defaults {
 		defaults[k] = -1
+	}
+	if len(inputs) > maxCompletionFacts {
+		return defaults
 	}
 	for k, f := range inputs {
 		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded {
@@ -745,18 +750,21 @@ func (w *window) staleStackDefaults(inputs []replayFact) [maxCompletionFacts]int
 	return defaults
 }
 
-// staleStackWorlds is the outcomes that decide subject i: after GitHubReadBound, an unread stack
-// holds only its own layers (the layer, the layers below and above it, and the pull requests at its
-// head) and the pull requests that an outcome of it holds. So where every stack in stale (its
+// staleStackWorlds is the outcomes that decide subject i: after the fact wait, an unread stack holds
+// only its own layers (the layer, the layers below and above it, and the pull requests at its head)
+// and the pull requests that an outcome of it holds. So where every stack in stale (its
 // staleStackDefaults) that is not i's own holds i in no outcome, i is judged by the outcomes that
-// take each such stack at its default alone, and the others go on whatever places those stacks
-// would take once read. An outcome holds i by such a stack where, against the outcome that differs
-// from it only in those stacks, taken at their defaults, it holds i by another pull request,
-// cannot judge i, or makes i wait for a lower layer: then i is judged by every outcome, so it waits
-// for that stack. Without the outcome that differs only so (more facts or outcomes than the replay
-// tries), i is judged by every outcome too.
+// take each such stack at its default alone, and goes on whatever place those stacks would take
+// once read. An outcome holds i by such a stack where its verdict and that of the outcome that
+// differs from it only in those stacks, taken at their defaults, differ in more than a place under
+// the queue cap (staleHolds): then i is judged by every outcome, so it waits for that stack as
+// before the wait ended. Without the outcome that differs only so (more facts or outcomes than the
+// replay tries), i is judged by every outcome too.
 func (w *window) staleStackWorlds(i int, inputs []replayFact, stale [maxCompletionFacts]int, worlds []replayWorld,
 	verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
+	if len(worlds) == 0 || len(inputs) > maxCompletionFacts {
+		return worlds
+	}
 	var mask [maxCompletionFacts]bool
 	masked := false
 	for k, f := range inputs {
@@ -764,7 +772,7 @@ func (w *window) staleStackWorlds(i int, inputs []replayFact, stale [maxCompleti
 			mask[k], masked = true, true
 		}
 	}
-	if !masked || len(worlds) == 0 {
+	if !masked {
 		return worlds
 	}
 	atDefault := func(choices [maxCompletionFacts]int) [maxCompletionFacts]int {
@@ -800,10 +808,16 @@ func (w *window) staleStackWorlds(i int, inputs []replayFact, stale [maxCompleti
 }
 
 // staleHolds is whether verdict got, of an outcome that reads a stale stack otherwise than its
-// default, holds the subject by that stack against verdict want, of the outcome that differs only in
-// taking it at its default (staleStackWorlds).
+// default, and verdict want, of the outcome that differs only in taking it at its default
+// (staleStackWorlds), differ in more than a place under the queue cap: in kind, where either is
+// neither Free nor a wait for the cap (Held, Not judged, a wait for a lower layer, a conflict with
+// the base branch), in the lower layer waited for, or in a holder or a named pull request that got
+// has and want lacks. A difference in a cap place alone goes on, as the end of the wait means; a
+// hold that only the default outcome gives stays not judged, as before the wait ended.
 func staleHolds(got, want judgement) bool {
-	if got.kind != want.kind && (got.kind == Held || got.kind == NotJudged || got.kind == WaitsForLayer) {
+	goesOn := func(k VerdictKind) bool { return k == Free || k == Queued || k == WaitsForCap }
+	if !(goesOn(got.kind) && goesOn(want.kind)) &&
+		(got.kind != want.kind || got.kind == WaitsForLayer && got.lowerLayer != want.lowerLayer) {
 		return true
 	}
 	more := func(a, b []int) bool {

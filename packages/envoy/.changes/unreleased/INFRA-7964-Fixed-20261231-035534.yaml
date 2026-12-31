@@ -11,6 +11,8 @@ body: |-
   The replay now also names a possible holder that one of its outcomes names.
   A verdict names a possible holder only by a fact it lists as unread.
   While a pull request's own Dispatch issue is unread, the window no longer asks about a pull request with no Dispatch issue, nor waits for its facts, unless that pull request is in the queue, its queue place is unread, it is in flight, or a layer above it lends it or may lend it a higher rank, a layer in the queue whose stack is unread among them: at best the two ranks tie, and a tie holds nothing.
+  The replay now tries up to 64 outcomes of unread facts, not 16, and a replay of the same facts for another head reuses the outcomes where it tries the same stacks for them, so under a queue cap two upper layers whose stacks are unread, for which the merge bot has not answered, no longer leave the pull requests that conflict with them, and those below in the cap's order, not judged.
+  Once a layer's stack has stayed unread for 15 minutes, it holds only its own pull requests and those that one of its outcomes holds; every other pull request is judged as if GitHub had answered that the layer is in no stack, so it takes or waits for its place under the queue cap.
 time: 2026-12-31T03:55:34Z
 custom:
   Issue: INFRA-7964
