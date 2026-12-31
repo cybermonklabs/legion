@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -23,6 +23,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ApproveOnly:       true,
 	CreatesCredential: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.StateResponse{}, Request: credentialDecisionInput{}, OptionalRequest: true,
+		Status: http.StatusOK, Response: cipherwire.StateResponse{}, Request: credentialDecisionInput{}, OptionalRequest: true,
 	},
 })
