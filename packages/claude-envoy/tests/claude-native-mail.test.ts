@@ -396,6 +396,27 @@ test.each([
   ])
 })
 
+test("a topic in two spellings is two topics of Envoy's list, and the ended one stays away after a restart", async () => {
+  const full = "notifications.dispatch.issue.CORE.CORE-1.message"
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, full] })
+  const followed = first.envoy.library.changes.length
+  expect(await tool(first, "envoy_unsubscribe", { topics: [ISSUE_MESSAGE_TOPIC] })).toEqual({
+    removed: [ISSUE_MESSAGE_TOPIC],
+    kept: [],
+  })
+  expect(first.envoy.library.changes.slice(followed)).toMatchObject([
+    { topic: ISSUE_MESSAGE_TOPIC, kind: "unfollow" },
+  ])
+  const mail = agentMail("card-short", { topic: ISSUE_MESSAGE_TOPIC })
+  expect(await first.envoy.library.give("m-1", mail)).toBe("handled")
+  expect(await first.machine.shown(wordsOf("card-short"))).toBe(1)
+  await first.process.kill()
+  const again = await startNative({ machine: first.machine })
+  expect(await tool(again, "envoy_unsubscribe", {})).toMatchObject({ removed: [full] })
+  expect(again.envoy.library.changes).toMatchObject([{ topic: full, kind: "unfollow" }])
+})
+
 test("a follow keeps its id when the session registers again before its list comes", async () => {
   const run = await startUnlisted()
   await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })

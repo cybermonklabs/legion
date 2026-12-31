@@ -654,6 +654,34 @@ describe("one list of topics", () => {
   );
 });
 
+test(
+  "a topic in two spellings is two topics of Envoy's list, and the ended one stays away after a restart",
+  inRow(async () => {
+    const short = "notifications.dispatch.issue.LEGION-7";
+    const full = "notifications.dispatch.issue.LEGION.LEGION-7";
+    const { host, envoy } = await start("two-spellings");
+    await host.follow([short, full]);
+    const followed = envoy.library.changes.length;
+    expect((await host.unfollow(short)).details).toEqual({ removed: [short], kept: [] });
+    expect(envoy.library.changes.slice(followed)).toMatchObject([
+      { topic: short, kind: "unfollow" },
+    ]);
+    const mail = sessionMail("to the issue", { topic: short });
+    expect(await envoy.library.give("m-1", mail)).toBe("handled");
+    expect(host.shown("words to the issue")).toHaveLength(1);
+    const { host: back, envoy: next } = await startAgain(
+      "two-spellings-again",
+      host,
+      new StandInEnvoy(),
+      "all"
+    );
+    expect((await back.callTool("envoy_unsubscribe", {})).details).toMatchObject({
+      removed: [full],
+    });
+    expect(next.library.changes).toMatchObject([{ topic: full, kind: "unfollow" }]);
+  })
+);
+
 describe("a topic followed before Envoy has given a list", () => {
   const OTHER = "notifications.team.beta";
 
