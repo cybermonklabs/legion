@@ -122,6 +122,7 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
         "told_resume_gap_test.go",
+        "window_row_replaced_test.go",
     ],
     deadline = 60,  # keep
     embed = [":session"],

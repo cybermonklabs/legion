@@ -23695,12 +23695,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAGithubRatePublishIsTheMessageTheIntakePlanDefines"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestSameCaseFollowsRunfilesSymlinksAndNoCopy"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	go	["TestTheMigrationsApplyBeforeTheCIStreamExists"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	go	["TestTwoRunnersApplyEachVersionOnceUnderTheKey"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test	go	["TestGithubUseViewsGiveTheHandCount"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_49_test	go	["TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	go	["TestTheReaderRolesReadTheStoreUnderTheirLimits"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	go	["TestTheRunnerRecordsWhenItAppliedEachVersion"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_7_test	go	["TestLegionReaderReadsTheTimelineOfAPublicProjectAlone"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_prs_test	go	["TestAnIssuesPullRequestsKeepEveryCreditedPullRequest"]	120	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	go	["TestNoLossControls"]	480	-
