@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
+	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 var leafCalls = map[string][]string{
@@ -20,7 +22,7 @@ func leafRig(t *testing.T) *envoyopstest.Rig {
 	t.Helper()
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	scriptMessages(r)
-	r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB))
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Header: http.Header{listenerwire.SessionsTotalHeader: {"1"}}, Body: `[{"session_id":"` + sessionB + `"}]`})
 	return r
 }
 
