@@ -349,6 +349,19 @@ async function handedOver(
   }
 }
 
+test.each(["card", "person's message"] as const)(
+  "a %s that the mod gives back is not handled, so Envoy sends it again",
+  async (kind) => {
+    const { end, session } = await handedOver(kind)
+    session.observe({
+      kind: "rows-given-back",
+      uuids: kind === "card" ? ["held-1"] : [],
+      messageIds: kind === "card" ? [] : ["message-1"],
+    })
+    await expect(end).rejects.toThrow("Claude Code refused the message's row")
+  },
+)
+
 const promptOf = (token: string) =>
   ({ token, uuid: "row-1", door: "prompt", submitted: true, phase: "before-next" }) as const
 

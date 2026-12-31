@@ -150,11 +150,19 @@ export interface DeliveredMessage {
   readonly end?: Promise<MessageEnd>
 }
 
+type RowEnd = "taken" | "let go" | "given back"
+
 interface OpenMessage {
   readonly messageId?: string
   row?: string
   readonly end: PromiseWithResolvers<MessageEnd>
 }
+
+const ROW_ENDS: ReadonlyMap<ModEvent["kind"], RowEnd> = new Map<ModEvent["kind"], RowEnd>([
+  ["rows-read", "taken"],
+  ["rows-let-go", "let go"],
+  ["rows-given-back", "given back"],
+])
 
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
@@ -353,7 +361,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const open = new Set<OpenMessage>()
-  const endedRows = new Map<string, "taken" | "let go">()
+  const endedRows = new Map<string, RowEnd>()
 
   const opened = (messageId?: string): OpenMessage => {
     const message: OpenMessage = {
@@ -374,12 +382,17 @@ export function modSession(options: ModSessionOptions): ModSession {
     message.end.reject(error)
   }
 
+  const endRow = (message: OpenMessage, end: RowEnd): void => {
+    if (end !== "given back") close(message, end)
+    else fail(message, new NoteRefused("Claude Code refused the message's row"))
+  }
+
   const waitForRow = (message: OpenMessage, row: string): void => {
     message.row = row
     const end = endedRows.get(row)
     if (end === undefined) return
     endedRows.delete(row)
-    close(message, end)
+    endRow(message, end)
   }
 
   const observeEnds = (event: ModEvent): void => {
@@ -387,12 +400,20 @@ export function modSession(options: ModSessionOptions): ModSession {
       open.clear()
       endedRows.clear()
     }
-    if (event.kind === "rows-read" || event.kind === "rows-let-go") {
-      const end = event.kind === "rows-read" ? "taken" : "let go"
+    const rowEnd = ROW_ENDS.get(event.kind)
+    if (rowEnd !== undefined && "uuids" in event) {
       for (const uuid of event.uuids) {
         const ended = [...open].find(({ row }) => row === uuid)
-        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, end, CLAIMED_ROWS_MAX)
-        else close(ended, end)
+        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
+        else endRow(ended, rowEnd)
+      }
+    }
+    if (event.kind === "rows-given-back") {
+      for (const message of [...open]) {
+        const { messageId } = message
+        if (messageId !== undefined && event.messageIds.includes(messageId)) {
+          endRow(message, "given back")
+        }
       }
     }
     if (event.kind === "turn-complete") {

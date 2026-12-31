@@ -368,6 +368,7 @@ export function createRecordedUserTurns<Effort>(
             const uuid = personInputUuid(identity)
             let end: DeliveredMessage["end"]
             let named: string | undefined
+            let attempted = false
             const unsaved = Promise.withResolvers<never>()
             unsaved.promise.catch(() => undefined)
             let isStopped = false
@@ -397,7 +398,6 @@ export function createRecordedUserTurns<Effort>(
                 admit()
                 return "taken"
               }
-              let attempted = false
               const mayWrite = async (): Promise<void> => {
                 checked()
                 if (isStopped) throw new Error("a Stop ended this message")
@@ -504,6 +504,9 @@ export function createRecordedUserTurns<Effort>(
                 }
                 stop = result
               } catch (error) {
+                if (error instanceof NoteRefused && attempted) {
+                  await runtime.attemptRefused(identity)
+                }
                 if (!(error instanceof ChangedWordsError)) throw error
                 await postFinal({ error: error.message })
                 return { kind: "refused", shown: false, reason: error.message }

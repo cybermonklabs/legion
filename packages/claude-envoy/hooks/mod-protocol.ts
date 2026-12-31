@@ -268,6 +268,11 @@ export type ModEvent =
   | { readonly kind: "command-complete"; readonly token: string }
   | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
   | {
+      readonly kind: "rows-given-back"
+      readonly uuids: readonly string[]
+      readonly messageIds: readonly string[]
+    }
+  | {
       readonly kind: "append"
       readonly uuid: string
       readonly at?: number
