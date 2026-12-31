@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -50,9 +54,12 @@ var repairSyntheticIssues = []repairIssue{
 	{Key: "ACME-941", Status: "todo", Parent: new("ZETA-2001")},
 	{Key: "ACME-951", Status: "done"},
 	{Key: "ZETA-2002", Status: "todo", Parent: new("ACME-951")},
+	{Key: "ACME-961", Status: "icebox"},
+	{Key: "ACME-962", Status: "done", Parent: new("ACME-961")},
+	{Key: "ACME-963", Status: "todo", Parent: new("ACME-962")},
 }
 
-var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
+var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ACME-962", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
 
 func repairMovedIn(projects ...string) []string {
 	var moved []string
@@ -126,7 +133,7 @@ func newRepairRig(t *testing.T) repairRig {
 }
 
 func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error {
-	rule, err := api.NewParentStatusRule(ctx, deps.Store.Pool, projects)
+	rule, err := apiMoveIssues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
 	}
@@ -284,7 +291,13 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	ask := apitest.CreateSessionAsk(t, rig.Handler, asked, "Is this still needed?")
 	rig.File(t, "Open child of the asked issue", "todo", asked)
 	apitest.SetIssueStatus(t, rig.Handler, asked, "done")
-	if got := testserver.ReadBlockAsk(t, rig.Handler, ask); got.State == "open" {
+	readAsk := func() askroutes.AskRead {
+		t.Helper()
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
+		apitest.RequireTaken(t, "read the ask "+ask, response, http.StatusOK)
+		return apitest.DecodeBody[askroutes.AskRead](t, response)
+	}
+	if got := readAsk().Ask; got.State == "open" {
 		t.Fatalf("the close of %s left its ask %s open, want it withdrawn", asked, ask)
 	}
 	var after int64
@@ -292,7 +305,7 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 		t.Fatalf("read the last event: %v", err)
 	}
 	rig.repair(t, "ACME", "ZETA")
-	if got := testserver.ReadBlockAsk(t, rig.Handler, ask); got.State != "open" {
+	if got := readAsk().Ask; got.State != "open" {
 		t.Errorf("the ask %s that the close of %s withdrew is %s after the repair, want it open again", ask, asked, got.State)
 	}
 
@@ -481,16 +494,16 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
-	rule, err := api.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
+	rule, err := apiMoveIssues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
 	if err != nil {
 		t.Fatalf("make the rule: %v", err)
 	}
-	repairs, err := api.ReadParentStatusRepairsForTest(t.Context(), rig.Database.Pool, rule)
+	repairs, err := usecases.ReadParentStatusRepairsForTest(t.Context(), rig.Database.Pool, rule)
 	if err != nil {
 		t.Fatalf("read the repair's candidates: %v", err)
 	}
-	index := slices.IndexFunc(repairs, func(repair api.ParentStatusRepairForTest) bool {
-		return api.ParentStatusRepairKeyForTest(&repair) == "ACME-921"
+	index := slices.IndexFunc(repairs, func(repair usecases.ParentStatusRepairForTest) bool {
+		return usecases.ParentStatusRepairKeyForTest(&repair) == "ACME-921"
 	})
 	if index < 0 {
 		t.Fatalf("the repair's candidates %+v hold no ACME-921", repairs)
@@ -502,7 +515,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	deps := rig.Deps
 	deps.ParentStatusRule = rule
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
-	written, err := api.ServerWriteIssueForTest(s, t.Context(), api.ParentStatusRepairCallForTest(repairs[index], t.Context()))
+	written, err := api.ServerWriteIssueForTest(s, t.Context(), usecases.ParentStatusRepairCallForTest(repairs[index], t.Context()))
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}

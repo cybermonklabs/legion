@@ -56,7 +56,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	third := settledAskOf(t, previous, issue, "third")
 	fourth := settledAskOf(t, previous, issue, "fourth")
 	answerThrough(t, previous, first, "Ship", "Ship the first now.")
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
 		if state, _, _ := nodeAnswerOf(t, ctx, builds, first); state == asks.StateAnswered {
 			break
@@ -72,7 +72,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	home := t.TempDir()
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 	proseVersion, prose := latestVersionOf(t, current, spec)
 	if !strings.Contains(prose, "behind a switch") {
 		t.Fatalf("the settled prose edit is missing from version %d:\n%s", proseVersion, prose)
@@ -81,7 +81,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/decline", `{"note":"Not this release."}`, http.StatusOK)
 	current.call(t, http.MethodPost, "/api/v1/asks/"+fourth+"/resolve", `{"kind":"resolved","reason":"Settled in the thread."}`, http.StatusOK)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 
 	cli := builds.previousCLI()
 	cli.runOK(t, current, builds.currentName(), home, "claim", "--issue", issue)
@@ -160,7 +160,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	statesAnswers := previousStatesAnswersOnAskNodes(t, ctx, builds)
 	t.Logf("the %s states a person's answer on the ask's node as it records it: %t", builds.previousName(), statesAnswers)
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
-	issue, spec, ship := answeredThroughThePrevious(t, ctx, builds, "PRW", "The window before the catch-up", "An answered ask")
+	issue, spec, ship := answeredThroughThePrevious(t, builds, "PRW", "The window before the catch-up", "An answered ask")
 
 	answeredVersion, answeredMarkdown := latestVersionOf(t, previous, spec)
 	answeredTree, err := pmdoc.ParseRendering(answeredMarkdown)
@@ -197,7 +197,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	home := t.TempDir()
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 	number, markdown := latestVersionOf(t, current, spec)
 	if number <= answeredVersion || !strings.Contains(markdown, "behind a switch") {
 		t.Fatalf("the spec's latest version is %d, want one newer than %d that holds the agent's change:\n%s", number, answeredVersion, markdown)
@@ -238,12 +238,12 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 
 func previousStatesAnswersOnAskNodes(t *testing.T, ctx context.Context, builds *twoBuilds) bool {
 	t.Helper()
-	_, _, ask := answeredThroughThePrevious(t, ctx, builds, "PRP", "Whether the previous build states answers on ask nodes", "An ask the previous build answers alone")
+	_, _, ask := answeredThroughThePrevious(t, builds, "PRP", "Whether the previous build states answers on ask nodes", "An ask the previous build answers alone")
 	state, _, _ := nodeAnswerOf(t, ctx, builds, ask)
 	return state == asks.StateAnswered
 }
 
-func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBuilds, prefix, projectName, issueTitle string) (issue, spec, ask string) {
+func answeredThroughThePrevious(t *testing.T, builds *twoBuilds, prefix, projectName, issueTitle string) (issue, spec, ask string) {
 	t.Helper()
 	previous := builds.previous()
 	project := uniqueProjectKey(t, prefix)
@@ -251,7 +251,7 @@ func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBu
 	issue, spec = previous.createIssueIn(t, project, issueTitle, answeredBeforeTheCatchUpSpec)
 	ask = settledAskOf(t, previous, issue, "ship")
 	answerThrough(t, previous, ask, "Ship", "Ship it now.")
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 	return issue, spec, ask
 }
 
@@ -285,24 +285,6 @@ func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text strin
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		jsonBody(t, map[string]any{"selected": []string{selected}, "text": text, "expected_edited_at": nil}), http.StatusOK)
-}
-
-func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuilds, artifactID string) {
-	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		var owed bool
-		if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
-			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
-		}
-		if !owed {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s still owes a settlement after 60s", artifactID)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }
 
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {
