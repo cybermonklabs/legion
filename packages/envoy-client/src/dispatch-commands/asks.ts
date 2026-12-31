@@ -735,7 +735,9 @@ async function prepareEdit(
 
 export async function editAskDryRun(context: DryRunContext): Promise<DryRunVerdict> {
   const { tool, args, pictures } = context;
-  if (!editAsksTheServer(args)) return { kind: "passed" };
+  // The call reads the ask for a change of the reference or the pictures, and refuses it for a
+  // block-backed ask (ASK_BLOCK_TEXT); the dry run reads it too, so it gives the same answer.
+  if (args.images === undefined && args.ref === undefined) return { kind: "passed" };
   return dryRunCheck("ask edit", async () => {
     const actor = await context.actor();
     const session = actor.id === "unknown" ? undefined : actor.id;

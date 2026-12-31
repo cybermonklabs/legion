@@ -1309,6 +1309,28 @@ describe("asks check their pictures before any upload", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  test("an ask block refuses --ref with --question in the call and in its dry run, before any write", async () => {
+    const block = {
+      block_id: "route-choice",
+      block_artifact: { id: "source-document", primary: true, slug: "spec" },
+    };
+    const called = editDispatch("Which route is open now?", { fields: block });
+    const dry = editDispatch("Which route is open now?", { fields: block });
+    const edit = { ask: ASK_ID, question: REWORDED, ref: OLD_REF };
+
+    const failure = await refusal(run("dispatch_edit_ask", edit, called.fetchImpl));
+    const verdict = await dryRun("dispatch_edit_ask", edit, dry.fetchImpl);
+
+    for (const refused of [failure, verdict.kind === "refused" ? verdict.refusal : verdict]) {
+      expect(refused).toBeInstanceOf(ToolInputError);
+      expect((refused as ToolInputError).problems[0]).toStartWith("ASK_BLOCK_TEXT:");
+    }
+    for (const server of [called, dry]) {
+      expect(server.requests).toEqual([`GET ${ASK_ROUTE}`]);
+      expect(server.patched).toEqual([]);
+    }
+  });
+
   test("edit-ask --image's dry run on a server with the edit preflight sends the preflight and uploads nothing", async () => {
     const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
       listed: [EDIT_PREFLIGHT_ROUTE],
