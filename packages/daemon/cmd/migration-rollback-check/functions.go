@@ -5,6 +5,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,17 +25,87 @@ import (
 
 // schemaFunction is a function or procedure of the schema after the migrations the check has read.
 type schemaFunction struct {
-	// name is the function's name as written, with the types of its arguments.
+	// schema, routine and args are the identity by which PostgreSQL matches the function: its schema,
+	// its name, and the types of its input arguments. resolved says the check read each of them; a
+	// %TYPE argument names the type of a column, which it does not read.
+	schema, routine string
+	args            []string
+	resolved        bool
+	// name is the function's name, after its schema where that is not public, with its argument types.
 	name string
-	// key is the name without a schema and the argument types, which CREATE OR REPLACE and DROP match.
-	key  string
-	base string
 	// variables holds the names the body can read as a parameter or a PL/pgSQL variable.
 	variables map[string]bool
 	// queries are the SQL statements and expressions the body runs.
 	queries []*pgquery.Node
 	// unread says why the check cannot read the body, or is "".
 	unread string
+}
+
+func (f *schemaFunction) key() string {
+	return f.schema + "." + f.routine + "(" + strings.Join(f.args, ", ") + ")"
+}
+
+// catalog holds the functions of the schema by identity. A function whose identity the check cannot
+// read, or that a DROP, RENAME or SET SCHEMA can name without the check telling which function it
+// names, stays under a key that no statement names, so that its body stays read.
+type catalog struct {
+	functions map[string]*schemaFunction
+	lost      int
+}
+
+// put adds a function, in place of any function of its identity.
+func (c *catalog) put(f *schemaFunction) {
+	f.name = f.routine + "(" + strings.Join(f.args, ", ") + ")"
+	if f.schema != "public" {
+		f.name = f.schema + "." + f.name
+	}
+	if !f.resolved {
+		c.lost++
+		c.functions[fmt.Sprintf("?%d %s", c.lost, f.name)] = f
+		return
+	}
+	c.functions[f.key()] = f
+}
+
+// named returns the keys of the functions that a DROP, RENAME or SET SCHEMA of object can name, and
+// whether it names exactly one of them: the one of its schema, name and argument types, or, where it
+// names no argument types, the one function of its name in its schema. A name without a schema is in
+// public, the schema that the migrations' search path finds first.
+func (c *catalog) named(object *pgquery.ObjectWithArgs) ([]string, bool) {
+	schema, routine := qualifiedName(object.GetObjname())
+	if !object.GetArgsUnspecified() {
+		target := &schemaFunction{schema: schema, routine: routine, resolved: true}
+		for _, argument := range object.GetObjargs() {
+			name, ok := typeName(argument.GetTypeName())
+			target.args = append(target.args, name)
+			target.resolved = target.resolved && ok
+		}
+		if _, ok := c.functions[target.key()]; ok && target.resolved {
+			return []string{target.key()}, true
+		}
+	}
+	var keys []string
+	for key, f := range c.functions {
+		if f.schema == schema && f.routine == routine {
+			keys = append(keys, key)
+		}
+	}
+	return keys, object.GetArgsUnspecified() && len(keys) == 1
+}
+
+// move gives the function under key a new schema and name. Where the check cannot tell which function
+// a statement names, it keeps each one it can name, under a key that no statement names.
+func (c *catalog) move(keys []string, one bool, schema, routine string) {
+	for _, key := range keys {
+		f := c.functions[key]
+		delete(c.functions, key)
+		if one {
+			f.schema, f.routine = cmp.Or(schema, f.schema), cmp.Or(routine, f.routine)
+		} else {
+			f.resolved = false
+		}
+		c.put(f)
+	}
 }
 
 // addedName is a column name that a candidate migration gives a table: a column it adds, or the new
@@ -72,23 +143,23 @@ func functionNameChanges(previous string, sqls []string) ([][]columnChange, erro
 	if err != nil {
 		return nil, fmt.Errorf("read the previous release's migrations at %s: %w", previous, err)
 	}
-	functions := map[string]*schemaFunction{}
+	functions := &catalog{functions: map[string]*schemaFunction{}}
 	for _, name := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		tree, err := pgquery.Parse(files[name])
 		if err != nil {
 			return nil, fmt.Errorf("parse the previous release's migration %s: %w", name, err)
 		}
-		readFunctions(functions, tree, files[name])
+		functions.read(tree, files[name])
 	}
 	for i, tree := range parsed {
 		if tree != nil {
-			readFunctions(functions, tree, sqls[i])
+			functions.read(tree, sqls[i])
 		}
 	}
-	keys := slices.Sorted(maps.Keys(functions))
+	keys := slices.Sorted(maps.Keys(functions.functions))
 	for _, a := range added {
 		for _, key := range keys {
-			if change, ok := functions[key].change(a.column); ok {
+			if change, ok := functions.functions[key].change(a.column); ok {
 				changes[a.migration] = append(changes[a.migration], change)
 			}
 		}
@@ -145,45 +216,60 @@ func previousMigrations(ref string) (map[string]string, error) {
 	}
 }
 
-// readFunctions applies a migration's CREATE FUNCTION, CREATE PROCEDURE and DROP statements to
-// functions. A DROP that names no argument types drops each function of that name.
-func readFunctions(functions map[string]*schemaFunction, tree *pgquery.ParseResult, sql string) {
+// read applies a migration's CREATE FUNCTION and CREATE PROCEDURE statements, its DROP, RENAME and SET
+// SCHEMA of a function, procedure or routine, and its RENAME and DROP CASCADE of a schema to the
+// catalog. A DROP that the check cannot match to one function drops none.
+func (c *catalog) read(tree *pgquery.ParseResult, sql string) {
+	routine := func(kind pgquery.ObjectType) bool {
+		return kind == pgquery.ObjectType_OBJECT_FUNCTION || kind == pgquery.ObjectType_OBJECT_PROCEDURE || kind == pgquery.ObjectType_OBJECT_ROUTINE
+	}
+	inSchema := func(schema string) []string {
+		var keys []string
+		for key, f := range c.functions {
+			if f.schema == schema {
+				keys = append(keys, key)
+			}
+		}
+		return keys
+	}
 	for _, statement := range tree.GetStmts() {
 		stmt := statement.GetStmt()
-		if create := stmt.GetCreateFunctionStmt(); create != nil {
-			f := readFunction(create, statementText(sql, statement))
-			functions[f.key] = f
-			continue
-		}
-		drop := stmt.GetDropStmt()
-		switch drop.GetRemoveType() {
-		case pgquery.ObjectType_OBJECT_FUNCTION, pgquery.ObjectType_OBJECT_PROCEDURE, pgquery.ObjectType_OBJECT_ROUTINE:
-		default:
-			continue
-		}
-		for _, object := range drop.GetObjects() {
-			target := object.GetObjectWithArgs()
-			base := lastName(target.GetObjname())
-			if target.GetArgsUnspecified() {
-				for key, f := range functions {
-					if f.base == base {
-						delete(functions, key)
-					}
+		drop, rename, move := stmt.GetDropStmt(), stmt.GetRenameStmt(), stmt.GetAlterObjectSchemaStmt()
+		switch {
+		case stmt.GetCreateFunctionStmt() != nil:
+			c.put(readFunction(stmt.GetCreateFunctionStmt(), statementText(sql, statement)))
+		case drop != nil && routine(drop.GetRemoveType()):
+			for _, object := range drop.GetObjects() {
+				if keys, one := c.named(object.GetObjectWithArgs()); one {
+					delete(c.functions, keys[0])
 				}
-				continue
 			}
-			var types []string
-			for _, argument := range target.GetObjargs() {
-				types = append(types, typeName(argument.GetTypeName()))
+		case drop != nil && drop.GetRemoveType() == pgquery.ObjectType_OBJECT_SCHEMA && drop.GetBehavior() == pgquery.DropBehavior_DROP_CASCADE:
+			for _, object := range drop.GetObjects() {
+				for _, key := range inSchema(object.GetString_().GetSval()) {
+					delete(c.functions, key)
+				}
 			}
-			delete(functions, base+"("+strings.Join(types, ", ")+")")
+		case rename != nil && routine(rename.GetRenameType()):
+			keys, one := c.named(rename.GetObject().GetObjectWithArgs())
+			c.move(keys, one, "", rename.GetNewname())
+		case rename != nil && rename.GetRenameType() == pgquery.ObjectType_OBJECT_SCHEMA:
+			for _, key := range inSchema(rename.GetSubname()) {
+				f := c.functions[key]
+				delete(c.functions, key)
+				f.schema = rename.GetNewname()
+				c.put(f)
+			}
+		case move != nil && routine(move.GetObjectType()):
+			keys, one := c.named(move.GetObject().GetObjectWithArgs())
+			c.move(keys, one, move.GetNewschema(), "")
 		}
 	}
 }
 
 func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFunction {
-	f := &schemaFunction{base: lastName(create.GetFuncname()), variables: map[string]bool{}}
-	var types []string
+	f := &schemaFunction{resolved: true, variables: map[string]bool{}}
+	f.schema, f.routine = qualifiedName(create.GetFuncname())
 	parameters := map[string]bool{}
 	for _, node := range create.GetParameters() {
 		parameter := node.GetFunctionParameter()
@@ -191,17 +277,13 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 		case pgquery.FunctionParameterMode_FUNC_PARAM_OUT, pgquery.FunctionParameterMode_FUNC_PARAM_TABLE:
 			continue
 		}
-		types = append(types, typeName(parameter.GetArgType()))
+		name, ok := typeName(parameter.GetArgType())
+		f.args = append(f.args, name)
+		f.resolved = f.resolved && ok
 		if parameter.GetName() != "" {
 			parameters[parameter.GetName()] = true
 		}
 	}
-	var written []string
-	for _, name := range create.GetFuncname() {
-		written = append(written, name.GetString_().GetSval())
-	}
-	f.key = f.base + "(" + strings.Join(types, ", ") + ")"
-	f.name = strings.Join(written, ".") + "(" + strings.Join(types, ", ") + ")"
 	var language string
 	var body []string
 	for _, option := range create.GetOptions() {
@@ -525,10 +607,32 @@ func lastName(names []*pgquery.Node) string {
 	return names[len(names)-1].GetString_().GetSval()
 }
 
-func typeName(name *pgquery.TypeName) string {
-	written := lastName(name.GetNames())
-	if name.GetPctType() {
-		written += "%type"
+// qualifiedName returns the schema and the name of a function's qualified name, with public for a name
+// without a schema.
+func qualifiedName(names []*pgquery.Node) (string, string) {
+	if len(names) > 1 {
+		return names[len(names)-2].GetString_().GetSval(), lastName(names)
 	}
-	return written + strings.Repeat("[]", len(name.GetArrayBounds()))
+	return "public", lastName(names)
+}
+
+// typeName returns an argument type's name as PostgreSQL matches it: without the schema of a built-in
+// or public type, and with one [] for an array of any dimensions. It reports whether the check reads
+// the type: a %TYPE names the type of a column, which it does not read.
+func typeName(name *pgquery.TypeName) (string, bool) {
+	var parts []string
+	for _, part := range name.GetNames() {
+		parts = append(parts, part.GetString_().GetSval())
+	}
+	if name.GetPctType() {
+		return strings.Join(parts, ".") + "%type", false
+	}
+	written := lastName(name.GetNames())
+	if len(parts) > 1 && parts[len(parts)-2] != "pg_catalog" && parts[len(parts)-2] != "public" {
+		written = parts[len(parts)-2] + "." + written
+	}
+	if len(name.GetArrayBounds()) > 0 {
+		written += "[]"
+	}
+	return written, true
 }
