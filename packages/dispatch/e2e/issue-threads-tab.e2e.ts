@@ -1272,53 +1272,49 @@ test("on a phone the back arrow of a thread its address opened, also scrolled by
   }
 });
 
-// SLOW(>=2s): it seeds 30 threads, so that the Activity tab is longer than the window, and opens one twice on a phone.
-test("on a phone a switch to another tab while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
+// SLOW(>=2s): it seeds three threads and opens one twice on a phone, from its row and by its address.
+test("on a phone a switch to Verification, a tab that keeps no place of its own, while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
-  const ids: string[] = [];
-  for (let index = 1; index <= 30; index += 1) {
-    const written = await createComment(issue.key, {
-      body: `Mirror ${index} caught up after the restart.`,
-    });
-    ids.push(written.id);
-  }
-  const newest = ids[29] ?? "";
+  const { key, newest } = await seedMirrors(3);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 844, width: 390 });
-    const activity = page
+    await page.setViewportSize({ height: 640, width: 360 });
+    const threadId = nth(newest, 0);
+    const verification = page
       .getByRole("tablist", { name: "Issue detail" })
-      .getByRole("tab", { name: "Activity" });
-    const words = pane(page).getByText("Mirror 30 caught up after the restart.").first();
+      .getByRole("tab", { name: "Verification" });
+    const words = pane(page).getByText("Mirror 3 caught up after the restart.").first();
     const scrollY = () => page.evaluate(() => window.scrollY);
     const putThePageAt = async (top: number) => {
       await page.evaluate((at) => window.scrollTo({ top: at }), top);
       await expect.poll(scrollY, `the page's place scrolled by hand to ${top}`).toBe(top);
     };
-    const switchTo = async (opened: string, top: number) => {
-      await activity.click();
-      await expect(activity).toHaveAttribute("aria-selected", "true");
+    const switchTo = async (opened: string) => {
+      await verification.click();
+      await expect(verification).toHaveAttribute("aria-selected", "true");
       await nextFrames(page);
-      expect(await scrollY(), `the page's place after Activity from ${opened}`).toBe(top);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight),
+        `the room Verification leaves the page after ${opened}`
+      ).toBeGreaterThanOrEqual(120);
+      expect(await scrollY(), `the page's place after Verification from ${opened}`).toBe(60);
     };
 
-    await page.goto(threadsAt(issue.key));
-    await expect(row(page, newest)).toBeVisible();
+    await page.goto(threadsAt(key));
+    await expect(row(page, threadId)).toBeVisible();
     await putThePageAt(120);
-    await row(page, newest).locator("time").first().click();
-    await expectAt(page, threadsAt(issue.key, newest));
+    await row(page, threadId).locator("time").first().click();
+    await expectAt(page, threadsAt(key, threadId));
     await expect(words).toBeVisible();
-    await putThePageAt(0);
-    await switchTo("the thread a row opened", 0);
+    await putThePageAt(60);
+    await switchTo("the thread a row opened");
 
-    await page.goto(threadsAt(issue.key, newest));
+    await page.goto(threadsAt(key, threadId));
     await expect(words).toBeVisible();
-    await putThePageAt(266);
-    await switchTo("the thread its address opened", 266);
+    await putThePageAt(60);
+    await switchTo("the thread its address opened");
   } finally {
     await alice.close();
   }
