@@ -225,11 +225,11 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	tx, err := beginStatement(ctx, target.pool, options, settings, beginSQL(options))
+	tx, err := target.beginStatement(ctx, options, settings, beginSQL(options))
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	return &requestTx{Tx: tx}, nil
+	return &requestTx{Tx: tx, observer: target.request.observer(settings, nil)}, nil
 }
 
 func (c baseConn) CheckContext(_ context.Context, method string) error {
@@ -2266,6 +2266,44 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 }
 
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
+	if ctx.Value(transactionViewerAttemptKey{}) != nil {
+		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
+	}
+	tx, err := p.beginAttempt(ctx, settings, options, source)
+	var restart *TransactionViewerRestartError
+	if !errors.As(err, &restart) {
+		return tx, err
+	}
+	if options.BeginQuery != "" {
+		return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+	}
+	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
+	defer cancel()
+	for {
+		if work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if err := restart.AfterRollback(work); err != nil {
+			if ctx.Err() == nil && work.Err() != nil {
+				return nil, context.Cause(work)
+			}
+			return nil, err
+		}
+		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
+		resolve := func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return source(sourceContext, tx, options)
+		}
+		tx, err = p.beginAttempt(work, settings, options, resolve)
+		if err != nil && ctx.Err() == nil && work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if !errors.As(err, &restart) {
+			return tx, err
+		}
+	}
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
 	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -2276,6 +2314,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		request = &requestTx{Tx: tx}
 		if settings.form == asRequestRole {
 			request.role = &txRole{}
+			request.observer = p.request.observer(settings, request.role)
 		}
 		tx = request
 	}
@@ -2310,7 +2349,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 			rollbackBounded(ctx, tx)
 			return nil, fmt.Errorf("store: resolve the transaction viewer: %w", err)
 		}
-		request.viewerContext = viewerContext
+		request.viewerContext, request.viewer = viewerContext, viewer
 	}
 	if settings != nil {
 		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {

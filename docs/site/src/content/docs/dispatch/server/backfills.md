@@ -209,6 +209,7 @@ To read where it stands:
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
+The source's URL names the role that owns the tables or one with `BYPASSRLS`: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
 It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.

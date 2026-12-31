@@ -313,9 +313,10 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 		select coalesce(proconfig, '{}') from pg_proc where proname = 'session_clause_visible'`).Scan(&settings); err != nil {
 		t.Fatalf("read session_clause_visible's settings: %v", err)
 	}
-	if len(settings) > 0 {
-		t.Errorf("session_clause_visible sets %v on each of its calls, want none: it names its tables by their schema", settings)
+	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
+		t.Errorf("session_clause_visible runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
 	}
+
 	const projection = "route_roster_session_projects"
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionClause("'ses_' || n", "$1")
 	keys := explaintest.NewIndexKeys(database.Pool)

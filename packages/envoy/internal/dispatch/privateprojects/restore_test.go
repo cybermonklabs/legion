@@ -52,6 +52,7 @@ func newPublicRig(t *testing.T) *rig {
 func (r *rig) fillPublic(t *testing.T) {
 	t.Helper()
 	r.provision(t)
+	storetest.TurnRowSecurityOn(t, r.database)
 	r.exec(t, `delete from projects`)
 	r.exec(t, `insert into people (email, member_kind) values
 		('olga@example.com', 'full'), ('ada@example.com', 'full'), ('bea@example.com', 'full'), ('mia@example.com', 'full')`)

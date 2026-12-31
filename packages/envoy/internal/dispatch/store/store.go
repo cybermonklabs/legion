@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -583,6 +584,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	openRoleServes := recorded[openRoleMigration]
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
@@ -615,7 +617,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {
-		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step, openRoleServes)
 		if ran {
 			applied = append(applied, migration.Version)
 		}
@@ -623,7 +625,10 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, s.grantRunnerTables(ctx, run)
+	if err := s.grantRunnerTables(ctx, run); err != nil {
+		return applied, err
+	}
+	return applied, s.finishRequestRoles(ctx, run)
 }
 
 const migrationLockKey int64 = 8150001
@@ -803,16 +808,16 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil, true)
 	return err
 }
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep, equalRoles bool) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
 		ran = ran || recorded
 		return err
 	}
@@ -824,7 +829,7 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, err
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep, equalRoles bool) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
@@ -871,6 +876,14 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
+		}
+		if equalRoles && changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
+				}
+				return err
+			}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})

@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -94,9 +95,10 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
 			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
 	}
-	if len(settings) > 0 {
-		t.Errorf("session_content_visible sets %v on each of its calls, want none", settings)
+	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
+		t.Errorf("session_content_visible runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
 	}
+
 	if cost != float32(0.0001) {
 		t.Errorf("session_content_visible is declared at cost %v, want 0.0001", cost)
 	}

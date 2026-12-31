@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,7 +31,7 @@ func TestSessionOwnerLocksExcludeThePreviousRelease(t *testing.T) {
 	)
 	select count(*), (select ` + events.AnnounceSessionAccess + ` from written limit 1) from written`
 	currentExclusive := func(ctx context.Context, tx pgx.Tx) error {
-		return accessrule.RecordReachedProjects(ctx, tx, []string{"PRIV"}, []string{carol})
+		return recordReachedProjects(ctx, tx, []string{"PRIV"}, []string{carol})
 	}
 	storetest.RequireLegacyLockBindings(t, []storetest.LegacyLock{
 		{
@@ -94,7 +93,7 @@ func TestSessionOwnersTakeDistinctLoginsInEarlierOrder(t *testing.T) {
 						return err
 					}
 					current := func(ctx context.Context, tx pgx.Tx, logins []string) error {
-						return accessrule.RecordReachedProjects(ctx, tx, []string{"PRIV"}, logins)
+						return recordReachedProjects(ctx, tx, []string{"PRIV"}, logins)
 					}
 					hold, wait := previous, current
 					if currentGates {

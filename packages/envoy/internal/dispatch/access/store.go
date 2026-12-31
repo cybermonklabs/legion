@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/principal"
 )
 
@@ -75,7 +74,8 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 	return model.MemberKind(kind), nil
 }
 
-// The lock order every access write takes, so no two of them wait on each other in a cycle: the
+// The lock order every access write takes, so no two of them wait on each other in a cycle: the lock
+// of a write that hides rows from somebody (store.LockRestriction), then the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
 // lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
@@ -103,6 +103,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // LockForAccessWrite takes, in the order above, the locks a write of project key's access takes:
+// where hides says that the write makes the project private, the lock of a restriction, then
 // the approval lock of removed, the person the write takes off the list (empty for any other
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
@@ -113,7 +114,12 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
-func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
+func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string, hides bool) (*string, error) {
+	if hides {
+		if err := store.LockRestriction(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	if removed != "" {
 		owes, err := RemovalOwes(ctx, tx, key, removed)
 		if err != nil {
@@ -253,7 +259,7 @@ func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string)
 // it before. It appends project.access_changed in tx, whose principal is the person the project was
 // taken from, when that is another: a reader that held the project's rows through its ownership
 // alone learns from it that it no longer reads them. Where that person no longer sees the project,
-// every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
+// every session tied to them keeps it as a project it reached (recordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	// The project's owner lock comes before the new owner's people row, the order SetMemberKind
@@ -282,7 +288,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
-		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+		if err := recordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
@@ -324,13 +330,28 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // restored can have given the very next number to another switch before. It appends
 // project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
-// (api's project_access.go). A switch from public to private records the project as one each
+// (api's project_access.go). Private is refused with store.ErrRowSecurityNotReady while a request can
+// still run without the row policies, and tx may hold a project's lock only after store.LockRestriction
+// (LockForAccessWrite). It waits for the project before it shares the row of the row security switch: that
+// lock gives tx a transaction id, and the feed's horizon reads every lock of the server while an older id
+// is open. A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (record_project_made_private), so a switch made by an SQL statement
 // alone records them too; it does not withdraw what sessions read while the project was public.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
+	}
+	if visibility == model.ProjectPrivate {
+		if err := store.LockRestriction(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if err := lockProject(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
 	if err != nil {
@@ -387,7 +408,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
 	var restricts bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where visibility = 'private')
+		select exists (select 1 from projects where visibility is distinct from 'public')
 			or exists (select 1 from people where member_kind = 'restricted')
 	`).Scan(&restricts); err != nil {
 		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
@@ -487,7 +508,7 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 // name leaves it as it was. It appends project.access_changed in tx, whose record names the
 // principal only where the list did, so nobody is told of a loss that they did not have. Each person
 // the list admitted through the principal who no longer sees the project leaves it on every session
-// tied to them as a project it reached (accessrule.RecordReachedProjects).
+// tied to them as a project it reached (recordReachedProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -528,7 +549,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
+	if err := recordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil

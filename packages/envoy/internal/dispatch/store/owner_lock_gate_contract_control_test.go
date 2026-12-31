@@ -92,7 +92,7 @@ func TestTheOwnerLockGateContractHarnessDetectsTheFleetTableDeadlock(t *testing.
 	runner.locking.Timeout = 30 * time.Second
 	finished := make(chan error, 1)
 	go func() {
-		_, err := runner.applyMigrationOnce(ctx, runner.locking, migrations, migration, nil)
+		_, err := runner.applyMigrationOnce(ctx, runner.locking, migrations, migration, nil, true)
 		finished <- err
 	}()
 	if err, early := awaitBlockedBy(t, database, reader.Conn().PgConn().PID(), pid, finished); early {

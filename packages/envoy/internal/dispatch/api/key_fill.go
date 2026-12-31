@@ -16,9 +16,10 @@ const keyFillLease = "key-fill"
 
 const keyFillRetry = 5 * time.Minute
 
-// RunKeyFill runs store.FillKeysInBackground under one lease, and tries again until every table is
-// filled and the fill is not paused, after retry each time or, where that is zero, five minutes. At its start it names
-// every step in key_fills, without the lease, since a server of another release can hold that for days.
+// RunKeyFill runs store.FillKeysInBackground under one lease while a step of the fill has not ended, and looks again after
+// retry each time or, where that is zero, five minutes. It looks again also once every step has ended, because an operator
+// begins steps again (store.KeyFillStepsToBeginAgain). At its start it names every step in key_fills, without the lease,
+// since a server of another release can hold that for days.
 func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
 	runKeyFillOn(ctx, clock.Real(), database, leases, retry)
 }
@@ -47,8 +48,9 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 			}
 			return 0, err
 		},
-		done:           database.KeyFillsDone,
+		done:           database.KeyFillStepsEnded,
 		retry:          cmp.Or(retry, keyFillRetry),
+		again:          true,
 		gone:           store.ErrKeyFillsGone,
 		table:          "key_fills",
 		expectedRetry:  store.ErrKeyFillPaused,

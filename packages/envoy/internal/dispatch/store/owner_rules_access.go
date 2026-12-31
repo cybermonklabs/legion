@@ -6,6 +6,11 @@ const OwnerCreatesProject OwnerRule = "create a project before its viewer sees i
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its owner or administrator"
 
+// OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
+// may read the column its index covers, and no request may read search_items. Each candidate comes from a function that
+// applies the caller's policy, and the statement answers no score and no weight of a word.
+const OwnerReadsSearchCandidates OwnerRule = "rank the keyword candidates that a search's caller may read"
+
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"
 
@@ -17,6 +22,31 @@ const OwnerReadsProjectRepositories OwnerRule = "read a private project's reposi
 // names, and the answer is those two facts, with no project or issue in it. It also reads the name
 // that a renamed repository has now, which the caller is judged by and never told.
 const OwnerReadsRepositoryReferences OwnerRule = "read whether a hidden project names a repository"
+
+// OwnerManagesProjectPrivacyState reads a project's privacy state and latest preparation, and
+// records a configured privacy store's acknowledgement, for a store that does not see the project.
+const OwnerManagesProjectPrivacyState OwnerRule = "read and acknowledge a private project's privacy state for a configured store"
+
+// OwnerReadsProjectExclusionRoster reads a project's key, name and explicit member emails for the
+// configured read-only broker service alone, without granting the caller access to project content.
+const OwnerReadsProjectExclusionRoster OwnerRule = "read a private project's exclusion roster for the configured read-only broker service"
+
+// OwnerCountsOwnRuns reads how many runs the caller has queued and whether one of their runs continues another. A run of
+// a project that the person has lost since is hidden from them, and it still takes its place in both.
+const OwnerCountsOwnRuns OwnerRule = "count the caller's own queued and continued command-bar runs"
+
+// OwnerReadsGoingLaterWrites reads the latest matching event identity for an authorized reversal.
+// Hidden events must preserve later changes without disclosing their bodies or actors.
+const OwnerReadsGoingLaterWrites OwnerRule = "detect later writes before reversing an authorized command-bar change"
+
+// OwnerReversesOwnRun reads the effects of the caller's own finished run and keeps the receipt of each one undone. One
+// hidden item hides a whole plan, and the caller may still undo the changes that they see, so the route judges each
+// effect by its own item before it acts on it or answers it.
+const OwnerReversesOwnRun OwnerRule = "undo the visible effects of the caller's own command-bar run"
+
+// OwnerReadsGoingReplayEvidence enumerates the retained inputs of an otherwise admitted run.
+// Caller-role item checks need denied identities too, but no identity or payload leaves that decision.
+const OwnerReadsGoingReplayEvidence OwnerRule = "enumerate an admitted Going run's retained replay evidence"
 
 // OwnerFillsCopiedSources writes the keys of a row that a Going run copies words from, and of the rows that it takes
 // them from, before the key fill has reached them. A copy kept without them would stay readable after the project of

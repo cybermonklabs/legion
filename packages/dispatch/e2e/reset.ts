@@ -348,6 +348,8 @@ const keptAskCounts =
 const keptWorkflowStepOrder =
   "the projection of step runs and their counts: the reset deletes the workflow nodes and tuples, and their triggers empty the projection. Deleting it in that same statement would interfere with those triggers";
 const kept: Readonly<Record<string, string>> = {
+  row_security_switch:
+    "whether an operator has turned the row policies on (migration 20261229080402), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
   dashboard_build_assets: keptBuildAssets,

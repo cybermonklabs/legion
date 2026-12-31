@@ -364,12 +364,10 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 
 	apitest.WantStatus(t, "select a qualified whole-issue need", tour.Serve(qualified.Selection(t, uuid.NewString(), 3,
 		apitest.GraphTask("wait", "dispatch://"+source.Issue.Key))), http.StatusOK)
-	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, tour.Database, "make the source's project private after the selection", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
-	}); err != nil {
-		t.Fatalf("make the source project private after selection: %v", err)
-	}
+	})
 	finalization := finalizeTaskDependencySource(t, tour, source.Issue.Key)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
 }

@@ -18,8 +18,8 @@ import (
 // and gives its transaction back the bound in force before (store.ExecLockWait): another write of
 // the same group, channel list or owner holds it through its whole transaction, and an owner write
 // holds the person it names for share (OwnerAllowed) through its own, which a change of that
-// person's kind waits behind (storetest.RequireLockWaitsPastTheRolesDefault). The session owners'
-// lock that accessrule.RecordReachedProjects takes is held to the same in its own package.
+// person's kind waits behind (storetest.RequireLockWaitsPastTheRolesDefault). So does each change that
+// takes a project from people the sessions of those people.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -30,6 +30,9 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	group := func(ctx context.Context, tx pgx.Tx) error { return LockGroupName(ctx, tx, "operators") }
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
+	reached := func(ctx context.Context, tx pgx.Tx) error {
+		return recordReachedProjects(ctx, tx, []string{"WAIT"}, []string{"reached@example.test"})
+	}
 	ownerWrite := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := OwnerAllowed(ctx, tx, member)
 		return err
@@ -42,6 +45,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		return TieSessionIn(ctx, tx, "ses_lock_wait", member)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{Name: "a person's sessions (recordReachedProjects)", Hold: reached, Wait: reached},
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},

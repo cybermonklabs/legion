@@ -60,6 +60,12 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"id": "'00000000-0000-4000-8000-000000000002'", "created_at": "'2026-01-02 00:00:00+00'"},
 		},
 	},
+	"check_result_supersessions": {
+		rows: []map[string]string{
+			{"later_result_id": "'00000000-0000-4000-8000-000000000002'"},
+			{"later_result_id": "'00000000-0000-4000-8000-000000000001'"},
+		},
+	},
 	"check_results.commit_sha":       {literal: seedCommitSHA},
 	"check_results.role":             {literal: "'tester'"},
 	"check_state_sets.head_sha":      {literal: seedCommitSHA},

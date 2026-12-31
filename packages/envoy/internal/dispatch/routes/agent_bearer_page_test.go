@@ -897,6 +897,7 @@ func (rig *agentBearerRig) giveProjectAway(t *testing.T) {
 func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	t.Helper()
 	ctx := context.Background()
+	storetest.TurnRowSecurityOn(t, rig.database)
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the access write of %s: %v", project, err)

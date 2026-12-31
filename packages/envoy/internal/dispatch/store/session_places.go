@@ -102,6 +102,8 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 			waiting = append(unfinished, waiting[size:]...)
 			batch, page, tries = min(2*batch, int(keyFillRows)), min(2*page, sessionPageEntries), rowTries{}
 			continue
+		case stopsKeyFill(err):
+			return err
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case !ReadSQLState(err).Is(keyFillRanOut...):
