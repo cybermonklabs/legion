@@ -314,7 +314,7 @@ export function RefPickerList({
   const tooltips = useTooltips();
   const placed = useRef<
     | {
-        id: string | undefined;
+        arrowMoves: number;
         index: number;
         layoutAbove: string | undefined;
         rows: readonly RefPickerRow[];
@@ -337,8 +337,10 @@ export function RefPickerList({
       return;
     }
     const previous = placed.current;
+    const moved = previous !== undefined && previous.arrowMoves !== picker.arrowMoves;
     if (
       previous !== undefined &&
+      !moved &&
       previous.layoutAbove === layoutAbove &&
       previous.index === activeIndex &&
       previous.words.parts.blocks.control === words.parts.blocks.control &&
@@ -348,18 +350,16 @@ export function RefPickerList({
       return;
     }
     placed.current = {
-      id: picker.activeId,
+      arrowMoves: picker.arrowMoves,
       index: activeIndex,
       layoutAbove,
       rows: picker.rows,
       words,
     };
     if (activeOption.current === null) return;
-    const moved =
-      previous !== undefined && previous.index !== activeIndex && previous.id !== picker.activeId;
     if (follows(moved)) placeInView(activeOption.current, { block: "nearest" });
     else showInList(activeOption.current);
-  }, [picker.open, picker.activeId, activeIndex, picker.rows, layoutAbove, follows, words]);
+  }, [picker.open, picker.arrowMoves, activeIndex, picker.rows, layoutAbove, follows, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);

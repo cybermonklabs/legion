@@ -991,6 +991,40 @@ test("a row that comes above the highlighted one does not scroll the page once t
   }
 });
 
+test("an answer that comes late and takes the highlight to another row does not scroll the page once the reader has scrolled away", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        if (query === "relay") await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard(`${BRACKETS}rela`);
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard("y");
+    const chosen = () => screen.getByRole("option", { selected: true });
+    expect(chosen()).toHaveTextContent("The relay");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(chosen()).toHaveTextContent("Relay drops a reply"));
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(chosen(), { block: "nearest" });
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
 test("Tab takes the highlighted row, and a party is written as the mention naming the party", async () => {
   const user = userOnFakeClock();
   renderHost();

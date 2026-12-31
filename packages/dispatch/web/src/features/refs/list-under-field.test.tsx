@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
+import * as readersScroll from "../doc/readers-scroll";
 import { useListUnderField } from "./list-under-field";
 
 const LINE = 20;
@@ -18,10 +19,12 @@ interface Drawn {
 }
 
 function UnderField({
+  above,
   foot,
   rows,
   still,
 }: {
+  readonly above: string;
   readonly foot: number;
   readonly rows: number;
   readonly still: Drawn["still"];
@@ -29,7 +32,7 @@ function UnderField({
   const field = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const option = useRef<HTMLDivElement>(null);
-  useListUnderField({ field, layoutAbove: "", list, open: true, option });
+  useListUnderField({ field, layoutAbove: above, list, open: true, option });
   return (
     <div
       data-testid="port"
@@ -102,12 +105,13 @@ function drawn(sizes: Drawn) {
   );
   restores.push(() => point.mockRestore());
   const { foot = 0, still } = sizes;
-  const view = render(<UnderField foot={foot} rows={1} still={still} />);
+  const view = render(<UnderField above="" foot={foot} rows={1} still={still} />);
   restores.push(() => view.unmount());
   const field = view.getByRole("textbox");
   const list = view.getByRole("listbox");
   return {
-    again: () => view.rerender(<UnderField foot={foot} rows={2} still={still} />),
+    again: (above = "") =>
+      view.rerender(<UnderField above={above} foot={foot} rows={2} still={still} />),
     places: () => ({
       field: field.getBoundingClientRect().top,
       list: list.getBoundingClientRect().height,
@@ -205,4 +209,18 @@ test("a list that grows scrolls into view again", () => {
   sizes.list = 200;
   again();
   expect(places()).toEqual({ field: 20, list: 200, listFoot: 300 });
+});
+
+test("a text box that changes its size moves no page once the reader has scrolled away, and does before", () => {
+  const { again, places, sizes } = drawn({ above: 100, field: 80, line: 0, list: 200, port: 300 });
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(true);
+  restores.push(() => scrolling.mockRestore());
+  const opened = places();
+  expect(opened).toEqual({ field: 20, list: 200, listFoot: 300 });
+  sizes.port = 200;
+  again("narrower");
+  expect(places()).toEqual(opened);
+  scrolling.mockReturnValue(false);
+  again("narrower");
+  expect(places()).toEqual({ field: 1, list: 119, listFoot: 200 });
 });
