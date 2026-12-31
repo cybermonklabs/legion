@@ -173,6 +173,28 @@ func editing(name, from, to string) func(*host) {
 	return func(h *host) { h.edit(name, from, to) }
 }
 
+// replaced edits a file outside the project.
+func replaced(t *testing.T, file, from, to string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil || strings.Count(string(data), from) != 1 {
+		t.Fatalf("%s does not hold %q once: %v", file, from, err)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(data), from, to, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// variable is what env gives this variable last.
+func (h *host) variable(name string) (value string) {
+	for _, one := range h.env {
+		if is, ok := strings.CutPrefix(one, name+"="); ok {
+			value = is
+		}
+	}
+	return value
+}
+
 func writing(name, text string) func(*host) {
 	return func(h *host) { h.write(name, text) }
 }
@@ -642,6 +664,56 @@ func TestDoubtAModuleThatBeginsBetweenAPackageAndItsRoot(t *testing.T) {
 		engine: true,
 		sees:   writing("inner/deep/go.mod", "module example.com/project/inner/deep\n\ngo 1.24\n"),
 		miss:   writing("inner/go.mod", "module example.com/project/inner\n\ngo 1.24\n"),
+	}.run(t)
+}
+
+// The version of a module, and of Go, says what is in it for as long as nobody edits it where it lies. go test sees such an edit.
+func TestDoubtAModuleThatSomebodyEditedInTheCache(t *testing.T) {
+	doubt{
+		files: map[string]string{
+			"go.mod":    module + "\nrequire example.com/other v1.0.0\n",
+			"p_test.go": "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/other\"\n)\n\nfunc TestAnswer(t *testing.T) {\n\tif other.Answer() != 42 {\n\t\tt.Fatal()\n\t}\n}\n",
+		},
+		make: func(h *host) {
+			h.proxy("example.com/other", "v1.0.0", map[string]string{
+				"go.mod": "module example.com/other\n\ngo 1.24\n", "other.go": "package other\n\nfunc Answer() int { return 42 }\n",
+			})
+			h.goTest("TestAnswer")
+		},
+		test: "TestAnswer",
+		sees: editing("p_test.go", "42", "43"),
+		miss: func(h *host) {
+			replaced(h.t, filepath.Join(h.variable("GOMODCACHE"), "example.com/other@v1.0.0/other.go"), "42", "43")
+		},
+	}.run(t)
+}
+
+func TestDoubtAFileOfGosOwnTreeThatSomebodyEdited(t *testing.T) {
+	doubt{
+		files: map[string]string{
+			"p_test.go": "package project\n\nimport (\n\t\"container/list\"\n\t\"testing\"\n)\n\nfunc TestLen(t *testing.T) {\n\tif list.New().Len() != 0 {\n\t\tt.Fatal()\n\t}\n}\n",
+		},
+		make: func(h *host) {
+			out, err := exec.Command("go", "env", "GOROOT").Output()
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			goroot, own := strings.TrimSpace(string(out)), h.t.TempDir()
+			for _, name := range []string{"bin", "pkg", "src"} {
+				if err := os.CopyFS(filepath.Join(own, name), os.DirFS(filepath.Join(goroot, name))); err != nil {
+					h.t.Fatal(err)
+				}
+			}
+			for _, name := range []string{"VERSION", "go.env"} {
+				copied(h.t, filepath.Join(goroot, name), filepath.Join(own, name), "")
+			}
+			h.env = append(h.env, "GOROOT="+own, "PATH="+filepath.Join(own, "bin")+":"+os.Getenv("PATH"))
+		},
+		test: "TestLen",
+		sees: editing("p_test.go", "!= 0", "!= 1"),
+		miss: func(h *host) {
+			replaced(h.t, filepath.Join(h.variable("GOROOT"), "src/container/list/list.go"), "return l.len", "return l.len + 1")
+		},
 	}.run(t)
 }
 

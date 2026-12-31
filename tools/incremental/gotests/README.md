@@ -49,6 +49,7 @@ A test whose package compiles C code of the repository itself is never kept, bec
 
 The go command knows a C compiler only by the version that it says, and it looks at no header outside a module.
 So how a binary with C code is built also says which programs the compiler is made of and which headers it reads, all by their content (`compiler.go`).
+The files that the C linker adds count in the same way: where a program starts (`crt1.o` and the like), the libraries that come with the compiler and with C's own library, and a file `libgcc_s.so.1` in the directory where the go command runs, which the linker takes first.
 When one of them changes, each test of such a binary runs.
 
 The go command's cache can still hold what another compiler of the same version made.
@@ -59,6 +60,21 @@ What another build put into the cache counts as right, as it does for `go test`:
 A compiler that is a script makes each test of such a binary run each time, and the plug-in names the script: what a script runs and reads stands in its text alone.
 A program that starts the compiler, as `ccache` does, is followed to the one that it starts.
 If there is a third program between the two, nobody sees it, and a change of that program alone keeps the tests.
+
+## What a binary takes from other directories
+
+**Go's own tree, and the modules in the cache.** Their version says what is in them only as long as nobody edits them where they lie.
+`go test` sees such an edit, so each test rests on the content of `src` and `pkg` in Go's tree and of each module that its binary takes from the cache (`imported.go`).
+The plug-in reads all of it once, and after that it looks only at what the file system says of each file.
+With `-keep` it remembers the result between runs.
+If one of these directories changes during a recorded run, no test that ran from a binary with it is kept from that run.
+A prepared binary says nothing of this: there, whoever prepares it has to hold Go and the modules fixed.
+
+**The test files of a package that a test only imports.** The go command does not compile them, but it reads each of them as far as its imports, and builds nothing that imports the package where it can't take one of them in: a file that is no Go, another package name, a broken constraint, or C in a test.
+So an analysis rests on the package name and the constraints of these files, and on the whole file where the go command refuses it (`heads.go`).
+What such a file imports, and what comes after that, starts nothing in the packages that import this one.
+
+**A `vendor` directory.** Outside a workspace the go command takes all modules from there as soon as there is one, whatever is in it. So an analysis also rests on whether it is there.
 
 ## A test that takes another way each time
 

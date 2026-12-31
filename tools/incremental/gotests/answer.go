@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
@@ -34,6 +36,7 @@ import (
 //	place    where a declaration of the binary stands in the source, which code can ask for; it names the declaration
 //	paths    the directories with which the paths in the binary begin
 //	programs the directory of the go command, which comes first in the PATH of a test
+//	imported what is in a directory outside the project from which a binary takes packages or tools
 //	limit    how long one process may take, and -parallel where the user gave it, which a test can ask for
 const (
 	kindBinary     = "binary"
@@ -43,6 +46,7 @@ const (
 	kindCode       = "code"
 	kindPackages   = "packages"
 	kindHeads      = "heads"
+	kindImported   = "imported"
 	kindNames      = "names"
 	kindProcessors = "processors"
 	kindTotal      = "total"
@@ -109,10 +113,12 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 	}
 	// A value that the engine hands over can be of the state before an edit, and a look at the same binary of the one after it.
 	// So the looks that this request needs come before its first answer, and every answer goes by them.
-	var names []string
+	var names, imported []string
 	for _, q := range questions {
 		of := ""
 		switch {
+		case q.kind == "own" && q.of == kindImported:
+			imported = append(imported, q.name)
 		case q.kind == "own" && (q.of == kindBinary || q.of == kindBytes):
 			of = q.name
 		case q.kind == "own" && (q.of == kindCode || q.of == kindPlace):
@@ -124,6 +130,12 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 	}
 	if err := a.getAll(names); err != nil {
 		return err
+	}
+	if len(imported) > 0 {
+		// What nobody can read has no answer, and the tests that rest on it run.
+		if _, err := p.imports.look(p.root, p.keep, imported, time.Now()); err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+		}
 	}
 	answers := make([]any, len(questions))
 	for i, q := range questions {
@@ -164,6 +176,8 @@ func (a *answering) one(q question) (any, error) {
 		return a.limits.String(), nil
 	case kindHeads:
 		return heads(a.root, q.name), nil
+	case kindImported:
+		return a.imports.answer(q.name), nil
 	case kindNames:
 		return names(a.ctx, q.name), nil
 	case kindBinary:

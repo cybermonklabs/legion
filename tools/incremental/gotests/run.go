@@ -78,6 +78,8 @@ type process struct {
 	root string
 	// binary is the recorded test binary, dir names the directory that it ran in, and programs came first in its PATH.
 	binary, dir, programs string
+	// imported says what the binary takes from outside the project (imported.go).
+	imported []fact
 	// caches are the directories that the go command remembers in (cache.go).
 	caches []part
 	limits limits
@@ -428,6 +430,9 @@ func (p *process) say(to *speaker, f *facts, b *analysed, name string, unitOf fu
 	}
 	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()),
 		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindPrograms, b.Name), p.programs), f.number(own(kindLimit, ""), p.limits.String()))
+	for _, one := range p.imported {
+		shared.Asked = append(shared.Asked, f.number(one.question, one.answer))
+	}
 	if p.holdsC {
 		shared.Asked = append(shared.Asked, f.number(own(kindTotal, ""), total()))
 	}

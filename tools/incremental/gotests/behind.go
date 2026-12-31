@@ -29,9 +29,11 @@ import (
 type analysed struct {
 	*analysis.Binary
 	place, dir string
-	rests      []question
-	complete   any
-	stamps     map[string]stamp
+	// imported are the directories outside the project from which the go command takes the rest of the binary (imported.go).
+	imported []string
+	rests    []question
+	complete any
+	stamps   map[string]stamp
 	// settings are those of the go command that builds it, and compiler is what compiles the C in it, or nil.
 	settings map[string]string
 	compiler *compiler
@@ -94,6 +96,9 @@ func analyse(ctx context.Context, root, name, keep string, f flags, early *plain
 		return nil, fmt.Errorf("the analysis does not say in which directory the tests of %s run", name)
 	}
 	a.dir = within(root, a.place)
+	for _, dir := range importedBy(b, goroot) {
+		a.imported = append(a.imported, within(root, dir))
+	}
 	b.Unknown = cmp.Or(b.Unknown, unknownGo(goroot, version))
 	if b.Turns, b.Parallel, err = orderOf(b); err != nil {
 		return nil, err

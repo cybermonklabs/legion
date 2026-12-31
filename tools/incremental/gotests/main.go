@@ -68,6 +68,7 @@ type plugin struct {
 	say      *speaker
 	facts    facts
 	proofs   proofs
+	imports  importedDirs
 	// ready is the binary that somebody else built, or nil.
 	ready *prepared
 
@@ -408,6 +409,9 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	defer done()
 	// Not before builtOf, or the binary of this package could go and be built again, and not after the build, which needs the room.
 	p.leaveTaken(taken)
+	if _, err := p.imports.look(p.root, p.keep, b.imported, time.Time{}); err != nil {
+		fmt.Fprintln(os.Stderr, "gotests:", err)
+	}
 	var began time.Time
 	if !at.holds(b) {
 		began = time.Now()
@@ -435,6 +439,9 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 		return nil, err
 	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"
+	}
+	if dir, err := p.imports.look(p.root, p.keep, from.imported, time.Now()); dir != "" || err != nil {
+		changed = cmp.Or(changed, "Go's own tree or a module changed while the binary was built, or nobody can read it: "+cmp.Or(dir, fmt.Sprint(err)))
 	}
 	if changed != "" {
 		at.of = nil
@@ -622,6 +629,9 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary string, made os.F
 	_, recorded := os.LookupEnv(markVariable)
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || !recorded), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
+		for _, dir := range b.imported {
+			one.imported = append(one.imported, fact{own(kindImported, dir), p.imports.answer(dir)})
+		}
 		if one.started() {
 			one.caches = cachesOf(b.settings, func(command string) bool { return p.proofs.looks(ctx, command, b.settings["GOROOT"], p.keep) })
 		}
