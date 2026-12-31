@@ -136,15 +136,11 @@ module wayALossNearOrders {
 
 
 
-
   action rsRestoredHeld: bool =
     rsRestoredWhole.then(publish("B")).then(rsCopy("s1")).then(rsHandledIfAny("r1", "s1")).then(rsTakenAfterRestore)
   val rsNothingLost: bool = ghost.cutLogs == Set() and held("s1", ent(3).uid)
   run rsRestoredHeldNoGapOrder =
     rsRestoredHeld.expect(rsGapsGood and rsNothingLost and rsNoGaps and log.id == 2 and bkt.pseq == 4)
-  run rsRestoredHeldNeedlessOrder =
-    rsRestoredHeld.expect(rsNoStop and rsNothingLost and GapEntryCaused and not(GapOnce) and rsOneGapAt("s1", 3)
-      and rsGapsOf("s2") == Set() and log.id == 2 and bkt.pseq == 4)
 
 
 
@@ -726,8 +722,11 @@ module wayALossNearNamed {
 
 
 
+
+
   pure def scriptEnd(x: str): int = if (x == "refilled") 15 else if (x == "late") 13
-    else if (x == "lateRead") 16 else if (x == "recovers") 8 else if (x == "belowLimit") 18 else 21
+    else if (x == "lateRead") 16 else if (x == "recovers") 8 else if (x == "belowLimit") 18
+    else if (x == "usedAgain") 20 else 21
   action both: bool = any {
     all { script < 2, handle("r1", "s1", false) },
     all { script == 2 or script == 3, handle("r1", "s2", false) },
@@ -777,8 +776,18 @@ module wayALossNearNamed {
     all { script == 16, reconnect("r2") },
     all { script == 17, readIds("r2") },
   }
+  action usedAgain: bool = any {
+    all { script < 10 or script == 19, publish("B") },
+    all { script == 10 or script == 13, handle("r1", "s1", false) },
+    all { script == 11 or script == 14, nearPush("r1") },
+    all { script == 12 or script == 15, nearStore("r1") },
+    all { script == 16, logRestore(4) },
+    all { script == 17, tick(1) },
+    all { script == 18, logCut(2) },
+  }
   action scripted: bool =
     if (script < 8) both else if (start == "gap") gapMade else if (start == "belowLimit") belowLimit
+    else if (start == "usedAgain") usedAgain
     else if (script < 11) oneCopy
     else if (start == "refilled") refilled else late
 
@@ -833,9 +842,6 @@ module wayALossNearNamed {
 
 
 
-
-  val lossBeforeDraw: bool = log.id > 1 and not(rs.logRecovery.drawn)
-  action losesDrawn: bool = all { not(lossBeforeDraw), loses }
   action recovers: bool = all { log.last > 2, nondet k = 3.to(log.last).oneOf() logRestore(k) }
   action takes: bool = nondet r = REPLICAS.oneOf() takeover(r)
   action beforeRecovery: bool = any {
@@ -843,16 +849,19 @@ module wayALossNearNamed {
     all { log.last < 5, nondet t = TOPICS.oneOf() publish(t) },
     all { log.last < 5, nondet s = SESSIONS.oneOf() rewrite(s) },
   }
+
+  action beforeDraw: bool = any { rsConfirmLog, rsConfirmLog, loses, newEntry, timePasses }
   action afterRecovery: bool = any {
     placedGoesOn, placedGoesOn, placedGoesOn, placedGoesOn, all { bkt.plog == log.id, workWide },
-    followTail(bkt.owner), formerLearns, formerLands, comesBack, comesBack, newEntry, losesDrawn, timePasses, takes,
+    followTail(bkt.owner), formerLearns, formerLands, comesBack, comesBack, newEntry, loses, timePasses, takes,
   }
   action placedGoesOn: bool = if (bkt.plog == log.id) goesOn else placeFirst
   action startRecovers: bool = startIn("restoredCases", "recovers")
   action startBelowLimit: bool = startIn("restoredCases", "belowLimit")
+  action startUsedAgain: bool = startIn("restoredCases", "usedAgain")
   action stepRecovered: bool = all {
     if (script < scriptEnd(start)) scripted else if (log.id == 1) beforeRecovery
-    else if (lossBeforeDraw) rsConfirmLog else afterRecovery,
+    else if (not(rs.logRecovery.drawn)) beforeDraw else afterRecovery,
     script' = script + 1, start' = start,
   }
 
@@ -865,4 +874,328 @@ module wayALossNearNamed {
         and not(held(s, x._3)) and not(mbox.copies.exists(c => c.sess == s and c.forUid == x._3)))))
 
   val limitSignSeen: bool = bkt.sign and rsRestoredLost != Set()
+}
+
+
+
+
+
+module wayALossNearValueOrders {
+  import waFault.* from "./way_a"
+  import wayA.* from "./way_a"
+  import wayARuns.* from "./way_a"
+  import wayAReadService.* from "./way_a"
+  import wayALossNearOrders.*
+
+  action valuePlaced(r: str): bool = if (bkt.sign) unchangedAll else wk(r)
+
+  action valueRound(r: str): bool = if (bkt.sign) unchangedAll else
+    rsHandledIfAny(r, "s1").then(rsHandledIfAny(r, "s1")).then(rsHandledIfAny(r, "s1"))
+      .then(rsHandledIfAny(r, "s2")).then(rsHandledIfAny(r, "s2")).then(rsHandledIfAny(r, "s2")).then(wk(r))
+  action valueAgain(r: str): bool = if (alive(nodes.get(r))) unchangedAll else reconnect(r).then(readIds(r))
+
+  action valueGoesOn: bool = r1Again.then(valuePlaced("r1"))
+
+  action valueDraw: bool = rsKeyAnew(false).then(rsDrawReadBack)
+
+  action valueLands: bool =
+    rsFormerLearns("r1").then(valueAgain("r2")).then(takeover("r2")).then(valuePlaced("r2")).then(valueRound("r2"))
+  val valueNothingTold: bool = rsNoStop and rsNoGaps and GapOnce and NoRepeat and LostKeyTold and NoNeedlessValue
+
+  def valueHeard(s: str, at: int, open: bool): bool = rsHeardStart(s) == Set((Set(("log", 2)), at * 5000, open))
+
+
+
+
+
+  action valueBefore(signed: bool, known: int): bool =
+    rsListsPassed("valueCases").then(rsNextForBoth("B")).then(wk("r1")).then(logCut(2)).then(publish("B"))
+      .then(if (signed) rsLookAgain("r1") else unchangedAll)
+      .then(rsLogRecovers(3, known)).then(rsDrawLog(false)).then(rsDrawReadBack).then(r1Again)
+      .then(valuePlaced("r1")).then(valueRound("r1"))
+  val valueLossTold: bool = rsNoStop and rsNoGaps and LostAboveThrough and StoredReadLossTold and rs.cutTo == -1
+    and log.id == 2 and bkt.pseq == 3
+
+  val valueLossUnseen: bool =
+    not(AtLeastOnce) and not(LostAboveThrough) and rsNoGaps and not(bkt.sign) and log.id == 2 and bkt.pseq == 3
+  run valueBeforeToldOrder = valueBefore(false, 2).expect(valueLossTold and rs.logRecovery.through == 2)
+  run valueBeforeZeroToldOrder = valueBefore(false, 0).expect(valueLossTold and rs.logRecovery.through == 0)
+  run valueBeforeUnseenOrder = valueBefore(false, 2).expect(valueLossUnseen)
+  run valueSignedGoesOnOrder = valueBefore(true, 2).expect(valueLossTold and OldSignEnds and ghost.signLog == 1)
+  run valueSignedUnseenOrder = valueBefore(true, 2).expect(valueLossUnseen and ghost.signLog == 1)
+  run valueSignedStaysOrder =
+    valueBefore(true, 2).expect(bkt.sign and not(OldSignEnds) and ghost.signLog == 1 and log.id == 2)
+
+
+
+
+
+
+  action valueUsedAgain: bool =
+    rsListsPassed("valueCases").then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(rsCopy("s1"))
+      .then(logRestore(4)).then(tick(1)).then(logCut(2)).then(publish("B")).then(rsDrawLog(true))
+      .then(valueGoesOn).then(valueRound("r1")).then(rsSignIn("s2"))
+  run valueUsedAgainToldOrder =
+    valueUsedAgain.expect(rsNoStop and StoredReadLossTold and RSRecoveryStart and RSGapStart and bkt.pseq == 3
+      and rs.logRecovery.through == 2 and rs.limit == (2, 2, ent(2).uid) and valueHeard("s2", 0, false))
+  run valueUsedAgainUntoldOrder =
+    valueUsedAgain.expect(rsNoStop and not(StoredReadLossTold) and not(RSRecoveryStart) and bkt.pseq == 3
+      and rs.logRecovery.through == 3 and valueHeard("s2", 1, false))
+
+
+
+
+
+  action valueCarried(moved: bool): bool =
+    rsListsPassed("valueCases").then(if (moved) unchangedAll else takeBackup)
+      .then(rsNextForBoth("B")).then(if (moved) wk("r1").then(wk("r1")).then(takeBackup) else unchangedAll)
+      .then(rsNextForBoth("B")).then(wk("r1")).then(rsComesBack(4)).then(valueGoesOn)
+      .then(rsNextForBoth("B")).then(rsBucketBack).then(valueDraw).then(valueLands)
+  run valueCarriedNoGapOrder =
+    valueCarried(false).expect(valueNothingTold and log.id == 2 and rs.logRecovery.through == 2 and bkt.pseq == 5)
+  run valueCarriedMovedNoGapOrder =
+    valueCarried(true).expect(valueNothingTold and log.id == 2 and rs.logRecovery.through == 3 and bkt.pseq == 5)
+  run valueCarriedNeedlessGapOrder =
+    valueCarried(false).expect(rsNoStop and not(GapOnce) and not(rsNoGaps) and log.id == 2 and bkt.pseq == 5)
+  run valueCarriedNeedlessValueOrder = valueCarried(false).expect(rsNoStop and not(NoNeedlessValue) and log.id == 3)
+
+
+  action valuePlaceOnly: bool =
+    rsListsPassed("valueCases").then(rsNextForBoth("B")).then(wk("r1")).then(rsComesBack(3)).then(valueGoesOn)
+      .then(takeBackup).then(rsNextForBoth("B")).then(rsBucketBack).then(valueLands)
+  run valuePlaceOnlyNoGapOrder =
+    valuePlaceOnly.expect(valueNothingTold and log.id == 2 and rs.logRecovery.through == 3 and bkt.pseq == 4)
+
+
+
+  action valueEnded: bool =
+    rsListsPassed("valueCases").then(rsNextForBoth("B")).then(wk("r1")).then(takeBackup)
+      .then(rsComesBack(3)).then(valueGoesOn).then(rsNextForBoth("B")).then(rewrite("s1")).then(rewrite("s2"))
+      .then(tick(MAXAGE)).then(ageLog).then(ageLog).then(ageLog).then(rsBucketBack).then(valueDraw)
+  run valueEndedKeepsOrder =
+    valueEnded.expect(NoNeedlessValue and log.id == 2 and rs.logRecovery.through == 0 and log.first == 4)
+  run valueEndedDrawsOrder = valueEnded.expect(not(NoNeedlessValue) and log.id == 3 and log.first == 4)
+
+
+  run valueNoCopyNewValueOrder =
+    rsListsPassed("valueCases").then(takeBackup).then(rsComesBack(2)).then(rsBucketBack).then(valueDraw)
+      .expect(NoNeedlessValue and log.id == 3 and rs.logRecovery.before == 1 and rs.logRecovery.through == 0)
+
+
+
+
+
+
+  action valueReused: bool =
+    rsListsPassed("valueCases").then(rsNextForBoth("B")).then(rsNextForBoth("B")).then(wk("r1")).then(wk("r1"))
+      .then(rsComesBack(3)).then(valueGoesOn).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2"))
+      .then(logCut(3)).then(publish("B")).then(rsNextForBoth("B")).then(valueAgain("r2")).then(r2Takes)
+      .then(valuePlaced("r2")).then(valueRound("r2"))
+  run valueReusedGapOrder =
+    valueReused.expect(rsGapsGood and log.id == 2 and bkt.pseq == 5 and SESSIONS.forall(s => rsOneGapAt(s, 4)))
+  run valueReusedUnseenOrder = valueReused.expect(rsUnseenAt(5) and rsNoGaps and log.id == 2)
+
+  action valueNumber: bool =
+    rsListsPassed("valueCases").then(rsNextForBoth("B")).then(rsNextForBoth("B")).then(wk("r1")).then(wk("r1"))
+      .then(rsComesBack(3)).then(valueGoesOn).then(publish("B")).then(valueAgain("r2")).then(r2Takes)
+      .then(valuePlaced("r2")).then(valueRound("r2"))
+  run valueNumberNoStopOrder = valueNumber.expect(rsNoStop and rsNoGaps and log.id == 2 and bkt.pseq == 4)
+  run valueNumberStopOrder = valueNumber.expect(rsNeedlessStop and log.id == 2)
+
+
+
+  action valuePlacePastS2: bool =
+    val place = nodes.get("r1").sc.get("s1") - 1
+    all {
+      bkt' = { ...bkt, pseq: place, entry: ent(place).uid, logAt: placeLogAt(place) },
+      env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+    }
+
+
+
+
+  action valueOwed(refilled: bool): bool =
+    rsListsPassed("valueCases").then(publish("B")).then(rsCopy("s1")).then(writeRow("r1", "s1"))
+      .then(valuePlacePastS2).then(takeBackup).then(rsComesBack(3)).then(valueGoesOn).then(rsSignIn("s2"))
+      .then(publish("B")).then(rsCopy("s1")).then(logCut(2)).then(if (refilled) publish("B") else unchangedAll)
+      .then(rsBucketBack).then(valueDraw)
+  val valueOwedTold: bool = LostKeyTold and StoredReadLossTold and log.id == 3 and rs.logRecovery.through == 0
+  run valueOwedToldOrder = valueOwed(true).expect(valueOwedTold)
+  run valueOwedEmptyToldOrder = valueOwed(false).expect(valueOwedTold)
+  run valueOwedUnseenOrder = valueOwed(true).expect(not(LostKeyTold) and log.id == 2)
+  run valueOwedEmptyUnseenOrder = valueOwed(false).expect(not(LostKeyTold) and log.id == 2)
+
+
+  action valueNextOwner: bool =
+    valueOwed(true).then(if (FAULT == "copy-value-wins") rsValueBack else unchangedAll)
+  run valueKeyStaysOrder = valueNextOwner.expect(valueOwedTold and rs.logRecovery.before == 2)
+  run valueCopyWinsOrder = valueNextOwner.expect(not(LostKeyTold) and log.id == 2)
+
+
+
+
+  action valueAbovePlace(placed: bool): bool =
+    rsListsPassed("valueCases").then(publish("B")).then(tick(1)).then(publish("B")).then(rsCopy("s1"))
+      .then(if (placed) valuePlacePastS2 else unchangedAll).then(takeBackup).then(rsComesBack(4))
+      .then(valueGoesOn).then(rsSignIn("s2")).then(tick(1)).then(logCut(2)).then(publish("B")).then(publish("B"))
+      .then(rsCopy("s1")).then(rsBucketBack).then(valueDraw)
+
+
+
+  run valueAbovePlaceCounterexample =
+    valueAbovePlace(false).then(valueLands).expect(rsNoStop and rsNoGaps and LostKeyTold and not(StoredReadLossTold)
+      and log.id == 2 and rs.logRecovery.through == 2 and bkt.pseq == 4 and valueHeard("s2", 1, false))
+
+  run valueAtPlaceToldOrder =
+    valueAbovePlace(true).then(rsSignIn("s1")).then(rsSignIn("s2")).expect(LostKeyTold and StoredReadLossTold
+      and log.id == 3 and rs.logRecovery.through == 0 and SESSIONS.forall(s =>
+        rs.records.get(s).gaps.exists(g => rsCauses(g).contains(("log", 3)) and g.openStart)))
+
+
+
+
+
+
+
+
+
+  action valueNoLists(kept: int, aged: bool, delay: int): bool =
+    rsListsPassed("listGone").then(publish("B")).then(rewrite("s1")).then(rewrite("s2"))
+      .then(if (aged) tick(MAXAGE).then(ageLog).then(ageLog).then(ageLog) else unchangedAll)
+      .then(rsComesBack(kept)).then(tick(delay)).then(rsSignIn("s1")).then(rsSignIn("s2"))
+  val valueStartsRight: bool = RSGapStart and RSRecoveryStart
+  def valueBothHeard(at: int): bool = valueStartsRight and SESSIONS.forall(s => valueHeard(s, at, true))
+
+  run valueNoListsToldOrder = valueNoLists(3, true, 0).expect(valueBothHeard(0 - MAXAGE))
+  run valueNoListsLateToldOrder = valueNoLists(3, true, 2 * MAXAGE).expect(valueBothHeard(0 - MAXAGE))
+
+  run valueNoListsYoungToldOrder = valueNoLists(3, false, 0).expect(valueBothHeard(0))
+  run valueOneListToldOrder =
+    valueNoLists(4, true, 0).expect(valueStartsRight and valueHeard("s1", 0, false) and valueHeard("s2", 0, true))
+  def valueSilent(s: str): bool = rs.records.get(s).logId == log.id and rs.records.get(s).gaps == Set()
+  run valueNoListsSilentOrder = valueNoLists(3, true, 0).expect(SESSIONS.forall(s => valueSilent(s)))
+  run valueOneListSilentOrder = valueNoLists(4, true, 0).expect(valueHeard("s1", 0, false) and valueSilent("s2"))
+
+
+
+  action valueRenewed(renewed: bool): bool =
+    rsListsPassed("listGone").then(publish("B")).then(if (renewed) rewrite("s1") else unchangedAll)
+      .then(rsComesBack(3)).then(rsSignIn("s1"))
+  run valueRenewedOpenOrder = valueRenewed(true).expect(RSGapStart and valueHeard("s1", 0, true))
+  run valueRenewedClosedOrder = valueRenewed(true).expect(not(RSGapStart) and valueHeard("s1", 0, false))
+  run valueKeptClosedOrder = valueRenewed(false).expect(RSGapStart and valueHeard("s1", 0, false))
+  run valueKeptOpenOrder = valueRenewed(false).expect(not(RSGapStart) and valueHeard("s1", 0, true))
+}
+
+
+
+
+
+
+module wayALossNearValue {
+  import wayA.* from "./way_a"
+  import wayALossNear.*
+  import wayALossNearNamed.*
+
+
+
+
+
+
+
+
+
+
+  action startValueBefore: bool = startIn("valueCases", "valueBefore")
+  action startValueSigned: bool = startIn("valueCases", "valueSigned")
+  action startValueBucket: bool = startIn("valueCases", "valueBucket")
+  action startValueTable: bool = startIn("valueCases", "valueTable")
+  action startValueNoList: bool = startIn("listGone", "valueNoList")
+  val valueBucketBack: bool = start == "valueBucket" or start == "valueTable"
+  val valueScriptEnd: int = if (valueBucketBack) 35 else 16
+
+  action valueWaits: bool = all {
+    env' = env, log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+  }
+  action valueCopy(from: int, s: str): bool = any {
+    all { script == from, handle("r1", s, false) },
+    all { script == from + 1, nearPush("r1") },
+    all { script == from + 2, nearStore("r1") },
+  }
+  action valueLossFirst: bool = any {
+    all { script == 8 or script == 13, publish("B") },
+    valueCopy(9, "s1"),
+    all { script == 12, logCut(2) },
+    all { script == 14, if (start == "valueSigned") rsLookAgain("r1") else valueWaits },
+    all { script == 15, nondet known = 0.to(2).oneOf() rsLogRecovers(3, known) },
+  }
+  action valueGoesBack: bool = any {
+    all { script == 8, if (start == "valueBucket") takeBackup else valueWaits },
+    all { script == 9 or script == 28, publish("B") },
+    valueCopy(10, "s1"), valueCopy(13, "s2"), valueCopy(29, "s1"),
+    all { script == 16 or script == 26, rsLookAgain("r1") },
+    all { script == 17, writeRow("r1", "s1") },
+    all { script == 18, writeRow("r1", "s2") },
+    all { script == 19 or script == 27, writePlace("r1") },
+    all { script == 20, if (start == "valueTable") takeBackup else valueWaits },
+    all { script == 21, logRestore(3) },
+    all { script == 22, rsDrawLog(false) },
+    all { script == 23, rsDrawReadBack },
+    all { script == 24, reconnect("r1") },
+    all { script == 25, readIds("r1") },
+    all { script == 32, if (start == "valueTable") logCut(2) else valueWaits },
+    all { script == 33, any { all { start == "valueTable", publish("B") }, valueWaits } },
+    all { script == 34, rsBucketBack },
+  }
+  action valueListsGo: bool = any {
+    all { script == 8, publish("B") },
+    all { script == 9, rewrite("s1") },
+    all { script == 10, rewrite("s2") },
+    all { script == 11, tick(MAXAGE) },
+    all { script > 11 and script < 15, ageLog },
+    all { script == 15, logRestore(3) },
+  }
+
+
+  action valueOwner: bool = all { bkt.owner != "", placedGoesOn }
+  action valueEntry: bool = all {
+    log.last < 6,
+    any { nondet t = TOPICS.oneOf() publish(t), nondet s = SESSIONS.oneOf() rewrite(s) },
+  }
+
+  action valueLoses: bool = all {
+    start != "valueBucket", log.last > 2,
+    nondet k = 2.to(log.last - 1).oneOf() logCut(k),
+  }
+
+  action valueKeys: bool = any {
+    nondet answered = Set(false, true).oneOf() any { rsDrawLog(answered), rsKeyAnew(answered) },
+    rsDrawReadBack, rsValueBack,
+  }
+  action valueRandom: bool = any {
+    valueOwner, valueOwner, valueOwner, valueOwner, all { bkt.plog == log.id, workWide },
+    all { bkt.owner != "", followTail(bkt.owner) },
+    formerLearns, formerLands, comesBack, comesBack, takes, valueEntry, valueLoses, valueKeys, valueKeys, timePasses,
+    nondet s = SESSIONS.oneOf() rsSignIn(s),
+  }
+  action stepValue: bool = all {
+    if (script < 8) both else if (script >= valueScriptEnd) valueRandom
+    else if (valueBucketBack) valueGoesBack
+    else if (start == "valueNoList") valueListsGo else valueLossFirst,
+    script' = script + 1, start' = start,
+  }
+
+
+  val NoGapWithoutLogLoss: bool = start != "valueBucket" or not(mbox.copies.exists(c => c.gapTo > 0))
+
+  val NoListRecoveryTold: bool = start != "valueNoList" or SESSIONS.forall(s =>
+    val a = rs.records.get(s)
+    log.id == 1 or a.logId != log.id or a.gaps.exists(g => rsg.tells.get(g.gapId).causes.contains(("log", log.id))
+      and (g.openStart or g.since <= env.stored.get(ent(3).uid) / SUB * 5000)))
+
+
+
+  val valueSeen: bool = script > valueScriptEnd and rs.logRecovery.drawn and log.id > 1
+    and (if (start == "valueNoList") SESSIONS.forall(s => rs.records.get(s).logId == log.id)
+      else bkt.plog == log.id and (start == "valueTable" or bkt.pseq >= 3))
 }
