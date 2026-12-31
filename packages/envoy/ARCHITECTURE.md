@@ -1492,7 +1492,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists, claims and sends.
-  The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token and relays no session, so it reads no listing and serves its lists, role and session reads, claims, publishes and sends to Dispatch alone.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce; only Slack messages wait for the list, as the item on Slack below says.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
@@ -1510,6 +1509,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
+
+- The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session.
+  It reads the listing of private projects to judge what a Legion daemon may get and what a message says of its sender; as a static NATS user it reads none, and then a sender is its session id alone.
+  It serves its lists, role and session reads, claims, publishes and sends to Dispatch alone.
+  With `ENVOY_DISPATCH_ENDPOINTS=on` it takes a missing or unsynced bucket for an unknown list from the first read, since a private message that a Legion daemon has cannot be taken back, and its start refuses an nkey seed, whose user may not read the bucket.
 
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
@@ -1944,8 +1948,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So calls on one subject go one at a time, each behind a flush unless it takes over from an open call whose answer was certain, and every publish to such a subject goes through the package.
   A call ends at its wait even while the NATS client is stuck in a write or a dial, and the send that it leaves behind keeps the subject's turn until it ends.
 
-- `rolecaller` holds what a service that calls the role service needs and the listener does not: the subject and the header of its question who holds a role, and the summary of a message that it sends.
-  Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
+- `rolecaller` holds what a service that calls the role service needs: the subject and the header of its question who holds a role, and the summary that the listener gives a message.
+  It stands apart from `listenerwire`, so a change of it builds and tests its callers alone.
+
+- The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) belong on the listener that connects as Dispatch's own NATS user: on a hub with logins no other grant holds their subjects or their reply subjects.
+  The handlers check no caller themselves, so on a hub without logins anybody who reaches it can ask.
+  Dispatch depends on the five subjects and their contracts, not on the listener program, so a change that retires the listener first gives those subjects another home.
+  The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with two exceptions that keep Dispatch from acting for good on a wrong answer.
+  The endpoint alone judges an item of a private project, by the session's entry on the bucket's leader, and alone keeps from a Legion daemon a message that holds anything of one, by the rule that judges a stored message.
+  And for the target of a send and for a removal, it answers `unavailable` where the route goes on without a known-session record that it could not read or write.
+  It does so too where it cannot read whether a Legion agent runs under the target's session, where the route goes on as if none did.
+  A removal writes that record only for a session that has an entry.
+  The record of a stopped session keeps the topic until the session registers again: until then a publish counts the session as a recipient, a lookup shows the topic, and a message on it that expires is told to the session.
+  No follow is ever made from the record, so the removed one does not come back.
+  It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
 - `accesswire` is the one form of Dispatch's list of who may see which project, for Dispatch and for each service that follows the list, and imports the standard library and go-jose alone.
   No server imports it yet.
@@ -2154,9 +2170,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A database that ran it keeps what it made and starts on a build without the file, and only the `versions` command reports a version that no file of the build has.
   The version stays taken: that database refuses another file under it, so what comes back takes a new number, and the gap in the numbers stops no start.
 
-- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
+- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user and the `connection-cut` login sits in the account `BROKER_NATS_ACCOUNT` names.
 
-- Only the hold census's user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
+- Only two users sit in `$SYS`: the hold census's, `hold-census`, admitted only while the writer hold is held, and `connection-cut`, by which the auth service lists and ends connections.
+  The auth service refuses `connection-cut` while the hold is held, and lets it in while the hold cannot be read: it can only end connections, and an ended session must not stay because a record is damaged.
   Outside `$SYS`, only the grants of the role service's two sign-ins name a `$SYS` subject, and only `$SYS.REQ.USER.INFO`, with which a connection asks when its own login ends (`natsgrant.LoginSubject`).
 
 - Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
@@ -2352,6 +2369,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
   The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
+  Another list gets in once the last login by the first one is over, or sooner once a look has found no connection of the session: a refused login asks for one, and each named server has to say two times that it holds none.
+  A finished look only permits.
+  The login that brings the other list uses it up in its own statement, where the look's stamp has to be that of the row it has locked.
+  The database gives the row another stamp at each login by the first list, so one at an auth process of an older release counts too, and so does one that changes neither the list's id nor its end.
+  A look ends no connection and has no time limit: a silent server leaves the wait for the first list's end as it is.
 
 - `projectaccess.ClassifyMember` is the one place that decides for the login whether a person is a full or a limited member, from Dispatch's answer about them.
   `none` is a full member's only for an address on a configured Workspace domain, and a missing or unknown answer is an error, never a kind.
@@ -2365,12 +2387,39 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two late writes run at a time, and only a fixed number of answers wait to be stored; past that number an answer is stored first again, so a database that hangs takes neither all the connections nor the memory.
   The stored rows compare the times that Dispatch gave its answers, so a late write never replaces a newer answer.
 
-- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
+- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The deletes of the login's expired rows keep no plan, for the same reason.
+
+- Three ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends.
+  Any other end, such as that of a token, a credential, a sign-in, a binding or a registration, leaves its connections until their logins end.
+  The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
+  A look finds a row's connections by its record, since the hub shows each connection's records as labels.
+  It takes each connection of a session or a service without a label too, since nothing tells whose that is.
+  A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
+  Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
+  It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
+  Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
+  No two processes share the work out: both look and both cut, so one that stops delays nothing.
+
+- A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
+  The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
+  Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
+  The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
+  A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
+  A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
+
+- `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
+  By the same lists it tells which servers hold a connection of a session, for a look that ends none: there each connection counts that signed in as the session, whatever its labels and its age, and a late answer counts as any other.
+  It knows no cause and no database, so it can leave the broker with the login.
+  It holds a connection of its own to each server that the stack names, since the servers share one address and a broken link between two of them would hide a connection from a question asked over one alone.
+  Over one connection it can already ask and cut at each server that the others reach, so its tries for the missing ones may grow rare.
+  Without any it tries again after 3 seconds at most, so that an ended connection is gone within 10 seconds of the hub's return.
+  A connection's age comes from its own server and is held against the time since the end was found, so no two clocks have to agree.
+  An end is finished only when each named server has given its whole list, asked for at least 5 seconds after the find, and none of them holds a connection of the record; the 5 seconds have to stay longer than the hub's `auth_timeout`, within which a login judged before the end gets its labels.
 
 ## Token facts
 
