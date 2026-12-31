@@ -1,11 +1,12 @@
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
+import { lazySchema } from "@legion/contracts/lazy-schema"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { readKeptFile } from "./kept-file"
+import { readKeptFile, readKeptRows } from "./kept-file"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -28,8 +29,17 @@ const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
+const AttemptKeySchema = /* @__PURE__ */ lazySchema("AttemptKeySchema", () =>
+  z.string().regex(/^.+#[1-9][0-9]{0,14}$/),
+)
+
+export function splitAttemptKey(key: string): { readonly id: string; readonly attempt: number } {
+  const end = key.lastIndexOf("#")
+  return { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) }
+}
+
 const WaitingPostSchema = z.object({
-  attempt: z.string(),
+  attempt: AttemptKeySchema,
   message_id: z.string(),
   body: z.string(),
   mode: z.enum(["aside", "steer"]),
@@ -38,17 +48,19 @@ const WaitingPostSchema = z.object({
 export type DeliveredRow = z.infer<typeof DeliveredRowSchema>
 export type WaitingPost = z.infer<typeof WaitingPostSchema>
 
-const AttemptKeySchema = z.string().regex(/^.+#[1-9][0-9]{0,14}$/)
+const userTurnStateSchema = (file: string) => {
+  const rowsOf = <Row extends z.ZodType>(row: Row) =>
+    z.array(z.unknown()).transform((rows) => readKeptRows(file, rows, (each) => row.parse(each)))
+  return z.object({
+    handled: rowsOf(AttemptKeySchema).default([]),
+    commands: rowsOf(z.tuple([AttemptKeySchema, CommandReceiptSchema])).default([]),
+    rows: rowsOf(DeliveredRowSchema).default([]),
+    host_records: rowsOf(AttemptKeySchema).optional(),
+    waiting: rowsOf(WaitingPostSchema).optional(),
+  })
+}
 
-export const UserTurnStateSchema = z.object({
-  handled: z.array(AttemptKeySchema).default([]),
-  commands: z.array(z.tuple([AttemptKeySchema, CommandReceiptSchema])).default([]),
-  rows: z.array(DeliveredRowSchema).default([]),
-  host_records: z.array(z.string()).optional(),
-  waiting: z.array(WaitingPostSchema).optional(),
-})
-
-export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
+export type UserTurnStateFile = z.infer<ReturnType<typeof userTurnStateSchema>>
 
 export function userTurnStateFile(stateDirectory: string, sessionId: string): string {
   return join(
@@ -64,16 +76,15 @@ export function firstAttempts(
 ): ReadonlyMap<string, number> {
   const first = new Map<string, number>()
   for (const key of [...handled, ...others]) {
-    const end = key.lastIndexOf("#")
-    const id = key.slice(0, end)
-    if (!first.has(id)) first.set(id, Number(key.slice(end + 1)))
+    const { id, attempt } = splitAttemptKey(key)
+    if (!first.has(id)) first.set(id, attempt)
   }
   if (handled.length < HANDLED_ATTEMPTS_MAX) return first
   return new Map([...first].filter(([, attempt]) => attempt === 1))
 }
 
 const readKeptTurns = (file: string): Promise<UserTurnStateFile | undefined> =>
-  readKeptFile(file, (state) => UserTurnStateSchema.parse(state))
+  readKeptFile(file, (state) => userTurnStateSchema(file).parse(state))
 
 export async function readUserTurnState(file: string): Promise<UserTurnStateFile> {
   return (await readKeptTurns(file)) ?? { handled: [], commands: [], rows: [] }
