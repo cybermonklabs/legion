@@ -530,11 +530,17 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 
 // A target that failed to build carries the verdict's failure class and log line into the file,
 // with whether its class is infrastructure: every class but the action's own error,
-// spawn.NON_ZERO_EXIT. That holds Bazel's exit-1 failures that are no action's own, such as a
-// persistent worker that gave no response or could not be borrowed or prepared, a lost input and a
-// Docker sandbox's failure, beside those of exits 34, 36 and 39, and a class Bazel 8.9.0 does not
-// name. Each is read with its log line kept, so a stderr that reads like an error still names no
-// member. A test that failed carries none. The reader names the member a compile error reaches.
+// spawn.NON_ZERO_EXIT. Of these, only a fault of the remote cache names no member: Bazel 8.9.0
+// gives spawn.REMOTE_CACHE_EVICTED when it cannot fetch a blob the cache lost
+// (AbstractSpawnStrategy, ActionExecutionFunction), execution.ACTION_INPUT_LOST for an input the
+// cache lost (LostInputsExecException), and actionRewinding.LOST_INPUT_TOO_MANY_TIMES when the
+// same input is lost again after rewinding (ActionRewindStrategy). Each is read with its log line
+// kept, so a stderr that reads like an error still names no member. Every other class is one an
+// action's own work can cause: a persistent worker that gave no response or could not be borrowed
+// (an undeclared flagfile), one that could not be prepared or prefetched, an I/O error of the
+// spawn or of reading its input, a failed Docker command, a timeout, a lack of memory and a class
+// Bazel 8.9.0 does not name. A test that failed carries none. The reader names the member a
+// compile error reaches.
 //
 // One rule decides the mark for the whole verdict (legInfrastructure), and the table holds every
 // path by which a failure that names no member reaches the reader: an exit of none of 0, 1 and 3,
@@ -582,9 +588,7 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	if verdict, leave := cause(t, own).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
 		t.Fatalf("a compile error: %s leaving %v, want #7 to leave", verdict, leave)
 	}
-	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "spawn.EXEC_IO_EXCEPTION", "execution.ACTION_INPUT_READ_IO_EXCEPTION",
-		"execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "worker.NO_RESPONSE", "worker.BORROW_FAILURE",
-		"worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE", "sandbox.DOCKER_COMMAND_FAILURE"} {
+	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"} {
 		infra := built(t, class)
 		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
 			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
@@ -594,7 +598,9 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			t.Fatalf("%s: %s leaving %v (unknown %q), want the build service's fault to name no member and the group to merge", class, verdict, leave, c.Unknown)
 		}
 	}
-	for _, class := range []string{"spawn.OUT_OF_MEMORY", "spawn.TIMEOUT", "spawn.A_CODE_BAZEL_ADDS_LATER"} {
+	for _, class := range []string{"worker.NO_RESPONSE", "worker.BORROW_FAILURE", "worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE",
+		"spawn.EXEC_IO_EXCEPTION", "execution.ACTION_INPUT_READ_IO_EXCEPTION", "sandbox.DOCKER_COMMAND_FAILURE",
+		"spawn.OUT_OF_MEMORY", "spawn.TIMEOUT", "spawn.A_CODE_BAZEL_ADDS_LATER"} {
 		infra := built(t, class)
 		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
 			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)

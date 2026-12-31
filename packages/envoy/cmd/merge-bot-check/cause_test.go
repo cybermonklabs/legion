@@ -231,6 +231,7 @@ func TestCauseRefusesUnrecordedRerun(t *testing.T) {
 func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 	const retained = "retained_failure_reads_main"
 	const newFailure = "retained_failure_without_main_key"
+	const service = "matching_attempt_beside_a_build_service_failure"
 	for _, tc := range []struct {
 		name    string
 		attempt int
@@ -239,6 +240,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 		fault   string
 	}{
 		{"matching_attempt", 1, incidentPart, 0, "PASS: goal"},
+		{service, 1, incidentPart, 0, "PASS: goal"},
 		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},
 		{retained, 1, "another hunk", 0, "PASS: goal"},
 		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey},
@@ -253,6 +255,12 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 				file.Complete = true
 				file.Targets[0].Defects = nil
 				file.Targets[0].FailedInputKeys = []string{goalNewTestKey}
+			}
+			if tc.name == service {
+				file := r.Landed[0].Evidence.FailedTargets["31"]
+				evicted := mergebot.FailedTarget{Label: "//:evicted_test", Status: "FAILED_TO_BUILD", Inputs: []string{incidentMD},
+					Class: "spawn.REMOTE_CACHE_EVICTED", Infrastructure: true, Log: "README.md: blob not found"}
+				file.Targets, file.Infrastructure = append(file.Targets, evicted), evicted.BuildFailureMark()
 			}
 			if tc.name == retained {
 				goalMainRecord(func(main *mergebotgithub.MainRecord) {

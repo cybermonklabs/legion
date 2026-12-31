@@ -120,6 +120,22 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
+// A failed test of a job that has no result was not compared with the group's change: the check
+// says so for that test, and never that the change does not reach it, even where the change edits
+// the test's own BUILD file.
+func TestUntouchedComparesNoChangeWithAJobThatHasNoResult(t *testing.T) {
+	t.Parallel()
+	r := untouchedFixture()
+	r.Change.Files = []string{"a/BUILD.bazel"}
+	r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
+		`"complete":false,"infrastructure":"Bazel exited 36, none of 0, 1 and 3","infrastructure_exit":36`, 1))
+	code, text := runUntouched(t, r)
+	if code != 1 || !strings.Contains(text, "//a:a_test (FAILED): its job has no result, so the group's change was not compared with it") ||
+		strings.Contains(text, "does not reach it") {
+		t.Fatalf("exit %d, want 1 naming the test of a job with no result, and no reach:\n%s", code, text)
+	}
+}
+
 func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	t.Parallel()
 	r := untouchedFixture()

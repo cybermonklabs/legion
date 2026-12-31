@@ -110,25 +110,35 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
-// A landing's failed target that failed to build for a cause of infrastructure, or with no log
-// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
-// reads it as unread, whatever input keys main's record holds. The same target failing on its
+// A landing's failed target that failed to build for a cause of infrastructure an action's own work
+// can cause, or with no log line, shows no failure main's record can hold, as FindCause names no
+// member from it: the goal reads it as unread, whatever input keys main's record holds. A fault of
+// the build service, a remote cache's eviction, is no failure of the landed change, and the bot
+// merges beside it: the goal reads nothing from it, also where the target's rule can read a state no
+// input shows and the file is complete for every other target. The same target failing on its
 // action's own error, with its log line, reads as the known failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, class, log string
 		infrastructure   bool
+		defects          []string
 		unknown          bool
 	}{
-		{"an infrastructure class", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, true},
-		{"no log line", "spawn.NON_ZERO_EXIT", "", false, true},
-		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, false},
+		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, false},
+		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, false},
+		{"an infrastructure class an action can cause", "worker.BORROW_FAILURE", "pkg/a.go:1: missing flagfile", true, nil, true},
+		{"no log line", "spawn.NON_ZERO_EXIT", "", false, nil, true},
+		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
 			goalKnownFailure(r)
-			target := &r.Landed[0].Evidence.FailedTargets["31"].Targets[0]
-			target.Status, target.Class, target.Log, target.Infrastructure = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure
+			file := r.Landed[0].Evidence.FailedTargets["31"]
+			target := &file.Targets[0]
+			target.Status, target.Class, target.Log, target.Infrastructure, target.Defects = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure, tc.defects
+			if len(tc.defects) > 0 {
+				file.Complete, file.LegDefects = false, &[]string{}
+			}
 			out := checkGoal(r, options{})
 			named := false
 			for _, line := range out.unknown {
@@ -136,6 +146,13 @@ func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 			}
 			if named != tc.unknown {
 				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
+			}
+			if tc.infrastructure && !tc.unknown {
+				for _, line := range append(slices.Clone(out.unknown), out.failures...) {
+					if strings.Contains(line, "//tests:new") || strings.Contains(line, "evidence job") {
+						t.Fatalf("goal %q; want nothing read from the build service's fault", line)
+					}
+				}
 			}
 		})
 	}
