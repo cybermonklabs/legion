@@ -69,8 +69,7 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     if (!isTypedFirst) return { round, order, isTypedFirst };
     const asked = model.requests.length;
     await Bun.sleep(TAKEN_MS);
-    if (told("line", words!).some(({ door }) => door === "prompt"))
-      throw new Refusal("The quote went out before the typed prompt's answer, so it was not late");
+    if (told("line", words!).some(({ door }) => door !== "note")) return { round, order, isTypedFirst: false };
     const wasCarried = model.requests.some((each) => reads(each, typed!) && reads(each, words!));
     const wasQuoteKept = told("kept", words!).length > 0;
     model.keepsPrompts.delete(words!);
@@ -91,8 +90,8 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
       timesInTheLastRequest: timesIn(last, words!),
       latePrompt: told("prompt", words!).map(({ drop, error }) => ({ drop: drop ?? null, error: error ?? null })),
       latePromptLines: told("line", words!)
-        .filter(({ door }) => door === "prompt")
-        .map(({ isRefused }) => ({ isRefused })),
+        .filter(({ door }) => door !== "note")
+        .map(({ door, isRefused }) => ({ door, isRefused })),
       denied: told("denied-line", words!).map(({ door, deny }) => ({ door, deny })),
     };
   } finally {
@@ -143,6 +142,8 @@ export async function claudeLateQuote(
   if (refused.length > 0) throw new Refusal(refused.join("; "));
   if (late.some(({ latePrompt }) => latePrompt.length === 0))
     throw new Refusal(`The plugin sent no quote beside the typed prompt: ${JSON.stringify(rounds)}`);
-  if (late.length === 0 || carried.length < late.length)
+  if (!late.some(({ order }) => order === "kept"))
+    throw new Refusal(`No quote was late: ${JSON.stringify(rounds)}`);
+  if (carried.length < late.length)
     throw new Refusal(`The typed prompt's request did not have the message: ${JSON.stringify(rounds)}`);
 }

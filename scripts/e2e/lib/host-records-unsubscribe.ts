@@ -440,7 +440,7 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
     )
   );
   const isNamed = (at: number, topics: readonly string[]): boolean =>
-    requestedTopics(requested[at]?.data).some((topic) => topics.includes(topic));
+    requestedTopics(requested[at]?.data).map(inFull).some((topic) => topics.includes(topic));
   const inTheRequests = pairs.map(({ issue, followed, named: other }, at) => ({
     followed: isNamed(at, withBare(followed(issue))),
     other: isNamed(at, withBare(other(issue))),

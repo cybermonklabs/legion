@@ -186,6 +186,7 @@ export class PiHttpGate {
     const { path, released, keepsAnswer } = held ?? {};
     const isHeld = typeof path === "string" ? pathname.startsWith(path) : path?.test(pathname) === true;
     if (pathname === "/v1/roles/set" && body !== undefined) call.role = (JSON.parse(body) as Json).role;
+    if (pathname === "/v1/interests/unsubscribe" && body !== undefined) call.topics = (JSON.parse(body) as Json).topics;
     if (isHeld && keepsAnswer !== true) {
       call.held = true;
       await released?.promise;

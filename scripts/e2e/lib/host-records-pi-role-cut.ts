@@ -14,6 +14,7 @@ const SHOWS_MS = 60_000;
 const QUIET_MS = 5_000;
 const ROW_MS = 15_000;
 const CLAIM = "/v1/roles/set";
+const LEAVE = "/v1/interests/unsubscribe";
 const HELD_BEFORE = [undefined, "another role"] as const;
 
 type AnsweredCut = "append" | "after-append" | "the-answer" | "the-claims-line";
@@ -86,16 +87,20 @@ class RoleSession {
     return (await this.scenarios.topics(this.host.id)).includes(this.topic);
   }
   async post(to: "role" | "topic", name: string): Promise<string> {
+    if (to === "role") return this.postToRole(this.role, name);
     const words = piTag(name);
-    if (to === "topic") await this.scenarios.relay.publish(this.host.id, words, {}, this.topic);
-    else
-      await this.scenarios.relay.post(this.scenarios.rig.listener, "/v1/messages/publish", {
-        source: "agent",
-        source_session: "host-records-driver",
-        topic: `notifications.role.${this.role}`,
-        message: words,
-        idempotency_key: randomUUID(),
-      });
+    await this.scenarios.relay.publish(this.host.id, words, {}, this.topic);
+    return words;
+  }
+  async postToRole(role: string, name: string): Promise<string> {
+    const words = piTag(name);
+    await this.scenarios.relay.post(this.scenarios.rig.listener, "/v1/messages/publish", {
+      source: "agent",
+      source_session: "host-records-driver",
+      topic: `notifications.role.${role}`,
+      message: words,
+      idempotency_key: randomUUID(),
+    });
     return words;
   }
   private frames(words: string, from = 0): Json[] {
@@ -140,18 +145,38 @@ function judgeShownOnce({ to, rows, isDone, cameAgain }: Fate, seen: Json): void
  */
 async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: AnsweredCut): Promise<void> {
   const session = new RoleSession(scenarios, join(dir, FOLDERS[cut]));
-  const { host, gate } = session;
+  let line: RecordHold | undefined;
+  try {
+    await killedAtTheCut(session, cut, {
+      get: () => line,
+      set: (hold) => {
+        line = hold;
+      },
+    });
+  } finally {
+    await line?.endConnections().catch(() => undefined);
+    await line?.release().catch(() => undefined);
+  }
+}
+
+interface LineHold {
+  readonly get: () => RecordHold | undefined;
+  readonly set: (hold: RecordHold | undefined) => void;
+}
+
+async function killedAtTheCut(session: RoleSession, cut: AnsweredCut, line: LineHold): Promise<void> {
+  const { host, gate, scenarios } = session;
   await host.start();
   let saves = 0;
-  let line: RecordHold | undefined;
   await session.ask(async () => {
     saves = (await session.events()).length;
     if (cut === "the-answer") gate.holdAnswer(CLAIM);
-    else if (cut === "the-claims-line") line = await holdPieceWith(host, ["envoy-role-claim", session.role]);
+    else if (cut === "the-claims-line") line.set(await holdPieceWith(host, ["envoy-role-claim", session.role]));
     else await host.control(cut);
   });
   const isAtTheCut = await soon(async () => {
-    if (line !== undefined) return line.isHeld();
+    const hold = line.get();
+    if (hold !== undefined) return hold.isHeld();
     if (cut === "the-answer") return session.claims().some(({ answerHeld }) => answerHeld === true);
     return (await session.events()).slice(saves).some(({ operation }) => operation === cut);
   }, CLAIMED_MS);
@@ -165,13 +190,23 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
   }
   const shownBefore: number[] = [];
   for (const { words } of posts) shownBefore.push((await scenarios.rows(host, words)).length);
+  const isLineStillHeld = (await line.get()?.isHeld()) ?? null;
   const killedAt = Date.now();
   let deadAt = 0;
+  let hasTheLine: boolean | null = null;
   await scenarios.restart(host, async () => {
     deadAt = Date.now();
     gate.release();
-    await line?.endConnections();
-    await line?.release();
+    const hold = line.get();
+    if (hold === undefined) return;
+    await hold.endConnections();
+    if (!(await soon(async () => !(await hold.isHeld()), CLAIMED_MS)))
+      throw new Refusal("The insert of the dead process still waits for its lock");
+    line.set(undefined);
+    await hold.release();
+    hasTheLine = (await host.journal())
+      .split("\n")
+      .some((each) => each.includes('"envoy-role-claim"') && each.includes(session.role));
   });
   const from = scenarios.relay.deliveries.findIndex(({ at }) => Number(at) >= deadAt);
   const owed: Fate[] = [];
@@ -180,24 +215,28 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
     at: Date.now(),
     cut,
     isAtTheCut,
+    isLineStillHeld,
+    hasTheLine,
     isHolder,
     hasTopic,
     shownBefore,
     onTheirWay: posts.map(({ to, isOnItsWay }) => ({ to, isOnItsWay })),
     owed,
     ...(await session.afterTheStart()),
-    claimsAfterTheKill: session.claims().filter(({ at }) => at >= deadAt).length,
+    claimsAfterTheKill: session.claims().filter(({ at }) => at >= deadAt).map(({ status }) => status ?? null),
     gaveUpBeforeTheKill: session.claims().some(({ abortedAt }) => abortedAt !== undefined && abortedAt < killedAt),
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
   for (const fate of owed) judgeShownOnce(fate, seen);
-  if (seen.gaveUpBeforeTheKill)
-    throw new Refusal(`The session gave up its request before the kill: ${JSON.stringify(seen)}`);
   assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
   judgeShownOnce(seen.later, seen);
+  assert(seen.claimsAfterTheKill.length > 0, `The next start did not ask for the role again: ${JSON.stringify(seen)}`);
+  if (seen.gaveUpBeforeTheKill)
+    throw new Refusal(`The session gave up its request before the kill: ${JSON.stringify(seen)}`);
   if (!isAtTheCut || !isHolder)
     throw new Refusal(`The process did not die at its cut, with the role given: ${JSON.stringify(seen)}`);
-  assert(seen.claimsAfterTheKill > 0, `The next start did not ask for the role again: ${JSON.stringify(seen)}`);
+  if (isLineStillHeld === false || hasTheLine === true)
+    throw new Refusal(`The line of the claim was saved before the kill: ${JSON.stringify(seen)}`);
   if (shownBefore.some((rows) => rows > 0))
     throw new Refusal(`A post showed before the kill, so the next start is not tested: ${JSON.stringify(seen)}`);
   session.refuseASecondCall(seen);
@@ -250,6 +289,105 @@ async function killedBeforeTheClaim(
   session.refuseASecondCall(seen);
 }
 
+/** A session that holds an older role and dies while its request for a second one is on the way. `between` runs before the next start. */
+async function killedOnItsWayToASecond(
+  scenarios: PiScenarios,
+  dir: string,
+  between: (session: RoleSession) => Promise<void>
+): Promise<{ readonly session: RoleSession; readonly older: string; readonly isAsked: boolean; readonly told: number }> {
+  const session = new RoleSession(scenarios, dir);
+  const { host, gate } = session;
+  const older = `host-records-${randomUUID().slice(0, 8)}`;
+  await host.start();
+  await scenarios.takeRole(host, older);
+  if (!(await soon(async () => (await host.journal()).includes(`Now holding role: ${older}`), CLAIMED_MS)))
+    throw new Refusal("The claim of the older role did not end");
+  await session.ask(() => gate.hold(CLAIM));
+  const isAsked = await soon(() => session.claims().some(({ held }) => held === true), CLAIMED_MS);
+  let told = 0;
+  await scenarios.restart(host, async () => {
+    gate.drop();
+    await Bun.sleep(1_000);
+    told = (await scenarios.rows(host, session.role)).length;
+    await between(session);
+  });
+  return { session, older, isAsked, told };
+}
+
+async function postToTheRole(session: RoleSession, role: string, name: string): Promise<Fate> {
+  const from = session.scenarios.relay.deliveries.length;
+  return session.fateOf(name, await session.postToRole(role, name), from);
+}
+
+/** Another session takes the second role while the process is dead. The session keeps the older role, and reads that it did not get the other one. */
+async function refusedAfterTheKill(scenarios: PiScenarios, dir: string): Promise<void> {
+  const place = join(dir, "a-second-role-that-another-took");
+  let other: PiHost | undefined;
+  const { session, older, isAsked, told } = await killedOnItsWayToASecond(scenarios, place, async ({ role }) => {
+    other = scenarios.pi(join(place, "other"));
+    await other.start();
+    await scenarios.takeRole(other, role);
+  });
+  const { host } = session;
+  const isTold = await soon(async () => (await scenarios.rows(host, session.role)).length > told, SHOWS_MS);
+  const holdsTheOlder = await soon(async () => (await scenarios.holder(older)) === host.id, ROUTED_MS);
+  const isWithTheOther = (await scenarios.holder(session.role)) === other?.id;
+  const toTheOlder = await postToTheRole(session, older, "to-the-older");
+  const seen: Json = {
+    at: Date.now(),
+    isAsked,
+    told,
+    isTold,
+    rows: (await scenarios.rows(host, session.role)).map((row) => JSON.stringify(row).slice(0, 600)),
+    holdsTheOlder,
+    isWithTheOther,
+    toTheOlder,
+    claimsOfTheSecond: session.claims().map(({ at, status, held }) => ({ at, status: status ?? null, held: held ?? null })),
+  };
+  record(join(place, "role-claim-cut.jsonl"), seen);
+  assert(isWithTheOther, `The next start took the role from the session that has it: ${JSON.stringify(seen)}`);
+  assert(holdsTheOlder, `The session lost its older role for one that it did not get: ${JSON.stringify(seen)}`);
+  judgeShownOnce(toTheOlder, seen);
+  assert(isTold, `The session does not read that another one has the role it asked for: ${JSON.stringify(seen)}`);
+  if (!isAsked) throw new Refusal(`The session sent no request: ${JSON.stringify(seen)}`);
+  session.refuseASecondCall(seen);
+}
+
+/** A second kill comes after the next start got the second role, and before the listener has its word that the older one is free. */
+async function killedBeforeItLeaves(scenarios: PiScenarios, dir: string): Promise<void> {
+  const place = join(dir, "a-second-kill-before-it-leaves");
+  const { session, older, isAsked } = await killedOnItsWayToASecond(scenarios, place, async ({ gate }) =>
+    gate.hold(LEAVE)
+  );
+  const { host, gate } = session;
+  const isGiven = await soon(() => session.isHolder(), ROUTED_MS);
+  const leaves = (): Json[] =>
+    gate.calls.filter(({ path, topics }) => path === LEAVE && topics?.includes(`notifications.role.${older}`) === true);
+  const isLeaving = await soon(() => leaves().some(({ held }) => held === true), CLAIMED_MS);
+  const heldTheOlderAtTheKill = (await scenarios.holder(older)) === host.id;
+  await scenarios.restart(host, async () => {
+    gate.drop();
+    await Bun.sleep(1_000);
+  });
+  const seen: Json = {
+    at: Date.now(),
+    isAsked,
+    isGiven,
+    isLeaving,
+    heldTheOlderAtTheKill,
+    ...(await session.afterTheStart()),
+    holdsTheOlder: !(await soon(async () => (await scenarios.holder(older)) !== host.id, ROUTED_MS)),
+    leaves: leaves().map(({ at, status, held }) => ({ at, status: status ?? null, held: held ?? null })),
+  };
+  record(join(place, "role-claim-cut.jsonl"), seen);
+  assert(seen.isHeld, `The session does not hold its second role after the second kill: ${JSON.stringify(seen)}`);
+  judgeShownOnce(seen.later, seen);
+  assert.equal(seen.holdsTheOlder, false, `The session holds the role that it left, too: ${JSON.stringify(seen)}`);
+  if (!isAsked || !isGiven || !isLeaving || !heldTheOlderAtTheKill)
+    throw new Refusal(`The second kill did not come between the new role and the end of the older one: ${JSON.stringify(seen)}`);
+  session.refuseASecondCall(seen);
+}
+
 /** The control: with no kill, a session that takes a second role leaves the first one at the listener. */
 async function movesWithoutAKill(scenarios: PiScenarios, dir: string): Promise<void> {
   const session = new RoleSession(scenarios, join(dir, "a-second-role-without-a-kill"));
@@ -262,8 +400,7 @@ async function movesWithoutAKill(scenarios: PiScenarios, dir: string): Promise<v
   const leftTheOlder = await soon(async () => (await scenarios.holder(older)) !== host.id, ROUTED_MS);
   const seen: Json = { at: Date.now(), isHeld, leftTheOlder };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
-  if (!isHeld || !leftTheOlder)
-    throw new Refusal(`A move with no kill does not leave the older role: ${JSON.stringify(seen)}`);
+  assert(isHeld && leftTheOlder, `A move with no kill does not leave the older role: ${JSON.stringify(seen)}`);
 }
 
 export async function piRoleClaimCut(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -274,6 +411,8 @@ export async function piRoleClaimCut(scenarios: PiScenarios, dir: string): Promi
       ),
       ...HELD_BEFORE.map((heldBefore) => () => killedBeforeTheClaim(scenarios, dir, heldBefore)),
       () => movesWithoutAKill(scenarios, dir),
+      () => refusedAfterTheKill(scenarios, dir),
+      () => killedBeforeItLeaves(scenarios, dir),
       ...(process.env.HOST_RECORDS_PI_STORAGE === "sql"
         ? [() => killedAfterTheClaim(scenarios, dir, "the-claims-line")]
         : []),
