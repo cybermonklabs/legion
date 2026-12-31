@@ -70,6 +70,9 @@ func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *strin
 		case *mark.Hash != previous:
 			enqueue(mark.Hash, mark)
 			previous = *mark.Hash
+			if actions[len(actions)-1].Satisfied {
+				return actions, end
+			}
 		}
 	}
 	if current == nil {
