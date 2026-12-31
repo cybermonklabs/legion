@@ -25,6 +25,12 @@ func (s *server) trackWriteCredential(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type keyRecordKey struct{}
+
+func withKeyRecord(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keyRecordKey{}, true)
+}
+
 func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		held := core.WriteCredentialOf(r.Context())
@@ -42,13 +48,17 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			if admitted {
 				return nil, nil
 			}
+			committed := held.Committed
+			if ctx.Value(keyRecordKey{}) != nil {
+				committed = nil
+			}
 			if fresh {
-				return held.Committed, nil
+				return committed, nil
 			}
 			if err := s.callerResolvesAgain(r.WithContext(store.WithoutBeforeCommit(ctx))); err != nil {
 				return nil, refuseWrite(ctx, held, err)
 			}
-			return held.Committed, nil
+			return committed, nil
 		}
 		next(w, r.WithContext(store.WithBeforeWrite(r.Context(), check, s.askAtCommit(held, r))))
 	}
