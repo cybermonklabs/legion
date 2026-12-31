@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,7 +30,7 @@ import (
 // which its backend holds past its process's end. A migration run's give-way cancels only a session that holds
 // this key (pgmigrate.Locking.GiveWayKey). The two builds of a roll read the same key, so it never
 // changes.
-const OwedIndexLockKey = advisorystore.OwedIndexKey
+const OwedIndexLockKey int64 = 0x4F57454449445842
 
 const owedIndexKeyName = "the owed index build's advisory lock"
 
@@ -189,18 +188,17 @@ func advisoryKeyHeldSQL(key string) string {
 }
 
 type indexBuildKey struct {
-	lock advisorystore.Take
 	key  int64
 	name string
 }
 
 var (
-	owedIndexBuildKey           = indexBuildKey{advisorystore.LockOwedIndexBuild(), OwedIndexLockKey, "the owed index build's key (store.OwedIndexLockKey)"}
-	meaningVectorsIndexBuildKey = indexBuildKey{advisorystore.LockMeaningVectorIndexBuild(), meaningVectorsIndexLockKey, "the meaning vector index build's key (the advisory key MVECIDXB)"}
-	meaningGraphBuildsKey       = indexBuildKey{key: MeaningGraphBuildsKey, name: "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
-	searchIndexBuildKey         = indexBuildKey{advisorystore.LockSearchIndexBuild(), SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
-	indexRetirementKey          = indexBuildKey{advisorystore.LockIndexRetirement(), IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
-	deferredIndexBuildKey       = indexBuildKey{key: deferredIndexKey, name: "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
+	owedIndexBuildKey           = indexBuildKey{OwedIndexLockKey, "the owed index build's key (store.OwedIndexLockKey)"}
+	meaningVectorsIndexBuildKey = indexBuildKey{meaningVectorsIndexLockKey, "the meaning vector index build's key (the advisory key MVECIDXB)"}
+	meaningGraphBuildsKey       = indexBuildKey{MeaningGraphBuildsKey, "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
+	searchIndexBuildKey         = indexBuildKey{SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
+	indexRetirementKey          = indexBuildKey{IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
+	deferredIndexBuildKey       = indexBuildKey{deferredIndexKey, "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
 )
 
 func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, keys []indexBuildKey) ([]indexBuildKey, error) {
@@ -239,16 +237,14 @@ func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBui
 }
 
 func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
-	var taken, refused []indexBuildKey
+	refused, err := indexBuildKeysWhere(ctx, conn, "not pg_try_advisory_lock(k)", keys)
+	if err != nil {
+		return nil, fmt.Errorf("take another index build's key: %w", err)
+	}
+	var taken []indexBuildKey
 	for _, key := range keys {
-		granted, err := key.lock.TryInExecMode(ctx, conn)
-		if err != nil {
-			return taken, fmt.Errorf("take another index build's key: %w", err)
-		}
-		if granted {
+		if !slices.Contains(refused, key) {
 			taken = append(taken, key)
-		} else {
-			refused = append(refused, key)
 		}
 	}
 	return taken, deferredOnKeys(refused, "another session holds %s, which this build takes for as long as it builds, so that no build or drop under it queues a statement this build's last wait would wait for")
@@ -455,14 +451,14 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	if err != nil {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, conns, owedIndexBuildKey, ErrOwedIndexBuildHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, OwedIndexLockKey, ErrOwedIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
 	var outlived bool
 	defer func() {
 		if !outlived {
-			err = s.finishIndexBuildSession(ctx, pooled, owedIndexBuildKey, owedIndexKeyName, err)
+			err = s.finishIndexBuildSession(ctx, pooled, OwedIndexLockKey, owedIndexKeyName, err)
 		}
 	}()
 	round := owedRound{pooled: pooled, conn: pooled.Conn(), build: s.locking, drop: s.locking, set: set}

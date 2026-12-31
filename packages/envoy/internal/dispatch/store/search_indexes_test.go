@@ -538,8 +538,7 @@ func TestASearchBuildHoldsTheMeaningVectorAndRetirementKeysUntilItEnds(t *testin
 		return partialReads == 2
 	})
 	freeingOwn := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
-		unlock, _ := searchIndexBuildKey.lock.Unlock().SQL()
-		return data.SQL == unlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
+		return data.SQL == keyUnlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
 	})
 	store := owedStoreAtBoundary(t, database, multitracer.New(building, freeingOwn))
 	defer building.open()
@@ -824,7 +823,7 @@ type holdSearchIndexUnlock struct {
 }
 
 func (g *holdSearchIndexUnlock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if unlock, _ := searchIndexBuildKey.lock.Unlock().SQL(); data.SQL == unlock {
+	if data.SQL == keyUnlock {
 		g.started <- ctx
 		select {
 		case <-ctx.Done():
@@ -1314,13 +1313,13 @@ func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := store.acquireIndexBuildSession(ctx, conns, searchIndexBuildKey, ErrSearchIndexBuildHeld)
+	session, err := store.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
 		t.Fatalf("take the build's session: %v", err)
 	}
 	var interval, before string
 	read := session.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'client_connection_check_interval'`).Scan(&interval, &before)
-	if err := store.finishIndexBuildSession(ctx, session, searchIndexBuildKey, searchIndexKeyName, read); err != nil {
+	if err := store.finishIndexBuildSession(ctx, session, SearchIndexLockKey, searchIndexKeyName, read); err != nil {
 		t.Fatalf("read the setting of the build's session and end it: %v", err)
 	}
 	if interval != "0" || before != "100" {

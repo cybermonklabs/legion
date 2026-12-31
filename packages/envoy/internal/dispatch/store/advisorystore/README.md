@@ -83,7 +83,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 <!-- advisory lock order -->
 - `duty-lease`
 - `migration`
-- `key-fill-batch-turn`
 - `workflow-task-attempt-keys-fill`
 - `event-ids-raise`
 - `lens-kind`
@@ -119,7 +118,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `slack-channels`
 - `session-owner`
 - `session-tie`
-- `session-first-use`
 - `test-hook`
 - `storetest-template-hold`
 - `storetest-template-build`
@@ -131,7 +129,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `search-items`
 - `recipients-catch-up`
 - `github-snippet-cache`
-- `owed-index-build`
 - `search-index-build`
 - `meaning-vector-index-build`
 - `meaning-graph-builds`
@@ -150,15 +147,12 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `push-waits`
 - `backlink-counts-expansion`
 - `backlink-counts-ask`
-- `search-upkeep-recount`
 - `search-coverage-counts`
 - `files-backfill`
 - `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`
-- `legion-fence-activation`
-- `legion-fence-gate`
 - `priority-members`
 - `clickhouse-migration`
 - `deferred-index-build`

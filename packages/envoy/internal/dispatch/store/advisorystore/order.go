@@ -437,22 +437,12 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
 // of the wait graph takes the deployment's dependency lock and then, before its rank and owner
-// locks, the locks of the issue trees that it reads and changes. A batch of the key fill or of the
-// session tuples fill holds its turn's key first in its transaction, and only tries the migration
-// key, shared, and the first-use keys of the sessions it fills after it (store's takeBatchTurn); a
-// session's first use takes its first-use lock last in its transaction (store.RecordSessionUse).
-// The owed index build and the search upkeep's recount take their key with no other. A raise of a
-// Legion fence takes the fence's activation lock, shared, and then its project's gate
-// (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
-// the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
-// its project's gate shared at its commit, after every lock but the priority members' lock, which
-// its commit's deferred triggers take after it.
+// locks, the locks of the issue trees that it reads and changes.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
-	KeyFillBatchTurn.Name,
 	WorkflowTaskAttemptKeysFill.Name,
 	EventIDsRaise.Name,
 	LensKind.Name,
@@ -488,7 +478,6 @@ var Order = []string{
 	SlackChannels.Name,
 	SessionOwner.Name,
 	SessionTie.Name,
-	SessionFirstUse.Name,
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,
@@ -500,7 +489,6 @@ var Order = []string{
 	SearchItems.Name,
 	RecipientsCatchUp.Name,
 	GitHubSnippetCache.Name,
-	OwedIndexBuild.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
 	MeaningGraphBuilds.Name,
@@ -519,15 +507,12 @@ var Order = []string{
 	PushWaits.Name,
 	BacklinkCountsExpansion.Name,
 	BacklinkCountsAsk.Name,
-	SearchUpkeepRecount.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
 	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
-	LegionFenceActivation.Name,
-	LegionFenceGate.Name,
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,

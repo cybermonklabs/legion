@@ -742,19 +742,21 @@ func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration
 	pooled.Release()
 }
 
-func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string, release advisorystore.Unlock) error {
+func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
 	defer closeAndDrop(ctx, pooled, s.lockTimeout())
-	return s.unlockKey(pooled.Conn(), key, name, release)
+	return s.unlockKey(pooled.Conn(), key, name)
 }
 
-func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string, release advisorystore.Unlock) error {
+const keyUnlock = "select pg_advisory_unlock($1)"
+
+func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string) error {
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
 	unlock, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
-	freed, err := release.TryInExecMode(unlock, conn)
-	if err != nil {
+	var freed bool
+	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {
 		return fmt.Errorf("%s %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", name, key, err)
 	}
 	if !freed {
@@ -912,13 +914,12 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	conn := pooled.Conn()
-	lock := advisorystore.LockMigration()
-	if err := s.pollSessionKey(ctx, conn, lock, migrationLockKey, migrationLockName); err != nil {
+	if err := s.pollSessionKey(ctx, conn, advisorystore.LockMigration(), migrationLockKey, migrationLockName); err != nil {
 		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName, lock.Unlock()); keyErr != nil {
+		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()

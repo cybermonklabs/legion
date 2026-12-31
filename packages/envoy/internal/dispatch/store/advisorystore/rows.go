@@ -165,12 +165,6 @@ const (
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	DeferredIndexKey               int64 = 0x494e424f58494458
-	OwedIndexKey                   int64 = 0x4F57454449445842
-	KeyFillBatchTurnKey            int64 = 8150071
-	SessionFirstUseNamespace       int32 = 0x53455353
-	FenceGateNamespace             int32 = 0x46454E43
-	FenceActivationNamespace       int32 = 0x46454E41
-	FenceActivationKey             int32 = 0
 	SessionOwnerName                     = "dispatch-session-owner"
 	SessionTieName                       = "dispatch-session-tie"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
@@ -326,15 +320,6 @@ const (
 	repositoryHeadWritesShared = `
 		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
 		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`
-	owedIndexSQL           = "select pg_try_advisory_lock($1)"
-	owedIndexUnlock        = "select pg_advisory_unlock($1)"
-	keyFillBatchTurnTry    = `select pg_try_advisory_xact_lock($1)`
-	migrationSharedTry     = `select pg_try_advisory_xact_lock_shared($1)`
-	sessionFirstUseSQL     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
-	sessionFirstUsesTry    = `pg_try_advisory_xact_lock(1397052243, hashtext(named.session))`
-	searchUpkeepRecountTry = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-	fenceActivationShared  = `select pg_advisory_xact_lock_shared($1, $2)`
-	fenceGateExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 )
 
 const (
@@ -380,16 +365,6 @@ var (
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "eca6403d",
 		Statements:    []Statement{{Exclusive, Transaction, sessionTieSQL}},
-	}
-	SessionFirstUse = Row{
-		Name: "session-first-use", Key: pair(literal(int64(SessionFirstUseNamespace)), hashInput("")),
-		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "A session's first use against every write that names the session before its row of agent_sessions exists: the use that makes the row holds it exclusive (store.RecordSessionUse), each such write holds it shared in SQL, and a batch of the key fill tries it for each session it fills.",
-		ChanceMeeting:     chance32,
-		KeyCapturedAt:     "a5f526c0",
-		Statements:        []Statement{{Exclusive, Transaction, sessionFirstUseSQL}, {Tried, Transaction, sessionFirstUsesTry}},
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "ac6d4737"}},
-		SQLModes:          []SQLMode{{Mode: Shared, Function: "events_row_security_stamp", KeyCapturedAt: "6a8d472f"}},
 	}
 	MachineLoginApprovals = Row{
 		Name: "machine-login-approvals", Key: single(KeyPart{Form: ExtendedHashInput, Text: "machine_login_approvals:", Transform: LowerBTrim}),
@@ -576,13 +551,6 @@ var (
 		Why:        "A fold must not add to a base row a concurrent recount or fill replaces, including across two builds serving during a rollout.",
 		Statements: []Statement{{Exclusive, Transaction, searchCoverageCountsSQL}},
 	}
-	SearchUpkeepRecount = Row{
-		Name: "search-upkeep-recount", Key: single(hashName("search-upkeep-recount")), Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The search upkeep's recount: the counts loop tries it in the recount's guard transaction before it locks the recount's inputs, and adds the counts it measured only while it holds it (embedqueue's recountUpkeep).",
-		Why:           "Every process recounts the same upkeep of the whole deployment, so one recount adds its differences at a time, and a process refused the key leaves the recount to the one that holds it.",
-		KeyCapturedAt: "969fb0aa",
-		Statements:    []Statement{{Tried, Transaction, searchUpkeepRecountTry}},
-	}
 	FilesBackfill = Row{
 		Name: "files-backfill", Key: single(literal(FilesBackfillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:     "A backfill-files or restore pass over file versions.",
@@ -601,23 +569,6 @@ var (
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
-	LegionFenceActivation = Row{
-		Name: "legion-fence-activation", Key: pair(literal(int64(FenceActivationNamespace)), literal(int64(FenceActivationKey))),
-		Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The registration of a process of a build that does not check the Legion fence against a raise of a fence: a raise holds it shared while it reads the registry for such a process (legion.RaiseFence), and the trigger on server_processes takes it exclusive for the registration of such a process (legion_fence_activation).",
-		Why:           "A raise of any project's fence must see each such process of the deployment, and each such registration must see each fence, so neither passes on what the other has not committed.",
-		KeyCapturedAt: "316a5f91",
-		Statements:    []Statement{{Shared, Transaction, fenceActivationShared}},
-		SQLModes:      []SQLMode{{Mode: Exclusive, Function: "legion_fence_activation", KeyCapturedAt: "316a5f91"}},
-	}
-	LegionFenceGate = Row{
-		Name: "legion-fence-gate", Key: pair(literal(int64(FenceGateNamespace)), hashInput("")),
-		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One project's Legion fence: a raise to a higher epoch holds it exclusive while it reads and writes the fence (legion.RaiseFence), so it waits for each daemon write that passed its check under an older epoch. Each daemon write's transaction that wrote holds it shared from its step before its commit (legion.TransactionStep), which takes it conditionally in the statement that reads whether the transaction wrote, beside the read of the fence: the registry neither takes nor times that hold, since a take of its own would add a round trip to the commit of every daemon write.",
-		ChanceMeeting: chance32 + " Two projects whose keys share a gate share their raises' waits and their writers' holds.",
-		KeyCapturedAt: "316a5f91",
-		Statements:    []Statement{{Exclusive, Transaction, fenceGateExclusive}},
-	}
 	BuildAnnounce = Row{
 		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction | Session, Extent: Deployment,
 		Guards:     "Insertion and publication of build announcements.",
@@ -629,18 +580,10 @@ var (
 	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
 	// argument.
 	Migration = Row{
-		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session | Transaction, Extent: Deployment,
-		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds; a batch of the key fill tries it shared beside its turn (store's takeBatchTurn), so it fills nothing while a migration holds it.",
+		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
-		Statements: []Statement{{Tried, Session, migrationSQL}, {Tried, Transaction, migrationSharedTry}}, unlockSQL: migrationUnlock,
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "ac6d4737"}},
-	}
-	KeyFillBatchTurn = Row{
-		Name: "key-fill-batch-turn", Key: single(literal(KeyFillBatchTurnKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:        "One batch of the key fill or of the session tuples fill: the batch granted the key reads the rest that the batch before it left and leaves its own rest at its end (store's takeBatchTurn).",
-		Why:           "Every process fills the same tables at one pace that all of them keep, so one batch runs at a time, and a process refused the key waits its turn rather than run a batch beside another.",
-		KeyCapturedAt: "ac6d4737",
-		Statements:    []Statement{{Tried, Transaction, keyFillBatchTurnTry}},
+		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
 	WorkflowTaskAttemptKeysFill = Row{
 		Name: "workflow-task-attempt-keys-fill", Key: single(literal(WorkflowTaskAttemptKeysFillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -662,13 +605,6 @@ var (
 		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
-	}
-	OwedIndexBuild = Row{
-		Name: "owed-index-build", Key: single(literal(OwedIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The owed index build: the one connection that builds and drops the owed indexes holds it for as long as it builds (store.BuildOwedIndexes), and a search or meaning vector index build reads it before it builds and defers while a session holds it.",
-		Why:           "Every process owes the same indexes, so two builds of one index would race, and a build that outlives its process keeps the key on its own backend, so the next process leaves that build alone.",
-		KeyCapturedAt: "bcd5cc64",
-		Statements:    []Statement{{Tried, Session, owedIndexSQL}}, unlockSQL: owedIndexUnlock,
 	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go:
 	// ahead of a session-group write (delivery's queueLockChanges), and for a move of the waiting
@@ -951,32 +887,24 @@ var Rows = []*Row{
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
-	&OwedIndexBuild, &KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
-	"agent_sessions_first_use":                 {&SessionFirstUse},
-	"begin_qualified_need_activation":          {&DeploymentIssueDependencies},
-	"cancel_qualified_need_activation":         {&DeploymentIssueDependencies},
-	"delivery_change_log":                      {&DeliveryChangeLog},
-	"delivery_changes_drain":                   {&DeliveryChangeLog},
-	"dispatch_lock_going_inputs":               {&SessionFirstUse},
-	"events_row_security_stamp":                {&SessionFirstUse},
-	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
-	"going_request_sources_row_security_stamp": {&SessionFirstUse},
-	"legion_fence_activation":                  {&LegionFenceActivation},
-	"meaning_vectors_delete_copies":            {&MeaningVectorsOwner},
-	"meaning_vectors_embedding_clear_stmt":     {&MeaningVectorsOwner},
-	"meaning_vectors_embedding_delete_stmt":    {&MeaningVectorsOwner},
-	"meaning_vectors_fill_batch":               {&MeaningVectorsOwner},
-	"meaning_vectors_set_repeats":              {&MeaningVectorsOwner},
-	"meaning_vectors_sync":                     {&MeaningVectorsOwner},
-	"owner_lock":                               {&OwnerIssue, &OwnerArtifact, &OwnerProject},
-	"priority_members_lock":                    {&PriorityMembers},
-	"priority_members_lock_shared":             {&PriorityMembers},
-	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
-	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
-	"session_owners_row_security_stamp":        {&SessionFirstUse},
-	"write_suggestions_row_security_stamp":     {&SessionFirstUse},
+	"begin_qualified_need_activation":       {&DeploymentIssueDependencies},
+	"cancel_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"delivery_change_log":                   {&DeliveryChangeLog},
+	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"meaning_vectors_delete_copies":         {&MeaningVectorsOwner},
+	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
+	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
+	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
+	"meaning_vectors_set_repeats":           {&MeaningVectorsOwner},
+	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
+	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":                 {&PriorityMembers},
+	"priority_members_lock_shared":          {&PriorityMembers},
+	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},
+	"qualified_need_track_legacy_instance":  {&DeploymentIssueDependencies},
 }

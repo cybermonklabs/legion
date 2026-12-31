@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,8 +73,8 @@ func TestAProcessRecountsSearchUpkeepAfterItsDrawnTimeThenDaily(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the server to end the recount that its bound cut", func() bool {
-		free, err := advisorystore.TrySearchUpkeepRecount().Try(ctx, db.Pool)
-		if err != nil {
+		var free bool
+		if err := db.Pool.QueryRow(ctx, upkeepRecountLock).Scan(&free); err != nil {
 			t.Fatal(err)
 		}
 		return free

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -1718,6 +1717,8 @@ func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
 	return slot
 }
 
+const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+
 // TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
 // advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
 // The caller defers release until it has processed its GitHub response.
@@ -1749,17 +1750,15 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	slot := advisorystore.LockGitHubGraphQLSlot(installation, bulk)
-	if _, err := slot.Exec(ctx, conn); err != nil {
+	if err := ExecSessionLockWait(ctx, conn.Conn(), `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
 		p.forgetGraphQLConnection(lane, index)
-		err = duty.CloseSession(conn.Conn(), err)
 		conn.Release()
 		return nil, err
 	}
 	return func() {
 		defer func() { <-local }()
 		p.forgetGraphQLConnection(lane, index)
-		if err := duty.FreeSessionUnlock(conn, slot.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
 		}
 	}, nil

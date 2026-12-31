@@ -200,12 +200,12 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	if err != nil || !owed {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, indexRetirementKey, ErrIndexRetirementHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, IndexRetirementLockKey, ErrIndexRetirementHeld)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = s.finishIndexBuildSession(ctx, pooled, indexRetirementKey, indexRetirementKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
 	}()
 	conn := pooled.Conn()
 	locking := s.locking

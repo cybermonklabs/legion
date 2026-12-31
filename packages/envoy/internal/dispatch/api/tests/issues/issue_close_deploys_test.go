@@ -517,7 +517,7 @@ func TestSeveralClosesTakeEachDeployKeyOnceInOneOrder(t *testing.T) {
 		{"several programs, which one check does not name", []read{{first: named(worker)}, {first: unnamed(program, worker)}},
 			[]string{first + " program set", first + " " + worker}},
 		{"two repositories", []read{{last: named(program)}, {last: unnamed(worker), first: named(worker)}, {first: named(program)}},
-			[]string{last + " program set", first + " " + program, first + " " + worker, last + " " + program, last + " " + worker}},
+			[]string{first + " " + program, first + " " + worker, last + " program set", last + " " + program, last + " " + worker}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
