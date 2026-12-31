@@ -168,8 +168,9 @@ func TestEveryEventKindInAnIssueTheRunMadeIsALaterWriteUnlessUndoListsItAsNoWrit
 	if _, newer := later(t, "artifact.version", byTheRun, unwritten); newer {
 		t.Error("the run's own artifact.version counts as a later write")
 	}
-	byDispatch := map[string]any{"kind": "system", "id": "issue-eligibility"}
-	if _, newer := later(t, "artifact.version", byDispatch, unwritten); newer {
-		t.Error("an artifact.version that Dispatch wrote by itself counts as a later write")
+	settlement := goingplan.UndoWriter{Kind: "system", ID: "document-settlement"}
+	bySettlement := map[string]any{"kind": settlement.Kind, "id": settlement.ID}
+	if writer, newer := later(t, "artifact.version", bySettlement, unwritten); !newer || writer == nil || *writer != settlement {
+		t.Errorf("a version of several people's typing that Dispatch credits to itself gives the later writer %+v, %t; want %+v", writer, newer, settlement)
 	}
 }

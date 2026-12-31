@@ -711,7 +711,7 @@ var goingUnwrittenKinds = []string{
 	"controller.feed",
 	"deploy.recorded", "deploy.written",
 	"github_repository.invalidated",
-	"issue.deployed", "issue.eligibility_changed", "issue.pull_request_attribution_changed", "issue.pull_request_closed",
+	"issue.deployed", "issue.eligibility_changed", "issue.pull_request_closed",
 	"issue.stopped",
 	"merge_bot.group_recorded", "merge_window.stack_lending_changed",
 	"message.accepted", "message.delivery", "message.withdrawn",
@@ -721,7 +721,7 @@ var goingUnwrittenKinds = []string{
 	"subscription.remove_requested", "subscription.removed",
 	"thread.follower_added", "thread.follower_removed",
 	"user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
-	"workflow.task.changed", "workflow.task.github_readiness.changed",
+	"workflow.task.github_readiness.changed", "workflow.wait.acknowledged",
 }
 
 func goingLaterWriter(ctx context.Context, q core.Queryer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
@@ -735,10 +735,10 @@ func goingLaterWriterAmong(ctx context.Context, q core.Queryer, issue, run, fiel
 			where e.issue_key = $1 and e.seq > $2 and e.actor->'act'->>'run' is distinct from $3
 			and ((e.type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(e.payload->'changed', '[]'::jsonb) ? $4)
 			or ($4 = 'claim' and e.type in ('issue.claimed', 'issue.released'))
-			or ($5 and e.actor->>'kind' in ('user', 'session') and e.type <> all($6::text[])))
+			or ($5 and e.type <> all($6::text[])))
 			union all
 			select e.id, e.actor from issues c join events e on e.issue_key = c.key and e.type = 'issue.created'
-			where $5 and c.parent_key = $1 and e.actor->>'kind' in ('user', 'session') and e.actor->'act'->>'run' is distinct from $3
+			where $5 and c.parent_key = $1 and e.actor->'act'->>'run' is distinct from $3
 		) later
 		order by id desc limit 1`, issue, after, run, field, created, unwritten).Scan(&who.Kind, &who.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
