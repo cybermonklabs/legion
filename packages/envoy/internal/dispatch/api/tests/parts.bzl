@@ -154,7 +154,9 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)] +
+                 ["close_matrix_%d" % part for part in range(1, 10)] +
+                 ["close_%s_%d" % (subject, part) for subject in ["decisions", "evidence", "installs", "requests"] for part in range(1, 3)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -197,14 +199,6 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
     ),
-    "close_decisions_test": _part(
-        ["close_decisions"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
-    ),
     "close_differential_cold_test": _part(
         ["close_differential_cold"],
         check = _SKIPS_CHECK,
@@ -216,54 +210,6 @@ _PARTS = {
     "close_differential_warm_test": _part(
         ["close_differential_warm"],
         check = _SKIPS_CHECK,
-    ),
-    "close_evidence_test": _part(
-        ["close_evidence"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
-    ),
-    "close_installs_test": _part(
-        ["close_installs"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
-    ),
-    "close_matrix_1_test": _part(
-        ["close_matrix_1"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
-    ),
-    "close_matrix_2_test": _part(
-        ["close_matrix_2"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
-    ),
-    "close_matrix_3_test": _part(
-        ["close_matrix_3"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
-    ),
-    "close_requests_test": _part(
-        ["close_requests"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:5000",
-        ],
     ),
     "ci_failures_test": _part(
         ["ci_failures"],

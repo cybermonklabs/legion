@@ -149,7 +149,37 @@ func TestTheCloseMatrixPart3(t *testing.T) {
 	runCloseMatrixPart(t, 3)
 }
 
-const closeMatrixParts = 3
+func TestTheCloseMatrixPart4(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 4)
+}
+
+func TestTheCloseMatrixPart5(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 5)
+}
+
+func TestTheCloseMatrixPart6(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 6)
+}
+
+func TestTheCloseMatrixPart7(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 7)
+}
+
+func TestTheCloseMatrixPart8(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 8)
+}
+
+func TestTheCloseMatrixPart9(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 9)
+}
+
+const closeMatrixParts = 9
 
 func runCloseMatrixPart(t *testing.T, part int) {
 	t.Helper()
