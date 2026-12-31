@@ -113,42 +113,41 @@ test("while the program ends, a place that was answered lower goes one last time
   }
 });
 
-test("the answer to a receipt for the mailbox before ends no pause of a receipt for the present one", () => {
+test("an answer to a receipt from before an answered one ends no pause of the newest", () => {
   const early = "calls: one_at_a_time (receipt)";
-  for (const isOfPresent of [false, true]) {
+  for (const isAnswered of [false, true]) {
     const b = new Bench();
     b.signed();
     b.read([copy(1)]);
     b.host = { ...b.host, handled: new Set([ID(1)]) };
-    const older = b.send(receipt(1));
-    b.now += 6_250;
-    const store = isOfPresent ? "mailbox-1" : "mailbox-2";
     const { request } = receipt(1) as Extract<SessionRequest, { verb: "receipt" }>;
-    const present: SessionRequest = { verb: "receipt", request: { ...request, mailbox_id: store } };
-    if (!isOfPresent) {
-      b.store = store;
-      b.judge.live(store, 1n, ID(1));
-      b.read([copy(1)]);
-    }
+    const present: SessionRequest = {
+      verb: "receipt",
+      request: { ...request, mailbox_id: "mailbox-2" },
+    };
     const hears = (call: number, to: SessionRequest) =>
       b.judge.answered(
         call,
         {
           request_id: call.toString(16).padStart(32, "0"),
-          refusal: { code: "other_mailbox", mailbox_id: store },
+          refusal: { code: "other_mailbox", mailbox_id: "mailbox-2" },
         },
         to,
         [],
         b.seen
       );
+    const oldest = b.send(receipt(1));
+    b.now += 6_250;
+    const older = b.send(receipt(1));
+    if (isAnswered) hears(older, receipt(1));
+    b.store = "mailbox-2";
+    b.judge.live("mailbox-2", 1n, ID(1));
+    b.read([copy(1)]);
+    if (!isAnswered) b.now += 12_500;
     hears(b.send(present), present);
-    b.answer(older, {
-      mailbox_id: "mailbox-1",
-      log_id: "log-1",
-      places: new Map([[SESSION, place(1)]]),
-    });
+    hears(oldest, receipt(1));
     b.send(present);
-    expect(b.judge.faults.includes(early)).toBe(!isOfPresent);
+    expect(b.judge.faults.includes(early)).toBe(isAnswered);
   }
 });
 

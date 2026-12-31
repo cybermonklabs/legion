@@ -141,19 +141,10 @@ export function answerFacts(
     const isPage = "result" in answer && call > next.invalidatedThrough;
     const isNewer = (id: number) =>
       request.verb === "mail" && (!isPage || call < facts.droppedThrough) && id > call;
-    const isOfOther = (id: number, other: SessionRequest) =>
-      request.verb === "receipt" &&
-      other.verb === "receipt" &&
-      id > call &&
-      other.request.mailbox_id !== request.request.mailbox_id;
     const isOver = ([id, one]: readonly [number, Asked]) =>
-      one.id === UNREAD &&
-      !isObsolete &&
-      !isNewer(id) &&
-      callKey(one.request) === key &&
-      !isOfOther(id, one.request);
+      one.id === UNREAD && !isObsolete && !isNewer(id) && callKey(one.request) === key;
     next = { ...next, open: new Map([...next.open].filter((one) => !isOver(one))) };
-    if (isSettled && request.verb !== "mail") next = { ...next, answeredCalls };
+    if (request.verb !== "mail") next = { ...next, answeredCalls };
     if (request.verb === "mail" && "result" in answer && !isPage && call >= next.newestRead)
       next = { ...next, refusedReads: NO_REFUSED_READS };
     if (request.verb === "mail" && isPage && call <= next.movedAt)

@@ -71,6 +71,25 @@ test("a new connection lets one such call go at once, and the count goes on", ()
   expect(b.judge.faults).toContain(tooEarly("receipt"));
 });
 
+for (const request of [receipt(1), refuse])
+  test(`the pause holds each ${request.verb} after the one that a new connection lets go, also where that one has no answer`, () => {
+    for (const ms of [9_999, 10_000]) {
+      const b = begins();
+      hears(b, b.send(request), request);
+      returns(b);
+      b.now = NOW + 5_000;
+      hears(b, b.send(request), request);
+      returns(b);
+      b.judge.connects(b.now);
+      b.answer(b.send(read), page([copy(1)]));
+      b.send(request);
+      expect(b.judge.faults).not.toContain(tooEarly(request.verb));
+      b.now = NOW + 5_000 + ms;
+      b.send(request);
+      expect(b.judge.faults.includes(tooEarly(request.verb))).toBe(ms < 10_000);
+    }
+  });
+
 test("an answer that says how such a call went ends the count, and no page of a read without a name does", () => {
   const b = begins();
   hears(b, b.send(receipt(1)), receipt(1));
