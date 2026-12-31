@@ -1,0 +1,41 @@
+handled-1|claude||2.1.358||handled/after-answer handled/later-attempts handled/over-20000-records|
+handled-2|claude||2.1.358||handled/burst-admission handled/source-collisions handled/two-routes|
+handled-3|claude||2.1.358||handled/answer-waits handled/answer-waits-by-bridge handled/bridge-repeat-echo|
+handled-4|claude||2.1.358||handled/kill-at-the-row handled/saved-cards-kill handled/saved-cards-clear|
+handled-5|claude||2.1.358||handled/saved-cards-resume handled/retry-in-the-other-mode handled/retry-in-the-other-mode-by-bridge|
+handled-6|claude||2.1.358||handled/held-card|
+upgrade-1-base|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/legacy-takeover upgrade/return-and-back upgrade/cut-command|
+upgrade-2-base|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/pasted-card upgrade/waiting-message upgrade/card-in-a-turn|
+lost-record-1|claude||2.1.358||lost-record/record-deleted lost-record/marked-card-fork|
+lost-record-1-base|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||lost-record/unseen-post|
+stop-1|claude||2.1.358||stop/stop-unechoed|
+follows-1|claude||2.1.358||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|claude||2.1.358||origin/session-dispatch-collision|
+outage-1|claude||2.1.358||outage/records-damaged|
+copies-terminal|claude||2.1.358||handled/corrected-words handled/retry-with-its-own-key|
+late-terminal|claude||2.1.358||handled/late-while-dispatch-is-away|
+upgrade-copies-terminal|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+delay-restart-terminal|claude||2.1.358||handled/command-delay-restart|
+delay-store-terminal|claude||2.1.358||handled/command-delay-store|
+delay-turn-terminal|claude||2.1.358||handled/command-delay-turn|
+envoy-stop-terminal|claude||2.1.358||stop/still-in-envoy|
+copies-bridge|claude||2.1.358||handled/corrected-words-by-bridge handled/retry-with-its-own-key-by-bridge|
+late-bridge|claude||2.1.358||handled/late-while-dispatch-is-away-by-bridge|
+upgrade-copies-bridge|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/other-mode-after-the-upgrade-by-bridge upgrade/killed-at-the-take-by-bridge|
+delay-restart-bridge|claude||2.1.358||handled/command-delay-restart-by-bridge|
+delay-store-bridge|claude||2.1.358||handled/command-delay-store-by-bridge|
+delay-turn-bridge|claude||2.1.358||handled/command-delay-turn-by-bridge|
+envoy-stop-bridge|claude||2.1.358||stop/still-in-envoy-by-bridge|
+upgrade-database|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/return-on-the-database|
+cut-off|claude||2.1.358||handled/cut-off-turn|
+fork-topics|claude||2.1.358||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+accept-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/killed-after-accept-before-note upgrade/killed-after-accept-before-note-by-bridge upgrade/killed-after-accept-before-note-command upgrade/killed-after-accept-before-note-command-by-bridge|
+kill-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/killed-after-the-note|
+outage-line|claude||2.1.358||handled/outage-line|
+older-bridge|claude|92502a582524ca18fe6ba71bba34b10b05a1f6ea|2.1.358||upgrade/older-bridge|
+blank-line|claude||2.1.358||upgrade/keeper-blank-line|
+released-stop|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||stop/released-plugin-stop|
+startup|claude||2.1.358||startup/new-workspace|
+event-restore|claude||2.1.358||event-restore/database-restore|
+ended-355|claude||2.1.355||handled/ended-in-a-compaction|
+cleared-355|claude||2.1.355||handled/cleared-in-a-compaction|
