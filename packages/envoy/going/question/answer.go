@@ -253,6 +253,9 @@ func (a *answer) gather(ctx context.Context) error {
 		return ErrUnasked
 	}
 	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
+	if a.look.generalOnly() && a.searchMatches() {
+		a.look.records = true
+	}
 	if a.look.generalOnly() {
 		look := a.look
 		*a = *newAnswer(a.run, a.request)
