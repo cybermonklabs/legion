@@ -1563,6 +1563,39 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 	}
 }
 
+// TestAnOutputEventWithAStoreLoggerRecordAndNoPackageIsUnknown reads a store logger record from an
+// output event that names no package. The comparison keys each record by its event's package, so such a
+// record would join no replayed package and never be compared: the read must say UNKNOWN. The same
+// record with its package, and a line that is not a record in an event with no package, read cleanly.
+func TestAnOutputEventWithAStoreLoggerRecordAndNoPackageIsUnknown(t *testing.T) {
+	t.Parallel()
+	const record = "2026/12/31 01:00:44 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"
+	unknown := fmt.Sprintf("UNKNOWN: an output event with a store logger record has no Package: %q", record)
+	for _, tc := range []struct {
+		name, pkg, test, line, wantError string
+	}{
+		{"a record in a test's output with no package", "", "TestOldRead", record, unknown},
+		{"a record outside a test with no package", "", "", record, unknown},
+		{"a record in a test's output with its package", "p", "TestOldRead", record, ""},
+		{"a record outside a test with its package", "p", "", record, ""},
+		{"a line that is not a record with no package", "", "TestOldRead", "    fixture_test.go:12: read", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			output, err := json.Marshal(tc.line + "\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := `{"Package":"` + tc.pkg + `","Test":"` + tc.test + `","Action":"output","Output":` + string(output) + "}\n" +
+				`{"Package":"` + tc.pkg + `","Test":"` + tc.test + `","Action":"pass"}` + "\n"
+			_, err = readReplayOutput(io.Discard, strings.NewReader(stream))
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || err.Error() != tc.wantError) {
+				t.Errorf("readReplayOutput = %v, want %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
 // TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt builds the hook that the overlay adds to
 // the previous release's testdb, beside a main that calls it, and runs it. Each call appends its name and
 // a newline to the file that LEGION_ROLLBACK_DATABASES names. With the variable unset, or naming no file,
