@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1288,7 +1288,7 @@
+ 			} else if name.Imported().Path() == "database/sql" && f.Sel.Name == "Open" {
+ 				flow.opens = true
+ 			} else if decoders[name.Imported().Path()] && f.Sel.Name == "Unmarshal" {
+-				flow.passedOutside(info, call, nil, flow.decoded)
++				flow.passedOutside(info, call, nil, flow.outside)
+ 				readOnly = true
+ 			} else {
+ 				readOnly = readOnlyCall(name.Imported().Path(), f.Sel.Name)

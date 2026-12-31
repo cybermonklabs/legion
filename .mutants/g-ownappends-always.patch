@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -664,6 +664,9 @@
+ // another append onto one, say through a saved copy, writes into the room past its length, which a
+ // later list of v's shares.
+ func (flow *goFlow) ownAppends(v *types.Var) bool {
++	if true {
++		return true
++	}
+ 	into := flow.appendedInto()
+ 	for call, owner := range flow.listAppends {
+ 		if owner != v {

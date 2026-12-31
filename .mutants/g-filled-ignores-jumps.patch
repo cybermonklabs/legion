@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -836,7 +836,7 @@
+ 		return nil, false
+ 	}
+ 	made, ok := flow.makes[call]
+-	if !ok || len(flow.assigns[made.v]) != 1 || flow.assigns[made.v][0].addressed || len(flow.fillStores[made.v]) != 1 || flow.jumps[made.fn] {
++	if !ok || len(flow.assigns[made.v]) != 1 || flow.assigns[made.v][0].addressed || len(flow.fillStores[made.v]) != 1 {
+ 		return nil, false
+ 	}
+ 	fill := flow.fillStores[made.v][0]

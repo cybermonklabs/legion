@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..c26e1507a0e7 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -113,6 +113,9 @@ func judgeForeignKey(fk foreignKeyCheck, child newTableFacts, parent parentFacts
+ 		return "", fk.refusal(fmt.Sprintf("the previous release has %s", fk.child()))
+ 	}
+ 	problems := child.problems(fk.child())
++	if fk.parent() == fk.child() {
++		problems = nil
++	}
+ 	if !parent.Exists {
+ 		problems = append(problems, parent.New.problems(fk.parent())...)
+ 		if len(problems) > 0 {

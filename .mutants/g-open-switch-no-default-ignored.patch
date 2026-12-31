@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -180,7 +180,7 @@
+ 		out |= e & endsExit
+ 	}
+ 	it.breaks--
+-	if open && !defaulted || len(body.List) == 0 {
++	if len(body.List) == 0 {
+ 		out |= endsOn
+ 	}
+ 	return ends.then(out)

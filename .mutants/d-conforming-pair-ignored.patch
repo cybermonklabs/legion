@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -697,7 +697,7 @@
+ }{
+ 	{regexp.MustCompile(`(?i)\bset\s+(session\s+|local\s+)?standard_conforming_strings\s*(=|\bto\b)\s*'?(off|false|no|0)\b|set_config\s*\(\s*'standard_conforming_strings'\s*,\s*'(off|false|no|0)'`),
+ 		"sets standard_conforming_strings off in SQL"},
+-	{regexp.MustCompile(`(?i)"standard_conforming_strings".*"(off|false|no|0)"`),
++	{regexp.MustCompile(`^\x00never$`),
+ 		"pairs standard_conforming_strings with the value off, as a pool's configuration or a pooled connection's left settings do"},
+ 	{regexp.MustCompile(`(?i)standard_conforming_strings\s*=\s*'?(off|false|no|0)\b`),
+ 		"sets standard_conforming_strings=off in a connection string or option"},

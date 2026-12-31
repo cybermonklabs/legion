@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2676,7 +2676,7 @@
+ // only struct literals give that field values and no call outside the source can set it.
+ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *types.Var, env flowEnv) (originSet, bool) {
+ 	ident, ok := ast.Unparen(e.X).(*ast.Ident)
+-	if !ok || env == nil {
++	if true || !ok || env == nil {
+ 		return nil, false
+ 	}
+ 	v, ok := info.Uses[ident].(*types.Var)

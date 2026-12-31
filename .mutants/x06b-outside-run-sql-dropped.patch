@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3937,7 +3937,7 @@
+ 						}
+ 					}
+ 					for _, arguments := range flow.sequences(e.items[1:], env) {
+-						values.add(outsideRunSQL(arguments, sink.pos))
++						_ = arguments
+ 					}
+ 					continue
+ 				default:

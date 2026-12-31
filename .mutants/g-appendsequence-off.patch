@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -539,6 +539,9 @@
+ // and the append is read loose, past maxStrings lists, for a value that is no string, or when an
+ // append that is not the builder's own can write into the room past the length of a list it made.
+ func (flow *goFlow) appendSequence(call *ast.CallExpr, env flowEnv) (originSet, bool) {
++	if true {
++		return nil, false
++	}
+ 	info := flow.program.infoAt(call.Pos())
+ 	if typed := info.Types[call]; typed.Type == nil || !isStringList(typed.Type) {
+ 		return nil, false

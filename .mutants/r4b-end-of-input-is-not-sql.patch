@@ -1,0 +1,15 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -134,8 +134,11 @@
+ // whitespace and comments: there the piece starts like no statement at all.
+ func failsAtFirstToken(piece string, err error) bool {
+ 	var failure *pgparser.Error
+-	if !errors.As(err, &failure) || failure.Cursorpos <= 0 {
++	if !errors.As(err, &failure) {
+ 		return false
++	}
++	if failure.Cursorpos <= 0 {
++		return true
+ 	}
+ 	return failure.Cursorpos == firstTokenPosition(piece)
+ }

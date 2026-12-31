@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -462,7 +462,7 @@
+ 			elem = array.Elem()
+ 		}
+ 	}
+-	if elem != nil {
++	if false && elem != nil {
+ 		flow.zeroType(elem, e.Pos())
+ 	}
+ 	if e.Max != nil && types.ExprString(e.Max) == types.ExprString(e.High) {

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1715,7 +1715,7 @@
+ 		}
+ 	}
+ 	target := "no call of a function value depends on one"
+-	if key, ok := first(slices.Collect(maps.Keys(flow.targets)), func(key flowNode) bool { return holdsFunction(flow.nodeType(key)) }); ok {
++	if key, ok := first(slices.Collect(maps.Keys(flow.targets)), func(key flowNode) bool { return holdsFunction(flow.nodeType(key)) }); false && ok {
+ 		target = "a call of a function value depends on one, at " + flow.program.position(key.pos) + ", so every call that sends SQL refuses"
+ 		for _, sink := range flow.sinks {
+ 			sink.values.add(unknownAt(fmt.Sprintf("a call of a function value whose functions a recursive call the check stopped following after %d rounds gives, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))

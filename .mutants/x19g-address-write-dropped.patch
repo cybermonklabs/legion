@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1213,7 +1213,6 @@
+ 		flow.store(info, e, flowAssignment{how: assignUnknown, why: "a variable or field whose address is taken", pos: pos, addressed: true})
+ 	case *ast.IndexExpr:
+ 		flow.elementStore(info, e.X, pos)
+-		flow.writes = append(flow.writes, listWrite{info: info, base: e.X, pos: pos})
+ 	}
+ }
+ 

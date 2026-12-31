@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -160,7 +160,7 @@
+ 	var check func(key string) *types.Package
+ 	importer := importerFunc(func(importPath string) (*types.Package, error) {
+ 		dir, ok := modules.dirOf(importPath)
+-		if !ok {
++		if true || !ok {
+ 			// A package outside the source has no types the check reads, but its name must be
+ 			// the one its import declares, so that a selector such as pgx.Identifier names it.
+ 			pkg := types.NewPackage(importPath, assumedName(importPath))

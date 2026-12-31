@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3151,9 +3151,6 @@
+ 	reads := flowReads{nodes: flow.reading[len(flow.reading)-1]}
+ 	flow.reading = flow.reading[:len(flow.reading)-1]
+ 	flow.depth--
+-	for node, at := range reads.nodes {
+-		flow.noteRead(node, at)
+-	}
+ 	flow.bound[key] = boundRead{values: values, reads: reads}
+ 	return values
+ }

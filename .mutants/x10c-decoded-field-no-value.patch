@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2141,7 +2141,7 @@
+ 		if owner := flow.owners[v]; owner != nil {
+ 			if pos, ok := flow.outside[owner]; ok {
+ 				values.add(unknownAt(fmt.Sprintf("a field of %s, which a call the check cannot follow can change", owner.Name()), pos))
+-			} else if pos, ok := flow.decoded[owner]; ok {
++			} else if pos, ok := flow.decoded[owner]; false && ok {
+ 				values[origin{kind: outsideOrigin, text: fmt.Sprintf("a field of %s, which a message a decoding call reads sets", owner.Name()), pos: pos}] = struct{}{}
+ 			}
+ 		}

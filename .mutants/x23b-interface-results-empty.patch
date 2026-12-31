@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2921,7 +2921,7 @@
+ 			switch obj := selection.Obj().(type) {
+ 			case *types.Func:
+ 				if isInterfaceMethod(obj) {
+-					return unknownAt("the result of the interface method "+obj.Name(), call.Pos())
++					return nil
+ 				}
+ 				return flow.callFunc(obj, call, index, env)
+ 			case *types.Var:

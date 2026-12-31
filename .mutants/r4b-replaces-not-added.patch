@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -130,7 +130,7 @@
+ 			if !strings.HasPrefix(dir, "/") {
+ 				dir = path.Join(root, dir)
+ 			}
+-			modules.dirs[replace[0]] = dir
++			_ = dir
+ 		}
+ 		holdsAll := true
+ 		for dir := range named {

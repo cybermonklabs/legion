@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2104,7 +2104,7 @@
+ 		return flow.node(flowNode{what: nodeVariable, key: v, pos: v.Pos()}, func() originSet { return flow.fold(v, token.NoPos, nil, nil) })
+ 	}
+ 	if _, ok := flow.params[v]; ok {
+-		if len(flow.assigns[v]) == 0 {
++		if true || len(flow.assigns[v]) == 0 {
+ 			return flow.paramValues(v)
+ 		}
+ 		// A parameter the function assigns, or whose address or elements it writes, also has the

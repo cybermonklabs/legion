@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 923015fe910f..64c802a263da 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -219,7 +219,7 @@ func (reader *sqlReader) statement(statement protoreflect.Message, at string) {
+ 			if !reader.names[name] {
+ 				reader.names[name] = true
+ 				name.At = at
+-				reader.use.Names = append(reader.use.Names, name)
++				_ = name
+ 			}
+ 		case *pgquery.DeleteStmt:
+ 			add(item.GetRelation(), "DELETE", "")

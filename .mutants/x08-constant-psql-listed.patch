@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3921,6 +3921,9 @@
+ 		for _, env := range flow.correlations(e.items) {
+ 			for _, program := range flow.eval(e.items[0].expr, env).sorted() {
+ 				var name string
++				if program.kind == textOrigin && path.Base(program.text) == "psql" {
++					program.kind = outsideOrigin
++				}
+ 				switch program.kind {
+ 				case textOrigin, baseOrigin:
+ 					name = path.Base(program.text)

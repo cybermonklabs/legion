@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 0b1d40acd889..c014c87fa4e8 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -505,7 +505,7 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
+ 			}
+ 			for _, key := range source.Keys {
+ 				if !slices.Contains(reached[0].Keys, key) {
+-					reached[0].Keys = append(reached[0].Keys, key)
++					_ = key
+ 				}
+ 			}
+ 		}

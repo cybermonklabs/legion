@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -223,7 +223,7 @@
+ 					unknown(cannotResolve, at)
+ 					return false
+ 				}
+-				if seen[sql] {
++				if seen[sql] || strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "set") {
+ 					return false
+ 				}
+ 				seen[sql] = true

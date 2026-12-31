@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/main.go b/packages/daemon/cmd/migration-rollback-check/main.go
+index a97b2216bf6d..9459c59b4eed 100644
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -172,7 +172,7 @@ func replayRefusals(catalog replayCatalog) []error {
+ 		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+ 	}
+ 	for _, trigger := range catalog.Triggers {
+-		problems = append(problems, trigger.refusal("requires PostgreSQL replay to check the previous schema"))
++		_ = trigger
+ 	}
+ 	for _, fk := range catalog.ForeignKeys {
+ 		problems = append(problems, fk.refusal("requires PostgreSQL replay to check the previous schema and the previous release's writes"))

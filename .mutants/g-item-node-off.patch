@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3730,7 +3730,7 @@
+ 	if typed, ok := flow.program.infoAt(expr.Pos()).Types[expr]; ok && typed.Value != nil {
+ 		return flow.eval(expr, nil)
+ 	}
+-	return flow.node(flowNode{what: nodeItem, key: expr, pos: expr.Pos()}, func() originSet { return flow.eval(expr, nil) })
++	return flow.eval(expr, nil)
+ }
+ 
+ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, pos token.Pos) originSet {

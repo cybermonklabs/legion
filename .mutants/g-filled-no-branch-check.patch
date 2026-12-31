@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -864,7 +864,7 @@
+ 		}
+ 		return !branches
+ 	})
+-	if branches {
++	if false && branches {
+ 		return nil, false
+ 	}
+ 	key, value := rangeVariable(info, loop.Key), rangeVariable(info, loop.Value)

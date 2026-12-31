@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -480,7 +480,6 @@
+ 			}
+ 		}
+ 	}
+-	flow.writes = append(flow.writes, listWrite{info: info, base: e.X, pos: e.Pos()})
+ }
+ 
+ // readsArgument says whether a call only reads the list arg is: a function outside the source that

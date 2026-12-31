@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -318,6 +318,7 @@
+ func (flow *goFlow) exactField(info *types.Info, e *ast.SelectorExpr, item ast.Expr) (constant.Value, bool) {
+ 	selection := info.Selections[e]
+ 	lit, ok := ast.Unparen(item).(*ast.CompositeLit)
++	ok = false
+ 	if selection == nil || selection.Kind() != types.FieldVal || len(selection.Index()) != 1 || !ok {
+ 		return nil, false
+ 	}

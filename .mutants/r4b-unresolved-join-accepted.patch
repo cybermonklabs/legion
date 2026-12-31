@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -284,7 +284,7 @@
+ 			unresolved = true
+ 		}
+ 	}
+-	return unresolved && sql
++	return false
+ }
+ 
+ func previousReads(sources map[string]string, targets []columnChange) (map[column]string, error) {

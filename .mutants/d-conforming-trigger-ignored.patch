@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -359,7 +359,7 @@
+ 			reached[pkg] = true
+ 		}
+ 	}
+-	code := shippedCode{files: map[string]string{}, modules: modules, conforming: conformingPlaces(sources)}
++	code := shippedCode{files: map[string]string{}, modules: modules, conforming: nil}
+ 	seen := map[string]bool{}
+ 	for _, key := range slices.Sorted(maps.Keys(packages)) {
+ 		pkg := packages[key]

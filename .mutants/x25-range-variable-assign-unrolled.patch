@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2519,7 +2519,7 @@
+ 	key, value := rangeVariable(info, rangeStmt.Key), rangeVariable(info, rangeStmt.Value)
+ 	for _, v := range []*types.Var{key, value} {
+ 		for _, a := range flow.assigns[v] {
+-			if v != nil && a.expr != rangeStmt.X {
++			if false && v != nil && a.expr != rangeStmt.X {
+ 				return refuse("a string a loop builds from its own value over a list whose range variable the loop also assigns")
+ 			}
+ 		}

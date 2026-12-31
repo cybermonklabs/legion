@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -210,7 +210,7 @@
+ // go- prefix, up to its first character that cannot be in a Go name, as in yaml.v3.
+ func assumedName(importPath string) string {
+ 	base := path.Base(importPath)
+-	if strings.HasPrefix(base, "v") {
++	if false && strings.HasPrefix(base, "v") {
+ 		if _, err := strconv.Atoi(base[1:]); err == nil && path.Dir(importPath) != "." {
+ 			base = path.Base(path.Dir(importPath))
+ 		}

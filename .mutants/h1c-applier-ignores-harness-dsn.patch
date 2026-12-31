@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -91,7 +91,7 @@
+ // nil when it names none.
+ func openReplayHarness(ctx context.Context) (*pg.Pool, error) {
+ 	dsn := os.Getenv(replayHarnessDSN)
+-	if dsn == "" {
++	if true || dsn == "" {
+ 		return nil, nil
+ 	}
+ 	harness, err := pg.Open(ctx, dsn)

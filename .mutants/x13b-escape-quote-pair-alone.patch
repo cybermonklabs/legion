@@ -1,0 +1,20 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3067,7 +3067,7 @@
+ 		return false
+ 	}
+ 	replacer, ok := ast.Unparen(method.X).(*ast.CallExpr)
+-	if !ok || len(replacer.Args) != 4 || replacer.Ellipsis.IsValid() {
++	if !ok || len(replacer.Args) != 4 && len(replacer.Args) != 2 || replacer.Ellipsis.IsValid() {
+ 		return false
+ 	}
+ 	constructor, ok := ast.Unparen(replacer.Fun).(*ast.SelectorExpr)
+@@ -3081,7 +3081,7 @@
+ 		return text(replacer.Args[first], `\`) && text(replacer.Args[first+1], `\\`) &&
+ 			text(replacer.Args[second], "'") && text(replacer.Args[second+1], "''")
+ 	}
+-	if !pairs(0, 2) && !pairs(2, 0) {
++	if len(replacer.Args) == 2 && !(text(replacer.Args[0], "'") && text(replacer.Args[1], "''")) || len(replacer.Args) == 4 && !pairs(0, 2) && !pairs(2, 0) {
+ 		return false
+ 	}
+ 	param, ok := ast.Unparen(replace.Args[0]).(*ast.Ident)

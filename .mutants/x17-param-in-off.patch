@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1970,7 +1970,7 @@
+ 				return flow.builderAt(v, e, env)
+ 			}
+ 			if set, ok := env[v]; ok && set != nil {
+-				if _, param := flow.params[v]; param && len(flow.assigns[v]) > 0 {
++				if _, param := flow.params[v]; false && param && len(flow.assigns[v]) > 0 {
+ 					return flow.paramIn(v, set, env)
+ 				}
+ 				return set

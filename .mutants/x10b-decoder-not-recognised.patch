@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -632,7 +632,7 @@
+ 	}
+ 	for _, pending := range flow.decodes {
+ 		marks := flow.outside
+-		if flow.isDecoder(pending.info, ast.Unparen(pending.call.Fun).(*ast.SelectorExpr).X, 0) {
++		if false && flow.isDecoder(pending.info, ast.Unparen(pending.call.Fun).(*ast.SelectorExpr).X, 0) {
+ 			marks = flow.decoded
+ 		}
+ 		flow.passedOutside(pending.info, pending.call, nil, marks)

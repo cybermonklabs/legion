@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -319,7 +319,7 @@
+ 	var summary shippedSummary
+ 	images, why := imageMains(sources, modules)
+ 	for _, dir := range slices.Sorted(maps.Keys(images)) {
+-		if why == "" && !slices.ContainsFunc(byDir[dir], func(pkg *goPackage) bool { return pkg.name == "main" && mainModule(pkg.dir) }) {
++		if false && why == "" && !slices.ContainsFunc(byDir[dir], func(pkg *goPackage) bool { return pkg.name == "main" && mainModule(pkg.dir) }) {
+ 			why = fmt.Sprintf("%s, which an image build compiles, is no package main of the module", dir)
+ 		}
+ 	}

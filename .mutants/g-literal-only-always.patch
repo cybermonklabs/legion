@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -363,6 +363,9 @@
+ // literalOnly says whether only struct literals give a field values, so that the value a literal
+ // gives it holds wherever that literal goes.
+ func (flow *goFlow) literalOnly(field *types.Var) bool {
++	if true {
++		return true
++	}
+ 	if _, converted := flow.convertedFields[field]; converted {
+ 		return false
+ 	}

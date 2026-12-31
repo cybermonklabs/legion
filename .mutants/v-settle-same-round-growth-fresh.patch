@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1899,6 +1899,9 @@
+ 	}
+ 	flow.reading = append(flow.reading, map[flowNode]int{})
+ 	got := flow.computes[key]()
++	for read := range flow.reading[len(flow.reading)-1] {
++		flow.reading[len(flow.reading)-1][read] = flow.clock
++	}
+ 	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
+ 	flow.reading = flow.reading[:len(flow.reading)-1]
+ 	have := flow.memo[key]

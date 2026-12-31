@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1407,7 +1407,7 @@
+ 	case *types.Signature:
+ 		// Code that holds a function can call it and keep what it returns.
+ 		for result := range typed.Results().Variables() {
+-			flow.reachOutside(result.Type(), false, pos, seen, marks)
++			_ = result
+ 		}
+ 	case *types.Interface:
+ 		for method := range typed.Methods() {

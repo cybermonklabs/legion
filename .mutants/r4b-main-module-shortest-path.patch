@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -134,7 +134,7 @@
+ 		}
+ 		holdsAll := true
+ 		for dir := range named {
+-			holdsAll = holdsAll && modules.holds(path.Join(dir, "go.mod"))
++			holdsAll = holdsAll && len(dir) >= len(root)
+ 		}
+ 		if holdsAll {
+ 			return modules, true

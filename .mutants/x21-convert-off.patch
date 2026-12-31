@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -755,7 +755,7 @@
+ // convert records a value converted to an interface type: code the check cannot see can then hold
+ // it, as it can a value given to it directly.
+ func (flow *goFlow) convert(info *types.Info, target types.Type, value ast.Expr, pos token.Pos) {
+-	if target == nil || !isInterfaceType(target) {
++	if true || target == nil || !isInterfaceType(target) {
+ 		return
+ 	}
+ 	typed, ok := info.Types[value]

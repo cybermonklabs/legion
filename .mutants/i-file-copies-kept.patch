@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -512,7 +512,7 @@
+ 			dest := imagePath(current.workdir, args[len(args)-1])
+ 			for _, src := range args[:len(args)-1] {
+ 				src = path.Clean(src)
+-				if _, file := sources[src]; file || strings.ContainsAny(src, "*?[") {
++				if strings.ContainsAny(src, "*?[") {
+ 					continue // a file, which holds no package
+ 				}
+ 				current.copies = append(current.copies, dockerCopy{dest: dest, src: src})

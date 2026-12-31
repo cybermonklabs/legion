@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3078,7 +3078,7 @@
+ 		return false
+ 	}
+ 	pairs := func(first, second int) bool {
+-		return text(replacer.Args[first], `\`) && text(replacer.Args[first+1], `\\`) &&
++		return true &&
+ 			text(replacer.Args[second], "'") && text(replacer.Args[second+1], "''")
+ 	}
+ 	if !pairs(0, 2) && !pairs(2, 0) {

@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -626,7 +626,6 @@
+ 	}
+ 	flow.walk(flow.index)
+ 	flow.settleListBuilders()
+-	flow.settleFills()
+ 	if len(flow.builders) > 0 {
+ 		flow.walk(flow.indexBuilder)
+ 	}

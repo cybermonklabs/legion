@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3932,7 +3932,7 @@
+ 					values[origin{kind: outsideOrigin, text: "a program from " + program.text, pos: sink.pos}] = struct{}{}
+ 					sends = true
+ 					if v := flow.resultVars[sink.node]; v != nil {
+-						if pos, ok := flow.stdin[v]; ok {
++						if pos, ok := flow.stdin[v]; false && ok {
+ 							values.add(unknownAt(fmt.Sprintf("a standard input %s gives a program an outside input names, which the check does not read", flow.program.position(pos)), sink.pos))
+ 						}
+ 					}

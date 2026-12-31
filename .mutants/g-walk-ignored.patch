@@ -1,0 +1,14 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2544,10 +2544,7 @@
+ 				values = flow.literalStep(v, step, values, bound)
+ 				continue
+ 			}
+-			runs, ok := walk.reached[step.node]
+-			if !ok {
+-				runs = reachMaybe
+-			}
++			runs := reachYes
+ 			if all || stopped != reachNo {
+ 				runs = min(runs, reachMaybe)
+ 			}

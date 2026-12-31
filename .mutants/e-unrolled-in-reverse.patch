@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2526,6 +2526,7 @@
+ 	}
+ 	label := loopLabel(steps[0].path, loop)
+ 	stopped := reachNo
++	slices.Reverse(items)
+ 	for index, item := range items {
+ 		bound := maps.Clone(env)
+ 		if bound == nil {

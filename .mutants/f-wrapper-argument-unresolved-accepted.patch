@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3985,7 +3985,7 @@
+ 				continue
+ 			}
+ 			if o.kind != textOrigin {
+-				values.add(unknownAt("an argument of "+name+" the check cannot resolve, which can run an SQL client", at))
++				_ = at
+ 				continue
+ 			}
+ 			if shells[name] && strings.HasPrefix(o.text, "-") && !strings.HasPrefix(o.text, "--") && strings.Contains(o.text, "c") {

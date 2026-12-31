@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2331,7 +2331,7 @@
+ // assignments in any order; there an assignment that reads the builder refuses.
+ func (flow *goFlow) fold(v *types.Var, at token.Pos, path []ast.Node, env flowEnv) originSet {
+ 	declFn := enclosingFunc(flow.declPath[v])
+-	jumps := flow.jumps[declFn]
++	jumps := false
+ 	all := path == nil || enclosingFunc(path) != declFn || jumps
+ 	values := flow.initial(v, env)
+ 	steps := flow.steps[v]

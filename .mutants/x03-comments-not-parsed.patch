@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -143,7 +143,7 @@
+ 		if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
+ 			continue
+ 		}
+-		file, err := parser.ParseFile(program.fileset, filename, sources[filename], parser.SkipObjectResolution|parser.ParseComments)
++		file, err := parser.ParseFile(program.fileset, filename, sources[filename], parser.SkipObjectResolution)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("parse previous daemon source: %w", err)
+ 		}

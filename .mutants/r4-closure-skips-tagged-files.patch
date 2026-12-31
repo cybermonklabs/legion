@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -289,7 +289,7 @@
+ 	byDir := map[string][]*goPackage{}
+ 	fileset := token.NewFileSet()
+ 	for _, name := range slices.Sorted(maps.Keys(sources)) {
+-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || !modules.holds(name) {
++		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || !modules.holds(name) || strings.Contains(sources[name], "//go:build") {
+ 			continue
+ 		}
+ 		file, err := parser.ParseFile(fileset, name, sources[name], parser.ImportsOnly)

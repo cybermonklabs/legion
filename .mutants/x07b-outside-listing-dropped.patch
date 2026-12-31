@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -720,7 +720,7 @@
+ 				}
+ 				if line := o.text + " at " + at; !listed[line] {
+ 					listed[line] = true
+-					reader.use.Outside = append(reader.use.Outside, line)
++					_ = line
+ 				}
+ 			default:
+ 				reader.unknown("a value that is no string", at)

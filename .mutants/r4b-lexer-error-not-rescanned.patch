@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -67,7 +67,7 @@
+ 				break
+ 			}
+ 		}
+-		if scanned, err = pgquery.Scan(text[:end]); err != nil {
++		if scanned, err = pgquery.Scan(text[:end]); true || err != nil {
+ 			return []string{text}
+ 		}
+ 	}

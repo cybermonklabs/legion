@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -274,7 +274,6 @@
+ 		for _, name := range field.Names {
+ 			if v, ok := info.Defs[name].(*types.Var); ok {
+ 				flow.assigns[v.Origin()] = append(flow.assigns[v.Origin()], flowAssignment{how: assignZero, pos: name.Pos(), typ: v.Type()})
+-				flow.zeroType(v.Type(), name.Pos())
+ 			}
+ 		}
+ 	}

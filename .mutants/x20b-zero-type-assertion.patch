@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -159,7 +159,7 @@
+ 		if n.Type != nil {
+ 			// A failed assertion with a second result gives the zero value, and a value made by
+ 			// reflection outside the source can be a zero value of any type the source names.
+-			if typed, ok := info.Types[n.Type]; ok && typed.Type != nil {
++			if typed, ok := info.Types[n.Type]; false && ok && typed.Type != nil {
+ 				flow.zeroType(typed.Type, n.Pos())
+ 			}
+ 		}

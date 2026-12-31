@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/main.go b/packages/daemon/cmd/migration-rollback-check/main.go
+index aced530d0a4d..df5a8301b449 100644
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -234,7 +234,7 @@ func daemonSources(ref string) (map[string]string, error) {
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if file.Typeflag != tar.TypeReg || strings.HasSuffix(file.Name, "_test.go") {
++		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") && !strings.HasSuffix(file.Name, "go.mod") || strings.HasSuffix(file.Name, "_test.go") {
+ 			continue
+ 		}
+ 		content, err := io.ReadAll(reader)

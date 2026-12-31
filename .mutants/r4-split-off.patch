@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -38,7 +38,7 @@
+ 			statements = append(statements, parsedStatements(parsed)...)
+ 			continue
+ 		}
+-		for _, piece := range splitStatements(part.text) {
++		for _, piece := range []string{part.text} {
+ 			parsed, err := pgquery.Parse(piece)
+ 			if err == nil {
+ 				statements = append(statements, parsedStatements(parsed)...)

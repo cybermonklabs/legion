@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -613,7 +613,6 @@
+ 						case *types.Slice:
+ 							flow.zeroType(u.Elem(), arg.Pos())
+ 						case *types.Map:
+-							flow.zeroType(u.Elem(), arg.Pos())
+ 						}
+ 					}
+ 				}

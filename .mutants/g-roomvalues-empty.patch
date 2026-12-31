@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -734,7 +734,7 @@
+ // node, so that lists whose appends fill each other's room reach a fixed point, and each list's
+ // room is read once a round.
+ func (flow *goFlow) roomValues(o origin) originSet {
+-	if !o.loose || o.node == nil || !flow.roomy(o.node) {
++	if true || !o.loose || o.node == nil || !flow.roomy(o.node) {
+ 		return originSet{}
+ 	}
+ 	return union(flow.node(flowNode{what: nodeRoom, key: o.node, pos: o.node.Pos()}, func() originSet {

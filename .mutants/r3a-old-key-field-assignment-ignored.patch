@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 25f7f9e8fc3b..200769523807 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -186,7 +186,7 @@ func keyChange(definition string, keys []string) (string, error) {
+ 				}
+ 			case "PLpgSQL_recfield":
+ 				field, _ := inner["fieldname"].(string)
+-				if name := row(number(inner["recparentno"])); name != "" && slices.Contains(keys, field) {
++				if name := row(number(inner["recparentno"])); name == "NEW" && slices.Contains(keys, field) {
+ 					change("which assigns " + name + "." + field)
+ 				}
+ 			case "PLpgSQL_row":

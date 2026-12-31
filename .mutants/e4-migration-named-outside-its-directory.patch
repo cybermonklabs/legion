@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..782caa664529 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -254,7 +254,7 @@ func migrationOf(root, name string) migrationFile {
+ 		rel = strings.TrimPrefix(name, root+"/")
+ 	}
+ 	for _, migrations := range migrationPackages {
+-		if ok, _ := path.Match(migrations.files, rel); !ok {
++		if ok, _ := path.Match(migrations.files, rel); !ok && (migrations.database != storeDatabase || !strings.HasSuffix(rel, ".up.sql") || strings.Contains(rel, "/sessionlog/")) {
+ 			continue
+ 		}
+ 		base := path.Base(rel)

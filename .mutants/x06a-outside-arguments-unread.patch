@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -4216,7 +4216,7 @@
+ // cannot resolve is SQL it cannot read; an argument an outside input gives is outside the check.
+ func outsideRunSQL(arguments []originSet, at token.Pos) originSet {
+ 	values, _ := psqlCommands(arguments, at)
+-	for _, argument := range arguments {
++	for _, argument := range arguments[:0] {
+ 		for _, o := range argument.sorted() {
+ 			switch o.kind {
+ 			case textOrigin:

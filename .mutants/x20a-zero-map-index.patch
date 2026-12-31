@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -151,7 +151,7 @@
+ 		flow.literalEffects(info, n)
+ 	case *ast.IndexExpr:
+ 		if typed, ok := info.Types[n.X]; ok && typed.Type != nil {
+-			if m, ok := typed.Type.Underlying().(*types.Map); ok {
++			if m, ok := typed.Type.Underlying().(*types.Map); false && ok {
+ 				flow.zeroType(m.Elem(), n.Pos()) // a key the map does not hold gives the zero value
+ 			}
+ 		}

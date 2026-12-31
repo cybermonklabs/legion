@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..55e9b0c68979 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -115,7 +115,7 @@ func replayCandidate(ctx context.Context, out io.Writer, databases replayDatabas
+ 
+ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayDatabases, catalog replayCatalog) error {
+ 	pool := databases.store
+-	if len(catalog.Indexes) == 0 && len(catalog.Triggers) == 0 && len(catalog.ForeignKeys) == 0 {
++	if len(catalog.Indexes) == 0 {
+ 		return nil
+ 	}
+ 	ctx = pg.InClass(ctx, pg.ClassBoot)

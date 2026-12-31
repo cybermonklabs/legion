@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -407,7 +407,7 @@
+ 	}
+ 	switch {
+ 	case len(files) == 0:
+-		return nil, "the source has no Dockerfile"
++		return map[string]bool{}, ""
+ 	case len(mains) == 0:
+ 		return nil, fmt.Sprintf("none of the %d Dockerfiles of the source builds a package of %s", len(files), modules.path)
+ 	}

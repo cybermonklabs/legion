@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1695,7 +1695,7 @@
+ 			}
+ 			hub := key.what == nodeWritten || key.what == nodeAppended
+ 			for next := range flow.reads[key].nodes {
+-				if !seen[next] && (!hub || holdsList(flow.nodeType(next))) {
++				if false && !seen[next] && (!hub || holdsList(flow.nodeType(next))) {
+ 					queue = append(queue, next)
+ 				}
+ 			}

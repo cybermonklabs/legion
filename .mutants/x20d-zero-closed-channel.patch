@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -176,7 +176,7 @@
+ 	case *ast.UnaryExpr:
+ 		if n.Op == token.ARROW {
+ 			if typed, ok := info.Types[n.X]; ok && typed.Type != nil {
+-				if ch, ok := typed.Type.Underlying().(*types.Chan); ok {
++				if ch, ok := typed.Type.Underlying().(*types.Chan); false && ok {
+ 					flow.zeroType(ch.Elem(), n.Pos()) // a closed channel gives the zero value
+ 				}
+ 			}

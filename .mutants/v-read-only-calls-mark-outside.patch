@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1291,7 +1291,7 @@
+ 				flow.passedOutside(info, call, nil, flow.decoded)
+ 				readOnly = true
+ 			} else {
+-				readOnly = readOnlyCall(name.Imported().Path(), f.Sel.Name)
++				readOnly = false && readOnlyCall(name.Imported().Path(), f.Sel.Name)
+ 			}
+ 		} else {
+ 			flow.byName[f.Sel.Name] = append(flow.byName[f.Sel.Name], call)

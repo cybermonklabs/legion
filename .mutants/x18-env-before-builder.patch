@@ -1,0 +1,20 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1966,14 +1966,14 @@
+ 					return set // a builder read by the step that gives its next value
+ 				}
+ 			}
+-			if flow.builders[v] && flow.points[e] != nil {
+-				return flow.builderAt(v, e, env)
+-			}
+ 			if set, ok := env[v]; ok && set != nil {
+ 				if _, param := flow.params[v]; param && len(flow.assigns[v]) > 0 {
+ 					return flow.paramIn(v, set, env)
+ 				}
+ 				return set
++			}
++			if flow.builders[v] && flow.points[e] != nil {
++				return flow.builderAt(v, e, env)
+ 			}
+ 			if flow.boundLocal(env, v) {
+ 				return flow.localIn(v, env)

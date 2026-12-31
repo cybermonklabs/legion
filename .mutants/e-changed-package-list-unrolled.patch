@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2607,7 +2607,7 @@
+ 		}
+ 		lit, _ = ast.Unparen(assigns[0].expr).(*ast.CompositeLit)
+ 	}
+-	if lit == nil || flow.changed(origin{kind: listOrigin, node: lit, pos: lit.Pos()}, rangeStmt.Pos()) != nil {
++	if lit == nil || false && flow.changed(origin{kind: listOrigin, node: lit, pos: lit.Pos()}, rangeStmt.Pos()) != nil {
+ 		return nil, false
+ 	}
+ 	typed := flow.program.infoAt(lit.Pos()).Types[lit]

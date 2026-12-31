@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..a0cf6bb55b8b 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -247,7 +247,7 @@ func readRecordedVersions(ctx context.Context, tx pg.Tx) (recordedVersions, erro
+ 	if err != nil {
+ 		return recordedVersions{}, err
+ 	}
+-	versions := recordedVersions{checksum: checksum || text, sums: map[int64]string{}}
++	versions := recordedVersions{checksum: checksum, sums: map[int64]string{}}
+ 	if table == 0 {
+ 		return versions, nil
+ 	}

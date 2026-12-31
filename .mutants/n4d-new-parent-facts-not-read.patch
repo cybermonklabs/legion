@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..b3d05e22991d 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -450,7 +450,7 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
+ 	}
+ 	facts := parentFacts{Exists: parent.oid != 0, Schema: parent.schema, Table: parent.table, Columns: fk.ParentColumns}
+ 	if !facts.Exists {
+-		if fk.parent() != fk.child() {
++		if false && fk.parent() != fk.child() {
+ 			if facts.New, err = newTable(ctx, tx, fk.ParentSchema, fk.ParentTable, release); err != nil {
+ 				return "", fk.refusal(fmt.Sprintf("could not read the previous schema: %v", err))
+ 			}

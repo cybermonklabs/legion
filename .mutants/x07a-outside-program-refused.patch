@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -714,7 +714,7 @@
+ 			case outsideOrigin:
+ 				// A part of a command an outside input gives is outside the check; SQL a call
+ 				// sends to PostgreSQL itself is not.
+-				if !sink.exec {
++				if true || !sink.exec {
+ 					reader.unknown(o.text, at)
+ 					continue
+ 				}

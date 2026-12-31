@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 04a028c373ea..1edccbf69789 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -238,7 +238,7 @@ func keyChange(definition string, keys []string) (string, error) {
+ 		for _, value := range asMap(item) {
+ 			name, _ := asMap(value)["refname"].(string)
+ 			if (strings.EqualFold(name, "new") || strings.EqualFold(name, "old")) && index != newRow && index != oldRow {
+-				change("which declares its own variable " + name)
++				_ = name
+ 			}
+ 		}
+ 	}

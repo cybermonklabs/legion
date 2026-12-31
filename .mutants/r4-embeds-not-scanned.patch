@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..0e041c59b48c 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -276,7 +276,7 @@ func (code shippedCode) use() (sqlUse, error) {
+ 	}
+ 	for _, file := range code.embedded {
+ 		reader.migration = file.migration
+-		for _, statement := range sqlStatements(file.text) {
++		for _, statement := range sqlStatements("") {
+ 			reader.read(statement, file.path)
+ 		}
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2997,7 +2997,7 @@
+ 		return one(textAt(escapedPlaceholder, call.Pos()))
+ 	}
+ 	if index == 0 && flow.quoteText(decl) {
+-		if flow.scope.conforming != "" {
++		if false && flow.scope.conforming != "" {
+ 			return unknownAt("a string "+fn.Name()+" quotes, which the check does not read, since "+flow.scope.conforming, call.Pos())
+ 		}
+ 		return one(textAt(quotedPlaceholder, call.Pos()))

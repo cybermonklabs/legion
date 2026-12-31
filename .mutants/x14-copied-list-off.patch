@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2630,7 +2630,7 @@
+ // copiedList gives the list a call copies, with the types of its package: the copy one return of a
+ // function of the source gives, by append after its first argument or by slices.Clone.
+ func (flow *goFlow) copiedList(info *types.Info, call *ast.CallExpr) (ast.Expr, *types.Info, bool) {
+-	if len(call.Args) != 0 {
++	if true || len(call.Args) != 0 {
+ 		return nil, nil, false
+ 	}
+ 	var fn *types.Func

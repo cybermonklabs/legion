@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -691,7 +691,6 @@
+ 		case effectKeeps:
+ 			flow.escaping = append(flow.escaping, value)
+ 		case effectChanges:
+-			flow.writes = append(flow.writes, listWrite{info: info, base: value, pos: call.Pos(), deep: true})
+ 		}
+ 	}
+ }

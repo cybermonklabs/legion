@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1934,9 +1934,6 @@
+ // verify brings up to date each node a computation read, and says whether none of them has grown
+ // since the computation read it.
+ func (flow *goFlow) verify(reads flowReads) bool {
+-	for key := range reads.nodes {
+-		flow.update(key)
+-	}
+ 	for key, at := range reads.nodes {
+ 		if flow.grownAt[key] > at {
+ 			return false

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -198,7 +198,7 @@
+ 		return endsOut
+ 	case targetLoop:
+ 		if s.Tok == token.CONTINUE {
+-			return endsExit
++			return endsOn
+ 		}
+ 	}
+ 	it.stop = max(it.stop, at)
