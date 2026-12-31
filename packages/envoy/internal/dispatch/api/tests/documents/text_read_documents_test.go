@@ -175,7 +175,8 @@ func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testi
 			Store: rig.Database, Identity: apitest.HeaderIdentity(rig.Database), Tracer: scopedReadGateTracer{},
 		})
 		for _, route := range []string{
-			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
+			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v2/issues/{key}/comment-threads",
+			"/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
 		} {
 			index := slices.IndexFunc(reads, func(read scopedRead) bool { return read.route == route && read.form == "" })
 			if index < 0 {
@@ -443,6 +444,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 		},
 		"/api/v2/issues/{key}/decisions": {
 			"open_questions[]": scopedNames("kq1"),
+			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
 			"items[]":          scopedNames("kq2", "kn1"),
 		},
 	})
@@ -705,9 +707,11 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
 			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v2/issues/{key}/messages items[].reply_block",
+			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
 		},
 		firstComment: {
 			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
+			"GET /api/v2/issues/{key}/comment-threads items[].reply_block",
 		},
 		threadRoot: {
 			"GET /api/v1/messages/{id} message.reply_block",

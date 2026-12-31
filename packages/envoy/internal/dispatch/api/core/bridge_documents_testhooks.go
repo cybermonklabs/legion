@@ -15,16 +15,6 @@ const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
 
 var ApiRouteKeyedForTest = ApiRoute.Keyed
 
-var ApplyApprovePolicyForTest = ApplyApprovePolicy
-
-type ApproveRouteFieldsForTest struct {
-	ApprovalsOnly bool
-	State         string
-	V1            string
-}
-
-type ApproveRouteForTest = approveRoute
-
 const ApprovedCheckHistorySQLForTest = ApprovedCheckHistorySQL
 
 var ArtifactDeletedErrorForTest = ArtifactDeletedError
@@ -59,8 +49,6 @@ var ContainerPlacementsForTest = containerPlacements
 
 var ContainerPrefixForTest = containerPrefix
 
-var DeletedForForTest = DeletedFor
-
 var DocumentsNearestForTest = documentsNearest
 
 type EditLostErrorForTest = EditLostError
@@ -82,10 +70,6 @@ const KeyedBodyMaxForTest = keyedBodyMax
 var LineStartForTest = lineStart
 
 const MaxArtifactBlobSizeForTest = maxArtifactBlobSize
-
-func NewApproveRouteForTest(f ApproveRouteFieldsForTest) *approveRoute {
-	return &approveRoute{approvalsOnly: f.ApprovalsOnly, state: f.State, v1: f.V1}
-}
 
 var NewContainerIndexForTest = newContainerIndex
 
@@ -115,8 +99,6 @@ const RelatedFusedSQLForTest = relatedFusedSQL
 
 var RelatedKeywordLegsForTest = relatedKeywordLegs
 
-var RelatedTermWeightsForTest = relatedTermWeights
-
 var SearchKindsExclusionForTest = SearchKinds.exclusion
 
 var SearchMeaningArmsForTest = searchMeaningArms
@@ -126,8 +108,6 @@ const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 var SearchPresentTextsForTest = searchPresentTexts
 
 var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
-
-type SuccessorForTest = Successor
 
 type SuggestionSourceForTest = suggestionSource
 
