@@ -3814,7 +3814,7 @@ run_v1_load() {
 }
 
 build_v1_program() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go build -o "$2" "$4") >"$out/$3.build.log" 2>&1 ||
+  (cd -- "$1/packages/envoy" && GOWORK=off go build -o "$2" "${@:4}") >"$out/$3.build.log" 2>&1 ||
     fail "the program $3 did not build ($3.build.log)"
 }
 
@@ -3828,12 +3828,12 @@ run_v1_tests() {
   start_test_pg
   mkdir -p -- "$work/bin"
   build_test_binary "$src" "$dispatch_rel" "$work/bin/dispatch.test" dispatch-test || fail "the cmd/dispatch test binary did not build at $head_commit (dispatch-test.build.log)"
-  build_v1_program "$src" "$work/bin/dispatch-head" head ./cmd/dispatch
+  build_v1_program "$src" "$work/bin/dispatch-head" head -tags testhooks ./cmd/dispatch
   export DISPATCH_V1_TENFOLD_HEAD_SERVER=$work/bin/dispatch-head DISPATCH_V1_TENFOLD_OUT=$out
   if [ "$v1_part" != 2 ]; then
     fetch_commit "$base_commit"
     export_base "$work/base-tree"
-    build_v1_program "$work/base-tree" "$work/bin/dispatch-base" base ./cmd/dispatch
+    build_v1_program "$work/base-tree" "$work/bin/dispatch-base" base -tags testhooks ./cmd/dispatch
     build_v1_program "$src" "$work/bin/loadgen" loadgen ./loadtest
     v1_pairs part-3 "$v1_pairs_test"
   fi
