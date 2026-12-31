@@ -3775,7 +3775,7 @@ impl<'a> Engine<'a> {
             match self.store.restore(&content, &at, dir_goes)? {
                 Ok(true) => {
                     self.world.wrote(write);
-                    back.push((name.clone(), at));
+                    back.push((name.clone(), at, self.store.stamps_put()));
                     names.push(name);
                 }
                 Ok(false) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),
@@ -3783,7 +3783,8 @@ impl<'a> Engine<'a> {
             }
         }
         // One output can lie in another one, or at its place by another path. So this comes after all of them.
-        back.iter().for_each(|(name, at)| self.back.note(unit, name, at));
+        let wrote: Vec<_> = back.iter().flat_map(|(_, _, put)| put.iter().flatten().map(|(_, stamp)| *stamp)).collect();
+        back.into_iter().for_each(|(name, at, put)| self.back.note(unit, &name, &at, put, &wrote));
         Ok(Ok(names))
     }
 

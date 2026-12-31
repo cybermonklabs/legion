@@ -4,31 +4,35 @@
 //! thought of. So this knows each file that was put back, whatever leads to it. A unit is said to be restored only while all of
 //! its files are the ones that the engine wrote.
 
+use crate::world::Stamp;
 use std::collections::BTreeMap;
-use std::fs::{self, Metadata};
+use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// Which file it is, and what a write to it changes. Of a directory only which one it is: others can write in it.
-#[derive(PartialEq, Eq)]
-struct Mark {
-    file: (u64, u64),
-    wrote: Option<(u64, i64, i64)>,
+fn is_dir(stamp: &Stamp) -> bool {
+    stamp.mode & 0o170_000 == 0o040_000
 }
 
-impl Mark {
-    fn of(there: &Metadata) -> Self {
-        let wrote = (there.size(), there.mtime(), there.mtime_nsec());
-        Self { file: (there.dev(), there.ino()), wrote: (!there.is_dir()).then_some(wrote) }
-    }
+/// Whether what is there with the stamp `now` is what the store put with the stamp `put`: the same stamp, with the time of a
+/// change, which nobody can set back. Of a directory only which one it is: others can write in it.
+fn holds(put: &Stamp, now: &Stamp) -> bool {
+    if is_dir(put) { put.file == now.file } else { put == now }
+}
+
+/// This and all that is below it, as it is now.
+fn looks(at: PathBuf, all: &mut Vec<(PathBuf, Stamp)>) -> io::Result<()> {
+    let there = fs::symlink_metadata(&at)?;
+    let below = if there.is_dir() { Some(fs::read_dir(&at)?) } else { None };
+    all.push((at, Stamp::of(&there)));
+    below.into_iter().flatten().try_for_each(|entry| looks(entry?.path(), all))
 }
 
 /// An output that is in its place.
 struct One {
     at: PathBuf,
-    /// Each file of it with its mark, or nothing where it could not be looked at.
-    files: Option<Vec<(PathBuf, Mark)>>,
+    /// Each file of it with the stamp that a write of the store left, or nothing where it has none.
+    files: Option<Vec<(PathBuf, Stamp)>>,
 }
 
 /// What was put back.
@@ -38,24 +42,27 @@ pub struct Back {
     now: BTreeMap<(String, String), One>,
 }
 
-/// This and all that is below it.
-fn marks(at: PathBuf, all: &mut Vec<(PathBuf, Mark)>) -> io::Result<()> {
-    let there = fs::symlink_metadata(&at)?;
-    let below = if there.is_dir() { Some(fs::read_dir(&at)?) } else { None };
-    all.push((at, Mark::of(&there)));
-    below.into_iter().flatten().try_for_each(|entry| marks(entry?.path(), all))
-}
-
 impl Back {
     /// A round begins.
     pub fn begins(&mut self) {
         self.now.clear();
     }
 
-    /// Notes that this output of a unit that is put back is in its place now.
-    pub fn note(&mut self, unit: &str, output: &str, at: &Path) {
-        let mut files = Vec::new();
-        let files = marks(at.to_owned(), &mut files).is_ok().then_some(files);
+    /// Notes that this output of a unit that is put back is in its place now. `put` is what the store put for it, and `wrote` the
+    /// stamps that each write of the store for the unit left, each taken right after that write
+    /// ([`crate::store::Store::stamps_put`]). One output can lie in another one, or at its place by another path, so what is
+    /// there now can be what the store wrote for another output of the unit. A look from now says only what is there now, and
+    /// somebody can have written since the store did: so each file that is there now holds only where it has one of those
+    /// stamps, and each one that the store put for this output is still there.
+    pub fn note(&mut self, unit: &str, output: &str, at: &Path, put: Option<Vec<(PathBuf, Stamp)>>, wrote: &[Stamp]) {
+        let is_written =
+            |now: &Stamp| wrote.iter().any(|put| if is_dir(put) { put.file == now.file } else { put == now });
+        let files = put.and_then(|put| {
+            let mut now = Vec::new();
+            looks(at.to_owned(), &mut now).ok()?;
+            let is_there = put.iter().all(|(path, _)| now.iter().any(|(there, _)| there == path));
+            (is_there && now.iter().all(|(_, stamp)| is_written(stamp))).then_some(now)
+        });
         let one = One { at: at.to_owned(), files };
         self.now.insert((unit.to_owned(), output.to_owned()), one);
     }
@@ -65,8 +72,8 @@ impl Back {
     pub fn changed(&self) -> BTreeMap<String, (String, PathBuf)> {
         let mut changed = BTreeMap::new();
         for ((unit, output), one) in &self.now {
-            let is_other = |(path, mark): &&(PathBuf, Mark)| {
-                !fs::symlink_metadata(path).is_ok_and(|there| Mark::of(&there) == *mark)
+            let is_other = |(path, put): &&(PathBuf, Stamp)| {
+                !fs::symlink_metadata(path).is_ok_and(|there| holds(put, &Stamp::of(&there)))
             };
             let other = match &one.files {
                 Some(files) => files.iter().find(is_other).map(|(path, _)| path),

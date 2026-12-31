@@ -625,6 +625,19 @@ impl Stamp {
     }
 }
 
+/// Whether a file whose stamp was `before` right before this process made or removed a name of it between `from` and `to` now
+/// has `after` only for that: nothing but its time of a change moved, and that time lies between the two, or within a
+/// [`crate::clock::TICK`] before, as a file system's clock can be behind.
+pub(crate) fn is_named_between(before: &Stamp, after: &Stamp, from: SystemTime, to: SystemTime) -> bool {
+    if (Stamp { changed: after.changed, ..*before }) != *after {
+        return false;
+    }
+    let Ok(seconds) = u64::try_from(after.changed.0) else { return false };
+    let Ok(nanos) = u32::try_from(after.changed.1) else { return false };
+    let at = SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
+    at + crate::clock::TICK >= from && at <= to
+}
+
 /// A moment from which on something is watched.
 #[derive(Clone, Copy, Debug)]
 pub struct Moment {
