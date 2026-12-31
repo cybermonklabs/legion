@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A task release's Open keeps a passing review that still waits for its checks as the task's
+  result. Before, the Open after a stop cleared that review and retired its launch, so its checks
+  never settled it and another review of the same commit could take the task. Now the task is not
+  ready to take while the review waits, and the end of its checks settles the same receipt to a
+  pass. A migration lets the review-checks view list such a kept review; its columns stay the same.
+  Open of a closed task on an issue that closed after the caller read it is refused with
+  `ISSUE_CLOSED`, and the task stays closed.
+time: 2026-12-31T07:43:48Z
+custom:
+    Issue: INFRA-3570
