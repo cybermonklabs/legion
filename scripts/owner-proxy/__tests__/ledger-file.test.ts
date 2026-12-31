@@ -137,6 +137,31 @@ test("file keeps the arrived day after midnight and returns the latest open stat
   expect(await ledger.openEntries()).toEqual([nextVersion]);
 });
 
+test.each([
+  { dimension: "arrival", arrived: "2026-12-10T23:59:00.000001Z", request_seq: 1 },
+  { dimension: "sequence", arrived: "2026-12-10T23:59:00.000000Z", request_seq: 2 },
+])("a same-version approval with a different $dimension gets a separate claim", async (change) => {
+  const ledger = openLedger(tempPath());
+  const request = {
+    ...found,
+    kind: "approvals",
+    revision: { documents: [{ artifact_id: "fixture-document", version: 1 }] },
+    arrived: `${day}T23:59:00.000000Z`,
+    request_seq: 1,
+  };
+  const { arrived, request_seq } = change;
+  const later = {
+    ...request,
+    id: nextVersion.id,
+    at: nextVersion.at,
+    arrived,
+    request_seq,
+  };
+  await ledger.append(request, { ifLatest: null });
+  await ledger.append(later, { ifLatest: null });
+  expect(await ledger.openEntries()).toEqual([request, later]);
+});
+
 test("file rejects a stale snapshot before inserting and the public writer rereads before retrying", async () => {
   const path = tempPath();
   const backend = fileBackend(path);

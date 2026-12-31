@@ -37,7 +37,18 @@ export function sameRequestInstance(a: RequestIdentity, b: RequestIdentity): boo
     return false;
   }
   if (a.kind !== "approvals" && a.kind !== "questions") return true;
-  return sameArrival(requestArrival(a), requestArrival(b)) && a.request_seq === b.request_seq;
+  if (a.request_seq !== b.request_seq) return false;
+  const aArrival = requestArrival(a);
+  const bArrival = requestArrival(b);
+  if (
+    a.kind === "questions" &&
+    typeof a.revision === "number" &&
+    a.request_seq === undefined &&
+    (aArrival === undefined || bArrival === undefined)
+  ) {
+    return true;
+  }
+  return sameArrival(aArrival, bArrival);
 }
 
 export function requestBinding({
