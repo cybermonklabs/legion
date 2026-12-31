@@ -433,7 +433,7 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT
-# DEFINE_NO_MODEL 503 # #18060, the four definition routes are under /api/v2 alone
-# DEFINITION_INPUT 400 # #18060, the four definition routes are under /api/v2 alone
-# DEFINITION_NOT_FOUND 404 # #18060, the four definition routes are under /api/v2 alone
+# DEFINE_NO_MODEL 503 # #18284, the four definition routes are under /api/v2 alone
+# DEFINITION_INPUT 400 # #18284, the four definition routes are under /api/v2 alone
+# DEFINITION_NOT_FOUND 404 # #18284, the four definition routes are under /api/v2 alone
 # SEARCH_ITEMS_NOT_FILLED 503 # #14158 removed the search_items fill, so no search of the present waits for it
