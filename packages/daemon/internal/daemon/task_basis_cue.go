@@ -15,7 +15,7 @@ import (
 
 const basisCueSource = "dispatch-basis-cue"
 
-func (q *taskIssueQueue) applyBasisCue(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (q *taskIssueQueue) applyBasisCue(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	w := q.work
 	if hint.Kind != "issue.updated" || !hint.Accepted || hint.Lifecycle || !record.AcceptedStatus(snapshot.Status) ||
 		!claim.KeyOfProject(w.dispatchProject, hint.Issue) {
@@ -28,7 +28,7 @@ func (q *taskIssueQueue) applyBasisCue(ctx context.Context, snapshot dispatch.Wo
 	if err != nil || len(pending) == 0 {
 		return err
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil {
 		return err
 	}
