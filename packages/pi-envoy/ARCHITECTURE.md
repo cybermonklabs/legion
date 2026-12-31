@@ -56,12 +56,16 @@ claude-envoy is the same design for Claude Code.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
 - A topic leaves the listener's row by one path, `releaseFollows` in `extensions/envoy.ts`, and what is owed until the listener confirms it lies in a place of its own for each kind of removal.
-  The agent's unsubscribe and the end of a task subagent's follow are owed in the session's records, as `unfollowed`, and each resume asks for them again.
+  The agent's unsubscribe and the end of a task subagent's follow are owed in the session's records, as `unfollowed`, and each resume asks for them again, also where the row no longer has the topic.
+  An answer that comes after the session was left cannot be saved, so only that second question ends such a debt.
   A person's unsubscribe is owed in its own `removal` record, and the session asks for it again and again while it runs.
   A role's topics that end with the role are owed nowhere, since they are never among the saved follows and so the next resume takes them out.
   A notice topic can be the role's and the agent's own at once: the agent's follow is saved and stays when the role ends, and an unsubscribe ends only the agent's part while the role is held.
   Those of an earlier session are owed nowhere either: its records are closed, and its own next resume takes them out.
   What a resume itself could not take out, the next one does.
+  A call that a killed process sent can reach the listener late and put a topic back that this process took out.
+  So the answer to a registration names the row, and a topic that this process removed at least 20 seconds before is taken out once more (`returned` in `packages/envoy-client/src/host/removals.ts`).
+  That happens once for each removal, since a second open process of the session can follow the topic.
 - A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
   It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.
   Private addresses and role lanes stay, since no saved follow names them.

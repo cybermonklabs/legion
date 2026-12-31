@@ -11,6 +11,7 @@ import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from 
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { rfc3339Millis } from "../rfc3339";
+import { isInboxOrRoleTopic } from "../stream-topics";
 import {
   EnvoyApiError,
   EnvoyStoppingError,
@@ -77,6 +78,8 @@ export interface TopicTurns {
   remove(topics: readonly string[]): number;
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  /** The topics of a listener's row that this process removed so long ago that no older call can still arrive, each named once. */
+  returned(row: readonly string[]): Pick<Required<OwnRemoval>, "topics" | "turn">;
 }
 
 export interface OwnRemoval {
@@ -145,6 +148,7 @@ interface TopicWish {
   readonly followed: number;
   readonly removed: number;
   readonly followedAt?: number;
+  readonly removedAt?: number;
 }
 
 interface AskedFollow {
@@ -165,6 +169,8 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     wishes.get(interestOf(topic)) ?? { followed: 0, removed: 0 };
   const waitingFor = (topic: string): readonly AskedFollow[] =>
     [...waiting].filter(({ interests }) => interests.includes(interestOf(topic)));
+  const isFollowedSince = (topic: string, asked: number): boolean =>
+    Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked;
   return {
     follow(topics, at = now()) {
       turn += 1;
@@ -186,17 +192,28 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       turn += 1;
       for (const topic of topics) {
         const { followed } = wishFor(topic);
-        wishes.set(interestOf(topic), { followed, removed: turn });
+        wishes.set(interestOf(topic), { followed, removed: turn, removedAt: now() });
       }
       return turn;
     },
-    isFollowedSince: (topic, asked) =>
-      Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked,
+    isFollowedSince,
     isFollowedAfter(topic, askedAt) {
       const { removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
       const standing = waitingFor(topic).filter((follow) => follow.turn > removed);
       const newest = Math.max(followedAt, ...standing.map(({ at }) => at));
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
+    },
+    returned(row) {
+      const left = new Set<string>();
+      for (const [interest, { removedAt, ...wish }] of wishes) {
+        if (removedAt === undefined || now() - removedAt < CALL_MAX_MS) continue;
+        wishes.set(interest, wish);
+        if (!isFollowedSince(interest, wish.removed)) left.add(interest);
+      }
+      const topics = row.filter(
+        (topic) => left.has(interestOf(topic)) && !isInboxOrRoleTopic(topic)
+      );
+      return { topics, turn };
     },
   };
 }

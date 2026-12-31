@@ -472,6 +472,89 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
+  test("an unfollow whose answer came only after the session was left is asked for again at the return, so its debt ends though the row no longer has the topic", async () => {
+    const sessionID = "ses_rows_answer_away";
+    const topic = "notifications.team.rows-answer-away";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 74 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      const unanswered = listener.holdNext(removes(topic), "after-apply");
+      const { pending: removing } = await act(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      await unanswered.reached;
+      const { pending: leaving } = await act(scheduler, host, "leave", () =>
+        host.visit(`${sessionID}_b`, "new")
+      );
+      await onItsClock(scheduler, host, "leave", leaving);
+      const owed = savedIn(entries).state?.unfollowed;
+      unanswered.release();
+      await scheduler.settled("the unfollow", removing);
+      await acted(scheduler, host, "return", () => host.visit(sessionID, "resume"));
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+
+      expect({ owed, after: savedIn(entries).state?.unfollowed }).toEqual({
+        owed: [topic],
+        after: undefined,
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("a topic that a killed process's late registration puts back on the row, after the next process took it out, is taken out again at that process's heartbeat", async () => {
+    const sessionID = "ses_rows_late_registration";
+    const topic = "notifications.team.rows-late-registration";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 75 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const follow = () => first.tool("envoy_subscribe", { topics: [topic] });
+    await acted(scheduler, first, "follow", follow);
+    const late = listener.holdNext(({ op }) => op === "subscribe", "before-apply");
+    await act(scheduler, first, "follow-again", follow);
+    await late.reached;
+    await act(scheduler, first, "unfollow", () =>
+      first.tool("envoy_unsubscribe", { topics: [topic] })
+    );
+    processes.kill(first.process);
+    const next = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+      sessionID,
+      entries,
+    });
+    const onTheRow = [registered(listener, sessionID, topic)];
+    late.release();
+    await scheduler.settle();
+    onTheRow.push(registered(listener, sessionID, topic));
+    try {
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      onTheRow.push(registered(listener, sessionID, topic));
+      const followed = await scheduler.settled("p2's followed topics", next.followed());
+
+      expect({ onTheRow, followed: followed.includes(topic) }).toEqual({
+        onTheRow: [false, true, false],
+        followed: false,
+      });
+    } finally {
+      await scheduler.settled("p2's shutdown", next.shutdown());
+    }
+  });
+
   test("a follow made while the unfollow before it has no answer starts anew, so a message stored between the two does not reach the agent", async () => {
     const sessionID = "ses_rows_anew";
     const topic = "notifications.team.rows-anew";

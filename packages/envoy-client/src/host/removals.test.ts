@@ -829,6 +829,25 @@ test.each([
   expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(false);
 });
 
+test("a removed topic that the row holds again is named once, when no call from before the removal can still arrive, and not where it is followed again", () => {
+  const clock = { now: ASKED };
+  const turns = createTopicTurns(() => clock.now);
+  const row = [ISSUE, TEAM, "notifications.team.never-removed", "notifications.role.reviewer"];
+  turns.remove([OTHER_ISSUE, TEAM, "notifications.role.reviewer"]);
+  const early = turns.returned(row).topics;
+  turns.follow([TEAM], ASKED);
+  clock.now += 20_000;
+  const { topics, turn } = turns.returned(row);
+  expect({ early, topics, again: turns.returned(row).topics }).toEqual({
+    early: [],
+    topics: [ISSUE],
+    again: [],
+  });
+  expect(turns.isFollowedSince(ISSUE, turn)).toBe(false);
+  turns.follow([ISSUE], clock.now);
+  expect(turns.isFollowedSince(ISSUE, turn)).toBe(true);
+});
+
 test("a follow that waits for its turn counts from when it was asked, is overtaken by a newer removal, and leaves nothing behind", () => {
   const turns = createTopicTurns();
   const removal = turns.remove([ISSUE]);
@@ -924,17 +943,20 @@ describe("a role's hand-back", () => {
     ["no answer", timedOut()],
     ["a 503", answered(503)],
     ["a call that was not sent", new EnvoyNoAnswerError("it waited past its deadline")],
-  ])("whose repeat meets %s stays owed, and the claim that waits for it did not land", async (_, answer) => {
-    const { calls, handBacks, send } = listener(timedOut(), answer);
-    await send();
-    const failure = await handBacks.settle("CORE.reviewer", "ses_a").catch((error) => error);
-    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
-    expect(failure.message).toContain("CORE.reviewer");
-    expect(failure.message).toContain(answer.message);
-    expect(roleClaimMayLand(failure)).toBe(false);
-    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
-    expect(calls).toEqual([CALL, CALL, CALL]);
-  });
+  ])(
+    "whose repeat meets %s stays owed, and the claim that waits for it did not land",
+    async (_, answer) => {
+      const { calls, handBacks, send } = listener(timedOut(), answer);
+      await send();
+      const failure = await handBacks.settle("CORE.reviewer", "ses_a").catch((error) => error);
+      expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+      expect(failure.message).toContain("CORE.reviewer");
+      expect(failure.message).toContain(answer.message);
+      expect(roleClaimMayLand(failure)).toBe(false);
+      expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
+      expect(calls).toEqual([CALL, CALL, CALL]);
+    }
+  );
 
   test("whose repeat the listener refuses holds no claim up", async () => {
     const { handBacks, send } = listener(timedOut(), answered(400));

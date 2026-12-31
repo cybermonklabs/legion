@@ -5228,6 +5228,29 @@ function installDelivery(
       if (target.open()) yield* target.topics.keys();
     }
   }
+  const releaseReturned = (id: string, row: readonly string[]): void => {
+    if (vars.shuttingDown || !sessionOpen(id)) return;
+    const returned = topicTurns.returned(row);
+    const isFollowed = (topic: string): boolean =>
+      childTopicHeld(topic) || parentTopicHeld(topic, registrationFollows());
+    if (returned.topics.every(isFollowed)) return;
+    const warnings = {
+      failed:
+        "envoy: could not take out topics that came back after the session left them; the next resume takes them out",
+      what: "topics that came back after the session left them",
+    };
+    later
+      .inTopicTurns(
+        returned.topics,
+        async () => {
+          await later.registrations.onWire(id);
+          if (vars.shuttingDown || !sessionOpen(id)) return;
+          await releaseFollows(id, { ...returned, isFollowed, warnings });
+        },
+        later.sharedInterestTurns
+      )
+      .catch((error: unknown) => logger.warn(warnings.failed, { error: messageFor(error) }));
+  };
   function* parentFollows(delivery: ConsumerDelivery): Iterable<Follow> {
     for (const topic of followed) yield [topic, { since: parentFollowSince.get(topic) ?? 0 }];
     if (drainingFollows.size === 0) return;
@@ -5408,10 +5431,8 @@ function installDelivery(
 
   const followedSubjects = (): string[] => {
     if (vars.sessionID === "") return [];
-    return replayFollowedSubjects(
-      legacyAgentSubject(vars.sessionID),
-      followed,
-      (subject) => later.registrationState.isRoleBound(subject)
+    return replayFollowedSubjects(legacyAgentSubject(vars.sessionID), followed, (subject) =>
+      later.registrationState.isRoleBound(subject)
     );
   };
 
@@ -6204,6 +6225,7 @@ function installDelivery(
     follow,
     dropFollow,
     settlePendingFollows,
+    releaseReturned,
     unfollow,
     unanswered,
     within,
@@ -7803,6 +7825,7 @@ function installRegistration(
     follow,
     dropFollow,
     settlePendingFollows,
+    releaseReturned,
     ledgerFollowedChanged,
     takeDeliveryAnswer,
     transcriptSources,
@@ -7921,7 +7944,8 @@ function installRegistration(
           releaseFollows(id, {
             topics: subjects,
             warnings: {
-              failed: "envoy: a role's notice subjects or topics were not taken out of the registry",
+              failed:
+                "envoy: a role's notice subjects or topics were not taken out of the registry",
               what: "a role's notice subjects or topics",
             },
           }),
@@ -8071,6 +8095,7 @@ function installRegistration(
         }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
         settlePendingFollows(visit, carried);
+        releaseReturned(registeringFor, result.topics);
       },
       drop: (topics, reason) => {
         for (const pending of pendingSubscriptions) pending.push(...topics);
@@ -8438,8 +8463,7 @@ function installReconcile(
       vars.shortRegistry =
         shortKeys === undefined ? undefined : { sessionID: vars.sessionID, keys: shortKeys };
     }
-    const savedNow = () =>
-      vars.relay?.restored.state === undefined ? undefined : ledger?.state();
+    const savedNow = () => (vars.relay?.restored.state === undefined ? undefined : ledger?.state());
     const state = savedNow();
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
@@ -8464,12 +8488,13 @@ function installReconcile(
       [
         ...registered.filter((topic) => !gone.includes(topic)),
         ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
+        ...(registry.known ? (state?.unfollowed ?? []) : []),
       ],
       state,
       registrationFollows()
     ).filter((topic) => !isFollowed(topic));
     const pendingShortKeys = registry.known ? (state?.unreleasedShortKeys ?? []) : [];
-    const topics = [...expandSubscriptionTopics(gone), ...released];
+    const topics = [...new Set([...expandSubscriptionTopics(gone), ...released])];
     if (topics.length > 0 || pendingShortKeys.length > 0) {
       const id = vars.sessionID;
       const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
