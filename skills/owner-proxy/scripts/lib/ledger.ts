@@ -26,6 +26,7 @@ export type InsertResult = { status: "sent" | "stale" | "ambiguous" | "rejected"
 
 export interface LedgerBackend {
   dated: boolean;
+  reuseWriteSnapshot?: boolean;
   days(from?: string, to?: string): Promise<string[]>;
   read(day: string): Promise<LedgerSnapshot>;
   insert(
@@ -83,6 +84,8 @@ export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
 }
 
 export function createLedger(backend: LedgerBackend): Ledger {
+  let verifiedWrite: { day: string; snapshot: LedgerSnapshot; entries: ProxyEntry[] } | undefined;
+
   async function readDays(from?: string, to?: string): Promise<ProxyEntry[]> {
     const days = (await backend.days(from, to)).filter(
       (day) => (!from || from <= day) && (!to || day <= to)
@@ -98,8 +101,18 @@ export function createLedger(backend: LedgerBackend): Ledger {
     async append(input, options) {
       const entry = parseEntry(input);
       let day = (entry.arrived ?? entry.at).slice(0, 10);
-      let firstSnapshot: LedgerSnapshot | undefined;
-      if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
+      const prior = verifiedWrite;
+      verifiedWrite = undefined;
+      const findOriginalDay = entry.item && (entry.type !== "found" || entry.arrived == null);
+      // A stale token forces a fresh read. Claims and duplicate receipts always read fresh.
+      const canReuse =
+        prior?.day === day &&
+        !options &&
+        !prior.entries.some((record) => record.id === entry.id) &&
+        (!findOriginalDay ||
+          (entry.arrived != null && prior.entries.some((record) => sameItem(record, entry))));
+      let firstSnapshot = canReuse ? prior.snapshot : undefined;
+      if (findOriginalDay && !firstSnapshot) {
         if (entry.arrived != null) firstSnapshot = await backend.read(day);
         if (
           !firstSnapshot ||
@@ -148,16 +161,21 @@ export function createLedger(backend: LedgerBackend): Ledger {
         }
         if (result.status === "stale") continue;
         if (result.status === "rejected") throw new Error(result.reason || "Ledger write rejected");
-        let returned: ProxyEntry | undefined;
+        let after: LedgerSnapshot;
+        let entries: ProxyEntry[];
         try {
-          returned = entriesOf(backend, await backend.read(day), day).find(
-            (record) => record.id === entry.id
-          );
+          after = await backend.read(day);
+          entries = entriesOf(backend, after, day);
         } catch (error) {
           if (error instanceof WakeDeadlineExceeded) throw error;
           throw new Error(`Ambiguous ledger write ${entry.id}: ${String(error)}`);
         }
-        if (returned && isDeepStrictEqual(entry, returned)) return returned;
+        const returned = entries.find((record) => record.id === entry.id);
+        if (returned && isDeepStrictEqual(entry, returned)) {
+          if (backend.reuseWriteSnapshot) verifiedWrite = { day, snapshot: after, entries };
+          return returned;
+        }
+
         if (returned) throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
         throw new Error(
           `Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`

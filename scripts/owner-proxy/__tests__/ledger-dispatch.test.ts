@@ -82,6 +82,46 @@ test("a known arrival selects the document without listing the ledger's other da
   expect(await ledger.readDays(day, day)).toEqual([found, unknownArrival]);
 });
 
+test("serial native appends use the preceding read-back and retry a concurrent edit", async () => {
+  const { ledger, deps, docs, slug } = fixture("document");
+  const observation = newEntry({
+    type: "report",
+    kind: "proxy",
+    state: "observed",
+    failure_type: "missed_event",
+    failure_item: found.item,
+    at: `${day}T23:59:59Z`,
+    actor: "proxy-writer",
+    session: "parent-1",
+  });
+  const get = deps.get;
+  let scopedReads = 0;
+  deps.get = (path) => {
+    if (path.endsWith(`/artifacts/${slug}`)) scopedReads++;
+    return get(path);
+  };
+  expect(await ledger.append(found)).toEqual(found);
+  const before = scopedReads;
+  expect(await ledger.append(observation)).toEqual(observation);
+  expect(scopedReads - before).toBe(1);
+
+  docs.insert("REC", slug, "end", "Other writer's note.");
+  const insert = deps.insert;
+  const outcomes: boolean[] = [];
+  deps.insert = async (edit) => {
+    const result = await insert(edit);
+    outcomes.push(result.ok);
+    return result;
+  };
+  const fresh = newEntry({ ...observation, id: undefined, at: `${day}T23:59:59.500Z` });
+  expect(await ledger.append(fresh)).toEqual(fresh);
+  expect(outcomes).toEqual([false, true]);
+  expect(await ledger.append(fresh)).toEqual(fresh);
+  expect(outcomes).toEqual([false, true]);
+  expect(await ledger.readDays()).toContainEqual(fresh);
+  expect(docs.markdown("REC", slug)).toContain("Other writer's note.");
+});
+
 test("a claim with the original arrival reads only that day", async () => {
   const { ledger, deps } = fixture("project");
   await ledger.append(found);

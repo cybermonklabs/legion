@@ -100,6 +100,7 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   }
   return {
     dated,
+    reuseWriteSnapshot: true,
     async days() {
       if (dated) {
         const doc = await readExisting("");
