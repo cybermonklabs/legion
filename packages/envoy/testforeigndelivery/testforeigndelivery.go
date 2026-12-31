@@ -1,7 +1,6 @@
 // Package testforeigndelivery hands a reader that pulls from JetStream two messages that its own
-// consumer did not deliver, as a server that serves the pull across accounts can. The reader has to be
-// in the stream's own account: across accounts the server rewrites the reply of the plain message, so
-// the test would not see an answer to it.
+// consumer did not deliver. The reader has to be in the stream's own account: across accounts the
+// server rewrites the reply of the plain message, so the test would not see an answer to it.
 package testforeigndelivery
 
 import (

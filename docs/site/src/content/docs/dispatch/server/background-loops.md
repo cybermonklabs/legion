@@ -19,6 +19,8 @@ Every server with the App's private key, but one that runs `rooms` alone, takes 
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
+A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
+That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
@@ -37,6 +39,9 @@ The deploy fan-out also scans on a timer, because a pass that failed, or a deplo
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
+A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
+The passes try such a document again ten minutes after its last try, and each try logs one warning.
+They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
@@ -44,8 +49,9 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 
 With an embedder configured, Dispatch repairs the coverage of issues itself after a `worker` process registers.
 A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
-A row with text to embed that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
+A row with text to embed that died under the configured embedder needs a new text or, once search upkeep is active, `dead = false` and `confirmed_failures = 0` set by hand in `embedding_queue`.
 Then run `NOTIFY dispatch_embeddings`, because an idle queue sleeps until that notice and the change sends none.
+Search upkeep is active while `select activated_at from search_upkeep_state` answers a time.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 
@@ -62,10 +68,12 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 ## Documents
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
+A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
 It leaves out a retired document, because such a document can hold accepted edits that no version stores.
+The block index and document-window pass also leave overtaken work owed rather than treating it as a failed read.
 
 A process reads the block schema in one repeatable-read transaction, so that it never installs half of a migration that commits during the read.
 A command that parses or writes documents must install the store's block schema, as `openMigrated` does, because stored documents follow the store's types and not the ones built into the binary.
@@ -131,8 +139,28 @@ After each take-over, the intake marks the check states of every issue with an o
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
-A take-over that finds no durable and no recorded start begins at the end of the stream, so that the intake does not replay the history that the stream retains.
-Events published while no durable existed are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
+A take-over that finds no durable begins at that position, so that the intake handles the events published since.
+The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
+While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
+A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+NATS can answer with an old state of the stream: a copy that sees no leader answers from what it holds, and a busy leader can answer late.
+So where the stream has more than one copy, an end before the last event that was handed out moves no position by itself.
+The take-over then stores nothing and deletes nothing, logs an ERROR line that names the position and that end, at most one in 30 seconds, and the next attempt asks again.
+The process remembers the time of the first such answer until it has bound the durable or until the position changes.
+Each later attempt reads when the stream stored one event: the last one that was handed out, or the stream's last one where the stream still ends before that.
+Where that time is more than 5 seconds after the first answer, the stream lost events and gave their numbers to new ones, so the durable starts at the first event that the stream holds.
+Where each answer since then was about the same stream and none named an end before the last event that was handled, the durable starts right after that event instead, so that a loss of the newest few events does not replay the rest.
+An ERROR line names the position and the chosen start.
+The hold's row records each start before the take-over deletes a durable or creates one.
+A durable that stands with a start of its own after the recorded one is one whose delete never landed, so the next take-over creates it at the recorded start.
+A stream of one copy has no copy that can be behind, so there the first such answer decides.
+The 5 seconds are Dispatch's own choice: the server that stores an event and the server that answers each name their own time, so an event from before the answer can carry a later one.
+They cost the events stored since a real loss where the stream passes the position within those 5 seconds: the durable then starts at the position.
+The same happens where the process ends before it has chosen a start and the stream passes the position before another process looks.
+No answer shows a loss that the stream had made good past the last handled event before the first old answer: the new events up to that number are then passed over.
+When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.

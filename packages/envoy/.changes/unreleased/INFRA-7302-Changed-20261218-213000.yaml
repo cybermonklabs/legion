@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A write that runs the related-item check (an issue create, an ask create, a new ask block of a
+  document edit) waits on the model provider no longer than its search budget: once its near-copy
+  check and its related-item check have together taken 200 ms, the related-item check takes the
+  meaning answer only where it comes before its keyword answer, and otherwise answers by keywords
+  alone with the reason `meaning_timeout` and the note `meaning search did not answer within the
+  write's 200ms search budget`, and stops the embedding. The check's time runs from the write's
+  commit. An issue create and an ask create start the embedding of the request's own title and
+  text as soon as the request is read, so the call overlaps the near-copy check and the write; a
+  create the near-copy check refuses still costs that call. The related routes that write nothing
+  keep their 3 s meaning allowance.
+time: 2026-12-18T21:30:00Z
+custom:
+    Issue: INFRA-7302

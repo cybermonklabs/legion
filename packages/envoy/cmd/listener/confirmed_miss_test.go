@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -64,6 +65,7 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 		role   string
 		set    func(t *testing.T, d *listenerDeps)
 		status int
+		says   string
 	}{
 		{name: "the leader says that nobody holds the role", role: other, set: func(*testing.T, *listenerDeps) {}, status: http.StatusNotFound},
 		{name: "no leader answers", role: other, set: loseRoleLeader, status: http.StatusServiceUnavailable},
@@ -72,7 +74,7 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 		{name: "no leader returns the session of the holder that one names", role: other, set: func(t *testing.T, d *listenerDeps) {
 			claimUnseen(t, d)
 			swapSessionHandle(t, d.consumers, d.sessions, withNoLeader)
-		}, status: http.StatusServiceUnavailable},
+		}, status: http.StatusServiceUnavailable, says: busUnansweredPrefix + ": read the holder session of role " + other},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -91,6 +93,9 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+row.role+`","source":"agent","source_session":"ses_unkept_miss_sender","message":"who holds this?","keep":false}`)
 			if recorder.Code != row.status {
 				t.Errorf("the publish answered %d (%s), want %d", recorder.Code, recorder.Body.String(), row.status)
+			}
+			if body := recorder.Body.String(); !strings.Contains(body, row.says) || strings.Contains(body, holder) {
+				t.Errorf("the publish answered %s, want it to say %q and not to name %s", body, row.says, holder)
 			}
 			if count, _ := handoffs(t, client, agent); count != 0 {
 				t.Errorf("the stream holds %d hand-offs for %s, want none", count, agent)

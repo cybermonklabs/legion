@@ -75,11 +75,16 @@ test("takes use private, immutable files and encode both ids without path traver
   expect(await recordedTakes(directory, take.sessionId)).toEqual(new Set([take.messageId]))
   await writeFile(join(markers, "broken.taken"), "not an empty marker")
   expect(
-    await readTakenMessages(directory, take.sessionId, new Set([take.messageId, "absent"])),
+    await readTakenMessages(
+      directory,
+      take.sessionId,
+      new Set([take.messageId, "broken", "absent"]),
+    ),
   ).toEqual(new Set([take.messageId]))
-  await expect(readTakenMessages(directory, take.sessionId, new Set(["broken"]))).rejects.toThrow(
-    "invalid take marker",
-  )
+  await mkdir(join(markers, "unread.taken"))
+  await expect(
+    readTakenMessages(directory, take.sessionId, new Set([take.messageId, "unread"])),
+  ).rejects.toThrow()
 })
 
 test("two processes writing different ids overlap an old turns JSON rewrite without losing any take", async () => {

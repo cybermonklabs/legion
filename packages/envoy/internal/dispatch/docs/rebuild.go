@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -35,7 +37,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
+	claim, cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil })
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
@@ -87,95 +89,109 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	var tree, stored *pmdoc.Node
-	if markdown == nil {
-		parsed, parseErr := latest.stored().Tree()
-		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
-			return RebuildReport{}, VersionResult{}, newer
+	working := s.stillWorkingIn(ctx)
+	prepare := func() (rebuiltDocument, error) {
+		var tree, stored *pmdoc.Node
+		var err error
+		if markdown == nil {
+			parsed, parseErr := latest.stored().Tree()
+			if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
+				return rebuiltDocument{}, newer
+			}
+			tree, err = uploadedInput(parsed, parseErr)
+			stored = parsed
+		} else {
+			if !open {
+				return rebuiltDocument{}, ErrIssueClosed
+			}
+			tree, err = parseInput(*markdown)
 		}
-		tree, err = uploadedInput(parsed, parseErr)
-		stored = parsed
-	} else {
+		if err != nil {
+			return rebuiltDocument{}, err
+		}
+		content := validateWrittenAskBlocks
+		if markdown == nil {
+			content = validateStoredAskBlocks
+		}
+		if err := content(tree); err != nil {
+			return rebuiltDocument{}, &ErrInvalidAskBlock{Reason: err}
+		}
+		if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
+			return rebuiltDocument{}, err
+		}
+		wroteClosedStates := false
 		if !open {
-			return RebuildReport{}, VersionResult{}, ErrIssueClosed
+			// kept for one release: stored-ask-state
+			closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
+			if err != nil {
+				return rebuiltDocument{}, err
+			}
+			wroteClosedStates = closedStates.repairLive(tree)
 		}
-		tree, err = parseInput(*markdown)
-	}
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
-	}
-	content := validateWrittenAskBlocks
-	if markdown == nil {
-		content = validateStoredAskBlocks
-	}
-	if err := content(tree); err != nil {
-		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
-	}
-	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
-		return RebuildReport{}, VersionResult{}, err
-	}
-	var closedStates *issueAskStateWrites
-	if !open {
-		// kept for one release: roll-window-attributes
-		// kept for one release: stored-ask-state
-		twoBuilds, err := anotherBuildServes(ctx, tx)
+		var rendered renderedTree
+		if markdown == nil {
+			rendered.tree = tree
+			rendered.markdown, rendered.offsets, err = renderTreeWithOffsets(tree)
+		} else {
+			rendered, err = wholeDocumentRendering(tree, working)
+		}
 		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
+			return rebuiltDocument{}, err
 		}
-		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, twoBuilds)
+		tree = rendered.tree
+		if markdown != nil {
+			latestTree, err := latest.stored().Tree()
+			if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
+				return rebuiltDocument{}, newer
+			}
+			var prior *pmdoc.Node
+			if err == nil {
+				prior = latestTree
+			}
+			checks := checkBlockNodes(tree)
+			introduced := introducedCIChecks(checks, prior)
+			if err := refuseCICheckText(introduced); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseCheckBranches(checks, prior); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, rendered.offsets); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
+				return rebuiltDocument{}, err
+			}
+		}
+		seed, err := encodeDocumentTreeHolding(tree, stored, nil)
 		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
+			return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 		}
-		if !closedStates.apply(tree) {
-			closedStates = nil
-		}
+		return rebuiltDocument{rendered: rendered, seed: seed, wroteClosedStates: wroteClosedStates}, nil
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	rebuilt, err := underDocumentSchema(ctx, artifactID, prepare)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		latestTree, err := latest.stored().Tree()
-		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
-			return RebuildReport{}, VersionResult{}, newer
-		}
-		var prior *pmdoc.Node
-		if err == nil {
-			prior = latestTree
-		}
-		checks := checkBlockNodes(tree)
-		introduced := introducedCIChecks(checks, prior)
-		if err := refuseCICheckText(introduced); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseCheckBranches(checks, prior); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-	}
-	seed, err := encodeDocumentTreeHolding(tree, stored, nil)
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
-	}
+	tree, canonical, offsets := rebuilt.rendered.tree, rebuilt.rendered.markdown, rebuilt.rendered.offsets
 
-	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
+	if cause, err = s.rejudgeRebuildOwner(ctx, tx, artifactID, judged); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if cause != "" {
+		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
+	}
+	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, rebuilt.seed, claim)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
+	s.logDroppedImageLinks(artifactID, rebuilt.rendered.droppedLinks)
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if closedStates != nil {
+	if rebuilt.wroteClosedStates {
 		owed, err := updateOwedStatement(artifactID, owedUpdates{})
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
@@ -183,8 +199,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := owed.exec(ctx, tx); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		// kept for one release: roll-window-attributes
-		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
 	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil
@@ -210,69 +224,109 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
 }
 
-func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
+func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool) (roomowner.Claim, string, error) {
 	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
-		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
+		return roomowner.Claim{}, "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
 	ledgerFrom(ctx).holdRebuild(artifactID)
 	if open(artifactID) {
-		return roomOpenHere, nil
-	}
-	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
-	if err != nil {
-		return "", fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
-	}
-	for _, answer := range answers {
-		if answer.holds {
-			return roomOpenElsewhere, nil
-		}
-	}
-	if !every {
-		return "", nil
-	}
-	if len(unanswered) > 0 {
-		return roomUnanswered, nil
+		return roomowner.Claim{}, roomOpenHere, nil
 	}
 	live, err := processes.Live(ctx, tx)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+		return roomowner.Claim{}, "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
 	}
 	for _, process := range live {
 		if process.Commit != s.buildCommit {
-			return roomOtherBuild, nil
+			return roomowner.Claim{}, roomOtherBuild, nil
 		}
 	}
-	if len(live) > len(members) {
-		return roomUnanswered, nil
+	standing, err := roomowner.Read(ctx, tx, artifactID)
+	if err != nil {
+		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %v", ErrServiceUnavailable, err)
 	}
-	return "", nil
+	if s.awarenessRelay.hearsRemote(artifactID) {
+		return roomowner.Claim{}, roomOpenElsewhere, nil
+	}
+	querying, cancel := s.clock.WithTimeout(ctx, s.roomQueries.answerWait())
+	defer cancel()
+	answers, err := s.askRoomOwner(querying, standing, roombus.QueryHolds)
+	for _, answer := range answers {
+		if answer.holds || answer.hearsRemote {
+			return roomowner.Claim{}, roomOpenElsewhere, nil
+		}
+	}
+	if err != nil && !errors.Is(err, roombus.ErrOwnerGone) {
+		return roomowner.Claim{}, roomOwnerUnanswered, nil
+	}
+	return s.judgeRebuildOwner(querying, tx, artifactID)
+}
+
+func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string) (roomowner.Claim, string, error) {
+	claim, err := s.roomOwners.Judge(ctx, tx, artifactID)
+	if errors.Is(err, roomowner.ErrOwnedElsewhere) {
+		return roomowner.Claim{}, roomOwnerUnanswered, nil
+	}
+	if err != nil {
+		return roomowner.Claim{}, "", fmt.Errorf("%w: judge the document's owner for rebuild: %v", ErrServiceUnavailable, err)
+	}
+	if claim.Owner() == s.processID && !s.roomBus.Connected() && !s.roomBus.Alone() {
+		return roomowner.Claim{}, roomOwnerCutOff, nil
+	}
+	return claim, "", nil
+}
+
+func (s *Service) rejudgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string, judged historyHead) (string, error) {
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return "", err
+	}
+	current, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if current != judged {
+		return "", nil
+	}
+	_, cause, err := s.judgeRebuildOwner(ctx, tx, artifactID)
+	return cause, err
 }
 
 const (
-	roomOpenHere       = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
-	roomOpenElsewhere  = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
-	roomUnanswered     = "may be open in another Dispatch process, which did not answer whether it holds it"
-	roomOtherBuild     = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
-	roomRebuilding     = "is being rebuilt by another request now"
-	askAfterTwoMinutes = "Stop. Ask a person whether to rebuild the document after two minutes"
-	readAgainFirst     = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
-	closeThenUpload    = "Close it in every browser, then upload again after two minutes"
-	uploadAfterAnswer  = "Upload again after two minutes"
-	uploadAfterDeploy  = "Upload again once the deploy has ended, in a few minutes"
-	readThenUpload     = "Read the document again, then upload again"
-	closeThenEdit      = "Close it in every browser, then edit again after two minutes"
-	editAfterAnswer    = "Edit again after two minutes"
-	editAfterDeploy    = "Edit again once the deploy has ended, in a few minutes"
-	readThenEdit       = "Read the document again, then edit again"
+	roomOpenHere        = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
+	roomOpenElsewhere   = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
+	roomOwnerUnanswered = "may be open because a room question was unanswered or refused, or the current owner's absence could not be confirmed"
+	roomOwnerCutOff     = "is owned by this Dispatch process, which has lost its connection to the other processes, so it may be open in one of them"
+	roomOtherBuild      = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
+	roomRebuilding      = "is being rebuilt by another request now"
+	askAfterTwoMinutes  = "Stop. Ask a person whether to rebuild the document after two minutes"
+	readAgainFirst      = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
+	closeThenUpload     = "Close it in every browser, then upload again after two minutes"
+	uploadAfterAnswer   = "Upload again after two minutes"
+	uploadAfterDeploy   = "Upload again once the deploy has ended, in a few minutes"
+	readThenUpload      = "Read the document again, then upload again"
+	closeThenEdit       = "Close it in every browser, then edit again after two minutes"
+	editAfterAnswer     = "Edit again after two minutes"
+	editAfterDeploy     = "Edit again once the deploy has ended, in a few minutes"
+	readThenEdit        = "Read the document again, then edit again"
 )
+
+type liveRebuildError struct {
+	error
+	cause string
+}
+
+func (e *liveRebuildError) Unwrap() error { return e.error }
 
 func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next string) error {
 	latest, err := savedVersionNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
-		ErrDocumentLive, artifactID, cause, latest, next)
+	return &liveRebuildError{
+		error: fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
+			ErrDocumentLive, artifactID, cause, latest, next),
+		cause: cause,
+	}
 }
 
 func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {
@@ -283,4 +337,10 @@ func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string)
 		return 0, fmt.Errorf("read latest document version number: %w", err)
 	}
 	return number, nil
+}
+
+type rebuiltDocument struct {
+	rendered          renderedTree
+	seed              []byte
+	wroteClosedStates bool
 }

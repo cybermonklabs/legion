@@ -16,6 +16,18 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Estimates.** Say what remains and how to tell it is done. Give a time estimate only if the person asks or the plan needs a task's `size`. Use a whole number of minutes from 1 to 10,000 with no unit in `size`.
 
+- **Restarting CI.**
+  Never close and reopen a pull request, or flip it to draft and back, to start its CI again.
+  A pod role reruns a failure the code did not cause as the pod instructions say.
+  Any role, the controller included, restarts another red run only when all of these hold.
+  The run is still at its first attempt.
+  It tested an older base that lacks a fix now on the target branch.
+  The failed check passes at a commit that merges the same head into the target branch's tip, pushed to a branch other than the pull request's (in Legion, for a test target, `"$LEGION_REMOTE_TEST" --ref <that commit> --bazel <label>`).
+  The repository's guide says that a rerun of all jobs of that run tests the head on the current base, and none of the guide's exceptions holds for the run.
+  In Legion, that means the run's first attempt ran a workflow that does so, the head merges into the target branch's tip without a conflict, and that merge leaves `.github/workflows/ci.yaml` as the first attempt ran it.
+  Then start one rerun of all jobs (`gh run rerun <run-id>`).
+  In every other case, wait for the pull request's next push.
+
 - **CI instructions for subagents.**
   Include these instructions in every subagent brief:
   > If your assignment needs CI status, read the assigned head's checks once.
@@ -31,8 +43,19 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > If `$LEGION_ISSUE` is set and you do not have it, make no GitHub call, and return each GitHub read you need to your caller.
   > Give that section or its path with this block in each brief you write that can read GitHub.
   > The resends after that wait are the only CI reads you repeat.
-  > Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
-  > Read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.
+  > Read Actions state from the store first. For a lookup by run, attempt or head, where `tq` is on `PATH`, read runs, attempts and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`, filtered by `repository` (`owner/name` in lower case) and by `run_id` and `run_attempt`, or by `head_sha` when you do not know the run IDs.
+  > The store holds each run attempt's and job's state, including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z: take the newest row of each run attempt or job, the one with the largest `action_rank` and, among equal ranks, the latest `received_at`.
+  > Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists.
+  > When reading steps with `tq sql`, check `steps_read` on the newest job row. A value of `0` means the step data is `UNKNOWN`. A value of `1` with no step rows means the store recorded an empty step list.
+  > For a bulk survey, such as many runs, one workflow over a time window, job or step times, or earlier attempts, run `legion ci-history OWNER/REPO RUN_ID[/ATTEMPT]...` or `legion ci-history OWNER/REPO --workflow PATH --since TIME --until TIME` with RFC 3339 times, and add `--steps` when the survey needs each job's steps.
+  > The command reads only the store, through `tq`. A `STORED` row is a fact the store holds. An `UNKNOWN` row is a run, an attempt or an attempt's jobs that the store lacks, or a failed read. A job row with `steps_coverage` `UNKNOWN` has unavailable step data. The store cannot show that a window is complete or give the total number of jobs.
+  > Run the survey itself to learn whether this `legion` has the command: if the shell cannot find `legion`, or the survey exits 2 with `unknown command "ci-history"`, run the same survey with direct `tq sql` queries. `legion ci-history --help` exits 0 on a `legion` without the command too, so it cannot show this.
+  > Carry each unknown run, attempt, job or step into your report, including when the survey exits 1.
+  > If the store cannot answer for a specific run attempt your task needs, or its row is still not `completed` at a deadline set past the attempt's expected end, read that attempt once from GitHub.
+  > In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token.
+  > Without a store URL and token, make one GitHub read for the lookup you need, including listing a commit's Actions runs by head SHA. If you are waiting, make that read at the deadline. Do not poll.
+  > For completed job logs and artifact ZIPs, follow **CI reads** from the role prompt if your brief supplies it.
+  > When your brief omits **CI reads**, read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
   > Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   > If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
   > If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.

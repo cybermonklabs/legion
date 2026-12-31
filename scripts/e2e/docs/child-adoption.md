@@ -1,25 +1,44 @@
 # child-adoption.sh
 
-The proof starts Legion with three occupied admission slots, a loopback PostgreSQL server and a test-owned NATS broker.
-The Dispatch fixture serves each issue update in its history at the same revision it publishes on `ENVOY_NOTIFICATIONS`.
-The daemon uses its real admission, outbox and worker routes, with a fake runtime recording the processes it starts.
+`//scripts:child_adoption_test` boots the daemon through the same `run` function as `legion start`.
+The driver uses the real HTTP API, PostgreSQL store, outbox, and JetStream consumers.
+It supplies a Dispatch stand-in, an Envoy listener stand-in that accepts and records notices, GitHub responses, and a runtime that records launch requests.
 
-| Case | What the proof reads back |
+The driver seeds three slotted trees and holds controller ticks.
+The live tree's Dispatch plan names its two adopting children with `child_issue`.
+For each update it publishes, the driver advances the Dispatch issue's row and event history together, then publishes the committed event to JetStream.
+
+| Step | What the driver checks |
 | :--- | :--- |
-| `queued-root-leaves-the-line` | A root joins a live tree after a reparent event. Its parent gives up the slot, the child takes it and starts its own architect, and the parent's architect receives the child-status notice. |
-| `reparented-root-waits-for-a-slot` | A second root joins the tree and waits without a slot or architect. It starts when a slot becomes free. The parent can reclaim a slot when both children move to backlog. |
-| `held-under-an-unreleased-child` | A root beneath an unreleased child stays out of the admission queue without a slot or architect even when a slot is free. |
-| `child-of-an-ancestry-held-root-waits-with-it` | A child follows its ancestry-held root and neither can take a free slot. |
-| `ancestry-held-past-a-parked-root-on-its-chain` | A root remains held when a parked root lies between it and the live tree in Dispatch. |
-| `ancestry-held-root-queues-once-its-parent-leaves` | A root takes a free slot after its unrecorded parent leaves the live tree's ancestry. |
-| `a-root-that-ran-keeps-queueing` | A former root takes a free slot even when Dispatch shows it beneath an unreleased child. |
-| `ancestry-held-root-queues-once-a-recorded-ancestor-leaves` | A root takes a free slot after its recorded ancestor leaves the live tree. |
+| `queued-root-leaves-the-line` | The labelled root first waits for a slot. A parent-only update moves its record to the live tree at the new parent. The typed parent keeps its original slot, and the child waits while all three slots are held. Parking the spare tree frees the slot that the child takes. The child moves to `in_progress` and gets its own architect claim and launch. Any remaining admission line entry shows that the child already holds its slot. The listener accepts a `child-status` notice about the adoption on the parent architect's topic. |
+| `reparented-root-waits-for-a-slot` | A second re-parented root joins the same tree and waits in `admission.waiting` with neither slot nor architect. Parking the first child frees the slot the second child takes. The second child gets its own architect and releases its slot when parked. The parent keeps its original slot throughout. |
+| `held-under-an-unreleased-child` | A labelled issue under a parked, unrecorded descendant stays in its own tree, outside the admission line, with neither slot nor architect even after a slot frees. |
+| `child-of-an-ancestry-held-root-waits-with-it` | A child joins the ancestry-held root's tree. Both remain outside the line, and neither gets a slot or architect while slots are free. |
+| `ancestry-held-past-a-parked-root-on-its-chain` | The recorded chain crosses a parked root that has its own tree. The new root stays outside the line with neither slot nor architect while slots are free. |
+| `ancestry-held-root-queues-once-its-parent-leaves` | Detaching an unrecorded ancestor removes the live tree from the waiting root's chain. The root keeps its own tree, takes a free slot, and gets its own architect. The ancestor stays unrecorded. |
+| `a-root-that-ran-keeps-queueing` | A root with an existing workflow lifecycle takes a free slot in its own tree even though its Dispatch parent sits under the live tree. |
+| `ancestry-held-root-queues-once-a-recorded-ancestor-leaves` | Detaching a recorded ancestor frees the held root to take a slot in its own tree with its own architect. The intermediate ancestor stays unrecorded. |
+| `ancestry-held-root-queues-when-its-parent-closes-and-leaves` | One ordinary `issue.closed` event closes and detaches an unrecorded ancestor. When the close is stored, its queued descendant is still at revision 1 in Dispatch and in the local record. After delivery the descendant keeps its own tree, drops the old live tree from its chain, takes a free slot, and launches its own architect. The worker reads the stored close event once. |
+| `committed-descendant-stop-survives-close-and-detach` | One write closes and detaches a labelled ancestor, removes its label, and records the descendant's stop. The driver delivers only the close event. The daemon recovers the stop from the descendant's history. The descendant stays `todo` with no slot, architect launch, or `in_progress` write throughout the settling window. |
+| `descendant-label-removal-survives-close-and-detach` | Two label-only updates remove the queued descendant's Legion label at revision 2 and restore it at revision 3. The driver withholds both notifications and delivers the ordinary close and detach of its unlabelled ancestor. The worker takes the descendant's own stop from revision 2. The descendant stays `todo` with no slot, architect launch, or `in_progress` write. |
+
+The Bazel target starts PostgreSQL and supplies its address to the script.
+For a direct run, supply a [loopback PostgreSQL](lib/loopback-dsn.md) address.
+The script exits 2 during prerequisites if the address is outside loopback.
+The script starts a NATS server of its own with JetStream on a loopback port.
 
 ```sh
-LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
+bazel test //scripts:child_adoption_test
+```
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/child-adoption.sh
 ```
 
-The script requires a loopback PostgreSQL server supplied by the caller, git, jj, awk and Python 3.
-It builds the Go test driver and `nats-server` if the caller supplies no binaries.
-Set `CHILD_ADOPTION_EVIDENCE_DIR` to keep the transcript, proof log and service logs in a named directory.
+The [proof script](../child-adoption.sh) runs `TestAQueuedRootUnderALiveTreeJoinsItLive` with the `e2e` build tag.
+The Bazel target supplies the driver and NATS binary.
+For a direct run, the script builds the driver and uses `LEGION_E2E_NATS_BIN` when supplied.
+Otherwise it builds the NATS version pinned by Envoy.
+The script prints the evidence directory and accepts `CHILD_ADOPTION_EVIDENCE_DIR` to set it explicitly.
+The directory holds the transcript, proof output, NATS log and daemon log from the [shared runner](lib/live-daemon-proof.md).

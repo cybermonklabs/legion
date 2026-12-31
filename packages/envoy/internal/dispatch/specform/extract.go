@@ -451,7 +451,8 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 		switch node.Type {
 		case "image":
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
-			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value())
+			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value()).
+				withAddress(attrs.Link.Value()).withTitle(attrs.LinkTitle.Value())
 		case "footnote_reference":
 			attrs, _ := node.Attrs.Core.(pmdoc.FootnoteAttrs)
 			label := attrs.Label.Value()
