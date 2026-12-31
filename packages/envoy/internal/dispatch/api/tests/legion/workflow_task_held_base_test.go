@@ -37,6 +37,7 @@ var heldMainRequests = map[string]heldCount{
 	"branch_read_fails_100s":       {charged: 6, total: 10, worker: 2, decision: "pass"},
 	"unrelated_owe_while_held":     {charged: 3, total: 17, worker: 3, decision: "pass"},
 	"own_commit_then_base_push":    {charged: 3, total: 7, worker: 1, decision: "stale"},
+	"recheck_then_base_push":       {charged: 3, total: 6, worker: 2, decision: "pass"},
 }
 
 // TestAHeldReturnReadsGitHubNoMoreThanMain runs case 9b of
@@ -81,9 +82,10 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //   - base_push_returns: the head is an own commit after the merge, so the return is due once the
 //     record catches up. The base write five minutes later makes the next settle read again and
 //     send join's delivery back, within the backoff step that main would have read at.
-//   - recheck_while_held: the same, with the base write after 10 seconds, and the settle that holds
-//     the return also finds a joined decision stale (core.ErrReportStale), so it leaves a mark that
-//     is due at once. The branch head is not read again before the base write.
+//   - recheck_while_held: the same, with the base write after a minute, past main's first backoff
+//     step, and the settle that holds the return also finds a joined decision stale
+//     (core.ErrReportStale), so it leaves a retry mark too. The branch head is not read again
+//     before the base write.
 //   - same_base_after_revert: GitHub's head of main goes back to the recorded base with no event,
 //     and the window reconcile then writes that same base, a write that owes the issue nothing
 //     (check_states_owe_merge_basis). The write alone (the trigger check_states_base_moved) makes the
@@ -121,8 +123,8 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	}{
 		{heldPath{name: "base_push_returns", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}},
 			10 * time.Minute, 5 * time.Minute, 7*time.Minute + 35*time.Second},
-		{heldPath{name: "recheck_while_held", ownCommit: true, rechecks: 1, events: []heldEvent{{10 * time.Second, heldBasePush(1)}}},
-			time.Minute, 10 * time.Second, 35 * time.Second},
+		{heldPath{name: "recheck_while_held", ownCommit: true, rechecks: 1, events: []heldEvent{{time.Minute, heldBasePush(1)}}},
+			2 * time.Minute, time.Minute, time.Minute + 35*time.Second},
 		{heldPath{name: "same_base_after_revert", events: []heldEvent{{3 * time.Minute, heldTip(0)}, {5 * time.Minute, heldReconcile}}},
 			10 * time.Minute, 5 * time.Minute, 7*time.Minute + 35*time.Second},
 		{heldPath{name: "base_write_before_the_wait_is_stored", ownCommit: true, whileHeld: heldBasePush(1)},
@@ -137,8 +139,8 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 					run.rechecks, held.path.rechecks, run.wroteWhileHeld)
 			}
 			reads := run.github.branchReads()
-			if len(reads) < 2 || reads[1] < held.after || reads[1] > held.by {
-				t.Fatalf("the branch head was read at %v; want a read when the head moved and the next one from %v to %v", reads, held.after, held.by)
+			if len(reads) < 2 || reads[1] < held.after || reads[1]-reads[0] > held.by {
+				t.Fatalf("the branch head was read at %v; want a read when the head moved and the next one from %v, at most %v after the first", reads, held.after, held.by)
 			}
 			if decision := run.r.Decision(t); decision != "stale" {
 				t.Fatalf("join's receipt is %q at %v; want stale", decision, held.horizon)
@@ -175,6 +177,7 @@ func heldPaths() []heldPath {
 		{name: "branch_read_fails_100s", failFor: 100 * time.Second, events: []heldEvent{{20 * time.Minute, heldBasePush(1)}}},
 		{name: "unrelated_owe_while_held", events: []heldEvent{{2 * time.Minute, heldOwe}, {20 * time.Minute, heldBasePush(1)}}},
 		{name: "own_commit_then_base_push", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}},
+		{name: "recheck_then_base_push", rechecks: 1, events: []heldEvent{{time.Minute, heldBasePush(1)}}},
 	}
 }
 

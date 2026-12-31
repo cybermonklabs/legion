@@ -1352,7 +1352,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	if computed.retry || computed.recheckJoined {
 		delay := c.retryAfter(failures)
-		if computed.recheckJoined && !computed.retry && failures == 0 {
+		if computed.recheckJoined && !computed.retry && failures == 0 && len(computed.baseWaits) == 0 {
 			delay = 0
 		}
 		if _, err := tx.Exec(ctx, `

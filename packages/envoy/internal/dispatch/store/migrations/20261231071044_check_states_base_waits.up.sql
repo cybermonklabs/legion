@@ -1,6 +1,7 @@
--- A held task-head return (api/gate_task_ordinary_head.go) found GitHub's head of a repository's
--- default branch other than merge_window_repositories.base_sha. Its check states mark then waits for
--- the next write of that base instead of reading GitHub on each step of the settler's backoff.
+-- A held task-head return (api/delivery/gate_task_ordinary_head.go) found GitHub's head of a
+-- repository's default branch other than merge_window_repositories.base_sha. Its check states mark
+-- then waits for the next write of that base instead of reading GitHub on each step of the
+-- settler's backoff.
 --
 -- check_states_base_waits holds one row for each repository that such a mark waits on. chain is the
 -- times at which the backoff would have read again, up to the first one an hour or more after the

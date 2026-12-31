@@ -35,8 +35,8 @@ import (
 // lag the branch: a merge of a newer main then reads as not carrying. So the return is held,
 // with no write, unless GitHub's head of the default branch is the recorded base. A held return
 // names the repository in waits, and the caller's mark then waits for the next write of that base
-// (check_states_base_waits), with an hourly backstop. While such a mark of the issue waits, its
-// repository's pull requests are not read again.
+// (check_states_base_waits), with an hourly backstop. While such a mark of the issue waits, the
+// return makes no read for that repository's pull requests.
 //
 // The return marks the producer's report stale under the issue lock and moves readiness, so the
 // producer's task runs again and reports the new head; the checks that attest it, and the

@@ -45,7 +45,7 @@ import (
 // whose change conflicts with the reported commit and resolves it by hand. Case 9b merges a main
 // newer than the recorded base_sha: GitHub's branch head is ahead of the record, so nothing is
 // decided, the return names the repository as a wait, and the settler's mark waits for the next
-// write of the record; the repository is then not read again.
+// write of the record; while it waits, the return reads nothing for that repository.
 //
 // Red controls (approval-commit dir): rc0 returnUncarriedTaskHeads does nothing (the stale rows
 // and case 9b fail); rc0w the settler does not call it (the stale rows fail before the direct
