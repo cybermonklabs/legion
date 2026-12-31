@@ -73,6 +73,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A handshake has ten seconds from its dial.
   The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission puts ten seconds back.
   A socket that opened has five seconds from then to send its first message, and any message ends that limit.
+  The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so this limit cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
@@ -84,6 +85,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
+  What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
+  The first wait stays short, because a connection that died without a close looks the same as a slow one.
+  A connection that a focus replaced lengthens no later wait.
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.

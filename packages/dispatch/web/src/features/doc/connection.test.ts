@@ -52,7 +52,7 @@ import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "li
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -1499,6 +1499,102 @@ test("focus recovery keeps an open socket once it sends any message, before its 
     expect(admissions).toEqual([]);
     expect(OpenSocket.opened).toHaveLength(2);
   });
+});
+
+async function withSilenceWatched(
+  artifact: string,
+  body: (harness: ProviderHarness) => Promise<void>
+): Promise<void> {
+  await onFakeClock(() => withProvider(artifact, body, 0.5, HandshakeSocket));
+}
+
+async function admit(index: number, artifact: string): Promise<HandshakeSocket> {
+  const socket = handshake(index);
+  socket.accept();
+  await settle();
+  socket.receive(syncStep1Frame(Uint8Array.of(0), artifact));
+  socket.receive(authenticatedFrame("read-write", artifact));
+  return socket;
+}
+
+test("focus recovery leaves an admitted socket alone while its document is on its way", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const socket = await admit(0, artifact);
+      for (let focus = 0; focus < 5; focus += 1) {
+        connection.reconnect();
+        await tick(5_000);
+      }
+      expect(socket.sent, "it is asked no question").not.toContainEqual(frame(artifact, [3]));
+      expect(OpenSocket.opened).toHaveLength(1);
+
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      expect(paragraphText(connection.doc).toString()).toBe("shared");
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("a socket that focus recovery replaced gives the next one no longer wait for the document", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const answered = await admit(0, artifact);
+      answered.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      await tick(33_500);
+      connection.reconnect();
+      await tick(2_000);
+      expect(OpenSocket.opened, "it left the question unanswered").toHaveLength(2);
+
+      handshake(1).accept();
+      connection.reconnect();
+      await tick(5_000);
+      expect(OpenSocket.opened, "it sent no first message").toHaveLength(3);
+
+      await admit(2, artifact);
+      await tick(30_000);
+      expect(OpenSocket.opened).toHaveLength(3);
+      await tick(12_000);
+      expect(OpenSocket.opened, "30 silent seconds end it, not 60").toHaveLength(4);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("a focus that dials at once keeps the longer wait for the document, and the next redial's spread", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const silent = await admit(0, artifact);
+      await tick(31_000);
+      silent.drop();
+      connection.reconnect();
+      expect(OpenSocket.opened, "it dials with no time passed").toHaveLength(2);
+
+      const slow = await admit(1, artifact);
+      for (let focus = 0; focus < 12; focus += 1) {
+        connection.reconnect();
+        await tick(5_000);
+      }
+      expect(OpenSocket.opened, "the second connection has 60 seconds").toHaveLength(2);
+      slow.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      expect(paragraphText(connection.doc).toString()).toBe("shared");
+
+      slow.drop();
+      await advance(999);
+      expect(OpenSocket.opened).toHaveLength(2);
+      await advance(1);
+      expect(OpenSocket.opened).toHaveLength(3);
+    });
+  } finally {
+    server.destroy();
+  }
 });
 
 test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {

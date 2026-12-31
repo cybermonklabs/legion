@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -202,4 +206,151 @@ func (s *laneReadStream) finish(t *testing.T, bound time.Duration) {
 	if bound > 0 && longest > bound {
 		t.Errorf("%s: longest read %s exceeded %s", s.p.url(s.path), longest, bound)
 	}
+}
+
+// The previous release serves an open document while this tree's migrations run. It reads the block
+// schema again at each change of the store and closes every document connection where what it serves
+// has changed, so a migration that changes that cuts off whoever types.
+//
+// The connection is judged once that server has read the store that the migrations left and has
+// finished with it. Its installer makes one pass after another, so a second read that has begun shows
+// that the pass of the first has ended, and a held lock on graph_nodes shows each read as it begins.
+func TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen(t *testing.T) {
+	t.Parallel()
+	b := unmigratedPair(t, openPreviousBuild(t))
+	dispatchSlots.reserve(t, 1)
+	previous := b.startPrevious(t, nil)
+	project := uniqueProjectKey(t, "OPEN")
+	previous.createProject(t, project, "Typing while a release migrates")
+	_, artifactID := createDocument(t, previous, project, "A document open while a release migrates", transitionRender)
+	editor := openPageEditor(t, previous, artifactID, b.previousPage(t), transitionRender)
+	before := servedSchemaMembers(t, previous)
+	requireOpen := func(when string) {
+		t.Helper()
+		select {
+		case <-editor.Ended:
+			t.Fatalf("%s, the %s has closed the document connection with code %d, and it serves the block schema that it served before the migrations",
+				when, b.previousName(), editor.CloseCode())
+		default:
+		}
+	}
+
+	b.migrateLane(t, b.executable)
+	b.awaitSchemaPass(t)
+	if changed := changedMembers(before, servedSchemaMembers(t, previous)); len(changed) > 0 {
+		testwait.Receive(t, "the "+b.previousName()+" to close the document connection for a block schema that changed: "+strings.Join(changed, "; "), editor.Ended)
+		t.Fatalf("this tree's migrations made the %s, still running, close the open document connection (code %d), and whoever types loses the cursor. "+
+			"It now serves these members of its block schema otherwise: %s. "+
+			"Let the migration raise `version` alone and leave each number that a running release serves: a build creates an element from the later of the store's number and its own in pmdoc/schema/blocks.json (pmdoc.Install), so a creation is put off there.",
+			b.previousName(), editor.CloseCode(), strings.Join(changed, "; "))
+	}
+	requireOpen("after this tree's migrations")
+	const typed = "typed while the release migrates"
+	replaceText(t, editor, transitionSeed, typed)
+	requireEditLands(t, previous, artifactID, typed+"\n", "after this tree's migrations")
+	requireOpen("after an edit that followed this tree's migrations")
+
+	const control = "types.callout.attributes.kind.creatable_since"
+	migrateSQL(t, b.database, `
+		with moved as (
+			update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
+			where kind = 'attribute' and id = 'callout/kind' returning id
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'attribute', id, 'creatable_since', 'value', $1::int::text, now(), '{"kind":"system","id":"twobuild-control"}'::jsonb, 0, true from moved`,
+		b.previousManifest(t).Version+1)
+	testwait.Receive(t, "the control, a moved number that the "+b.previousName()+" serves, to close the document connection", editor.Ended)
+	if code := editor.CloseCode(); code != contracts.DocumentSchemaCloseCode {
+		t.Errorf("the control closed the document connection with code %d, want %d", code, contracts.DocumentSchemaCloseCode)
+	}
+	if changed := changedMembers(before, servedSchemaMembers(t, previous)); len(changed) != 1 || !strings.HasPrefix(changed[0], control+" ") {
+		t.Errorf("the control moved %s alone, and the %s serves these members otherwise: %q", control, b.previousName(), changed)
+	}
+}
+
+func (b *twoBuilds) awaitSchemaPass(t *testing.T) {
+	t.Helper()
+	b.awaitSchemaRead(t, "a read of the migrated block schema to begin")
+	b.awaitSchemaRead(t, "the pass of that read to end and the next read to begin")
+}
+
+func (b *twoBuilds) awaitSchemaRead(t *testing.T, what string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := b.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `lock table graph_nodes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	migrateSQL(t, b.database, `select pg_notify($1, '')`, schemanodes.Channel)
+	testwait.Eventually(t, what, func() bool {
+		return migrateRead[bool](t, b.database, `select exists (
+			select from pg_locks held join pg_stat_activity reader on reader.pid = held.pid
+			where held.relation = 'public.graph_nodes'::regclass and not held.granted
+			and reader.datname = current_database()
+			and reader.query like '%attributes->>''version''%' and reader.query like '%block_type%'
+		)`)
+	})
+}
+
+func servedSchemaMembers(t *testing.T, p *dispatchProcess) map[string]string {
+	t.Helper()
+	var schema struct {
+		Version any `json:"version"`
+		Nodes   any `json:"nodes"`
+		Marks   any `json:"marks"`
+		Types   any `json:"types"`
+	}
+	getJSON(t, p, "/api/v1/schema/blocks", &schema)
+	members := map[string]string{}
+	var add func(path string, value any)
+	add = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, member := range value {
+				add(path+"."+name, member)
+			}
+		case []any:
+			for index, member := range value {
+				name := strconv.Itoa(index)
+				if object, ok := member.(map[string]any); ok && object["name"] != nil {
+					name = fmt.Sprint(object["name"])
+				}
+				add(path+"."+name, member)
+			}
+		default:
+			members[path] = fmt.Sprint(value)
+		}
+	}
+	add("version", schema.Version)
+	add("nodes", schema.Nodes)
+	add("marks", schema.Marks)
+	add("types", schema.Types)
+	if len(members) == 0 {
+		t.Fatal("the served block schema has no member to compare")
+	}
+	return members
+}
+
+func changedMembers(before, after map[string]string) []string {
+	var changed []string
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		if now, held := after[path]; !held {
+			changed = append(changed, path+" "+before[path]+" -> none")
+		} else if now != before[path] {
+			changed = append(changed, path+" "+before[path]+" -> "+now)
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(after)) {
+		if _, held := before[path]; !held {
+			changed = append(changed, path+" none -> "+after[path])
+		}
+	}
+	return changed
 }
