@@ -139,8 +139,10 @@ func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent str
 	return below(parent, rows, nil)
 }
 
-func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name), false)
+func (l RowSecurityList) batchStatement(name string) (string, error) {
+	aliases, strayed := l.comparedRow(name)
+	return l.keyStatementAnswering(name, l.fillRows(name), false, "returning "+aliases+strayed+" as strayed",
+		"(select count(*) from stale), (select count(*) from changed), (select count(*) from changed where strayed)")
 }
 
 func (l RowSecurityList) fillRows(name string) string {
@@ -158,8 +160,16 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared +
-		`) and coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid`
+	waits := ""
+	if name == "going_request_sources" {
+		waits = " and not (" + unnamedHolderWaits + ")"
+	}
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `)` + waits +
+		` and ` + plannedAsFewRows("t")
+}
+
+func plannedAsFewRows(t string) string {
+	return strings.ReplaceAll("coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid", "t.ctid", t+".ctid")
 }
 
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
@@ -180,12 +190,47 @@ func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 
 var rowAlias = regexp.MustCompile(`\b[pt]\.`)
 
+type followerStatements struct {
+	walk, fill string
+	next       string
+}
+
+func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
+	if name == "events" {
+		return followerStatements{}, false, nil
+	}
+	waits, follows := l.ownSources(name)
+	conditions := slices.Clone(follows)
+	for _, on := range waits {
+		conditions = append(conditions, "("+on+") and ("+l.unfilledRow(name, "t")+")")
+	}
+	if len(conditions) == 0 {
+		return followerStatements{}, false, nil
+	}
+	aliases, strayed := l.comparedRow(name)
+	returning := "returning " + aliases + "held.id::text, " + strayed + " as strayed"
+	const answer = "(select count(*) from stale), array(select id from changed), (select count(*) from changed where strayed)"
+	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	rows := "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
+	if statements.fill, err = l.keyStatementAnswering(name, rows, false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	for index, on := range conditions {
+		conditions[index] = "select t.id from public." + name + " p join public." + name + " t on " + on +
+			" where p.id = any($1::uuid[]) and t.ctid < $2::tid and t.id > $3::uuid"
+	}
+	statements.next = "select array(select id::text from (" + strings.Join(conditions, " union ") + ") following order by following.id limit $4)"
+	return statements, true, nil
+}
+
 func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, error) {
 	return l.keyStatementAnswering(name, rows, copying, "", "count(*) from stale")
 }
 
 func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, returning, answer string) (string, error) {
-	keys, err := l.keysOfRow(name, copying)
+	keys, err := l.keysOfRowFrom(name, copying, copying, true, !copying, nil)
 	if err != nil {
 		return "", err
 	}
@@ -239,10 +284,12 @@ func (l RowSecurityList) markedCopyPending(name, row string) string {
 }
 
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
-	return l.keysOfRowFrom(name, copying, copying, true, nil)
+	return l.keysOfRowFrom(name, copying, copying, true, false, nil)
 }
 
-func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies bool, read *stampSourceCache) (string, error) {
+// keysOfRowFrom answers the keys that row t should hold. keepsPlacement answers the placement by its writer that a row with
+// keys stores, as its trigger does, and not the one that the writer's session would give it today.
+func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies, keepsPlacement bool, read *stampSourceCache) (string, error) {
 	table := l[name]
 	reachable := l.reachableMarkers()
 	targets, err := l.targetKeysOfRow(name, copiesFilled, copying || retainCopies, reachable[name], read)
@@ -274,15 +321,15 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			owner, parties := "null::text", "null::text[]"
 			filled := "t." + key + " is not null"
 			if holdsOwner {
-				owner, parties = "t.owner", "t."+table.PartiesColumn()
-				filled += " or t.owner is not null"
+				owner, parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
+				filled += " or t." + table.OwnerColumn() + " is not null"
 			}
 			home("t."+key, owner, parties, "where "+filled, "t.writer_decides", "t.writer_origin")
 		}
 		if copying && parent.Copy {
 			owner, parties := "null::text", "null::text[]"
 			if holdsOwner {
-				owner, parties = "t.owner", "t."+table.PartiesColumn()
+				owner, parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
 			}
 			home("t."+key, owner, parties, "", "t.writer_decides", "t.writer_origin")
 			continue
@@ -304,7 +351,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		}
 		owner, parties := "null::text", "null::text[]"
 		if l.HoldsOwner(parent.Table) {
-			owner, parties = "p.owner", "p."+above.PartiesColumn()
+			owner, parties = "p."+above.OwnerColumn(), "p."+above.PartiesColumn()
 		}
 		predicate := ""
 		if retainCopies && (name == "going_requests" && parent.Table == "projects" || name == "going_runs" && (parent.Table == "issues" || parent.Table == "projects")) {
@@ -321,8 +368,11 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 	}
 	if table.Writer {
 		if copying {
-			home("t."+key, "t.owner", "t."+table.PartiesColumn(), "", "t.writer_decides", "t.writer_origin")
+			home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "", "t.writer_decides", "t.writer_origin")
 		} else {
+			if keepsPlacement {
+				home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "where not ("+l.unfilledRow(name, "t")+")", "t.writer_decides", "t.writer_origin")
+			}
 			writer := l.writerKeys(name)
 			if read != nil {
 				writer = "(select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin)"
@@ -353,7 +403,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			}
 			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
 		}
-		selected = append(selected, "case when home.project is null then home.owner end as key_owner", "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
+		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
 	selected = append(selected, targets...)
 	if table.Writer {
