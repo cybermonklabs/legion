@@ -64,6 +64,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { keptWrites, reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -7594,6 +7595,71 @@ test("after Cancel a request that found no room is not sent again", async () => 
     timeout: 4 * FIRST_BACKOFF_MS,
   });
   expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4", "before:7"]);
+});
+
+function reloadedClient(before: QueryClient): QueryClient {
+  reloadKeepingWrites(() => {
+    cleanup();
+    writesOf(before).clear();
+  });
+  const client = newClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
+  return client;
+}
+
+test("after Cancel a request that found no room does not come back with a reload", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { asked, view } = renderAConversationToTakeBack(async () => {
+    if (full) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    return { outcome: "taken_back" };
+  });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  expect(keptWrites()).toHaveLength(1);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  full = false;
+
+  const reloaded = reloadedClient(view);
+  await act(async () => {
+    writesOf(reloaded).resume("sami");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4"]);
+  expect(keptWrites()).toEqual([]);
+});
+
+test("Cancel also ends a request to take a message back that a reload brought back", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { asked, view } = renderAConversationToTakeBack(async () => {
+    if (full) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    return { outcome: "taken_back" };
+  });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+
+  const reloaded = reloadedClient(view);
+  renderPage(reloaded, SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [acpUserFrame(4, "Delete the old branch", "before:4")]);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
+  await act(async () => writesOf(reloaded).resume("sami"));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  full = false;
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1.5 * FIRST_BACKOFF_MS));
+  });
+  expect(asked).toHaveLength(2);
+  expect(writesOf(reloaded).rows()).toEqual([]);
+  expect(keptWrites()).toEqual([]);
 });
 
 test("a refusal that comes after Cancel does not open the question again", async () => {

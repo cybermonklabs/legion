@@ -594,6 +594,19 @@ export class Writes {
     return true;
   }
 
+  withdraw(id: number): void {
+    const entry = this.#entries.get(id);
+    if (entry === undefined) return;
+    const { status } = entry.write;
+    if (status !== "sending" && status !== "late") {
+      this.#drop([entry], new WriteDiscardedError());
+      return;
+    }
+    entry.outdated = true;
+    entry.stop.abort();
+    this.#forget(entry);
+  }
+
   retry(id: number, press?: WritePress): void {
     this.#pressAgain(id, press, false);
   }
@@ -1173,7 +1186,7 @@ export class Writes {
         },
         (error: unknown) => {
           let refusal = error instanceof Error ? error : new Error(String(error));
-          const held = entry.held;
+          const held = entry.held && !entry.outdated;
           entry.held = false;
           if (current()) {
             const fellBack = this.#fallBack(entry, refusal);
@@ -1285,7 +1298,7 @@ export class Writes {
       return;
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
-    const stays = inline !== true && entry.write.presentation !== "quiet";
+    const stays = !entry.outdated && inline !== true && entry.write.presentation !== "quiet";
     const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;
     entry.write = { ...entry.write, unseen };
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };

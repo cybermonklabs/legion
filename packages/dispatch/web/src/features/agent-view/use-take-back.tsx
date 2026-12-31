@@ -2,12 +2,13 @@ import type { AgentRewindResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 
-import { ApiError, agentRewindRequest, api, apiErrorMessage } from "../../api/client";
+import { ApiError, agentRewindRequest, apiErrorMessage } from "../../api/client";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { AppDialog } from "../shell/AppDialog";
-import { endedWithoutVerdict, stoppedWriteNote, WriteDiscardedError } from "../writes/keyed-write";
+import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import type { AgentConversation } from "./conversation";
 
 const NO_ANSWER = "The session did not answer. The message may still be taken back.";
@@ -36,7 +37,8 @@ export function useTakeBack(
   const shown = useRef(applied);
   shown.current = applied;
   const [unmarked, setUnmarked] = useState<string | null>(null);
-  const wanted = useRef<object | null>(null);
+  const writes = useWrites();
+  const target = `take-back:${sessionId}`;
   const { data, error, isPending, mutate, reset } = useKeyedWrite<
     AgentRewindResponse,
     { cursor: string; seq: number }
@@ -45,11 +47,7 @@ export function useTakeBack(
     label: () => "Take a message back",
     made: "made",
     request: (input) => agentRewindRequest(sessionId, input),
-    target: () => `take-back:${sessionId}`,
-    write: (input, bounds) =>
-      wanted.current === input
-        ? api.send(agentRewindRequest(sessionId, input), bounds)
-        : Promise.reject(new WriteDiscardedError()),
+    target: () => target,
   });
   const ask = useCallback(
     (cursor: string) => {
@@ -102,12 +100,11 @@ export function useTakeBack(
         busyLabel={isPending ? "Taking back…" : undefined}
         confirmLabel="Take back"
         onCancel={() => {
-          wanted.current = null;
+          for (const { id } of writes.picked({ target })) writes.withdraw(id);
           setQuestion(null);
         }}
         onConfirm={() => {
           const input = { cursor, seq: seq ?? newest(applied) };
-          wanted.current = input;
           mutate(input, {
             onSuccess: (answer) => {
               if (answer?.outcome === "refused") setQuestion((open) => open && { cursor });
