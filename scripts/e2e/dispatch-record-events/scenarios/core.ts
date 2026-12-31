@@ -239,7 +239,7 @@ export async function core(): Promise<void> {
       { v1: v1.length, v2: v2.length }
     );
     check(
-      "GET /api/v1/events/log lists every record, each with issue_key null",
+      "GET /api/v2/events lists every record, each with issue_key null",
       log.length === 16 && log.every((event) => event.issue_key == null),
       {
         records: log.length,
