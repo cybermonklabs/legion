@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [build service, GitHub runner]
+        arm: [build service, build service fast pool, GitHub runner]
     permissions:
       contents: read
       id-token: write
@@ -26,7 +26,8 @@ jobs:
       deployment: false
     env:
       BAZEL_REPOSITORY_CACHE: ''
-      SIGNED: ${{ matrix.arm == 'build service' && 'yes' || '' }}
+      SIGNED: ${{ matrix.arm != 'GitHub runner' && 'yes' || '' }}
+      ARM: ${{ matrix.arm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,14 +42,14 @@ jobs:
 
       - name: Read the build service's private network
         id: tailnet
-        if: matrix.arm == 'build service'
+        if: matrix.arm != 'GitHub runner'
         env:
           BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
           BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
         run: bash .github/scripts/build-service.sh tailnet >> "$GITHUB_OUTPUT"
 
       - name: Join the build service's private network
-        if: matrix.arm == 'build service' && steps.tailnet.outputs.join == 'true'
+        if: matrix.arm != 'GitHub runner' && steps.tailnet.outputs.join == 'true'
         uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
         with:
           oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
@@ -63,7 +64,7 @@ jobs:
       - name: Run the probes and print their output
         timeout-minutes: 45
         env:
-          BUILD_SERVICE: ${{ matrix.arm == 'build service' && secrets.BUILD_SERVICE || '' }}
+          BUILD_SERVICE: ${{ matrix.arm != 'GitHub runner' && secrets.BUILD_SERVICE || '' }}
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
@@ -77,11 +78,15 @@ jobs:
             exit 1
           fi
           bazel() { ci_bazel_run "$@"; }
+          pool=()
+          if [[ $ARM == 'build service fast pool' ]]; then
+            pool=(--remote_default_exec_properties=core-speed=fast)
+          fi
           status=0
           bazel test --config=ci --remote_download_minimal --package_path=%workspace% \
             --nobuild_runfile_links "--repository_cache=$BAZEL_REPOSITORY_CACHE" \
             --config=test-env --config=ci-test-env \
-            --nocache_test_results --keep_going --test_output=all \
+            --nocache_test_results --keep_going --test_output=all "${pool[@]}" \
             //tools/ci_probe:all || status=$?
           echo "bazel test ended with status $status at $(date -u +%FT%TZ)."
           ci_bazel_exit "$status"

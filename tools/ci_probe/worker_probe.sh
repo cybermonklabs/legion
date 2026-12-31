@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 say() { printf 'probe: %s\n' "$*"; }
+say "host $(cat /proc/sys/kernel/hostname 2> /dev/null || echo none)"
 say "nproc $(nproc)"
 say "cpus allowed $(awk '/^Cpus_allowed_list/ {print $2}' /proc/self/status)"
 say "getconf _NPROCESSORS_ONLN $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo none), _NPROCESSORS_CONF $(getconf _NPROCESSORS_CONF 2> /dev/null || echo none)"
