@@ -206,6 +206,7 @@ export function textOf(
         .filter(([call]) => call >= facts.had.since && call > facts.had.last)
         .map(([, name]) => name),
     },
+    leftOut: facts.leftOut.filter(({ at }) => at + PUT_OFF_MS >= now),
     putOff: [...facts.putOff].map(([name, at]) => [name, Math.max(at, now - PUT_OFF_MS)]),
     newestRead: newerThan(facts.newestRead - 1),
     newestListCall: newerThan(facts.newestListCall),

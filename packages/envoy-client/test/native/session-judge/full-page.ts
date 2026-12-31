@@ -32,6 +32,7 @@ export function fullPageFacts(
   const { slept } = next;
   const isOpen = (slept.isLost || slept.from !== undefined) && call > facts.invalidatedThrough;
   const isTaken = isOpen && call > Math.max(facts.listResetThrough, facts.movedAt);
+  const isLeft = page.mailbox_id !== facts.store && call < facts.storeFrom;
   const words = page.gaps
     .filter((gap) => isOwnLoss(gap) && (isOpen || isAsked || slept.isLost))
     .map(gapName)
@@ -48,7 +49,7 @@ export function fullPageFacts(
           refusedReads: { ...NO_REFUSED_READS, link: facts.link },
         }),
     broughtGaps: new Set([...next.broughtGaps, ...names]),
-    fullGaps: new Set([...next.fullGaps, ...names]),
+    fullGaps: isLeft ? next.fullGaps : new Set([...next.fullGaps, ...names]),
     slept: { ...slept, gaps: new Map([...words, ...slept.gaps]) },
   };
 }
