@@ -8,8 +8,8 @@ const testReportRecordedKeysHead = `-- 20261231083500_test_report_recorded_event
 -- function's body and locks no table.
 `
 
-const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20261230165500 made it: a test_report.recorded written after this is for readers of every
--- project alone. Run it only once no process serves a build that writes test_report.recorded.
+const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20261230165500 made it and 20261231060000 set it: a test_report.recorded written after this
+-- is for readers of every project alone. Run it only once no process serves a build that writes test_report.recorded.
 `
 
 // beforeTestReportRecorded is the registry as it judged events before test_report.recorded joined judgedEventTypes.

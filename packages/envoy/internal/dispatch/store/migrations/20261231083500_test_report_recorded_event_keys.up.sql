@@ -3,7 +3,7 @@
 -- types that events_row_security_stamp judges. An event of a type outside that list is for readers of every project. This replaces the
 -- function's body and locks no table.
 create or replace function public.events_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.events%rowtype;
   k record;
