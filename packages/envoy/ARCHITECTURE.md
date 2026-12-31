@@ -2197,6 +2197,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener's durable and Dispatch's push intakes read from a delivery address of their own, each on a plain subscription (`bus.Client.OwnMessages`, `bus.Client.Subscribe`).
   Such a reader answers the server's flow control itself, on a `$JS.FC.` subject that names its own stream and consumer alone, and never for a message that carries an acknowledgement address.
 
+- A relay's pull request that a server has already sent over a route to a leader that stops can go unanswered, which the pull's bound on silence (two heartbeat intervals) covers (`bus.SessionPull.Next`).
+  The server drops a waiting pull request once no subscription takes its reply subject, which ends when the relay drains the ended pull's inbox subscription (`bus.SessionPull.Detach`) or stops it.
+
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   A service that signs in with a platform token starts to log in again before then (`natscred.Service`'s keeper): at the latest 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`).
   The keeper draws that moment for each login, so two copies whose tokens end together do not stay in step and lose their connections together.
