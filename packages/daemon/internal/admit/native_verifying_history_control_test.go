@@ -22,8 +22,10 @@ func TestNativeVerifyingRootKeepsOrdinaryAdmissionAfterItsHistoryIsRead(t *testi
 		after      int64
 		through    int64
 		generation uint64
+		parent     string
 	}{
 		{name: "covers the ordinary todo", after: 14, through: 19, generation: 4},
+		{name: "covers the ordinary todo of a linked root", after: 14, through: 19, generation: 4, parent: "LEGION-895"},
 		{name: "local root moved after the read", after: 13, through: 19, generation: 3},
 		{name: "read stopped before the todo", after: 14, through: 18, generation: 3},
 		{name: "no verified history", generation: 3},
@@ -33,12 +35,12 @@ func TestNativeVerifyingRootKeepsOrdinaryAdmissionAfterItsHistoryIsRead(t *testi
 			admission := quiet(t, 1)
 			const root = "LEGION-896"
 			putIssue(t, pool, record.Issue{
-				Key: root, Tree: root, Project: testProject, Title: "verifying", Rank: "A", HandedOver: true,
+				Key: root, Tree: root, Parent: record.ParentOf(tc.parent), Project: testProject, Title: "verifying", Rank: "A", HandedOver: true,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
 				OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 14,
 			})
 			summary := provenListing(dispatch.IssueSummary{
-				Key: root, ResolvedRepo: "acme/widgets", Title: "newer listing", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 19,
+				Key: root, Parent: record.ParentOf(tc.parent), ResolvedRepo: "acme/widgets", Title: "newer listing", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 19,
 			}, 19)
 			if tc.after != 0 {
 				summary.TaskRootHistory = &intake.TaskRootHistoryRead{After: tc.after, Through: tc.through}
