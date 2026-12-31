@@ -995,8 +995,7 @@ func (r *WindowReconcile) passOverOwed(ctx context.Context, repo windowRepo, nod
 		repo.full, mergewindow.UnreadQueue, []int(nil), numbers)
 	if err == nil {
 		_, err = pgx.ForEachRow(rows, []any{&number, &retained, &eventAt}, func() error {
-			at := updated[number]
-			passOver[number] = retained || eventAt != nil && (at == nil || eventAt.After(*at))
+			passOver[number] = retained
 			return nil
 		})
 	}
