@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -27,11 +25,6 @@ type releaseRecord struct {
 	loseFinishAnswer bool
 	claimsFails      int
 	claimsErr        error
-	issueClaimsErr   error
-	holds            map[claim.Token][]supervise.Hold
-	merged           bool
-	holdsErr         error
-	mergedErr        error
 	replacementsErr  error
 	forgetErr        error
 	activityRead     func(claim.Token)
@@ -118,25 +111,6 @@ func (s *releaseRecord) IssuesClaims(_ context.Context, _ string, issues []strin
 	return claims, nil
 }
 
-func (s *releaseRecord) IssueClaims(_ context.Context, project, issue string) ([]record.IssueClaim, error) {
-	if s.issueClaimsErr != nil {
-		return nil, s.issueClaimsErr
-	}
-	if s.claims == nil {
-		return nil, nil
-	}
-	s.claims.mu.Lock()
-	defer s.claims.mu.Unlock()
-	var claims []record.IssueClaim
-	for _, c := range s.claims.claims {
-		if c.Project == project && c.Issue == issue {
-			claims = append(claims, record.IssueClaim{Token: c.Token, Role: c.Role})
-		}
-	}
-	slices.SortFunc(claims, func(a, b record.IssueClaim) int { return cmp.Compare(a.Token, b.Token) })
-	return claims, nil
-}
-
 func (s *releaseRecord) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	c, ok, _ := s.ReadClaim(ctx, token)
 	if s.activityRead != nil {
@@ -152,14 +126,6 @@ func (s *releaseRecord) claimReads() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reads
-}
-
-func (s *releaseRecord) ClaimHolds(_ context.Context, _ string, token claim.Token) ([]supervise.Hold, error) {
-	return s.holds[token], s.holdsErr
-}
-
-func (s *releaseRecord) PullRequestMerged(context.Context, string) (bool, error) {
-	return s.merged, s.mergedErr
 }
 
 func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
