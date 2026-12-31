@@ -179,7 +179,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
-		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
+		if false && fact.Status != record.DoneStatus && ClosedHere(*issue) {
 			return intake.Result{}, e.keepClosed(ctx, tx, *issue, fact)
 		}
 		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
