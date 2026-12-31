@@ -14,6 +14,9 @@ if [ "$#" -ne 0 ]; then
 fi
 [ -d "$root/node_modules" ] ||
   fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the proof's live rig packs the panes' plugins from this checkout, after the cluster and the image load"
+kubectl_bin=$(readlink -f "$(command -v kubectl)") || fail "kubectl is not on PATH"
+docker run --rm --network none --cpus 1 --memory 256m -v "$kubectl_bin:/kubectl:ro" "$kind_busybox" /kubectl version --client=true >/dev/null ||
+  fail "the host's kubectl, $kubectl_bin, does not run in a container: the proof mounts it into its driver's container, so put a static kubectl binary first in PATH, not a version manager's shim"
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
@@ -64,7 +67,6 @@ pg_max=$(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres
 printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
-kubectl_bin=$(command -v kubectl)
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
