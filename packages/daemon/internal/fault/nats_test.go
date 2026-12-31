@@ -40,7 +40,11 @@ func TestTheNATSPolicySortsEachErrorOfTheBus(t *testing.T) {
 	_, missingConsumer := stream.Consumer(ctx, "MISSING")
 	check(fault.NATSConsumerGet, missingConsumer, fault.Gone, "consumer_not_found")
 	check(fault.NATSConsumerDelete, stream.DeleteConsumer(ctx, "MISSING"), fault.Gone, "consumer_not_found")
-	_, missingMessage := stream.GetMsg(ctx, 1)
+	messages, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, missingMessage := messages.GetMsg("POLICY", 1, nats.Context(ctx))
 	check(fault.NATSMessageGet, missingMessage, fault.Gone, "message_not_found")
 	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "LIMITED", Subjects: []string{"limited.>"}, Storage: jetstream.MemoryStorage, MaxConsumers: 1}); err != nil {
 		t.Fatal(err)

@@ -34,6 +34,7 @@ const (
 	triesPerServer = 5
 	redialWait     = time.Second
 	redialPause    = 30 * time.Second
+	hublessPause   = 2 * time.Second
 )
 
 // Options are the hub and what the closer asks of it.
@@ -47,7 +48,7 @@ const (
 // Services are the names that the sign-in gives our own services: a connection of one of them, or of a
 // session, that has no label was let in without one and belongs to every row.
 //
-// SignedIn is told the server of each connection that the closer makes, also of one that it closes at
+// SignedIn is told the server of each connection that the closer keeps, and of none that it closes at
 // once since it has one there.
 //
 // Cut is told how each request to end a connection went: once its server has answered, or has given no
@@ -93,9 +94,15 @@ func New(o Options) (*Closer, error) {
 
 // Run holds a connection to each server until ctx ends. It dials the hub until each server has one,
 // closes one that lands on a server that has one already, and dials again once one is lost. After five
-// tries for each server it pauses, or until another connection is lost, and Look works with what there
-// is. The first pause is short, since a broker that has just started refuses each sign-in at once, and
-// each next one is twice as long, up to half a minute.
+// tries for each server it waits a second and then pauses, and Look works with what there is. A pause
+// ends early when another connection is lost.
+//
+// The first pause is a second, also after a loss, since a broker that has just started refuses each
+// sign-in at once. Each next one is twice as long, up to half a minute while the closer holds a
+// connection, over which Look reaches each other server too. While it holds none, nothing is cut, and a
+// hub that is back has to be rid of an ended connection within ten seconds. Of these a dial that hangs as
+// the hub comes back takes two, the wait and the pause three, the next dial up to two and the time until
+// the next look two, so a pause is then never longer than two.
 func (c *Closer) Run(ctx context.Context) {
 	defer c.end()
 	pause := redialWait
@@ -115,18 +122,21 @@ func (c *Closer) Run(ctx context.Context) {
 
 func (c *Closer) awaitRedial(ctx context.Context, pause time.Duration) (next time.Duration) {
 	var over <-chan time.Time
-	next = redialWait
-	if len(c.unheld()) > 0 {
+	if unheld := len(c.unheld()); unheld > 0 {
+		if unheld == len(c.o.Servers) {
+			pause = min(pause, hublessPause)
+		}
 		timer := c.o.Clock.NewTimer(pause)
 		defer timer.Stop()
-		over, next = timer.C(), min(2*pause, redialPause)
+		over = timer.C()
 	}
 	select {
-	case <-c.lost:
 	case <-over:
+		return min(2*pause, redialPause)
+	case <-c.lost:
 	case <-ctx.Done():
 	}
-	return next
+	return redialWait
 }
 
 func (c *Closer) dial() {
@@ -143,10 +153,11 @@ func (c *Closer) dial() {
 		c.held[name] = conn
 	}
 	c.mu.Unlock()
-	c.o.SignedIn(name)
 	if !wanted {
 		conn.Close()
+		return
 	}
+	c.o.SignedIn(name)
 }
 
 func (c *Closer) drop(conn *nats.Conn) {

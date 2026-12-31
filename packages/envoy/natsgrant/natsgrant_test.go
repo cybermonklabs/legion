@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -49,7 +50,7 @@ func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 // other entry names the stream.
 func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	for _, id := range []string{"example-dispatch", "example-hub"} {
-		grant := natsgrant.Dispatch(id)
+		grant := natsgrant.Dispatch(id, storeWords)
 		for _, read := range controlReads {
 			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
 		}
@@ -69,16 +70,16 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Listener":            natsgrant.Listener("m"),
-		"ListenerHost":        natsgrant.ListenerHost("m"),
-		"WebhookListener":     natsgrant.WebhookListener("m"),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
+		"Listener":            natsgrant.Listener("m", storeWords),
+		"ListenerHost":        natsgrant.ListenerHost("m", storeWords),
+		"WebhookListener":     natsgrant.WebhookListener("m", storeWords),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("m", storeWords),
 	} {
 		require.Contains(t, grant.Publish, mergeStatePurge, "%s", name)
 	}
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Host":     natsgrant.Host("m"),
-		"Dispatch": natsgrant.Dispatch("m"),
+		"Dispatch": natsgrant.Dispatch("m", storeWords),
 		"Edge":     edge(t, "m", "PRIV"),
 	} {
 		require.NotContains(t, grant.Publish, mergeStatePurge, "%s", name)
@@ -91,8 +92,8 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 	stream := "KV_" + consumernames.SessionBucket
 	want := []string{"$JS.API.STREAM.MSG.GET." + stream, "$KV." + consumernames.SessionBucket + ".>"}
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Listener":     natsgrant.Listener("example-host-a"),
-		"ListenerHost": natsgrant.ListenerHost("example-host-a"),
+		"Listener":     natsgrant.Listener("example-host-a", storeWords),
+		"ListenerHost": natsgrant.ListenerHost("example-host-a", storeWords),
 	} {
 		var held []string
 		for _, entry := range grant.Publish {
@@ -105,15 +106,15 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 	require.Contains(t, natsgrant.KVWrite(consumernames.SessionBucket), "$JS.API.STREAM.CREATE."+stream)
 	for _, refused := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream} {
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Listener":     natsgrant.Listener("example-host-a"),
-			"ListenerHost": natsgrant.ListenerHost("example-host-a"),
-			"Dispatch":     natsgrant.Dispatch("example-host-a"),
+			"Listener":     natsgrant.Listener("example-host-a", storeWords),
+			"ListenerHost": natsgrant.ListenerHost("example-host-a", storeWords),
+			"Dispatch":     natsgrant.Dispatch("example-host-a", storeWords),
 			"Host":         natsgrant.Host("example-host-a"),
 		} {
 			require.NotContains(t, grant.Publish, refused, "%s may create or update the selection bucket", name)
 		}
 	}
-	require.NotContains(t, natsgrant.Dispatch("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
+	require.NotContains(t, natsgrant.Dispatch("example-host-a", storeWords).Publish, "$KV."+consumernames.SessionBucket+".>")
 	require.NotContains(t, natsgrant.Host("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
 }
 
@@ -559,9 +560,9 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		prefix       string
 		transitional []string
 	}{
-		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
-		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
+		{"listener", natsgrant.Listener("m", storeWords), "", []string{"_INBOX.>"}},
+		{"listener host", natsgrant.ListenerHost("m", storeWords), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m", storeWords), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -637,7 +638,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>", "_INBOX_envoy._waiting_edge." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
@@ -693,7 +694,7 @@ func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 }
 
 func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m", storeWords)
 	for _, subject := range []string{
 		"notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
 		"notifications.github.acme.pub.pr.1.opened",
@@ -754,7 +755,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 }
 
 func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing.T) {
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m", storeWords)
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	require.True(t, admits(edge.Publish, bus.LegionReportSubject("PRIV")), "Edge does not publish its served project's report subject")
@@ -774,9 +775,9 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 			grant      natsgrant.Permissions
 			configures bool
 		}{
-			"Listener":     {natsgrant.Listener(id), true},
-			"ListenerHost": {natsgrant.ListenerHost(id), true},
-			"Dispatch":     {natsgrant.Dispatch(id), true},
+			"Listener":     {natsgrant.Listener(id, storeWords), true},
+			"ListenerHost": {natsgrant.ListenerHost(id, storeWords), true},
+			"Dispatch":     {natsgrant.Dispatch(id, storeWords), true},
 			"Host":         {natsgrant.Host(id), false},
 		} {
 			grant := row.grant
@@ -826,9 +827,9 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 	for _, id := range []string{"m", "example-hub", "host.example.internal", "example host"} {
 		calls := append([]string{"$JS.API.INFO"}, bucketCalls(id)...)
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id),
-			"WebhookListener": natsgrant.WebhookListener(id), "WebhookListenerHost": natsgrant.WebhookListenerHost(id),
-			"Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+			"Listener": natsgrant.Listener(id, storeWords), "ListenerHost": natsgrant.ListenerHost(id, storeWords),
+			"WebhookListener": natsgrant.WebhookListener(id, storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost(id, storeWords),
+			"Dispatch": natsgrant.Dispatch(id, storeWords), "Host": natsgrant.Host(id),
 		} {
 			for _, subject := range calls {
 				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
@@ -843,7 +844,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 	}
 	for _, id := range []string{"m", "example-hub", "host.example.internal"} {
 		edgeGrant, state := edge(t, id, "PRIV"), natsgrant.ListenerState(id)
-		withoutState := natsgrant.Listener(id)
+		withoutState := natsgrant.Listener(id, storeWords)
 		withoutState.Publish = slices.DeleteFunc(withoutState.Publish, func(entry string) bool { return slices.Contains(state, entry) })
 		for _, subject := range append(bucketCalls(id), streamConfig...) {
 			require.False(t, admits(edgeGrant.Publish, subject), "Edge(%q) publishes %s", id, subject)
@@ -872,11 +873,11 @@ func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testin
 			records    bool
 			configures bool
 		}{
-			{"Listener", natsgrant.Listener(machine.id), true, true},
-			{"ListenerHost", natsgrant.ListenerHost(machine.id), true, true},
-			{"WebhookListener", natsgrant.WebhookListener(machine.id), true, true},
-			{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine.id), true, true},
-			{"Dispatch", natsgrant.Dispatch(machine.id), true, true},
+			{"Listener", natsgrant.Listener(machine.id, storeWords), true, true},
+			{"ListenerHost", natsgrant.ListenerHost(machine.id, storeWords), true, true},
+			{"WebhookListener", natsgrant.WebhookListener(machine.id, storeWords), true, true},
+			{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine.id, storeWords), true, true},
+			{"Dispatch", natsgrant.Dispatch(machine.id, storeWords), true, true},
 			{"Host", natsgrant.Host(machine.id), true, false},
 			{"Edge", edge(t, machine.id, "PRIV"), false, false},
 		} {
@@ -1005,6 +1006,8 @@ func TestNamesSystemSubject(t *testing.T) {
 
 var tableProjects = []string{"PRIV"}
 
+var storeWords = natslayout.StoreAccountWords()
+
 const (
 	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
 	tableGeneration    = "0123456789abcdefghijkl"
@@ -1012,7 +1015,7 @@ const (
 
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	return grants
 }

@@ -239,10 +239,16 @@ test("a token of another list names what differs, and is traded again at its hal
   expect(client.renewalOf(token)).toBe(clock.now + 450_000);
 });
 
-test.each([["envoy_path"], ["envoy_path_problem"], ["envoy_list_differs"]])(
-  "an answer whose %s is no text is no token",
-  async (name) => {
-    const { client } = await rig((count) => granted(count, { [name]: 7 }), {
+test.each([
+  ["envoy_path", 7, "a envoy_path that is no text"],
+  ["envoy_path_problem", 7, "a envoy_path_problem that is no text"],
+  ["envoy_list_differs", 7, "a envoy_list_differs that is no text"],
+  ["envoy_path_place", "1", "an envoy_path_place that is no count"],
+  ["envoy_path_place", -1, "an envoy_path_place that is no count"],
+])(
+  "an answer whose %s is malformed is no token: %p",
+  async (name, value, said) => {
+    const { client } = await rig((count) => granted(count, { [name]: value }), {
       sleep: (_ms, closed) => {
         const { promise, resolve } = Promise.withResolvers<void>();
         closed?.addEventListener("abort", () => resolve(), { once: true });
@@ -250,7 +256,7 @@ test.each([["envoy_path"], ["envoy_path_problem"], ["envoy_list_differs"]])(
       },
     });
     const refusal = await refusalOf(() => client.token());
-    expect(refusal?.message).toContain(`answered a ${name} that is no text`);
+    expect(refusal?.message).toContain(`answered ${said}`);
   }
 );
 
@@ -298,6 +304,7 @@ const TOKEN_FILES: readonly [
   ["a problem that is no text", { envoy_path_problem: ["try_again"] }, undefined],
   ["differences that are no text", { envoy_list_differs: ["projects"] }, undefined],
   ["a place that is no count", { envoy_path: "native", envoy_path_place: "1" }, undefined],
+  ["a place below 0", { envoy_path: "native", envoy_path_place: -1 }, undefined],
 ];
 
 test.each(
