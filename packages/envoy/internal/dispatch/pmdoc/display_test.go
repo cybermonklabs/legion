@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -296,4 +297,16 @@ func nulsHeld(doc *Node) []string {
 	}
 	walk(doc, "")
 	return held
+}
+
+func (a Attrs) entries(typ string, live bool) []attrEntry {
+	dst := a.appendEntries(nil, typ, live)
+	slices.SortFunc(dst, compareAttrEntries)
+	return dst
+}
+
+func (a MarkAttrs) entries(typ string) []attrEntry {
+	dst := a.appendEntries(nil, typ, appendAttrs)
+	slices.SortFunc(dst, compareAttrEntries)
+	return dst
 }

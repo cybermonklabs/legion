@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon refuses `consumer_names: fresh` while reading legion.yaml, with the reason and the
+  instruction to write `consumer_names: fixed` or remove the key. The database pool refuses the
+  statements outside a transaction that fresh names need. The daemon uses fixed names and no
+  longer carries the fresh-name store, connections or cutover checks. The `consumer_names`
+  setting remains in API answers as `fixed`.
+time: 2026-12-29T11:00:00Z
+custom:
+    Issue: INFRA-8537

@@ -258,7 +258,13 @@ func (s *Service) LoginState() LoginState {
 // LoginReady is ErrLoginPending or ErrLoginRefused while the process that runs the service has not yet
 // been healthy, and nil for good after that: the same process serves tokens, which a refusal of the hub
 // does not end.
-func (s *Service) LoginReady() error { return s.login.ready(s.hub.loginNow(), s.hub.refusedKey()) }
+func (s *Service) LoginReady() error {
+	now := s.clock.Now
+	if s.loginReadyNow != nil {
+		now = s.loginReadyNow
+	}
+	return s.login.ready(now(), s.hub.refusedKey())
+}
 
 // Ready is Answering's error.
 func (s *Service) Ready(ctx context.Context) error {

@@ -186,7 +186,7 @@ await asPerson("POST", "/api/v1/projects", { key: project, name: "Architecture k
 );
 
 async function treeComponents(): Promise<Json[]> {
-  const path = `/api/v1/projects/${project}/architecture`;
+  const path = `/api/v2/projects/${project}/architecture`;
   const components = member(await asPerson("GET", path), "components");
   if (!Array.isArray(components)) throw new Error(`GET ${path} answers no list components`);
   return components as Json[];

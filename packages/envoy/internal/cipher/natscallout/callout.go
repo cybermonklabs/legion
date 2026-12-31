@@ -60,13 +60,14 @@ type Settings struct {
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
-	LoginNow                               func() time.Time
+	LoginReadyNow                          func() time.Time
 	replica                                *replicaSettings
 }
 
 type Service struct {
 	hub                  *natsHub
 	login                *loginStatus
+	loginReadyNow        func() time.Time
 	offered              []int
 	stopLogin            context.CancelFunc
 	loginStopped         chan struct{}
@@ -199,9 +200,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return nil, err
 	}
 	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
-	if settings.LoginNow != nil {
-		hub.loginNow = settings.LoginNow
-	}
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
@@ -216,16 +214,17 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
-		login:        newLoginStatus(hub.loginNow()),
-		offered:      offered,
-		loginStopped: make(chan struct{}),
-		slots:        make(chan struct{}, rs.slots),
-		done:         make(chan struct{}),
-		beaten:       make(chan struct{}),
-		counted:      make(chan struct{}),
-		stopReport:   make(chan struct{}),
-		reported:     make(chan struct{}),
-		settings:     rs,
+		login:         newLoginStatus(clk.Now()),
+		loginReadyNow: settings.LoginReadyNow,
+		offered:       offered,
+		loginStopped:  make(chan struct{}),
+		slots:         make(chan struct{}, rs.slots),
+		done:          make(chan struct{}),
+		beaten:        make(chan struct{}),
+		counted:       make(chan struct{}),
+		stopReport:    make(chan struct{}),
+		reported:      make(chan struct{}),
+		settings:      rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
 	hub.start(func() (*nats.Conn, error) {
@@ -239,7 +238,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		(&loginLoop{hub: hub, offered: offered, now: hub.loginNow, report: s.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
@@ -403,7 +402,6 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
-		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
 		Received:   received.now,
 	}
@@ -490,19 +488,25 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
+const unreadEndLife = time.Minute
+
 // loginEnd is when a login ends, written on the hub's clock: the hub's own time of its request,
 // plus what the decision leaves it, measured from the moment the service took the request and
 // rounded up to a whole second, and never more than userLife. A request that names no time is
 // given the service's time of the receipt, less a reserve, and is refused where the reserve
-// takes all that is left. draw takes a part of what is left then, and is nil for a login that gets
-// all of it.
-func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
-	left := min(userLife, expires.Sub(received))
+// takes all that is left. A login admitted while nobody could read whether its pod or account has
+// ended lasts unreadEndLife at most. draw takes a part of what is left then, and is nil for a login
+// that gets all of it.
+func loginEnd(issued, received time.Time, decision Decision, draw func() float64) (time.Time, bool) {
+	left := min(userLife, decision.Expires.Sub(received))
 	if issued.IsZero() {
 		if left <= unnamedTimeReserve {
 			return time.Time{}, false
 		}
 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	if decision.EndUnread {
+		left = min(left, unreadEndLife)
 	}
 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
@@ -531,7 +535,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if !decision.Drawn {
 		draw = nil
 	}
-	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
+	expires, live := loginEnd(req.IssuedAt, req.Received, decision, draw)
 	if !live || (req.IssuedAt.IsZero() && !expires.After(now)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}

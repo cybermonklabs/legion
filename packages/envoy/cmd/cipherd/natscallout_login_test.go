@@ -319,7 +319,7 @@ func requireLoginOfASilentHub(t *testing.T, hub *loginHub, urls []string, answer
 	later := loginView{health: "200", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
 	awaitLogin(t, first, "once the hub has refused it", later)
 	stack.tokens(t, first.Addr, heldSession)
-	nextClockFile, nextClock, setOffset := offsetClock(t)
+	nextClockFile, _, setOffset := offsetClock(t)
 	next := startLoginThroughGate(t, stack, hub, testNATSLoginClockFile+"="+nextClockFile)
 	refused := loginView{health: "503 LOGIN_LEVEL_REFUSED", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
 	testwait.Until(t, "the hub to refuse the next broker", func() (loginView, bool) {
@@ -329,12 +329,15 @@ func requireLoginOfASilentHub(t *testing.T, hub *loginHub, urls []string, answer
 		}
 		return got, got == refused
 	})
-	nextBegan := loginBegan(t, next)
-	setOffset(max(0, loginPending-nextClock.Now().Sub(nextBegan)))
-	testwait.Until(t, "the next broker to run past the end of its wait for the first answer", func() (time.Duration, bool) {
-		ran := nextClock.Now().Sub(nextBegan)
-		requireLogin(t, next, fmt.Sprintf("%s after its start", ran), refused)
-		return ran, ran > loginPending+3*time.Second
+	setOffset(loginPending)
+	advanced := time.Now()
+	testwait.Until(t, "the next broker to stay refused after the readiness clock advances", func() (time.Duration, bool) {
+		ran := time.Since(advanced)
+		requireLogin(t, next, fmt.Sprintf("%s after advancing its readiness clock", ran), refused)
+		return ran, ran > 3*time.Second
 	})
+	if log := next.Log(); len(recordsWith(log, testNATSLoginClockAdvanced, nil)) != 1 {
+		t.Fatalf("the broker did not report reading its advanced readiness clock:\n%s", log)
+	}
 	requireLogin(t, first, "after the next broker was refused", later)
 }
