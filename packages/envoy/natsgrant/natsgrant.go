@@ -440,7 +440,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
-			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
+			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*", kvSubjects+consumernames.SessionBucket+".durable."+bus.ListenerDurable(machineID))
 		default:
 			publish = append(publish, entry)
 		}

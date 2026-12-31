@@ -146,9 +146,9 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	}
 	for _, entry := range grant.Publish {
 		switch entry {
-		case githubRateLane:
+		case daemonStreamInfo, githubRateLane:
 			pub(entry)
-		case daemonStreamInfo, daemonStreamGet:
+		case daemonStreamGet:
 		case daemonConsumerAPI + "CREATE." + bus.Stream + ".>":
 			for _, c := range consumers {
 				pub(calls("CREATE", c.Name) + "." + c.Filter)
