@@ -43,8 +43,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	listedMove := fact
 	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
-	listedResume := fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
-		listedTodoResumes(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
+	listedResume := issue.DispatchStatus == fact.Status && listedTodoResumes(ctx, *issue, listedMove) &&
+		record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -350,22 +350,25 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 }
 
 // listedTodoResumes says the authorized move back to todo that a listing recorded first, at its own
-// sequence, still resumes the issue when its own event is applied for the first time (listedResume):
-// the listing recorded the move without resuming it. On the native route the issue worker's custody
-// write clears the stop on that move ahead of the workflow (TodoMoveClearsStop), so a root it left
-// unstopped at done is resumed by it, and admission re-admits it on that move (spec R36: a stopped
-// root resumes only on a person's todo move).
-func listedTodoResumes(issue record.Issue, move intake.DispatchIssue) bool {
+// sequence or before the listing's, still resumes the issue when its own event is applied for the
+// first time (listedResume): the listing recorded the todo without resuming it. On the native route
+// the issue worker's custody write clears the stop on that move ahead of the workflow
+// (TodoMoveClearsStop), so the root is resumed only when that write cleared its stop in this same fact
+// (record.StopClearedInFact), and admission re-admits it on that move (spec R36: a stopped root
+// resumes only on a person's todo move). A listing without the move's proof records the todo at the
+// listing's own sequence, so the move may be older than the record.
+func listedTodoResumes(ctx context.Context, issue record.Issue, move intake.DispatchIssue) bool {
 	if !taskSynchronize {
-		return authorizedStoppedTodo(issue, move)
+		return move.Seq == issue.LastDispatchSeq && authorizedStoppedTodo(issue, move)
 	}
-	return issue.StoppedBy == "" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Readmittable() && TodoMoveClearsStop(issue, move)
+	return move.Seq > 0 && move.Seq <= issue.LastDispatchSeq && issue.StoppedBy == "" && record.StopClearedInFact(ctx, issue.Key) &&
+		claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Readmittable() && TodoMoveClearsStop(issue, move)
 }
 
 // listedStoppedTodo is what a listing of a stopped root that shows it at todo records. Only the
 // root's own move back to todo resumes it, when the issue worker applies that event (spec R36), so
 // the listing records the todo at the move it proves, or keeps the sequence of a todo the record
-// already shows. A later sequence would make that event read as outdated (listedResume).
+// already shows: the record then stays at that move, and the events after it apply in their order.
 func listedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) intake.DispatchIssue {
 	if !fact.Listed || fact.Status != "todo" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fact

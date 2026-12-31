@@ -57,21 +57,21 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	return change, err
 }
 
-// listingWrite is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
-// applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
-// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
-// event log up to the listing shows no such move.
-func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
-	change, todo, err := w.listingProof(ctx, recorded, listed)
-	return change, todo.move, err
-}
-
 type todoProof struct {
 	move    int64
 	refused bool
 	replay  []intake.IssueHint
+	// held is a stopped issue's own events up to the listing that the issue worker has not taken
+	// (listingHoldsStoppedTodo): on the native route it applies them, and the listing takes no such
+	// issue.
+	held []intake.IssueHint
 }
 
+// listingProof is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
+// applies first (applyStoppedTodo); on the native route the issue worker applies it instead, as its
+// own event (todoProof.held). The proof also names the sequence of the issue's move back to todo
+// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
+// event log up to the listing shows no such move.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
@@ -83,6 +83,15 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
+		// Only the issue worker's custody write clears a stop on the native route: the listing's own
+		// handlers would apply the todo without it, and the issue worker would then skip that event
+		// as already processed (listingHoldsStoppedTodo, as the task admission's listing does).
+		if w.taskIssues != nil {
+			held, err := w.listingHoldsStoppedTodo(ctx, *recorded, listed.Seq)
+			if err != nil || len(held) > 0 {
+				return nil, todoProof{held: held}, err
+			}
+		}
 		after, err := w.unappliedTodoFrom(ctx, *recorded)
 		if err != nil {
 			return nil, todoProof{}, err
@@ -90,11 +99,13 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
 			return nil, todoProof{}, err
 		}
-		if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
-			return nil, todoProof{}, err
-		}
-		if !recorded.Behind(listed.Seq) {
-			return nil, todoProof{}, nil
+		if w.taskIssues == nil {
+			if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
+				return nil, todoProof{}, err
+			}
+			if !recorded.Behind(listed.Seq) {
+				return nil, todoProof{}, nil
+			}
 		}
 		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
 			change, err := intake.StatusChangeOf(raw)

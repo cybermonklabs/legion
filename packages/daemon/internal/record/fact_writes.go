@@ -16,6 +16,7 @@ type issueWrites struct {
 	dispatchIssue string
 	dispatchSeq   int64
 	beforeMirror  int64
+	stopsCleared  map[string]bool
 }
 
 func WithIssueWrites(ctx context.Context) context.Context {
@@ -35,6 +36,24 @@ func NoteDispatchEvent(ctx context.Context, issue string, seq, before int64) {
 func FirstDispatchEventAt(ctx context.Context, issue string, seq int64) bool {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
 	return ok && seq > 0 && writes.dispatchIssue == issue && writes.dispatchSeq == seq && writes.beforeMirror < seq
+}
+
+// noteStopCleared records that this fact cleared the stop that held key (ResumeStopped,
+// ResumeOwnStop).
+func noteStopCleared(ctx context.Context, key string) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		if writes.stopsCleared == nil {
+			writes.stopsCleared = map[string]bool{}
+		}
+		writes.stopsCleared[key] = true
+	}
+}
+
+// StopClearedInFact says whether this fact cleared a stop that held key: on the task route the
+// issue worker's custody write clears it ahead of the workflow, so the workflow reads key unstopped.
+func StopClearedInFact(ctx context.Context, key string) bool {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	return ok && writes.stopsCleared[key]
 }
 
 func IssuesWritten(ctx context.Context) []string {

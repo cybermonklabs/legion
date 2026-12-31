@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -278,6 +279,57 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			if late := readIssue(t, rig.w.pool, backlogStopRoot); late.StoppedBy != "" || late.Generation != stopped.Generation+1 {
 				t.Fatalf("%s after the late notifications stands at generation %d, stopped by %q; want generation %d with no stop",
 					backlogStopRoot, late.Generation, late.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+// TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers: the listing the
+// workflow reconciles outside the task admission (reconcileListing, which repository recovery and the
+// retry of a listing's left-out writes run) reads a stopped root at todo past its person's todo, whose
+// notification has not arrived. On the native route only the issue worker's custody write clears the
+// stop, so the listing must hand that todo to the issue worker as its own event
+// (listingHoldsStoppedTodo) and apply none of it itself: an apply through the workflow's own handlers
+// keeps the stop and marks the event taken, and the issue worker then skips its notification as a
+// duplicate. The root resumes once, and the late notifications change nothing. The control takes the
+// notifications with no listing before them.
+func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(t *testing.T) {
+	t.Parallel()
+	for _, listed := range []bool{false, true} {
+		name := "control: the notifications with no listing before them"
+		if listed {
+			name = "the workflow's listing reads the root at todo past the retitle first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			if listed {
+				rig.client.mu.Lock()
+				listing := slices.Clone(rig.client.listed)
+				rig.client.mu.Unlock()
+				if _, _, err := rig.w.reconcileListing(t.Context(), listing, nil, false, nil); err != nil {
+					t.Fatalf("the workflow's listing of %s: %v", backlogStopRoot, err)
+				}
+				rig.settle(t)
+				got := readIssue(t, rig.w.pool, backlogStopRoot)
+				if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+					t.Fatalf("%s after the workflow's listing past its person's todo and a retitle stands at %s/%s, sequence %d, generation %d, "+
+						"stopped by %q; want it resumed once by its own todo, which the issue worker applies, at generation %d with no stop",
+						backlogStopRoot, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+				}
+			}
+			rig.receive(t, todo)
+			rig.receive(t, retitle)
+			if got := readIssue(t, rig.w.pool, backlogStopRoot); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after the notifications of its person's todo and a retitle stands at generation %d, stopped by %q; "+
+					"want generation %d with no stop", backlogStopRoot, got.Generation, got.StoppedBy, stopped.Generation+1)
 			}
 		})
 	}

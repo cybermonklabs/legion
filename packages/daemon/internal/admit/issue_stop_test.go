@@ -358,11 +358,15 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 		name     string
 		listings []listing
 		retitled bool
+		// unproven is a first listing that proves no move: it records Dispatch's todo at its own
+		// sequence, after the person's todo.
+		unproven bool
 	}{
 		{name: "control: no listing, the todo then a retitle", retitled: true},
 		{name: "a listing at the todo's own sequence", listings: []listing{{}}},
 		{name: "a listing at a later retitle's sequence", listings: []listing{{past: 1, mover: true}}, retitled: true},
 		{name: "a second listing before the events", listings: []listing{{past: 1, mover: true}, {past: 1}}, retitled: true},
+		{name: "a first listing at a later retitle's sequence that proves no move", listings: []listing{{past: 1}}, retitled: true, unproven: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -385,8 +389,12 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			}
 			if len(tc.listings) > 0 {
 				listed := issue(t, rig.pool, ownerRoot)
-				if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
-					t.Errorf("the listing left Dispatch showing %s at %d, want todo at the todo's own %d", listed.DispatchStatus, listed.LastDispatchSeq, seq)
+				want := seq
+				if tc.unproven {
+					want = seq + 1
+				}
+				if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != want {
+					t.Errorf("the listing left Dispatch showing %s at %d, want todo at %d", listed.DispatchStatus, listed.LastDispatchSeq, want)
 				}
 				if listed.Status != stopped.Status || listed.Phase != stopped.Phase || listed.Generation != stopped.Generation ||
 					listed.StoppedBy != ownerRoot || len(startsOf(t, rig.pool, ownerRoot)) != beforeStarts {
