@@ -102,7 +102,7 @@ func expressionStatement(expr map[string]any) (string, bool) {
 // statement the parser cannot read, become writes the check cannot read.
 func (reader *sqlReader) plpgsql(definition, at string) {
 	functions, err := plpgsqlFunctions(definition)
-	if err != nil {
+	if err != nil || len(functions) == 0 {
 		reader.unknown("PL/pgSQL the check cannot parse", at)
 		return
 	}
