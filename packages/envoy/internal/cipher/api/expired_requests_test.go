@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -45,6 +46,10 @@ func (ts *testServer) overdue(t *testing.T, requestID string) time.Time {
 
 func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID string, deadline time.Time) {
 	t.Helper()
+	code, err := oauth.NewUserCode()
+	if err != nil {
+		t.Fatalf("make the code of the machine login for %s: %v", host, err)
+	}
 	body := record.Body{
 		Request:         signMachineLoginRequest(t, newSigningKey(t), ts.URL, testApprover, host, ""),
 		Approver:        testApprover,
@@ -52,7 +57,7 @@ func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID s
 		LifetimeSeconds: new(3600),
 		RulesVersion:    "rules-v1",
 		ExpiresAt:       time.Now().Add(-time.Hour).UTC().Truncate(time.Second),
-		Code:            "EXPD-WXYZ",
+		Code:            code,
 	}
 	if _, err := ts.Store.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
 		values ($1,$2,'launcher_credential',$3,$4,$5)`, body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt); err != nil {

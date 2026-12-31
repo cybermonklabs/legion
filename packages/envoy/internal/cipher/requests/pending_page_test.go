@@ -132,6 +132,23 @@ func TestARecordThatChangesBetweenTwoPagesIsListedAtMostOnce(t *testing.T) {
 	}
 }
 
+func TestAMachineLoginThatExpiresBetweenTwoPagesIsListedOnce(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	login := insertMachineLogin(t, m, fixtureOperator, "laptop", "CCCC-0000", time.Now().Add(-time.Minute))
+	newSecretRequest(t, m, "box")
+	_, next := pendingPage(t, m, fixtureOperator, bothStates, 1, nil)
+	if next == nil {
+		t.Fatal("the first page of two records names no next one")
+	}
+	// A stored login's deadline cannot be moved, so the first page is dated before it instead.
+	next.AsOf = next.AsOf.Add(-time.Hour)
+	want := []string{listing(login, "expired")}
+	if got := walkPending(t, m, fixtureOperator, bothStates, 1, next); !slices.Equal(got, want) {
+		t.Errorf("the pages after the first hold %v, want %v", got, want)
+	}
+}
+
 // A page reads its own rows and no more, so the rules that hide a row can leave it short, or empty,
 // with more pages behind it.
 func TestAPageOfHiddenRowsNamesTheNextPage(t *testing.T) {
