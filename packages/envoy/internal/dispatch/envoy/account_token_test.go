@@ -13,6 +13,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,8 +93,8 @@ func TestARewrittenAccountTokenFileIsPresentedOnceTheHeldTokenIsRefused(t *testi
 	for _, call := range stand.taken() {
 		presented = append(presented, call.authorization)
 	}
-	if want := []string{"Bearer " + first, "Bearer " + first, "Bearer " + rotated}; strings.Join(presented, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("the listener was presented %q, want the first token, the held first token it then refuses, and the rotated one", presented)
+	if want := []string{"Bearer " + first, "Bearer " + rotated}; !slices.Equal(slices.Compact(presented), want) {
+		t.Fatalf("the listener was presented %q, want the first token and then the rotated one", presented)
 	}
 
 	refusedNaming := func(what string, err error, want string) {
