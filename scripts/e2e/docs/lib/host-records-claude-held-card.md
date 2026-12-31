@@ -4,11 +4,8 @@
 Such a version [stores a plugin's note late](host-records-claude-version.md): at the end of a turn it writes a line that keeps the note back, and the words follow with the next model request.
 
 1. Another session's message comes during a turn, and the turn ends.
-
 2. A hook of the project keeps the next prompt from its request, so the transcript has the held line alone.
-
 3. The host is killed there, and the session is resumed.
-
 4. Envoy brings the message again, and 20 seconds later the person types a prompt.
 
 The request with that prompt must hold the card once.
