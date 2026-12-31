@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +28,7 @@ type AnchorRig struct {
 	Key       string
 	Spec      string
 	Markers   int
+	Served    *api.ServerForTest
 }
 
 func NewAnchorRig(t *testing.T, options TestServerOptions, markdown string) *AnchorRig {
@@ -45,17 +47,18 @@ type AnchorServer struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
+	served    *api.ServerForTest
 }
 
 func NewAnchorServer(t *testing.T, options TestServerOptions) *AnchorServer {
 	t.Helper()
-	handler, database, deps := NewTestServer(t, options)
+	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's document service is %T, want *docs.Service", deps.Docs)
 	}
 	apitest.CreateTestProject(t, handler, anchorProject)
-	return &AnchorServer{handler: handler, database: database, documents: documents}
+	return &AnchorServer{handler: handler, database: database, documents: documents, served: served}
 }
 
 func NewPeerAnchorServer(t *testing.T) *AnchorServer {
@@ -67,7 +70,14 @@ func (s *AnchorServer) Rig(t *testing.T, markdown string) *AnchorRig {
 	t.Helper()
 	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, s.handler,
 		map[string]any{"project": anchorProject, "title": "Block index", "spec": markdown, "force": true}))
-	return &AnchorRig{Handler: s.handler, Database: s.database, Documents: s.documents, Key: issue.Key, Spec: issue.PrimaryArtifactID}
+	return &AnchorRig{
+		Handler: s.handler, Database: s.database, Documents: s.documents, Served: s.served,
+		Key: issue.Key, Spec: issue.PrimaryArtifactID,
+	}
+}
+
+func (r *AnchorRig) World() *AsOfThreadWorld {
+	return &AsOfThreadWorld{Handler: r.Handler, Served: r.Served}
 }
 
 func (r *AnchorRig) Comment(t *testing.T, body, quote string, occurrence *int) model.Comment {

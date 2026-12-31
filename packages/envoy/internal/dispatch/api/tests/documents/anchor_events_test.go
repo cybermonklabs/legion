@@ -22,17 +22,8 @@ import (
 
 func newAnchorEventRig(t *testing.T, options testserver.TestServerOptions, markdown string) (*testserver.AnchorRig, *testserver.AsOfThreadWorld) {
 	t.Helper()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	documents, ok := deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("the server's document service is %T, want *docs.Service", deps.Docs)
-	}
-	issue := apitest.CreateInteractionIssue(t, handler, "ANCE", "Anchored events", markdown)
-	rig := &testserver.AnchorRig{
-		Handler: handler, Database: database, Documents: documents,
-		Key: issue.Key, Spec: issue.PrimaryArtifactID,
-	}
-	return rig, &testserver.AsOfThreadWorld{Handler: handler, Served: served}
+	rig := testserver.NewAnchorRig(t, options, markdown)
+	return rig, rig.World()
 }
 
 func rowAnchor(t *testing.T, database *store.Store, table, id string) (apitest.AnchorFields, bool) {
