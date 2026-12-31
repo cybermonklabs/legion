@@ -17,8 +17,10 @@ func TestATransactionOfTheClientReadsALiteralAsWrittenWhateverEscapesWereLeft(t 
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_conforming")
 	for _, c := range []struct{ name, left, literal, want string }{
 		{"a backslash, left standard_conforming_strings off", "SET standard_conforming_strings = off", `'back\slash'`, `back\slash`},
+		// With the setting off, the backslash ends the literal early, current_user runs, and the
+		// comment swallows the closing quote: the statement reads ' followed by the role's name.
 		{"a quote-doubled value with a backslash before a quote, left standard_conforming_strings off",
-			"SET standard_conforming_strings = off", `'\'' || current_user || '''`, `\' || current_user || '`},
+			"SET standard_conforming_strings = off", `'\'' || current_user --'`, `\' || current_user --`},
 		{"an escaped quote in an escape string, left backslash_quote off", "SET backslash_quote = off", `E'it\'s'`, `it's`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

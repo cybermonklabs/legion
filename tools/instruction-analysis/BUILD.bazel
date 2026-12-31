@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 _TEST_MODULES = {
     "diagnosis_test": [
@@ -73,6 +74,24 @@ deadline_test(
     src = "//bazel/sh:python-unittest.sh",
     args = ["tools/instruction-analysis"] + _LEDGER_TEST_MODULES,
     data = _PYTHON_SOURCES + [module + ".py" for module in _LEDGER_TEST_MODULES] + ["//:bazel_pins"],
+)
+
+# The session readers' psql statements, run against a real server with
+# standard_conforming_strings on and off.
+tool_harness_test(
+    name = "pg_literals_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/instruction-analysis",
+        "pg_literals_test",
+    ],
+    data = _PYTHON_SOURCES + [
+        "native_replay.ts",
+        "pg_literals_test.py",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
 )
 
 filegroup(

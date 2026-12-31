@@ -70,6 +70,24 @@ harness_test(
     tags = ["block-network"],
 )
 
+# The load plan's literals, read back from a real server with standard_conforming_strings on and off.
+tool_harness_test(
+    name = "card_questions_literal_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_literal_test",
+    ],
+    data = [
+        "card_questions.py",
+        "card_questions_literal_test.py",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],

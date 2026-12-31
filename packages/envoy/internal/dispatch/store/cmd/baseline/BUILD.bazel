@@ -58,6 +58,7 @@ go_test(
         "dump_test.go",
         "helpers_test.go",
         "inventory_test.go",
+        "key_clause_test.go",
         "main_test.go",
         "postdata_test.go",
         "prove_test.go",

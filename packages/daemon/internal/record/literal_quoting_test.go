@@ -21,12 +21,16 @@ var backslashValues = []string{
 	`back\slash`,
 	`\`,
 	`a backslash before a quote: \'`,
-	injectedKind,
+	injectedValue,
 }
 
-// injectedKind ends a quote-doubled literal early where a backslash escapes, and the rest of it runs
-// as SQL: it sets legion.injected on the session.
-const injectedKind = `\' || set_config($$legion.injected$$, $$ran$$, false) || '`
+// injectedValue ends a quote-doubled literal early where a backslash escapes: the rest of it runs as
+// SQL, sets legion.injected on the session, and comments out the closing quote.
+const injectedValue = `\' || set_config($$legion.injected$$, $$ran$$, false) --`
+
+// injectedKind does the same inside the pause clause's list of kinds: it closes the list and the
+// held kinds' group, so the clause stays well formed, and comments out the rest of the line.
+const injectedKind = `\') or set_config($$legion.injected$$, $$ran$$, false) = $$ran$$) --`
 
 func connWithConformingStrings(t *testing.T, st *store.Store, setting string) *pgx.Conn {
 	t.Helper()
