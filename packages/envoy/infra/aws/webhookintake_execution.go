@@ -16,6 +16,8 @@ var (
 	intakeSecretName   = regexp.MustCompile(`^secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$`)
 	intakeAccountID    = regexp.MustCompile(`^[0-9]{12}$`)
 	intakeRegionName   = regexp.MustCompile(`^[a-z][a-z0-9-]*-[0-9]+$`)
+	intakePartition    = regexp.MustCompile(`^aws(-[a-z0-9]+)*$`)
+	intakeKeyResource  = regexp.MustCompile(`^key/([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$`)
 )
 
 func intakeSigningSecrets(github, slack string) ([]string, error) {
@@ -23,7 +25,7 @@ func intakeSigningSecrets(github, slack string) ([]string, error) {
 		{"githubWebhookSecretArn", github}, {"slackSigningSecretArn", slack},
 	} {
 		parsed, err := arn.Parse(item.value)
-		if err != nil || parsed.Partition == "" || parsed.Service != "secretsmanager" ||
+		if err != nil || !intakePartition.MatchString(parsed.Partition) || parsed.Service != "secretsmanager" ||
 			!intakeAccountID.MatchString(parsed.AccountID) || !intakeRegionName.MatchString(parsed.Region) || !intakeSecretName.MatchString(parsed.Resource) {
 			return nil, core.InputErrorf(item.field, "%s must be the full Secrets Manager ARN of a signing secret stored as a raw string, without a JSON key or version selector", item.field)
 		}
@@ -54,10 +56,26 @@ func intakeImageRepository(ctx *pulumi.Context, image reference.Named, invoke pu
 	}).(pulumi.StringOutput)
 }
 
-func intakeExecutionDocument(logGroupArn string, secrets []string, repository string) string {
+func intakeExecutionDocument(logGroupArn string, secrets []string, repository string, githubKey, slackKey *string) (string, error) {
 	statements := []core.Object{
 		allow([]string{"logs:CreateLogStream", "logs:PutLogEvents"}, logGroupArn+":log-stream:"+intakeReceiverContainer+"/*"),
 		allow("secretsmanager:GetSecretValue", secrets),
+	}
+	for _, item := range []struct {
+		field, secret string
+		key           *string
+	}{
+		{"githubWebhookSecretKeyArn", secrets[0], githubKey},
+		{"slackSigningSecretKeyArn", secrets[1], slackKey},
+	} {
+		if item.key == nil {
+			continue
+		}
+		statement, err := intakeSigningKeyStatement(item.field, item.secret, *item.key)
+		if err != nil {
+			return "", err
+		}
+		statements = append(statements, statement)
 	}
 	if repository != "" {
 		statements = append(statements,
@@ -65,5 +83,22 @@ func intakeExecutionDocument(logGroupArn string, secrets []string, repository st
 			allow([]string{"ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"}, repository),
 		)
 	}
-	return policyDocument(statements...)
+	return policyDocument(statements...), nil
+}
+
+func intakeSigningKeyStatement(field, secretARN, keyARN string) (core.Object, error) {
+	secret, secretErr := arn.Parse(secretARN)
+	key, keyErr := arn.Parse(keyARN)
+	if secretErr != nil || keyErr != nil || key.Service != "kms" || key.Partition != secret.Partition ||
+		key.Region != secret.Region || !intakePartition.MatchString(key.Partition) ||
+		!intakeAccountID.MatchString(key.AccountID) || !intakeKeyResource.MatchString(key.Resource) {
+		return nil, core.InputErrorf(field, "%s must be a full KMS key ARN in the signing secret's region and partition", field)
+	}
+	return append(allow("kms:Decrypt", keyARN), core.Field{
+		Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: core.Object{
+			{Key: "kms:EncryptionContext:SecretARN", Value: secretARN},
+			// KMS uses amazonaws.com in ViaService even in other partitions.
+			{Key: "kms:ViaService", Value: "secretsmanager." + secret.Region + ".amazonaws.com"},
+		}}},
+	}), nil
 }

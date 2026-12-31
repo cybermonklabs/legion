@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
+const intakePageMetricGraceSeconds = 180
+
 func intakeAlarm(description string, limit, periods int, comparison string, topic pulumi.StringInput, tags pulumi.StringMap) *cloudwatch.MetricAlarmArgs {
 	return &cloudwatch.MetricAlarmArgs{
 		AlarmDescription: pulumi.String(description), Threshold: pulumi.Float64(float64(limit)),
@@ -31,23 +33,28 @@ func intakeMinuteMetric(id, namespace, metric, stat string, dimensions pulumi.St
 	}
 }
 
-func intakeMetricTotal(first, second cloudwatch.MetricAlarmMetricQueryArgs, expression string) cloudwatch.MetricAlarmMetricQueryArray {
+func intakeMetricTotal(first, second cloudwatch.MetricAlarmMetricQueryArgs, graceSeconds int) cloudwatch.MetricAlarmMetricQueryArray {
+	// Give the newest minutes time to publish. Gaps in earlier minutes count as zero.
+	total := pulumi.Sprintf("IF(EPOCH(%[1]s) <= MAX(EPOCH(%[1]s)) - %[3]d, FILL(%[1]s, 0) + FILL(%[2]s, 0))",
+		first.Id, second.Id, graceSeconds)
 	return cloudwatch.MetricAlarmMetricQueryArray{first, second, cloudwatch.MetricAlarmMetricQueryArgs{
-		Id: pulumi.String("total"), ReturnData: pulumi.Bool(true), Expression: pulumi.String(expression),
+		Id: pulumi.String("total"), Period: pulumi.Int(60), ReturnData: pulumi.Bool(true), Expression: total,
 	}}
 }
 
 func newIntakeBacklogAlarm(ctx *pulumi.Context, name string, queueName pulumi.StringInput, limit, minutes int, topic pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption) error {
 	dimensions := pulumi.StringMap{"QueueName": queueName}
 	statistic, description := "Minimum", "The intake queue has been above its backlog threshold for five consecutive minutes."
+	graceSeconds := intakePageMetricGraceSeconds
 	if limit == 0 {
 		statistic, description = "Maximum", "The failed webhook queue contains at least one event."
+		graceSeconds = 120
 	}
 	alarm := intakeAlarm(description, limit, minutes, "GreaterThanThreshold", topic, tags)
 	alarm.MetricQueries = intakeMetricTotal(
 		intakeMinuteMetric("visible", "AWS/SQS", "ApproximateNumberOfMessagesVisible", statistic, dimensions),
 		intakeMinuteMetric("inflight", "AWS/SQS", "ApproximateNumberOfMessagesNotVisible", statistic, dimensions),
-		"FILL(visible, 0) + FILL(inflight, 0)",
+		graceSeconds,
 	)
 	_, err := cloudwatch.NewMetricAlarm(ctx, name, alarm, child...)
 	return err
@@ -78,9 +85,9 @@ func newIntakeAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, 
 	refusals.MetricQueries = intakeMetricTotal(
 		intakeMinuteMetric("targets", "AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "Sum",
 			pulumi.StringMap{"LoadBalancer": alb.ArnSuffix, "TargetGroup": targets.ArnSuffix}),
-		intakeMinuteMetric("frontend", "AWS/ApplicationELB", "HTTPCode_ELB_503_Count", "Sum",
+		intakeMinuteMetric("frontend", "AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "Sum",
 			pulumi.StringMap{"LoadBalancer": alb.ArnSuffix}),
-		"FILL(targets, 0) + FILL(frontend, 0)",
+		intakePageMetricGraceSeconds,
 	)
 	if _, err := cloudwatch.NewMetricAlarm(ctx, name+"-refusals", refusals, child...); err != nil {
 		return err
@@ -141,11 +148,15 @@ func newIntakeCrashAlarm(ctx *pulumi.Context, name, namespace string, cluster, s
 	if err != nil {
 		return err
 	}
+	const crashMetric = "ListenerCrashes"
+	const taskDimension = "TaskArn"
 	filter, err := cloudwatch.NewLogMetricFilter(ctx, name+"-listener-crash-count", &cloudwatch.LogMetricFilterArgs{
 		LogGroupName: logs.Name,
-		Pattern:      pulumi.String(`{ $.detail.lastStatus = "STOPPED" && $.detail.stopCode = "EssentialContainerExited" }`),
+		Pattern:      pulumi.String(`{ $.detail.lastStatus = "STOPPED" && $.detail.stopCode = "EssentialContainerExited" && $.detail.taskArn = * }`),
 		MetricTransformation: cloudwatch.LogMetricFilterMetricTransformationArgs{
-			Name: pulumi.String("ListenerCrashes"), Namespace: pulumi.String(namespace), Value: pulumi.String("1"), DefaultValue: pulumi.String("0"),
+			Name: pulumi.String(crashMetric), Namespace: pulumi.String(namespace), Value: pulumi.String("1"),
+			Unit:       pulumi.String("Count"),
+			Dimensions: pulumi.StringMap{taskDimension: pulumi.String("$.detail.taskArn")},
 		},
 	}, child...)
 	if err != nil {
@@ -158,8 +169,19 @@ func newIntakeCrashAlarm(ctx *pulumi.Context, name, namespace string, cluster, s
 	}
 	crash := intakeAlarm("The listener's essential container exited three times within an hour.",
 		core.IntakeCrashCount, 1, "GreaterThanOrEqualToThreshold", pager, tags)
-	crash.Namespace, crash.MetricName = pulumi.String(namespace), pulumi.String("ListenerCrashes")
-	crash.Period, crash.Statistic = pulumi.Int(core.IntakeCrashWindowMinutes*60), pulumi.String("Sum")
+	// ECS can deliver the same stop more than once. Take one value per task in each sliding hour.
+	period := pulumi.Int(core.IntakeCrashWindowMinutes * 60)
+	crash.MetricQueries = cloudwatch.MetricAlarmMetricQueryArray{
+		cloudwatch.MetricAlarmMetricQueryArgs{
+			Id: pulumi.String("per_task"), Period: period, ReturnData: pulumi.Bool(false),
+			Expression: pulumi.String(fmt.Sprintf(`SELECT MAX(%s) FROM SCHEMA(%q, %s) GROUP BY %s`,
+				crashMetric, namespace, taskDimension, taskDimension)),
+		},
+		cloudwatch.MetricAlarmMetricQueryArgs{
+			Id: pulumi.String("total"), Period: period, ReturnData: pulumi.Bool(true),
+			Expression: pulumi.String("SUM(per_task)"),
+		},
+	}
 	_, err = cloudwatch.NewMetricAlarm(ctx, name+"-listener-crashes", crash, child...)
 	return err
 }

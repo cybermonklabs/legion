@@ -38,7 +38,7 @@ func newIntakeReceiver(ctx *pulumi.Context, name string, args *WebhookIntakeArgs
 	if err != nil {
 		return nil, intakeRoute{}, err
 	}
-	execution, _, err := newTaskRole(ctx, name+"-execution-role", roles, nil, tags, child)
+	execution, err := newIntakeRole(ctx, name+"-execution-role", roles, tags, child)
 	if err != nil {
 		return nil, intakeRoute{}, err
 	}
@@ -46,9 +46,17 @@ func newIntakeReceiver(ctx *pulumi.Context, name string, args *WebhookIntakeArgs
 		return intakeSigningSecrets(v[0].(string), v[1].(string))
 	}).(pulumi.StringArrayOutput)
 	repository := intakeImageRepository(ctx, image, invoke)
-	executionPolicy := pulumi.All(logs.Arn, secrets, repository).ApplyT(func(v []any) string {
-		return intakeExecutionDocument(v[0].(string), v[1].([]string), v[2].(string))
-	}).(pulumi.StringOutput)
+	executionPolicy := pulumi.All(logs.Arn, secrets, repository, args.GitHubWebhookSecretKeyArn, args.SlackSigningSecretKeyArn).
+		ApplyT(func(v []any) (string, error) {
+			var githubKey, slackKey *string
+			if v[3] != nil {
+				githubKey = v[3].(*string)
+			}
+			if v[4] != nil {
+				slackKey = v[4].(*string)
+			}
+			return intakeExecutionDocument(v[0].(string), v[1].([]string), v[2].(string), githubKey, slackKey)
+		}).(pulumi.StringOutput)
 	policy, err := newInlinePolicy(ctx, name+"-execution", execution.Name, executionPolicy, child)
 	if err != nil {
 		return nil, intakeRoute{}, err
@@ -69,8 +77,8 @@ func newIntakeReceiver(ctx *pulumi.Context, name string, args *WebhookIntakeArgs
 				environment("ENVOY_INTAKE_LISTEN", ":"+strconv.Itoa(intakeReceiverPort)),
 			}},
 			{Key: "secrets", Value: []core.Object{
-				{{Key: "name", Value: core.IntakeGitHubSecret}, {Key: "valueFrom", Value: signing[0]}},
-				{{Key: "name", Value: core.IntakeSlackSecret}, {Key: "valueFrom", Value: signing[1]}},
+				secretFrom(core.IntakeGitHubSecret, signing[0]),
+				secretFrom(core.IntakeSlackSecret, signing[1]),
 			}},
 			{Key: "logConfiguration", Value: awslogs(v[2].(string), v[3].(string), intakeReceiverContainer)},
 		}}, core.PyJSONOptions{EnsureASCII: true})
