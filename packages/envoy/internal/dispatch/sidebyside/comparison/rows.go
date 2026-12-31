@@ -25,7 +25,6 @@ type Change struct {
 	last    int
 	cleared clearing
 	marked  bool
-	batched bool
 }
 
 // Table is what the catalog says of a table: its primary key, and each column that holds a sequence's
@@ -152,7 +151,7 @@ func (p *Pairing) join(c *Context, l, r int) {
 func (p *Pairing) sameKeys(c *Context) {
 	p.joinAlike(c, func(written Change) (string, bool) {
 		values := image(written)
-		return identityOf(slices.Sorted(maps.Keys(values)), values), true
+		return written.Op + "\x00" + identityOf(slices.Sorted(maps.Keys(values)), values), true
 	})
 	if len(p.identity) == 0 {
 		return
@@ -164,7 +163,7 @@ func (p *Pairing) sameKeys(c *Context) {
 	}
 	p.joinAlike(c, func(written Change) (string, bool) {
 		key := identityOf(p.identity, image(written))
-		return key, !sidebyside.Generated.MatchString(key)
+		return written.Op + "\x00" + key, !sidebyside.Generated.MatchString(key)
 	})
 }
 
@@ -172,13 +171,11 @@ func (p *Pairing) joinAlike(c *Context, keyOf func(Change) (string, bool)) {
 	lefts, rights := map[string][]int{}, map[string][]int{}
 	for l, written := range p.left {
 		if key, ok := keyOf(written); ok && p.pair[l] < 0 {
-			key = written.said() + "\x00" + key
 			lefts[key] = append(lefts[key], l)
 		}
 	}
 	for r, written := range p.right {
 		if key, ok := keyOf(written); ok && !p.paired[r] {
-			key = written.said() + "\x00" + key
 			rights[key] = append(rights[key], r)
 		}
 	}
@@ -193,23 +190,16 @@ func (p *Pairing) fits(c *Context, l int) []int {
 	scores := make([]int, len(p.right))
 	for r, written := range p.right {
 		scores[r] = -1
-		if !p.paired[r] && p.saidAlike(p.left[l], written) && c.sameRow(p.identity, p.shape, p.left[l], written) {
+		if !p.paired[r] && p.sameOp(written.Op, p.left[l].Op) && c.sameRow(p.identity, p.shape, p.left[l], written) {
 			scores[r] = c.score(p.shape, p.left[l], written)
 		}
 	}
 	return scores
 }
 
-func (p *Pairing) saidAlike(l, r Change) bool {
+func (p *Pairing) sameOp(l, r string) bool {
 	written := func(op string) bool { return op == "INSERT" || op == "UPDATE" }
-	return l.said() == r.said() || firstUseTables[p.table] != "" && written(l.Op) && written(r.Op)
-}
-
-func (written Change) said() string {
-	if written.batched {
-		return opWords[written.Op] + " by the search index's batches"
-	}
-	return opWords[written.Op]
+	return l == r || firstUseTables[p.table] != "" && written(l) && written(r)
 }
 
 func (p *Pairing) certain(c *Context) bool {
@@ -538,7 +528,7 @@ func renderWrite(shape Table, column string, written Change) string {
 
 func (c *Context) unpaired(table string, shape Table, written Change, on Side) Difference {
 	values := image(written)
-	where, key, word := "table "+table, rowKey(shape, values), written.said()
+	where, key, word := "table "+table, rowKey(shape, values), opWords[written.Op]
 	if table == EventsTable {
 		where, key, word = "event "+eventName(values), "", "written"
 	}
@@ -554,7 +544,7 @@ const noRow = "0"
 func (c *Context) sameWrite(shape Table, column string, l, r Change) bool {
 	li, ri := image(l)[column], image(r)[column]
 	why := raisedColumns[shape.Name+"."+column]
-	if why == "" || l.Op == "DELETE" && r.Op == "DELETE" {
+	if why == "" {
 		return c.sameColumn(shape, column, li, ri)
 	}
 	left, lok := raisedBy(l, column)

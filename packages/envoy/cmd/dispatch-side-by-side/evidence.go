@@ -123,10 +123,10 @@ type joinedEvidence struct {
 	Head        json.RawMessage   `json:"head"`
 }
 
-func (line *joinedEvidence) addTimeForms(request int, found []comparison.Difference) error {
+func (line *joinedEvidence) addTimeForms(found []comparison.Difference) error {
 	line.TimeForm = false
 	for _, one := range found {
-		if one.Request != request {
+		if one.Request != line.Request {
 			continue
 		}
 		added, err := json.Marshal(partingOf(one))
@@ -138,7 +138,7 @@ func (line *joinedEvidence) addTimeForms(request int, found []comparison.Differe
 	return nil
 }
 
-func renumberEvidence(path string, number numbers, timeForms []comparison.Difference, into *json.Encoder) error {
+func renumberEvidence(path string, number func(at int) int, timeForms []comparison.Difference, into *json.Encoder) error {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -155,10 +155,9 @@ func renumberEvidence(path string, number numbers, timeForms []comparison.Differ
 		} else if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
-		request := number.ofWorld(line.Request)
-		line.Request = number.ofReport(line.Request)
+		line.Request = number(line.Request)
 		if line.TimeForm {
-			if err := line.addTimeForms(request, timeForms); err != nil {
+			if err := line.addTimeForms(timeForms); err != nil {
 				return err
 			}
 			if len(line.Differences) == 0 && !line.Rewritten {
