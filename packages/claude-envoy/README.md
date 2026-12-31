@@ -1280,8 +1280,10 @@ it looks, an address, a subagent's title and type, a question with its choices, 
 result carries the end time of its own row, so a live view and a later replay give one time, its
 status, and what its row's `toolUseResult` names: an edit's changed lines from `structuredPatch`,
 TodoWrite's list with what changed in it, or TaskList's list. A TaskCreate or TaskUpdate result
-carries the task list after it and what it changed there, keyed by task id. Its row does not hold
-the list, so the session folds the task rows as it indexes the transcript and keeps the folded
+carries the task list after it and what it changed there. It matches each task by its task id,
+so two tasks whose shown words are the same stay apart, and a task whose shown subject changed
+shows as its old subject removed and its new subject added. Its row does not hold the list, so
+the session folds the task rows as it indexes the transcript and keeps the folded
 list every 64 task rows, in at most 256 checkpoints that hold at most about 2 MiB of task lists
 (the spacing doubles when a long transcript passes either bound). A replay or a page starts from
 the checkpoint before each result and reads the task rows from there (`src/claude-plan.ts`,

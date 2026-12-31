@@ -585,6 +585,26 @@ describe("a to-do update", () => {
     );
   });
 
+  test("with keys, reports a renamed entry as its old words removed and its new words added", () => {
+    expect(
+      agentStreamPlanUpdate(
+        [entry("Write", "pending"), entry("Test", "pending"), entry("Ship", "pending")],
+        [
+          entry("Write it all", "pending"),
+          entry("Test it", "in_progress"),
+          entry("Ship", "completed"),
+        ],
+        { after: ["1", "2", "3"], before: ["1", "2", "3"] }
+      ).changes
+    ).toEqual([
+      { content: "Write it all", to: "pending" },
+      { content: "Test it", to: "in_progress" },
+      { content: "Ship", from: "pending", to: "completed" },
+      { content: "Write", from: "pending" },
+      { content: "Test", from: "pending" },
+    ]);
+  });
+
   test("keeps the capped number of entries and changes, and counts the rest", () => {
     const many = Array.from({ length: AGENT_STREAM_WORK_LIMITS.planEntries + 3 }, (_, index) =>
       entry(`Task ${index}`, "pending")

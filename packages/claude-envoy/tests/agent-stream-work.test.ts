@@ -774,6 +774,53 @@ test("a Claude Code TaskUpdate result more than 256 tool results back carries it
   }
 })
 
+test("a Claude Code TaskUpdate that renames a task reports its old subject removed and its new subject added", async () => {
+  const lines = [
+    sessionRow("prompt", null, AFTER_ROWS - 10, {
+      message: { content: "Track the work.", role: "user" },
+      promptSource: "sdk",
+      turnOrigin: "sdk",
+      type: "user",
+    }),
+    ...toolRows(
+      0,
+      "prompt",
+      "TaskCreate",
+      { subject: "Implement native paging" },
+      { task: { id: "1", subject: "Implement native paging" } },
+    ),
+    ...toolRows(
+      1,
+      "result-0",
+      "TaskUpdate",
+      { subject: "Implement native paging and pin the previous cursor", taskId: "1" },
+      { success: true, taskId: "1", updatedFields: ["subject"] },
+    ),
+  ]
+  const configDir = await claudeConfig(`${lines.join("\n")}\n`)
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.rename")
+    const replay = (await until("the replay", () =>
+      live.answered("_INBOX.rename"),
+    )) as AgentStreamReplay
+    expect(Object.fromEntries(taskChanges(replay.frames))).toEqual({
+      toolu_0: [{ content: "Implement native paging", to: "pending" }],
+      toolu_1: [
+        { content: "Implement native paging and pin the previous cursor", to: "pending" },
+        { content: "Implement native paging", from: "pending" },
+      ],
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 const CODEX_SESSION = "codex-work"
 
 function childRollouts(dir: string): ReadonlyMap<string, readonly string[]> {

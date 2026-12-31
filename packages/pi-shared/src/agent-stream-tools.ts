@@ -168,8 +168,9 @@ export function agentStreamPlanUpdate(
   const changes: AgentStreamPlanChange[] = [];
   for (const [index, { content, status }] of after.entries()) {
     const key = keys?.after[index] ?? content;
-    const from = earlier.get(key)?.status;
-    earlier.delete(key);
+    const held = earlier.get(key);
+    const from = held?.content === content ? held.status : undefined;
+    if (from !== undefined) earlier.delete(key);
     if (from !== status) {
       changes.push({ content, ...(from !== undefined && { from }), to: status });
     }
