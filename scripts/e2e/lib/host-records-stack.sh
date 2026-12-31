@@ -12,8 +12,6 @@ timeout_hook=
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
-# shellcheck source-path=SCRIPTDIR source=nats-server.sh
-. "$root/scripts/e2e/lib/nats-server.sh"
 database=host_records_$$_${RANDOM}
 sessions=${database}_sessions
 snapshot=${database}_snapshot
@@ -47,8 +45,8 @@ build() {
     go -C "$root/$module" build "$@" -o "$work/bin/$name" "$package" >"$work/logs/build-$name.log" 2>&1 || fail "build $name; see $work/logs/build-$name.log"
   fi
 }
-build natsd packages/envoy ./internal/testnats/cmd/natsd $(nats_server_stamp "$root/packages/envoy")
-build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets $(nats_server_stamp "$root/packages/envoy")
+build natsd packages/envoy ./internal/testnats/cmd/natsd
+build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets
 build envoy-listener packages/envoy ./cmd/listener -ldflags '-X main.presenceIntervalBuild=2s'
 build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
@@ -151,7 +149,8 @@ port_listener=$local_listener_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held listener_forward port_listener PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_listener_port"
 fi
-if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener"); fi
+listener_gate_origins=$(printf ",http://127.0.0.%s:$port_listener" {2..32})
+if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener" ENVOY_PROOF_ORIGINS="${listener_gate_origins#,}"); fi
 start_listener() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/listener-home" \
     NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" \
@@ -160,11 +159,15 @@ start_listener() {
   await_start listener "$listener_pid" 90 'listener health' curl -fsS --max-time 5 "http://127.0.0.1:$local_listener_port/healthz"
 }
 start_listener
-setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
-  NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
-  ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
-start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
-await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
+keep_port dispatch_listener_socket port_dispatch_listener
+start_dispatch_listener() {
+  setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
+    NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
+    ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
+  start_kept dispatch_listener dispatch_listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$port_dispatch_listener" -- "$work/bin/envoy-listener"
+  await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
+}
+start_dispatch_listener
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
 created=1
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$sessions\""
@@ -243,6 +246,8 @@ while IFS= read -r line; do
       [ -x "$binary" ] || fail 'the base Dispatch binary is missing'
       start_dispatch "$binary"
       ;;
+    listeners-stop) stop_pid "$listener_pid"; stop_pid "$dispatch_listener_pid" ;;
+    listeners-start) start_listener; start_dispatch_listener ;;
     listener-stop) stop_pid "$listener_pid" ;;
     listener-start) start_listener ;;
     listeners-pause) kill -STOP "$listener_pid" "$dispatch_listener_pid" ;;
