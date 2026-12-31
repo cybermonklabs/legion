@@ -2280,12 +2280,10 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v67.4.1` (`6e18e86b53a6`), the rollback floor and the oldest release that this version is
-tested beside: a release before `legion-envoy-v64.12.0` writes `graph_tuples` by the rule of two
-indexes that this version drops, a build without #14683 takes the owner
-lock of an issue that a write names before it looks for that issue
-([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
-`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+`legion-envoy-v67.4.1` (`6e18e86b53a6`), the rollback floor and the oldest release that this version is tested beside:
+a release before `legion-envoy-v64.12.0` writes `graph_tuples` by the rule of two indexes that this version drops,
+and one before `legion-envoy-v65.6.0` can leave text without its vector
+([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

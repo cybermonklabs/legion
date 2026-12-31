@@ -12,6 +12,11 @@
 // window that shipped-fix records, General and the minimum decide. It exits 1 where the head's
 // files decide no plan or the plan refuses the module, and 2 on a usage error or a records file it
 // cannot read.
+//
+// packages/envoy/scripts/forced-order.test.sh runs forced-order.sh and this command on fixture
+// checkouts; it needs go, jq and GNU patch. The hook fixtures of 2.15.6 and 2.15.7 keep the
+// member's diff, and 2.15.6-rc.1 has a hook set, so only the rules of forced-order.sh and the
+// planner skip the source read of the first two and refuse the third as build (2).
 package main
 
 import (

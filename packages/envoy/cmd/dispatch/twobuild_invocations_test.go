@@ -98,7 +98,7 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	})
 
 	t.Run("the older state route cannot lose the reason", func(t *testing.T) {
-		mixedBuildRequireStateAcross(t, older, on, project)
+		mixedBuildRequireStateAcross(t, builds, older, on, project)
 	})
 
 	stop(t, older)
@@ -186,7 +186,7 @@ func TestPlainAndInvocationStepKeysStaySeparateAcrossBuilds(t *testing.T) {
 	}
 
 	t.Run("the moving previous release reads reason-bearing events", func(t *testing.T) {
-		mixedBuildRequireStateAcross(t, previous, current, project)
+		mixedBuildRequireStateAcross(t, builds, previous, current, project)
 	})
 }
 
@@ -257,7 +257,7 @@ func mixedBuildRequireMessageCount(t *testing.T, reader *dispatchProcess, issue,
 	}
 }
 
-func mixedBuildRequireStateAcross(t *testing.T, older, current *dispatchProcess, project string) {
+func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, current *dispatchProcess, project string) {
 	t.Helper()
 	issue, _ := older.createIssueIn(t, project, "A reason survives the roll", "The spec.")
 	path := "/api/v2/issues/" + issue + "/state"
