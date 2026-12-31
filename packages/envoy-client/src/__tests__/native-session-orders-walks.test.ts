@@ -297,6 +297,12 @@ const orders = [
     order:
       "a message for a mode comes live → list is answered, and its topics have to wait → a message gets a second number → the host refuses the oldest → refuse is answered late",
   },
+  {
+    name: "a copy of a mailbox that was left asks for a read of its own, also while a read for an older word is out",
+    start: "idle",
+    order:
+      "a copy is stored, and its live copy is late → a copy comes live → mail is answered by another copy of the service → a late live copy comes with a damaged header → mail is answered from behind",
+  },
 ];
 
 for (const { name, start, order } of orders) {
