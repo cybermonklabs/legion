@@ -138,6 +138,8 @@ The old ones take nothing new, answer what they have begun, and close.
 After a loss, the service opens new ones at once, and tries again every 2 seconds.
 A write that NATS does not take for 5 seconds ends the connection, so that the service can open a new one.
 A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
+A connection can also end without a word, for example when its machine is gone.
+The hub notices that within 80 seconds (`infra/docs/nats-hub.md`) and can give a call to the dead connection until then, so more than one try can go unanswered in that time.
 It needs no listener to start, and the two can start in either order.
 
 The service creates no store.
