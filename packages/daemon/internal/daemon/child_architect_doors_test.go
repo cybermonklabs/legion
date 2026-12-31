@@ -169,6 +169,7 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
 	work.taskIssues, rig.queue = queue, queue
 	if taskNative {
+		sup.deps.CheckProcessStart = work.checkArchitectProcessStart
 		t.Cleanup(func() {
 			var plans, runs int
 			if err := pool.QueryRow(ctx, `select (select count(*) from plan_tasks), (select count(*) from step_starts)`).Scan(&plans, &runs); err != nil {
