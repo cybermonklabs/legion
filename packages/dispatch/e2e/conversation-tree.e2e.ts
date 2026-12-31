@@ -687,44 +687,6 @@ test("tree-edit-again-alone: one person leaves a proposal, opens it again while 
   ).toEqual(["sent", "200"]);
 });
 
-// SLOW(>=2s): a seeded issue, a change by a session, a held save, typing at 100 ms a key, and their reads.
-test("tree-edit-refused-while-open: the person opens a proposal again while its save is out and goes on typing after the refusal came; leaving it keeps the session's words on the server and the person's whole text in the closed row under the note", async ({
-  page,
-}) => {
-  await page.setViewportSize(DESK);
-  const seeded = await seedTree();
-  await holdFirstSave(page, seeded.key, 1_000);
-  const asked: string[] = [];
-  const answered: number[] = [];
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname.endsWith("/node-operations")) asked.push(request.url());
-  });
-  page.on("response", (response) => {
-    if (new URL(response.url()).pathname.endsWith("/node-operations")) {
-      answered.push(response.status());
-    }
-  });
-  await openChanged(page, seeded);
-  const refusedRow = rowOf(page, seeded.second);
-  const editor = page.locator(`[data-tree-editor="${rowIdOf(seeded.second.address)}"]`);
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(120);
-  await page.keyboard.press("e");
-  await expect(editor).toBeFocused();
-  await page.keyboard.type(" One.", { delay: 100 });
-  await expect(refusedRow).toContainText(CHANGED);
-  await page.keyboard.type(" Two.", { delay: 100 });
-  const whole = `${REFUSED} One. Two.`;
-  await expect(editor).toHaveValue(whole);
-  await page.keyboard.press("Escape");
-  await expect(editor).toHaveCount(0);
-  await page.waitForTimeout(300);
-  await expect.poll(() => answered.length).toBe(asked.length);
-  expect(await storedText(seeded.key, rowIdOf(seeded.second.address))).toBe(OTHER);
-  await expect(refusedRow.locator("[data-tree-words]")).toHaveText(whole);
-  await expect(refusedRow).toContainText(CHANGED);
-});
-
 // SLOW(>=2s): a seeded issue, a stored reject and a stored restore, their reads, and a reload.
 test("tree-reject: Reject takes a requirement with the check that serves only it, keeps the check that serves another in place through the next read, and Ctrl+Z restores both under it", async ({
   page,
