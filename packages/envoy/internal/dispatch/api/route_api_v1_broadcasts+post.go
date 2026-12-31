@@ -15,7 +15,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).createBroadcast(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
 	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
 		return broadcastReplay(&server{Server: apiMoveServer})
 	},

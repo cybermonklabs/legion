@@ -3,7 +3,6 @@
 package apitest
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -12,11 +11,9 @@ import (
 
 func E4Rename(t *testing.T, issue, title string, needs ...int) agentwire.PlanChange {
 	t.Helper()
-	args, err := json.Marshal(map[string]string{"issue": issue, "title": title})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: args, Needs: needs}
+	change := CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": title})
+	change.Needs = needs
+	return change
 }
 
 func E4IssueTitle(t *testing.T, mux http.Handler, issue, login, want string) {

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Undo of a command-bar run lists a row whose route has no Undo, such as a broadcast, as "sent, not
+  undone" instead of leaving it out, and a second Undo gives the same line. A broadcast the person
+  approves is one row and sends one broadcast, even when the run repeats.
+time: 2026-12-30T13:39:27Z
+custom:
+    Issue: INFRA-1588

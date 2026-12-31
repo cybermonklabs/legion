@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -85,7 +86,7 @@ type BroadcastTargetFieldsForTest struct {
 
 type BroadcastTargetForTest = broadcastTarget
 
-var BuildGoingCatalogueForTest = buildGoingCatalogue
+var CallerKindNameForTest = callerKindName
 
 var CallerHeaderValueForTest = callerHeaderValue
 
@@ -266,6 +267,8 @@ type GoingConversationReadForTest = goingConversationRead
 func GoingConversationReadGoingConversationForTest(v *goingConversationRead) goingConversation {
 	return v.goingConversation
 }
+
+type GoingApprovalModeForTest = goingApprovalMode
 
 const GoingGoneBatchForTest = goingGoneBatch
 
@@ -529,7 +532,7 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
-	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
+	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, GoingAPI: f.GoingAPI, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
 func NewStateTargetForTest(f core.StateTargetFieldsForTest) *stateTarget {

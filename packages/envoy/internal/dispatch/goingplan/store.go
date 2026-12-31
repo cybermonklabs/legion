@@ -34,7 +34,7 @@ func readGoingPlan(ctx context.Context, q planQueryer, run, login string, step *
 			where p.run_id = $1::uuid and r.author_login = $2 and ($3::integer is null or p.step = $3)
 			order by p.plan desc limit 1
 		)
-		select p.plan, p.state, p.summary, p.version, p.mode, n.row, n.state, n.change, n.needs, n.shown
+		select p.plan, p.state, p.summary, p.version, p.mode, n.row, n.state, n.change, n.needs, n.shown, n.review
 		from latest p join going_plan_rows n on n.run_id = $1::uuid and n.plan = p.plan
 		order by n.row`, run, login, step)
 	if err != nil {
@@ -69,7 +69,7 @@ func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	var r Row
 	var change storedChange
 	err := row.Scan(&plan.Number, &plan.State, &plan.Summary, &plan.Version, &plan.Mode,
-		&r.Number, &r.State, &change, &r.Needs, &r.Observation)
+		&r.Number, &r.State, &change, &r.Needs, &r.Observation, &r.Review)
 	r.Tool, r.Class, r.Arguments = change.Tool, change.Class, change.Arguments
 	return r, err
 }

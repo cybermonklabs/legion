@@ -28,9 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once " +
 			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
 			"another project.",
-		Handler:     (&server{Server: s}).putLegionFence,
-		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
-		Resource:    "fence", Kind: core.KindSingletonForAPI,
+		Handler:  (&server{Server: s}).putLegionFence,
+		Resource: "fence", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putLegionFenceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,

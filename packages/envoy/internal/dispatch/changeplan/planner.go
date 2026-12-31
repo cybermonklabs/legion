@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -59,7 +62,9 @@ type Filter struct {
 	Open       bool
 }
 
-// Source reads for the person whose request it is, asks the two models, and shows each step.
+// Source reads for the person whose request it is, asks the two models, and shows each step. Read
+// answers a read the catalogue offers, at path with query, as the person, and whether it found what
+// the path names.
 type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
@@ -68,18 +73,23 @@ type Source interface {
 	Text(ctx context.Context, key string) (string, error)
 	People(ctx context.Context) ([]Person, error)
 	Projects(ctx context.Context) ([]string, error)
+	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Write(ctx context.Context, system, input string) (string, error)
 	Note(ctx context.Context, label string) error
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
-// conversation, the oldest first.
+// conversation, the oldest first. Path is the page's path, Block the block selected on it, and
+// Session the agent session shown on it.
 type Request struct {
 	Words   string
 	Earlier []Turn
 	Issue   string
 	Project string
+	Path    string
+	Block   string
+	Session string
 	Person  string
 	Now     time.Time
 }
@@ -154,11 +164,17 @@ func Unfound(key string) string {
 	return "I cannot find " + key + ". Which issue do you mean?"
 }
 
+// Plan plans the issue changes that request asks for: the issues it creates, and the fields and
+// claims of those that exist.
 func Plan(ctx context.Context, source Source, request Request) (Outcome, error) {
+	return planIssues(ctx, source, request, false)
+}
+
+func planIssues(ctx context.Context, source Source, request Request, beside bool) (Outcome, error) {
 	latest, typed := issueKeys(request.Words), request.Words
 	words, said, done := request.whole()
 	request.Words = words
-	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done,
+	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, beside: beside,
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{}}
 	proposal, err := p.plan()
 	var asked askError
@@ -177,6 +193,7 @@ type planner struct {
 	request   Request
 	typed     string
 	said      string
+	beside    bool
 	planned   map[string]bool
 	waits     map[string][]string
 	freed     map[string][]string
@@ -206,11 +223,14 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !asked.changes() && p.beside {
+		return nil, nil
+	}
 	if !asked.changes() {
 		return nil, askError{question: "I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?", none: true}
 	}
-	if asked.beyond {
-		if err := p.source.Note(p.ctx, "Left out: I cannot write comments, messages or specs, or delete anything, yet"); err != nil {
+	if asked.beyond && !p.beside {
+		if err := p.source.Note(p.ctx, "Left out: what the request asks beside changes to issues, for which I found no write"); err != nil {
 			return nil, err
 		}
 	}
@@ -234,24 +254,35 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	switch count := len(p.changes); {
-	case count == 0 && len(p.empty) != 0:
+	case count == 0 && len(p.empty) != 0 && !p.beside:
 		return nil, ask("%s", strings.Join(p.empty, " "))
+	case count == 0 && len(p.empty) != 0:
+		return nil, p.noteEmpty()
 	case count == 0 && len(p.targets) == 0:
 		return nil, ask("Which issue do you mean?")
+	case count == 0 && p.beside:
+		return nil, p.source.Note(p.ctx, "Left out: I found nothing to change on "+joined(p.targets))
 	case count == 0:
 		return nil, ask("I found nothing to change on %s. What should be different?", joined(p.targets))
 	case count > goingplan.MaxRows:
 		return nil, ask("That is %d changes, and one plan holds %d. Which issues come first?", count, goingplan.MaxRows)
 	}
-	for _, empty := range p.empty {
-		if err := p.source.Note(p.ctx, "Left out: "+strings.TrimSuffix(empty, ".")); err != nil {
-			return nil, err
-		}
+	if err := p.noteEmpty(); err != nil {
+		return nil, err
 	}
 	if err := p.noteUnplanned(asked); err != nil {
 		return nil, err
 	}
 	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, nil
+}
+
+func (p *planner) noteEmpty() error {
+	for _, empty := range p.empty {
+		if err := p.source.Note(p.ctx, "Left out: "+strings.TrimSuffix(empty, ".")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *planner) read() error {
@@ -348,33 +379,54 @@ func misanswered(questions map[string]agentloop.Question, found answers) string 
 	return ""
 }
 
-func (p *planner) change(tool string, arguments map[string]any, needs ...int) error {
+const issuesPath = "/api/v2/issues"
+
+func (p *planner) update(key string, body map[string]any, needs ...int) error {
+	return p.call(http.MethodPatch, issuesPath+"/"+key, body, needs...)
+}
+
+func (p *planner) call(method, path string, body map[string]any, needs ...int) error {
+	arguments := map[string]any{"method": method, "path": path}
+	if body != nil {
+		arguments["body"] = body
+	}
 	raw, err := json.Marshal(arguments)
 	if err != nil {
 		return err
 	}
-	p.changes = append(p.changes, agentwire.PlanChange{Tool: tool, Arguments: raw, Needs: needs})
-	p.planned[tool] = true
-	for name := range arguments {
-		if tool != "dispatch_issue" || name != "title" {
+	p.changes = append(p.changes, agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: raw, Needs: needs})
+	if strings.HasSuffix(path, "/claim") {
+		p.planned["claim"] = true
+	}
+	for name := range body {
+		if method != http.MethodPost || name != "title" {
 			p.planned[name] = true
 		}
 	}
 	return nil
 }
 
+func changedIssue(change agentwire.PlanChange) string {
+	var call struct {
+		Method string `json:"method"`
+		Path   string `json:"path"`
+	}
+	_ = json.Unmarshal(change.Arguments, &call)
+	if call.Method == http.MethodPost && call.Path == issuesPath {
+		return ""
+	}
+	key, _, _ := strings.Cut(strings.TrimPrefix(call.Path, issuesPath+"/"), "/")
+	return key
+}
+
 func (p *planner) summary() string {
 	touched := map[string]bool{}
 	created := 0
 	for _, change := range p.changes {
-		var arguments struct {
-			Issue string `json:"issue"`
-		}
-		_ = json.Unmarshal(change.Arguments, &arguments)
-		if arguments.Issue == "" {
+		if key := changedIssue(change); key == "" {
 			created++
 		} else {
-			touched[arguments.Issue] = true
+			touched[key] = true
 		}
 	}
 	var parts []string
@@ -382,7 +434,7 @@ func (p *planner) summary() string {
 		parts = append(parts, "File "+counted(created, "issue"))
 	}
 	if len(touched) != 0 {
-		keys := slices.Sorted(mapsKeys(touched))
+		keys := slices.Sorted(maps.Keys(touched))
 		verb := "Change "
 		if created != 0 {
 			verb = "change "

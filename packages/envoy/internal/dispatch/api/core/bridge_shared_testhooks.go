@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -510,9 +512,7 @@ func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnotePa
 
 var NestedBlocksForTest = nestedBlocks
 
-type GoingActionV2ForTest = GoingActionV2
-
-const GoingCataloguePathForTest = GoingCataloguePath
+var GoingAnswerCodeForTest = GoingAnswerCode
 
 type GoingEventForTest = GoingEvent
 
@@ -731,8 +731,6 @@ const MeaningOneProjectJoinedForTest = meaningOneProjectJoined
 
 type MeaningProjectScopeForTest = meaningProjectScope
 
-var MembersDeclaredByForTest = MembersDeclaredBy
-
 const MessageDeliveryColumnsForTest = MessageDeliveryColumns
 
 type MessageRecoveryForTest = MessageRecovery
@@ -763,6 +761,10 @@ func NewCheckStatePullRequestForTest(f CheckStatePullRequestFieldsForTest) *chec
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
+}
+
+func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
+	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
 
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
@@ -1203,7 +1205,7 @@ var RouteRegistryRowBuildersForTest = (*routeRegistry).RowBuilders
 
 const RouteRosterQueryForTest = routeRosterQuery
 
-func RouteRouteForTest(v *Route) *ApiRoute { return &v.Route }
+func RouteRouteForTest(v *Route) ApiRoute { return v.Route }
 
 type RouteRowForTest = RouteRow
 
@@ -1405,6 +1407,7 @@ type ServerFieldsForTest struct {
 	BroadcastResolveBudget time.Duration
 	DeploysRefusal         string
 	Deps                   Deps
+	GoingAPI               goingapi.Catalogue
 	Lifetime               context.Context
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader

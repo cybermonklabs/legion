@@ -70,7 +70,7 @@ func (s *server) goingRunFor(ctx context.Context, run goingrun.Run, caller model
 	if plan != nil {
 		reader, err := s.GoingPlanReader(ctx, pool, caller)
 		if err == nil {
-			err = reader.ReleaseForAPI(ctx, plan)
+			err = reader.Release(ctx, plan)
 		}
 		if err == nil {
 			err = reader.TellForAPI(ctx, plan)

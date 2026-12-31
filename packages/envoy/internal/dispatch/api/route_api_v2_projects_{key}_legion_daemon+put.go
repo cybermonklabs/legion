@@ -19,11 +19,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This " +
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
-		Handler:     (&server{Server: s}).putLegionSetting,
-		GoingExempt: core.GoingWriteNoToolYet,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putLegionSettingInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: legion.Settings{}},
-		Scope:       core.ScopeDeploymentForAPI,
-		OfINFRA979:  true,
+		Handler:    (&server{Server: s}).putLegionSetting,
+		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putLegionSettingInput{}},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: legion.Settings{}},
+		Scope:      core.ScopeDeploymentForAPI,
+		OfINFRA979: true,
 	}
 })

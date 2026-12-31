@@ -54,10 +54,6 @@ var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
 
 var BrokerSignInsCallForTest = brokerSignInsCall
 
-var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
-
-var CallerKindNameForTest = callerKindName
-
 var CallerRuleAlternativeForTest = callerRuleAlternative
 
 var CallerRuleRefusalsForTest = callerRuleRefusals

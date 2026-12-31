@@ -15,9 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).putUserAgentState(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=agent", "id={session_id}"),
-	WriteClass:  core.ScopeSessionForAPI,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=agent", "id={session_id}"),
+	WriteClass: core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.UserAgentState{}, Request: userAgentStateInput{},
 	},

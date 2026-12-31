@@ -16,8 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).putSpecSource(arg0, arg1)
 	},
-	GoingExempt: goingWriteSpecSources,
-	WriteClass:  core.ScopeProjectForAPI,
+	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.SpecSource{}, Request: putSpecSourceInput{},
 	},
