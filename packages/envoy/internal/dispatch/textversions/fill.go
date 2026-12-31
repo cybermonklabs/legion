@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -53,6 +54,9 @@ const (
 	// more for each MB of text the batch holds.
 	batchStatementBase  = 10 * time.Second
 	batchStatementPerMB = time.Second
+	// maxGaveWay is how many batches in a row give way before the pass fails: with the server's
+	// default deadlock_timeout they wait 5 s in all, as long as a batch waits for its cursor row.
+	maxGaveWay = 20
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
 	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
@@ -73,11 +77,13 @@ var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 const fillHoldName = "search-text-versions-fill"
 
 // The lines of the fill's batches that tests and measurements read: each batch's (filler.record),
-// each re-read batch's, and that of a batch that found the event log reset under the cursor.
+// each re-read batch's, that of the first batch in a row that gave way to another transaction, and
+// that of a batch that found the event log reset under the cursor.
 const (
-	batchMessage  = "dispatch: the keyword fill wrote a batch"
-	rereadMessage = "dispatch: the keyword fill read again what a fill of a lower rules version passed over"
-	resetMessage  = "dispatch: the event log was reset under the keyword fill's cursor; the fill emptied its table and starts again from the first event"
+	batchMessage   = "dispatch: the keyword fill wrote a batch"
+	rereadMessage  = "dispatch: the keyword fill read again what a fill of a lower rules version passed over"
+	gaveWayMessage = "dispatch: a batch of the keyword fill gave way to a transaction that holds a stored version; it runs again"
+	resetMessage   = "dispatch: the event log was reset under the keyword fill's cursor; the fill emptied its table and starts again from the first event"
 )
 
 type txBeginner interface {
@@ -208,18 +214,31 @@ func (f *filler) Pass(ctx context.Context) (int64, error) {
 // safe, and answers whether the horizon must be read again, the log having been reset. A re-read
 // batch (rereadBatch) is followed by the next batch whatever it read, after its rest: the batches
 // of the re-read run until one raises the rules version, and then the batches of the events above
-// the cursor.
+// the cursor. A batch that gave way runs again after its rest, maxGaveWay times in a row at most.
 func (f *filler) batchesTo(ctx context.Context, safe int64) (bool, error) {
+	gaveWay := 0
 	for {
 		if f.pause != nil {
 			if err := f.pause(ctx); err != nil {
 				return false, err
 			}
 		}
+		started := f.clock.Now()
 		result, err := f.batch(ctx, safe)
 		if result.events > 0 || result.reread {
 			f.record(result)
 		}
+		if result.gaveWay && gaveWay < maxGaveWay {
+			gaveWay++
+			if gaveWay == 1 {
+				f.logger.Info(gaveWayMessage, "events_above", result.cursor)
+			}
+			if err := f.rest(ctx, f.clock.Now().Sub(started)); err != nil {
+				return false, err
+			}
+			continue
+		}
+		gaveWay = 0
 		switch {
 		case err != nil:
 			return false, err
@@ -262,6 +281,9 @@ type batchResult struct {
 	// oldHorizon one that found the horizon above the log's newest id, read from a log since
 	// reset, and wrote nothing.
 	reset, oldHorizon bool
+	// gaveWay is a batch that wrote nothing because another transaction held a stored version it
+	// writes to for longer than giveWaySQL waits.
+	gaveWay bool
 	// reread is a re-read batch (rereadBatch): events is then how many events of the types it
 	// reads it read, from first, rows the versions it decided of those it read again, redone
 	// the rows it decided again and changed, and raised whether it read everything and raised the
@@ -282,6 +304,15 @@ const (
 	// counted its bytes ($1), before its insert, the statement that makes the vectors; a batch
 	// that holds no text keeps the time batchBoundsQuery set, which is the same.
 	batchStatementQuery = `select set_config('statement_timeout', $1, true)`
+	// giveWaySQL makes a statement wait for a lock for a quarter of deadlock_timeout at most. A save
+	// can hold a stored version that a batch writes the end of, and then wait for one the batch
+	// holds. The batch then gives way before the server looks for a deadlock, so the save is never
+	// the one it cancels.
+	giveWaySQL = `set_config('lock_timeout',
+		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
+	// batchWriteQuery is batchStatementQuery for the statements that write stored versions, under
+	// giveWaySQL.
+	batchWriteQuery = `select set_config('statement_timeout', $1, true), ` + giveWaySQL
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
 	// one after the other: the second reads the cursor the first moved. It reads the rules
 	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
@@ -457,8 +488,8 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	}
 	unreadable := err
 	read = read[:n]
-	if got.Bytes > 0 {
-		if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(got.Bytes)); err != nil {
+	if len(got.Versions) > 0 {
+		if _, err := tx.Exec(ctx, batchWriteQuery, statementTimeout(got.Bytes)); err != nil {
 			return batchResult{}, fmt.Errorf("keyword fill: bound the batch's statements: %w", err)
 		}
 	}
@@ -478,7 +509,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		result.first, result.cursor, eventAt = read[0].ID, last.ID, &last.CreatedAt
 	}
 	if err := insertVersions(ctx, tx, f.reads, got.Versions, false); err != nil {
-		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
+		return batchResult{gaveWay: lockNotAvailable(err), cursor: row.event}, fmt.Errorf("keyword fill: %w", err)
 	}
 	reach, computed, err := store.ComputeTextVersionsReach(ctx, tx, result.cursor, f.reachMargin)
 	if err != nil {
@@ -579,6 +610,10 @@ func versionReadsOf(form versions.Form) *versionReads {
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
 // The rows go in newest first: the insert's trigger then finds the version after each one already
 // written and gives the row its end, where in the other order each row would be written once more.
+func lockNotAvailable(err error) bool {
+	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
+}
+
 func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
 	if len(versions) == 0 {
 		return nil

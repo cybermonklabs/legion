@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -499,9 +500,8 @@ func TestTheFillOfTheEndsRestsForItsLogAndGivesWayToEvents(t *testing.T) {
 	}
 }
 
-func TestTheFillOfTheEndsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *testing.T) {
-	t.Parallel()
-	database := storeWithoutEnds(t)
+func noteLockWaits(t *testing.T, database *store.Store) {
+	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
 		create table public.lock_waits (allowed interval, deadlock_looked_for interval);
 		create function public.note_lock_wait() returns trigger language plpgsql as $$
@@ -513,6 +513,24 @@ func TestTheFillOfTheEndsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *te
 		  for each statement execute function public.note_lock_wait()`); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func requireShortLockWaits(t *testing.T, database *store.Store) {
+	t.Helper()
+	var batches, tooLong int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where allowed = '0' or allowed > deadlock_looked_for / 2) from public.lock_waits`).
+		Scan(&batches, &tooLong); err != nil {
+		t.Fatal(err)
+	}
+	if batches == 0 || tooLong != 0 {
+		t.Errorf("%d of %d batches wait for a row until the server looks for a deadlock or longer", tooLong, batches)
+	}
+}
+
+func TestTheFillOfTheEndsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *testing.T) {
+	t.Parallel()
+	database := storeWithoutEnds(t)
+	noteLockWaits(t, database)
 	writer, _ := textversionstest.BeginTransaction(t, database)
 	if _, err := writer.Exec(t.Context(), `select from search_text_versions where ended_at = 'infinity' and event_seq = 1 for update`); err != nil {
 		t.Fatal(err)
@@ -532,16 +550,41 @@ func TestTheFillOfTheEndsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *te
 		t.Fatal(err)
 	}
 	fill.AwaitLine(t, wroteEndsMessage)
-	var batches, tooLong int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where allowed = '0' or allowed > deadlock_looked_for / 2) from public.lock_waits`).
-		Scan(&batches, &tooLong); err != nil {
-		t.Fatal(err)
-	}
-	if batches == 0 || tooLong != 0 {
-		t.Errorf("%d of %d batches wait for a row until the server looks for a deadlock or longer", tooLong, batches)
-	}
+	requireShortLockWaits(t, database)
 	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
 		t.Errorf("%d versions have a wrong end once the fill has logged that it wrote them", wrong)
+	}
+}
+
+func TestABatchOfEventsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	noteLockWaits(t, database)
+	broker, comment := events.NewBroker(), uuid.NewString()
+	write := func(eventType, body string) (event int64) {
+		textversionstest.Commit(t, database, func(tx pgx.Tx) {
+			event = appendCommentEvent(t, tx, broker, eventType, comment, body, textversionstest.TransactionStart(t, tx))
+		})
+		return event
+	}
+	created := write("comment.created", "The signing keys rotate on Monday.")
+	fill := startFill(t, database, nil, true)
+	textversionstest.AwaitRows(t, database, []int64{created}, nil)
+	writer, _ := textversionstest.BeginTransaction(t, database)
+	if _, err := writer.Exec(t.Context(), `select from search_text_versions where id = $1 for update`, comment); err != nil {
+		t.Fatal(err)
+	}
+	edited := write("comment.edited", "The signing keys rotate on Friday.")
+	fill.Wake()
+	fill.AwaitLine(t, gaveWayMessage)
+	if err := writer.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	textversionstest.AwaitRows(t, database, []int64{edited}, nil)
+	requireShortLockWaits(t, database)
+	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
+		t.Errorf("%d versions have a wrong end after the batch gave way", wrong)
 	}
 }
 
