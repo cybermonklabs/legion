@@ -489,15 +489,15 @@ func TestARefreshHourReadsEachAppsInstallationsOnceInFiveMinutes(t *testing.T) {
 			}
 		case 40:
 			t.Logf("path tick that mints, the list five minutes old (minute 40): %s", tick.calls)
-			if want := (heldCounts{list: 2, mint: 9}); tick.calls != want {
-				t.Errorf("minute 40: GitHub got %s, want %s: one list per App and the nine leases minted on its grants", tick.calls, want)
+			if want := (heldCounts{list: 2, grant: 9, mint: 9}); tick.calls != want {
+				t.Errorf("minute 40: GitHub got %s, want %s: one list per App, and each of the nine leases read and minted as main does", tick.calls, want)
 			}
 		}
 		hour.add(tick.calls)
 	}
 	t.Logf("path refresh hour, minutes 0-59: %s", hour)
-	if want := (heldCounts{list: 24, mint: 18, app: 2, user: 2}); hour != want {
-		t.Errorf("over the hour GitHub got %s, want %s: each App's list once in five minutes", hour, want)
+	if want := (heldCounts{list: 24, grant: 18, mint: 18, app: 2, user: 2}); hour != want {
+		t.Errorf("over the hour GitHub got %s, want %s: each App's list once in five minutes, and each mint as main sends it", hour, want)
 	}
 	heldSameMints(t, "the hour", r.github.minted(), heldScopes(2))
 }
@@ -518,8 +518,8 @@ func TestANewInstallationIsFoundAtItsFirstNeed(t *testing.T) {
 	if bundle := tick.bundles["implementer initech/tool"]; bundle.Default != "initech" || !tick.holds("implementer initech/tool", "initech") {
 		t.Errorf("the first pod on initech got %q with default %q, want initech's directory as its default", bundle.DirNames(), bundle.Default)
 	}
-	if want := (heldCounts{list: 1, mint: 1}); tick.calls != want {
-		t.Errorf("the first need of initech's installation sent %s, want %s: the list read again once and the lease minted on its grant", tick.calls, want)
+	if want := (heldCounts{list: 1, grant: 1, mint: 1}); tick.calls != want {
+		t.Errorf("the first need of initech's installation sent %s, want %s: the list read again once, and the lease read and minted", tick.calls, want)
 	}
 	heldSameMints(t, "the first need", r.github.minted(), []heldMint{{installation: "204", permissions: heldImplementWrite()}})
 
@@ -553,8 +553,8 @@ func TestAnInstallationNoPodNeedsIsFoundWithinFiveMinutes(t *testing.T) {
 	if found == 0 {
 		t.Errorf("umbrella's installation reached no bundle in five minutes")
 	}
-	if want := (heldCounts{list: 2, mint: 2}); window != want {
-		t.Errorf("minutes 1-5 sent %s, want %s: each App's list once, at minute 5, and umbrella's two leases", window, want)
+	if want := (heldCounts{list: 2, grant: 2, mint: 2}); window != want {
+		t.Errorf("minutes 1-5 sent %s, want %s: each App's list once, at minute 5, and umbrella's two leases read and minted", window, want)
 	}
 	heldSameMints(t, "minutes 1-5", r.github.minted(), []heldMint{
 		{installation: "304", permissions: heldReviewWrite()}, {installation: "304", permissions: heldRead()},
@@ -579,10 +579,10 @@ func TestTheControllerFindsANewInstallationOfItsOwnerAtOnce(t *testing.T) {
 	if bundle := tick.bundles[heldController]; bundle.Default != "umbrella" {
 		t.Errorf("the controller asking for umbrella at minute 2 got %q with default %q, want umbrella", bundle.DirNames(), bundle.Default)
 	}
-	if want := (heldCounts{list: 1, mint: 1}); tick.calls != want {
-		t.Errorf("minute 2 sent %s, want %s: the list read again once for the controller's owner", tick.calls, want)
+	if want := (heldCounts{list: 1, grant: 1, mint: 1}); tick.calls != want {
+		t.Errorf("minute 2 sent %s, want %s: the list read again once for the controller's owner, and its lease read and minted", tick.calls, want)
 	}
-	if want := (heldCounts{list: 1, grant: 1, mint: 2}); window != want {
+	if want := (heldCounts{list: 1, grant: 2, mint: 2}); window != want {
 		t.Errorf("minutes 2-3 sent %s, want %s", window, want)
 	}
 	if !next.holds("reviewer acme/widgets", "umbrella") {
@@ -638,8 +638,8 @@ func TestARemovedInstallationLeavesAtItsNextFailedMint(t *testing.T) {
 			t.Errorf("the %s bundle holds %q after sjawhar's installation answered 404, want acme and globex", slot, dirs)
 		}
 	}
-	if want := (heldCounts{list: 2, mint: 9}); tick.calls != want {
-		t.Errorf("minute 40:30 sent %s, want %s: the 404 for sjawhar, the implement list read again once, and the review App's aged list", tick.calls, want)
+	if want := (heldCounts{list: 2, grant: 9, mint: 8}); tick.calls != want {
+		t.Errorf("minute 40:30 sent %s, want %s: the 404 for sjawhar's read, the implement list read again once, and the review App's aged list", tick.calls, want)
 	}
 	want := heldScopes(1)
 	want = slices.DeleteFunc(want, func(mint heldMint) bool { return mint.installation == "203" })
@@ -716,7 +716,7 @@ func heldNarrowed() map[string]string {
 	return map[string]string{"contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write"}
 }
 
-func TestAMintAsksForTheGrantGitHubListsAfterItChanged(t *testing.T) {
+func TestAMintAsksForTheGrantAfterItChanged(t *testing.T) {
 	t.Parallel()
 	r := newHeldRig(t)
 	r.tickAt(0).built(t)
@@ -726,35 +726,63 @@ func TestAMintAsksForTheGrantGitHubListsAfterItChanged(t *testing.T) {
 	tick := r.tickAt(40 * time.Minute)
 	tick.built(t)
 	t.Logf("path permissions change, the next mint (minute 40): %s", tick.calls)
-	if want := (heldCounts{list: 2, mint: 9}); tick.calls != want {
-		t.Errorf("minute 40 sent %s, want %s", tick.calls, want)
+	if want := (heldCounts{list: 2, grant: 9, mint: 9}); tick.calls != want {
+		t.Errorf("minute 40 sent %s, want %s: each lease read and minted as main does", tick.calls, want)
 	}
 	want := heldScopes(1)
 	want[0] = heldMint{installation: "201", permissions: heldNarrowed()}
 	heldSameMints(t, "minute 40", r.github.minted(), want)
 }
 
-func TestAGrantNarrowedAfterTheListIsReadOnceAndMintedAsMainDoes(t *testing.T) {
-	t.Parallel()
+func heldOneBundle(t *testing.T, removed ...string) *heldRig {
+	t.Helper()
 	r := newHeldRig(t)
-	r.tickAt(0).built(t)
-	r.github.minted()
+	for _, id := range removed {
+		r.github.remove(heldImplement, id)
+	}
+	r.slots = []heldSlot{{claim.RoleImplementer, "acme/widgets"}}
+	r.controller = ""
+	return r
+}
 
-	r.clock.set(40 * time.Minute)
-	if _, err := r.tokens.InstalledOwners(context.Background(), Implement); err != nil {
-		t.Fatalf("the implement App's installations at minute 40: %v", err)
+func (g *heldGitHub) afterTheNextListing(change func()) {
+	var once sync.Once
+	g.answerListings(func(http.ResponseWriter) int {
+		once.Do(change)
+		return http.StatusOK
+	})
+}
+
+func TestAGrantNarrowedBetweenATicksListAndItsMintCostsWhatMainSends(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		rig    func(t *testing.T) *heldRig
+		want   heldCounts
+		minted []heldMint
+		main   int
+	}{
+		{"one bundle", func(t *testing.T) *heldRig { return heldOneBundle(t, "202", "203") },
+			heldCounts{list: 1, grant: 1, mint: 1}, []heldMint{{installation: "201", permissions: heldNarrowed()}}, 3},
+		{"four sandboxes and the controller", newHeldRig,
+			heldCounts{list: 2, grant: 9, mint: 9}, append([]heldMint{{installation: "201", permissions: heldNarrowed()}}, heldScopes(1)[1:]...), 23},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := tc.rig(t)
+			r.tickAt(0).built(t)
+			r.github.minted()
+
+			r.github.afterTheNextListing(func() { r.github.grant("201", heldNarrowed()) })
+			tick := r.tickAt(40 * time.Minute)
+			tick.built(t)
+			t.Logf("path grant narrowed between the tick's list and its mint, %s (minute 40): %s", tc.name, tick.calls)
+			if tick.calls != tc.want {
+				t.Errorf("minute 40 sent %s, want %s: each lease read and minted, where main's code sends %d", tick.calls, tc.want, tc.main)
+			}
+			heldSameMints(t, "minute 40", r.github.minted(), tc.minted)
+		})
 	}
-	r.github.grant("201", heldNarrowed())
-	r.github.take()
-	tick := r.tickAt(40*time.Minute + 30*time.Second)
-	tick.built(t)
-	t.Logf("path permissions change after the list was read (minute 40:30): %s", tick.calls)
-	if want := (heldCounts{list: 1, grant: 1, mint: 10}); tick.calls != want {
-		t.Errorf("minute 40:30 sent %s, want %s: acme's refused exchange, one read of its grant and the exchange again", tick.calls, want)
-	}
-	want := heldScopes(1)
-	want[0] = heldMint{installation: "201", permissions: heldNarrowed()}
-	heldSameMints(t, "minute 40:30", r.github.minted(), want)
 }
 
 func TestAListingGitHubFailsCostsNothingWhileTheListIsYoung(t *testing.T) {
@@ -823,6 +851,9 @@ func TestARateRefusedMintListsNothingAgain(t *testing.T) {
 	if len(refused.failures) == 0 {
 		t.Errorf("minute 40 built every bundle while GitHub refused each mint for its rate")
 	}
+	if want := (heldCounts{list: 2, grant: 5, mint: 5}); refused.calls != want {
+		t.Errorf("minute 40 sent %s, want %s: one list per App, and each bundle's first lease read and refused once", refused.calls, want)
+	}
 	r.github.answerMints(nil)
 	next := r.tickAt(41 * time.Minute)
 	next.built(t)
@@ -852,7 +883,7 @@ func TestAMintGitHubRefusesForAnotherReasonIsSentOnce(t *testing.T) {
 		t.Errorf("minute 40 built %q, want every bundle refused as its first mint is", slices.Sorted(maps.Keys(tick.bundles)))
 	}
 	if want := (heldCounts{list: 2, grant: 5, mint: 5}); tick.calls != want {
-		t.Errorf("minute 40 sent %s, want %s: each refused exchange read its grant once and was not sent again with the same permissions", tick.calls, want)
+		t.Errorf("minute 40 sent %s, want %s: each bundle's first lease read its grant once and sent one exchange, as main does", tick.calls, want)
 	}
 }
 
@@ -881,8 +912,8 @@ func TestAnInstallationSuspendedAfterTheListIsLeftOutAsBefore(t *testing.T) {
 			t.Errorf("the %s bundle failed: %v", slot, err)
 		}
 	}
-	if want := (heldCounts{list: 2, grant: 1, mint: 9}); tick.calls != want {
-		t.Errorf("minute 40:30 sent %s, want %s: globex's refused exchange and one read of it, the globex implementer's read of the list, and the review App's list", tick.calls, want)
+	if want := (heldCounts{list: 2, grant: 9, mint: 8}); tick.calls != want {
+		t.Errorf("minute 40:30 sent %s, want %s: globex's read that finds the suspension, the globex implementer's read of the list, and the review App's list", tick.calls, want)
 	}
 
 	next := r.tickAt(41*time.Minute + 30*time.Second)
@@ -895,5 +926,83 @@ func TestAnInstallationSuspendedAfterTheListIsLeftOutAsBefore(t *testing.T) {
 	}
 	if want := (heldCounts{list: 1}); next.calls != want {
 		t.Errorf("minute 41:30 sent %s, want %s: the globex implementer's read of the list alone, and nothing asked of the suspended installation", next.calls, want)
+	}
+}
+
+func TestASuspensionBetweenATicksListAndItsMintCostsWhatMainSends(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		rig    func(t *testing.T) *heldRig
+		want   heldCounts
+		minted []heldMint
+		main   int
+	}{
+		{"one bundle", func(t *testing.T) *heldRig { return heldOneBundle(t, "202", "203") }, heldCounts{list: 1, grant: 1}, nil, 2},
+		{"four sandboxes and the controller", newHeldRig, heldCounts{list: 2, grant: 9, mint: 8}, heldScopes(1)[1:], 22},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := tc.rig(t)
+			r.tickAt(0).built(t)
+			r.github.minted()
+
+			r.github.afterTheNextListing(func() { r.github.suspend("201") })
+			tick := r.tickAt(40 * time.Minute)
+			t.Logf("path installation suspended between the tick's list and its mint, %s (minute 40): %s", tc.name, tick.calls)
+			for slot, err := range tick.failures {
+				if slot != "implementer acme/widgets" || !errors.Is(err, errInstallationSuspended) {
+					t.Errorf("the %s bundle failed with %v, want only the acme implementer failed, with the suspension main answers", slot, err)
+				}
+			}
+			if _, failed := tick.failures["implementer acme/widgets"]; !failed {
+				t.Errorf("the acme implementer, whose own owner is suspended, built %q", tick.bundles["implementer acme/widgets"].DirNames())
+			}
+			if tick.calls != tc.want {
+				t.Errorf("minute 40 sent %s, want %s: no exchange for the suspended installation, where main's code sends %d", tick.calls, tc.want, tc.main)
+			}
+			heldSameMints(t, "minute 40", r.github.minted(), tc.minted)
+		})
+	}
+}
+
+func TestAnOwnerRemovedWhileItsListIsKeptCostsMainsReinstallCheck(t *testing.T) {
+	t.Parallel()
+	without := func(mints []heldMint, id string) []heldMint {
+		return slices.DeleteFunc(mints, func(mint heldMint) bool { return mint.installation == id })
+	}
+	for _, tc := range []struct {
+		name           string
+		rig            func(t *testing.T) *heldRig
+		removed, owner string
+		want           heldCounts
+		minted         []heldMint
+		main           int
+	}{
+		{"one bundle", func(t *testing.T) *heldRig { return heldOneBundle(t, "203") }, "202", "globex",
+			heldCounts{list: 1, grant: 2, mint: 1}, []heldMint{{installation: "201", permissions: heldImplementWrite()}}, 3},
+		{"four sandboxes and the controller", newHeldRig, "203", "sjawhar",
+			heldCounts{list: 1, grant: 9, mint: 8}, without(heldScopes(1), "203"), 21},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := tc.rig(t)
+			r.tickAt(0).built(t)
+			r.tickAt(37 * time.Minute).built(t)
+			r.github.minted()
+
+			r.github.remove(heldImplement, tc.removed)
+			tick := r.tickAt(40 * time.Minute)
+			tick.built(t)
+			t.Logf("path owner removed while its list is kept, its lease due, %s (minute 40): %s", tc.name, tick.calls)
+			if tick.holds("implementer acme/widgets", tc.owner) {
+				t.Errorf("the acme implementer holds %q, want %s's removed installation left out", tick.bundles["implementer acme/widgets"].DirNames(), tc.owner)
+			}
+			if tick.calls != tc.want {
+				t.Errorf("minute 40 sent %s, want %s: the 404 for %s's read and main's reinstall check, the list read again, where main's code sends %d",
+					tick.calls, tc.want, tc.owner, tc.main)
+			}
+			heldSameMints(t, "minute 40", r.github.minted(), tc.minted)
+		})
 	}
 }
