@@ -907,3 +907,23 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "live_refused_line",
+    size = "large",
+    srcs = ["tests/answers-claude.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/answers-claude.test.ts",
+        "-t",
+        "'refuses their lines'",
+    ],
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = None,
+    services = ["nats"],
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["claude"],
+)
