@@ -135,7 +135,8 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	reads := &heldResultStatements{
 		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
+	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
 	path := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
@@ -145,7 +146,7 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	recording := apitest.StartResultRequest(handler, request)
 	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
 
-	failed := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
+	failed := testserver.RecordResult(t, otherProcess, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
 	if failed.Code != http.StatusCreated {
 		t.Fatalf("record the failure before the waiting pass: %d %s", failed.Code, failed.Body.String())
 	}
@@ -251,7 +252,8 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 		stop: t.Context().Done(),
 		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
+	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Unrelated saves during a pinned result", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -266,14 +268,14 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	}()
 
 	testwait.Receive(t, "the first result write to reach its owner lock", reads.held)
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nAn unrelated edit.\n")
+	apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecks+"\nAn unrelated edit.\n")
 	apitest.RequireIndexedAt(t, database, document, 2)
 	reads.release <- struct{}{}
 	var response *httptest.ResponseRecorder
 	select {
 	case response = <-done:
 	case <-reads.held:
-		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nA second unrelated edit.\n")
+		apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecks+"\nA second unrelated edit.\n")
 		apitest.RequireIndexedAt(t, database, document, 3)
 		reads.release <- struct{}{}
 		response = testwait.Receive(t, "the result after a second unrelated edit", done)
@@ -296,7 +298,8 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 		stop: t.Context().Done(),
 		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, Tracer: reads, DeferBlockIndexBlocks: blockBound})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clock, Tracer: reads, DeferBlockIndexBlocks: blockBound})
+	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Two edits need their index", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -312,9 +315,9 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	clock.Set(retryAt)
 	testwait.Receive(t, "the write to reach its owner lock after the wait", reads.held)
 
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecks)
 	apitest.RequireIndexedAt(t, database, document, 3)
-	apitest.UploadDocument(t, handler, owner, "verification.md", large)
+	apitest.UploadDocument(t, otherProcess, owner, "verification.md", large)
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
@@ -345,13 +348,14 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
 	const blockBound = 20
-	options := testserver.TestServerOptions{Tracer: reads, DeferBlockIndexBlocks: blockBound}
+	options := testserver.TestServerOptions{Settle: time.Hour, Tracer: reads, DeferBlockIndexBlocks: blockBound}
 	var clock *resultRetryClock
 	if restoreBeforeRetry && deferIndex {
 		clock = newResultRetryClock()
 		options.Clock = clock
 	}
-	handler, database, _ := testserver.NewTestServer(t, options)
+	handler, database, deps := testserver.NewTestServer(t, options)
+	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Pinned result during an edit", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -367,20 +371,20 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	recorded := apitest.StartResultRequest(handler, request)
 
 	testwait.Receive(t, "the result request to resolve the pin before the edit", reads.held)
-	apitest.UploadDocument(t, handler, owner, "verification.md", reworded)
+	apitest.UploadDocument(t, otherProcess, owner, "verification.md", reworded)
 	if deferIndex && !restoreBeforeRetry && apitest.BlockIndexVersion(t, database, document) != nil {
 		t.Fatal("the edited version should still owe its block index")
 	}
 	if restoreBeforeRetry {
-		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
+		apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecks)
 	}
 	reads.release <- struct{}{}
 	wantStatus, wantCode := http.StatusBadRequest, "UNKNOWN_CHECK"
 	if restoreBeforeRetry {
 		testwait.Receive(t, "the retry to resolve the restored words", reads.held)
-		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
+		apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecksReworded)
 		if deferIndex {
-			apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+large)
+			apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecks+large)
 			wantStatus, wantCode = http.StatusConflict, "BLOCK_INDEX_OWED"
 		}
 		reads.release <- struct{}{}
@@ -423,7 +427,7 @@ func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 
 func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
-		if query.SQL == store.OwnerLockStatement {
+		if query.SQL == store.OwnerLockTryStatement {
 			h.Hold(ctx)
 			break
 		}
