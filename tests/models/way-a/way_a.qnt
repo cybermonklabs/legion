@@ -2209,7 +2209,7 @@ module wayA {
     not(rsStaleAt(x._1, stale) and utime(log.lead.lost.get(x._1).uid) == x._2)
       and endLost(Set(), { ...NOREC, logId: log.id, seq: x._1, t: x._2 })
 
-  def rsFoundAt(x: (int, int), stale: bool): int =
+  def rsUidFoundAt(x: (int, int), stale: bool): int =
     val old = rsLogUid(x._1, stale)
     val now = rsLogUid(x._1, false)
     if (old > 0 and utime(old) == x._2) old else if (now > 0 and utime(now) == x._2) now else 0
@@ -2263,9 +2263,9 @@ module wayA {
     val lists = max2(from + 1, log.first).to(log.last).filter(q =>
       ent(q).kind == "list" and SESSIONS.exists(s => bkt.keys.get(s).e == ent(q).uid)).map(q => (q, utime(ent(q).uid)))
     val right = rsNamedAbove(from, cs).union(lists)
-      .filter(x => x._1 > from and rsFoundAt(x, stale) > 0).map(x => (x._1, rsFoundAt(x, stale)))
-    if (right == Set() or FAULT == "next-look-from-own-reads") me else rsNames(me, right)
-  pure def rsNames(me: Rep, right: Set[(int, int)]): Rep = { ...me, looked: false, named: me.named.union(right) }
+      .filter(x => x._1 > from and rsUidFoundAt(x, stale) > 0).map(x => (x._1, rsUidFoundAt(x, stale)))
+    if (right == Set() or FAULT == "next-look-from-own-reads") me else rsNamesAlso(me, right)
+  pure def rsNamesAlso(me: Rep, right: Set[(int, int)]): Rep = { ...me, looked: false, named: me.named.union(right) }
 
 
 
@@ -2281,7 +2281,7 @@ module wayA {
   def rsLimitRead(me: Rep, stale: bool): Rep =
     val n = rs.limit._2
     if (not(rsLimitDue) or FAULT == "limit-not-read" or rsLogUid(n, stale) == 0) me
-    else rsNames(me, Set((n, rsLogUid(n, stale))))
+    else rsNamesAlso(me, Set((n, rsLogUid(n, stale))))
 
 
 
@@ -2413,7 +2413,7 @@ module wayA {
     else
       val right = rsNamedBy(cs).filter(x => rsLogUid(x._1, false) > 0 and utime(rsLogUid(x._1, false)) == x._2)
         .map(x => (x._1, ent(x._1).uid))
-      if (right == Set()) me else rsNames(me, right)
+      if (right == Set()) me else rsNamesAlso(me, right)
 
 
 
