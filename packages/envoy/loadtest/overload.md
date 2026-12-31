@@ -20,7 +20,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 
 | Part | What it does |
 | --- | --- |
-| `prepare` | Builds both servers, writes and copies the made-up rows with the rig's own build, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. |
+| `prepare` | Builds both servers, writes and copies the made-up rows with the rig's own build, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. A second `prepare` goes on at the stage at which the first one stopped. |
 | `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
 | `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
 | `four` | Runs base, head, head and base at 90 % of that load. If the base misses in one, the load drops a step and the four run again. |
@@ -48,9 +48,12 @@ On a cluster, the pods' events and the readings come from its own records, in th
 
 - **One table.** Each try of a request carries a `User-Agent` of its own, so the judge joins what the client saw with the server's own request line.
 - **Response times** are the server's own. A try without a request line counts as slower than the limit.
-- **Failures** are counted for each try: a 5xx answer, a refusal or no answer.
+- **Failures** are counted for each try: a 5xx answer, a refusal, an answer that was cut, or no answer.
+- **A read that a second ask overtook** counts with its whole time, but not as a failure.
 - **Successful answers** are counted in the minute in which they arrive.
 - **A void run** is named with its reason, kept beside the others and made again once.
+- **The control** is the overload on the base, with the schedule that the head needed.
+  It has to fail line (e), or the half of (c) that asks for 90 % of the answers.
 
 ## What stands in for production
 

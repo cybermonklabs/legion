@@ -2,7 +2,8 @@
 # The overload check on one machine: two Dispatch servers of one build behind one address, Postgres,
 # the event bus and the load generator, each on CPUs of its own (overload.md says how to run it).
 #
-#   overload.sh prepare            build both servers, fill and copy the rows, make the credentials
+#   overload.sh prepare            build both servers, fill and copy the rows, make the credentials; a
+#                                  second prepare goes on at the stage at which the first one stopped
 #   overload.sh install base|head  set the rows back and start two servers of that build
 #   overload.sh run NAME RATE STEPS [loadgen run flags]
 #                                  one run of STEPS at RATE times the mix's hour, and its verdict
@@ -139,7 +140,7 @@ start_parts() {
 # The servers' environment is the one that stack.sh gives Dispatch, with ports and CPUs of their own.
 write_server_env() {
   local i pid var
-  LOADTEST_DISPATCH_ENV=$OV/broker.env LOADTEST_SERVER_CPUS=${CPU_LIST[server0]} "$here/stack.sh" start-dispatch "$OV/first-start.log"
+  LOADTEST_DISPATCH_ENV=$OV/broker.env "$here/stack.sh" start-dispatch "$OV/first-start.log"
   pid=$(cat "$ROOT/run/dispatch.pid")
   for i in 0 1; do
     (
@@ -159,9 +160,21 @@ write_server_env() {
 }
 server_port() { echo $(($(port pprof) + 40 + $1)); }
 
-cmd_prepare() {
-  [ -n "${OVERLOAD_BASE_SRC:-}" ] && [ -n "${OVERLOAD_HEAD_SRC:-}" ] || die "prepare needs OVERLOAD_BASE_SRC and OVERLOAD_HEAD_SRC"
-  local memory=${OVERLOAD_PG_MEMORY:-/dev/shm/overload-pg} taken started=$SECONDS
+# stage NAME COMMAND: runs one stage of prepare, unless an earlier prepare on this root ended it.
+stage() {
+  local name=$1
+  shift
+  if [ "$(state ".stages.$name")" = true ]; then
+    note "prepare: $name was done before"
+    return
+  fi
+  note "prepare: $name"
+  "$@"
+  state_set --arg n "$name" '.stages[$n] = true'
+}
+
+prepare_builds() {
+  local memory=${OVERLOAD_PG_MEMORY:-/dev/shm/overload-pg}
   mkdir -p "$RUNS" "$memory"
   [ -e "$ROOT/pg" ] || ln -s "$memory" "$ROOT/pg"
   # The rows are written and copied with the rig's own build: the copy knows the rig's schema, and the
@@ -180,14 +193,24 @@ checkpoint_timeout = 15min
 EOF
   build_server base "$OVERLOAD_BASE_SRC"
   build_server head "$OVERLOAD_HEAD_SRC"
+}
+
+# The pass that packs stored document versions stays off: the copy cannot repeat a packed version,
+# and on the copied rows the pass would keep the background busy for hours, on both builds.
+prepare_seed() {
   start_parts
-  # The pass that packs stored document versions stays off: the copy cannot repeat a packed version,
-  # and on the copied rows the pass would keep the background busy for hours, on both builds.
   printf '%s\n' DISPATCH_VERSION_PASS=off >"$OV/seed.env"
   LOADTEST_DISPATCH_ENV=$OV/seed.env "$here/stack.sh" seed
+}
+
+prepare_copy() {
+  local taken
   taken=$(jq -er .created_at "$ROOT/seed.meta.json")
   note "copying the seed ${OVERLOAD_MULTIPLE:-14} times"
   taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-copy -stack "$STACK" -database dispatch_seed -multiple "${OVERLOAD_MULTIPLE:-14}" -recovery-point "$taken" -out "$OV"
+}
+
+prepare_credentials() {
   (
     umask 077
     mkdir -p "$OV/secrets"
@@ -200,16 +223,28 @@ EOF
   "$LOADGEN" overload-credentials -stack "$STACK" -database dispatch_seed -copy "$OV/copy.json" -out "$OV/secrets" -lifetime 168h
   printf '%s\n' DISPATCH_VERSION_PASS=off "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:$(port envoy_proxy)" "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$OV/secrets/broker-account-token" >"$OV/broker.env"
   pg postgres -c 'drop database if exists dispatch' -c 'alter database dispatch_seed rename to dispatch'
+}
+
+prepare_environment() {
   start_parts
   write_server_env
-  note "taking the rows to the head's schema and waiting for the background work"
+}
+
+prepare_schema() {
+  stop_servers
   migrate head
   start_servers head
   wait_quiet "the head's first start on the copied rows"
   stop_servers
   migrate base
+}
+
+prepare_template() {
   pg dispatch -c 'vacuum analyze'
   pg postgres -c 'alter database dispatch rename to dispatch_seed'
+}
+
+prepare_record() {
   count_rows
   "$LOADGEN" replay-plan -source mix -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple 1 -session-multiple 1 -duration 1m >"$OV/plan.json"
   {
@@ -217,6 +252,14 @@ EOF
     tr ',' '\n' <<<"${OVERLOAD_LEFT_OUT:-}"
   } | awk 'NF' | sort -u >"$OV/left-out.txt"
   note "named before the first run as entries that the rig cannot send: $(wc -l <"$OV/left-out.txt")"
+}
+
+cmd_prepare() {
+  [ -n "${OVERLOAD_BASE_SRC:-}" ] && [ -n "${OVERLOAD_HEAD_SRC:-}" ] || die "prepare needs OVERLOAD_BASE_SRC and OVERLOAD_HEAD_SRC"
+  local started=$SECONDS name
+  for name in builds seed copy credentials environment schema template record; do
+    stage "$name" "prepare_$name"
+  done
   state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
   note "prepared in $((SECONDS - started)) s"
 }
@@ -370,7 +413,7 @@ held() {
   cmd_run "$@"
   if jq -e '.void | length > 0' "$RUNS/$name/verdict.json" >/dev/null; then
     mv "$RUNS/$name" "$RUNS/$name-void-$(date +%s)"
-    [[ $name == search-* ]] || cmd_install "$(state .installed)"
+    [[ $name == search-* ]] || "$here/overload.sh" install "$(state .installed)" || die "$name: the rows could not be set back for its second try"
     cmd_run "$@"
     jq -e '.void | length == 0' "$RUNS/$name/verdict.json" >/dev/null || die "$name was void twice"
   fi
