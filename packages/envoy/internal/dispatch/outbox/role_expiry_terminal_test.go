@@ -100,11 +100,11 @@ type refusingCopiesWindow struct {
 	key string
 }
 
-func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
 		return answered(envoybustest.ErrRefused)
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
