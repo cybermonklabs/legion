@@ -584,7 +584,11 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 			r.must(os.Chtimes(r.paths[i], at, at))
 		}
 	}
-	held := keeperOrderLines(r.contents()[r.main()])
+	content := r.contents()[r.main()]
+	if !r.row.records && content != "" && !strings.HasSuffix(content, "\n") {
+		return "the start leaves half a line at the end of the file"
+	}
+	held := keeperOrderLines(content)
 	s.passed = nil
 	for _, version := range s.disk {
 		for _, line := range keeperOrderLines(version.content) {
