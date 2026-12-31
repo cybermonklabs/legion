@@ -6,6 +6,7 @@ go_library(
         "heads_kept.go",
         "mentions.go",
         "runes.go",
+        "scan.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -22,6 +23,7 @@ go_library(
 go_test(
     name = "mentions_test",
     srcs = [
+        "candidates_test.go",
         "code_test.go",
         "heads_kept_test.go",
         "key_cases_test.go",
@@ -29,6 +31,7 @@ go_test(
         "origins_test.go",
         "refs_test.go",
         "runes_test.go",
+        "scan_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/mentions/mentions_test.tsv",
     data = [

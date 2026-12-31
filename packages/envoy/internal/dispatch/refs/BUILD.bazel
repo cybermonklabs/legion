@@ -29,6 +29,8 @@ go_library(
         "ask_blocks.go",
         "backlink_counts.go",
         "block_containers.go",
+        "block_derive.go",
+        "block_mentions.go",
         "block_nodes.go",
         "block_stand.go",
         "block_texts.go",
@@ -134,6 +136,9 @@ go_test(
         "backlink_reasoning_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",
+        "block_derive_corpus_test.go",
+        "block_derive_overlay_test.go",
+        "block_derive_test.go",
         "block_link_held_test.go",
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
@@ -154,6 +159,7 @@ go_test(
         "closure_planted_test.go",
         "closure_shape_fixture_test.go",
         "closure_test.go",
+        "collect_mentions_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
         "derived_test.go",
@@ -225,6 +231,7 @@ go_test(
         "reply_blocks_cost_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
+        "scanned_blocks_test.go",
         "scope_evidence_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
@@ -252,6 +259,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # fence_cases_test.go reads the shared fence cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep

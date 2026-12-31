@@ -69,11 +69,20 @@ func writerOf(raw []byte) (model.Actor, error) {
 }
 
 func (r *Reader) Mentions(body string) []text.Located {
-	located, err := mentions.Mentions(body, r.origins, r)
+	return r.ScannedMentions(body, mentions.ScanCandidates(body))
+}
+
+// ScannedMentions resolves reusable candidates with the reader's indexing and failure rules.
+func (r *Reader) ScannedMentions(body string, scan mentions.CandidateScan) []text.Located {
+	located, err := scan.Mentions(r.origins, r)
 	if err != nil {
 		r.failed("resolve the references of a text", err)
 		located = text.ExtractAt(body, r.origins)
 	}
+	return r.indexed(body, located)
+}
+
+func (r *Reader) indexed(body string, located []text.Located) []text.Located {
 	if r.kind == "artifact" {
 		located = DocumentIndexed(body, located)
 	}
