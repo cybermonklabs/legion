@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAWriteThatRepeatsKeepsItsPlaceInLine(t *testing.T) {
@@ -50,6 +52,35 @@ func TestAWriteThatRepeatsKeepsItsPlaceInLine(t *testing.T) {
 			process.requireNobodyLeft()
 		})
 	}
+}
+
+func TestAnEditThatRepeatsKeepsItsPlaceAndLoadsAgain(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-repeat-load", defaultTurnLimits)
+	overtaken := true
+	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
+	first, second := newParkedLoad(issues[0], true), newParkedLoad(issues[0], true)
+	first.finish()
+	t.Cleanup(second.finish)
+	attempt := process.granted(process.startLoading(ctx, "the overtaken edit", first.TurnLoad, lockEach(issues[0])), "the overtaken edit")
+	next := process.startLoading(turnRequestContext(t), "the next edit", second.TurnLoad, lockEach(issues[0]))
+	process.awaitCounts("the next edit behind the attempt", turnCounts{inMemory: 1, working: 1})
+	if err := attempt.Rollback(ctx); err != nil {
+		t.Fatalf("roll the attempt back: %v", err)
+	}
+	process.awaitCounts("the attempt's place and the next edit", turnCounts{inMemory: 2})
+	repeat := process.granted(process.startLoading(ctx, "the repeat", first.TurnLoad, lockEach(issues[0])), "the repeat")
+	process.awaitCounts("the repeat at work before the next edit", turnCounts{inMemory: 1, working: 1})
+	first.requireLoads(t, "the edit, over its attempt and its repeat,", 2)
+	second.requireLoads(t, "the next edit, before the end of the repeat's turn,", 0)
+	overtaken = false
+	requireTurnCommit(t, repeat)
+	testwait.Receive(t, "the next edit to load", second.reached)
+	second.finish()
+	requireTurnCommit(t, process.granted(next, "the next edit"))
+	release()
+	process.requireNobodyLeft()
 }
 
 func TestAStepThatRepeatsNoMoreLeavesItsPlace(t *testing.T) {
