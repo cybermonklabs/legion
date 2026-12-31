@@ -995,8 +995,12 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
 	}
 	socket := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
+	socket = socket.WithContext(context.WithValue(socket.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
 	if _, _, err := api.ServerOptionalActorForTest(served, socket); err != nil {
 		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+	if err := api.ServerCallerStillResolvesForTest(served, socket); err != nil {
+		t.Fatalf("the open socket's caller while the broker holds the token live: %v", err)
 	}
 
 	rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
