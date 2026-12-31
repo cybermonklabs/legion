@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -73,6 +74,15 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	if _, err := writer.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
+	build, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer build.Rollback(ctx)
+	if _, err := build.Exec(ctx, `select set_config('application_name', $1, true), pg_advisory_xact_lock_shared($2)`,
+		store.MaintenanceIndexBuildApplication, store.MeaningGraphBuildsKey); err != nil {
+		t.Fatal(err)
+	}
 	drain("beside an earlier transaction", false)
 	drain("once more beside the earlier transaction", false)
 	waits("after two tries", 1)
@@ -84,7 +94,7 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	drain("after the earlier transaction", true)
+	drain("after the earlier transaction, beside an open graph build", true)
 	barrier = WindowMembershipBarrier{}
 	drain("after a restart that follows the drain", true)
 	waits("after one restart during the wait", 2)
