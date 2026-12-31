@@ -286,6 +286,79 @@ describe("GET /api/history", () => {
   });
 });
 
+/** Dispatch's and GitHub's answers for a tree whose one pull request has a long Actions suite. */
+async function writePullAnswers(answer: (name: string) => string) {
+  const at = (minutes: number) => new Date(t0 + minutes * minute).toISOString();
+  const id = "example-org/example-repo#7";
+  await writeFile(
+    answer("issue"),
+    JSON.stringify({
+      key: "EX-1",
+      title: "Title of EX-1",
+      status: "in_progress",
+      parent: null,
+      assignee: "avery.lee@example.test",
+      created_at: at(0),
+      closed_at: null,
+      primary_artifact_id: null,
+      plan_artifact_id: null,
+      external_links: [
+        { url: "https://github.com/example-org/example-repo/pull/7", kind: "github" },
+      ],
+      pull_request: null,
+      children: [],
+      artifacts: [],
+    })
+  );
+  await writeFile(
+    answer("events"),
+    JSON.stringify([
+      {
+        seq: 1,
+        type: "issue.created",
+        created_at: at(0),
+        actor: { kind: "user", id: "avery.lee@example.test" },
+        payload: { status: "in_progress", closed_at: null },
+      },
+    ])
+  );
+  const suite = {
+    createdAt: at(0),
+    updatedAt: at(300),
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    app: { slug: "github-actions" },
+  };
+  await writeFile(
+    answer("graphql"),
+    JSON.stringify({
+      data: {
+        p0: {
+          pullRequest: {
+            number: 7,
+            title: `Change ${id}`,
+            url: "https://github.com/example-org/example-repo/pull/7",
+            state: "MERGED",
+            isDraft: false,
+            createdAt: at(0),
+            mergedAt: at(400),
+            closedAt: at(400),
+            author: { login: "example-author" },
+            commits: {
+              totalCount: 1,
+              pageInfo: { hasPreviousPage: false, startCursor: "cursor-0" },
+              nodes: [
+                { commit: { oid: "long1", committedDate: at(0), checkSuites: { nodes: [suite] } } },
+              ],
+            },
+            timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+          },
+        },
+      },
+    })
+  );
+}
+
 describe("limits on the reads", () => {
   const busy = {
     error: {
@@ -456,17 +529,34 @@ describe("limits on the reads", () => {
      * The route over this host's reader, with a stand-in for `dispatch` and `gh` that writes its
      * process id and the path it reads to a file, and runs until it is killed, or for 30 s at most.
      * A killed stand-in whose path matches the shell pattern `lingering` exits only once the test
-     * releases it. With `notes`, the reader also reads a milestone history file.
+     * releases it. With `notes`, the reader also reads a milestone history file. With `pull`,
+     * Dispatch answers that EX-1 links one merged pull request and GitHub answers that its push
+     * has an Actions suite that spans five hours; only the read of that push's check runs runs
+     * until it is killed.
      */
-    async function hostRoute({ lingering = "", notes = false } = {}) {
+    async function hostRoute({ lingering = "", notes = false, pull = false } = {}) {
       const directory = directories();
       const pids = join(directory, "pids");
       const release = join(directory, "release");
       const command = join(directory, "command");
+      const answer = (name: string) => join(directory, `${name}.json`);
+      if (pull) await writePullAnswers(answer);
       await writeFile(
         command,
         [
           "#!/bin/sh",
+          ...(pull
+            ? [
+                'case "$2" in',
+                `  graphql) cat > /dev/null; cat '${answer("graphql")}'; exit 0 ;;`,
+                `  repos/*) echo "$$ $2" >> '${pids}'; exec sleep 30 ;;`,
+                "esac",
+                'case "$3" in',
+                `  /api/v1/issues/EX-1) cat '${answer("issue")}'; exit 0 ;;`,
+                `  /api/v1/issues/EX-1/events*) cat '${answer("events")}'; exit 0 ;;`,
+                "esac",
+              ]
+            : []),
           `echo "$$ $3" >> '${pids}'`,
           'case "$3" in',
           `  ${lingering || "/never"})`,
@@ -532,6 +622,25 @@ describe("limits on the reads", () => {
         expect(processRunning(pid)).toBe(true);
         deadlines.end();
         await processEnded(pid);
+        expect(await app.get("EX-1")).toEqual(failed("EX-1"));
+      } finally {
+        deadlines.restore();
+        await app.cleanUp();
+      }
+    });
+
+    test("at its deadline a read's check-run commands are killed too, and the tree answers why its read failed", async () => {
+      const deadlines = holdDeadlines(deadlineMs);
+      const app = await hostRoute({ pull: true });
+      try {
+        expect((await app.get("EX-1")).body).toMatchObject({ error: { code: "warming" } });
+        const rest = (await app.started(1))[0] ?? { pid: 0, path: "" };
+        expect(rest.path).toBe(
+          "repos/example-org/example-repo/commits/long1/check-runs?per_page=100&filter=all"
+        );
+        expect(processRunning(rest.pid)).toBe(true);
+        deadlines.end();
+        await processEnded(rest.pid);
         expect(await app.get("EX-1")).toEqual(failed("EX-1"));
       } finally {
         deadlines.restore();
