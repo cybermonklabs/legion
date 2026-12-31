@@ -182,7 +182,7 @@ func (f *taskFront) models(key string) bool {
 }
 
 func (f *taskFront) serve(w http.ResponseWriter, req *http.Request) bool {
-	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("project") != "" {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("project") != "" {
 		return f.listing(w, req)
 	}
 	key := issueOfDispatchPath(req.URL.Path)

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,18 +31,18 @@ func (f *taskFront) listing(w http.ResponseWriter, req *http.Request) bool {
 	}
 	recorder := httptest.NewRecorder()
 	f.r.board.ServeHTTP(recorder, req)
-	var rows []map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil || recorder.Code != http.StatusOK {
+	var page dispatchwire.Page[map[string]any]
+	if err := json.Unmarshal(recorder.Body.Bytes(), &page); err != nil || recorder.Code != http.StatusOK {
 		f.r.t.Errorf("read the board's listing = %d %s (%v)", recorder.Code, recorder.Body.Bytes(), err)
 		answerRefusal(w, http.StatusServiceUnavailable, "LISTING_UNAVAILABLE", "the stand-in could not read its board's listing")
 		return true
 	}
-	for i, row := range rows {
+	for i, row := range page.Items {
 		if key, _ := row["key"].(string); stale[key] != nil {
-			rows[i] = stale[key]
+			page.Items[i] = stale[key]
 		}
 	}
-	f.answer(w, req, rows)
+	f.answer(w, req, page)
 	return true
 }
 
