@@ -122,6 +122,14 @@ func (l *landing) step(ctx context.Context) error {
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
+		// Settling the landing's recorded merges, its planned failure posts and the units that
+		// landed does not wait for the rules: a success the landing posted is taken back also where
+		// the bot may no longer land. Only a new post and a new merge wait for a judgment whose rules
+		// let the bot land (judgedLandingAllowed); the landing's guard reads the rules again before
+		// each of them (landingRulesCurrent).
+		if mode == ModeLand && !l.b.judgedLandingAllowed(l.s.Repo) {
+			return nil
+		}
 		if !proved {
 			if l.s.Tester != TesterBuild && !seen.snapshot.Rules.Read {
 				// The GitHub tester's proof needs the Apps the rules take each required check from.
@@ -746,7 +754,8 @@ func landTrailers(run string, members []Member) string {
 		return ""
 	}
 	var message strings.Builder
-	message.WriteString("Train-Run: " + run)
+	message.WriteString("Train-Run: ")
+	message.WriteString(run)
 	for _, m := range members {
 		fmt.Fprintf(&message, "\nTrain-Member: #%d %s", m.Number, m.Head)
 	}

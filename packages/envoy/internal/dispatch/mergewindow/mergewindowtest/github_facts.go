@@ -1,12 +1,15 @@
 package mergewindowtest
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -31,6 +34,7 @@ func requireDispatchVerification(p *mergewindow.PullRequest, pins []int64, check
 	if pins != nil {
 		o.Rules.Checks.CheckApps[checknames.DispatchVerificationCheck] = pins
 	}
+	o.Rules.Checks.Version = RulesVersion(*o.Rules)
 	check.Name = checknames.DispatchVerificationCheck
 	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, check)
 }
@@ -39,20 +43,85 @@ func dispatchVerificationRun(app int64) mergewindow.GitHubCheckEvidence {
 	return mergewindow.GitHubCheckEvidence{Run: 3, App: app, State: "COMPLETED", Conclusion: "SUCCESS"}
 }
 
+// SetGitHubInputs gives p the GitHub facts of a ready pull request, read under the rules a harness's
+// fake GitHub applies by default (ci-ok pinned to RequiredCheckApp, one approval), their Version
+// included.
 func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
+	rules := &mergewindow.GitHubReadinessRules{
+		Ref: p.BaseRef, Required: []string{"ci-ok"},
+		Checks:  mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}}},
+		Reviews: mergewindow.ReviewRules{Approvals: 1},
+	}
+	rules.Checks.Version = RulesVersion(*rules)
 	p.GitHubReadiness = &mergewindow.GitHubReadiness{
 		Head: p.Head, BaseRef: p.BaseRef, Base: base, Review: "APPROVED", Conflict: "MERGEABLE",
-		Rules: &mergewindow.GitHubReadinessRules{
-			Ref: p.BaseRef, Required: []string{"ci-ok"},
-			Checks:  mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}}},
-			Reviews: mergewindow.ReviewRules{Approvals: 1},
-		},
+		Rules: rules,
 		HeadChecks: &mergewindow.GitHubReadinessChecks{
 			Commit:   p.Head,
 			Contexts: []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 1, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"}},
 		},
 		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
 	}
+}
+
+// RulesVersion is the Version a read of GitHub's rules endpoint gives where it answers the rules
+// that rules describe (githubapp.BranchRulesOf): a fixture whose facts change the rules they were
+// read under sets it again, so the facts carry the Version of their own rules, as a read's do.
+func RulesVersion(rules mergewindow.GitHubReadinessRules) string {
+	return rulesVersionOf(rulesBodyOf(rules.Required, rules.Checks.CheckApps, rules.Reviews, rules.Checks))
+}
+
+// rulesBodyOf is GitHub's answer for the rules of a branch that require the checks required, each
+// pinned to its Apps in apps (a required check with none unpinned), and reviews: a
+// required_status_checks rule and a pull_request rule, with the merge methods and a merge_queue rule
+// of checks where it has them.
+func rulesBodyOf(required []string, apps map[string][]int64, reviews mergewindow.ReviewRules, checks mergewindow.BranchRules) []any {
+	contexts := make([]map[string]any, 0, len(required))
+	for _, name := range required {
+		if pins := apps[name]; len(pins) != 0 {
+			for _, app := range pins {
+				contexts = append(contexts, map[string]any{"context": name, "integration_id": app})
+			}
+		} else {
+			contexts = append(contexts, map[string]any{"context": name})
+		}
+	}
+	pullRequest := map[string]any{
+		"required_approving_review_count": reviews.Approvals, "require_code_owner_review": reviews.CodeOwners,
+		"require_last_push_approval": reviews.LastPushApproval, "dismiss_stale_reviews_on_push": false,
+		"required_review_thread_resolution": reviews.ThreadResolution}
+	if reviews.RequiredReviewers {
+		pullRequest["required_reviewers"] = []any{map[string]any{"minimum_approvals": 1, "file_patterns": []string{"*"},
+			"reviewer": map[string]any{"id": 1, "type": "Team"}}}
+	}
+	if checks.MergeMethods != nil {
+		pullRequest["allowed_merge_methods"] = checks.MergeMethods
+	}
+	rules := []any{
+		map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contexts}},
+		map[string]any{"type": "pull_request", "parameters": pullRequest},
+	}
+	if checks.MergeQueue {
+		rules = append(rules, map[string]any{"type": "merge_queue", "parameters": map[string]any{}})
+	}
+	return rules
+}
+
+// rulesVersionOf is the Version githubapp.BranchRulesOf gives the rules body answers.
+func rulesVersionOf(body []any) string {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		panic(fmt.Sprintf("encode a fixture's rules: %v", err))
+	}
+	var rules []githubapp.BranchRuleEvidence
+	if err := json.Unmarshal(raw, &rules); err != nil {
+		panic(fmt.Sprintf("decode a fixture's rules: %v", err))
+	}
+	result, err := githubapp.BranchRulesOf(rules)
+	if err != nil {
+		panic(fmt.Sprintf("version a fixture's rules: %v", err))
+	}
+	return result.Version
 }
 
 // SetHeadRollup gives a GitHub check rollup at head. Zero runs is a readable empty rollup.
@@ -81,6 +150,19 @@ func (g *GitHub) PinCheck(name string, apps ...int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.requiredCheckApps[name] = slices.Clone(apps)
+}
+
+// rulesBody is the rules GitHub applies to its default branch, as its rules endpoint answers them:
+// the required checks, each pinned to its Apps, and a pull_request rule. The caller holds g.mu.
+func (g *GitHub) rulesBody() []any {
+	return rulesBodyOf(g.requiredChecks, g.requiredCheckApps, mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwnerReview},
+		mergewindow.BranchRules{})
+}
+
+// rulesVersion is the Version a read of rulesBody gives (githubapp.BranchRulesOf), which a readiness
+// read records with the facts it reads under them. The caller holds g.mu.
+func (g *GitHub) rulesVersion() string {
+	return rulesVersionOf(g.rulesBody())
 }
 
 // ReadGitHub records a targeted observation, without renewing repository-wide coverage.
@@ -128,6 +210,7 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 	pins := maps.Clone(g.requiredCheckApps)
 	required := slices.Clone(g.requiredChecks)
 	reviews := mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwnerReview}
+	version := g.rulesVersion()
 	read := make(map[int]mergewindow.GitHubReadiness, len(pulls))
 	for _, p := range pulls {
 		ref := p.BaseRef
@@ -137,7 +220,7 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 		o := mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: bases[p.BaseRef],
 			Review: p.ReviewDecision, Conflict: p.Mergeable, ReadAt: at,
 			Rules: &mergewindow.GitHubReadinessRules{Ref: ref, Required: required, Reviews: reviews, ReadAt: at,
-				Checks: mergewindow.BranchRules{Read: true, CheckApps: pins}}}
+				Checks: mergewindow.BranchRules{Read: true, CheckApps: pins, Version: version}}}
 		if runs, ok := g.headRollups[p.Head]; ok {
 			o.HeadChecks = &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: runs}
 		}
@@ -189,6 +272,7 @@ func GitHubInputCases() []GitHubInputCase {
 		{Name: "zero_null", Ready: true, Change: func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.Review = "NONE"
 			p.GitHubReadiness.Rules.Reviews = mergewindow.ReviewRules{CodeOwners: true}
+			p.GitHubReadiness.Rules.Checks.Version = RulesVersion(*p.GitHubReadiness.Rules)
 		}},
 		{Name: "positive_count_null", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "NONE" }},
 		{Name: "missing_rule", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Rules = nil }},
@@ -229,6 +313,7 @@ func GitHubInputCases() []GitHubInputCase {
 			o := p.GitHubReadiness
 			o.Rules.Required = append(o.Rules.Required, contracts.CIJob)
 			o.Rules.Checks.CheckApps[contracts.CIJob] = []int64{RequiredCheckApp}
+			o.Rules.Checks.Version = RulesVersion(*o.Rules)
 			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: contracts.CIJob + " (not tested)", Run: 4, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"})
 		}},
 		{Name: "conflict_unknown", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = "UNKNOWN" }},
@@ -239,6 +324,7 @@ func GitHubInputCases() []GitHubInputCase {
 			const unpinned = "compat-status"
 			o := p.GitHubReadiness
 			o.Rules.Required = append(o.Rules.Required, unpinned)
+			o.Rules.Checks.Version = RulesVersion(*o.Rules)
 			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: unpinned, State: "SUCCESS"})
 		}},
 		{Name: "stack_trunk_rules", Change: func(p *mergewindow.PullRequest) {

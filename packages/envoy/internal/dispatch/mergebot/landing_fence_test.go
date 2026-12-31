@@ -142,7 +142,7 @@ func sweptProcess(t *testing.T, r *stagingRig, g *landingGitHub) *stagingRig {
 	next := &stagingRig{s: r.s, p: r.p, g: r.g, d: r.d, builder: r.builder, tokens: r.tokens, group: r.group, readiness: r.readiness, finish: r.finish}
 	next.b = &mergebot.Bot{Modes: r.b.Modes, Stacks: r.b.Stacks, Store: r.s, Stagings: r.s, StagingGitHub: g, Builder: r.builder, Tokens: r.tokens,
 		BuildTester: r.b.BuildTester, NewStagingTester: r.b.NewStagingTester,
-		Teller: r.b.Teller, Writes: g, WindowLease: landingLease(r.p), Log: slog.New(slog.NewTextHandler(&next.logs, nil))}
+		Teller: r.b.Teller, Writes: g, WindowLease: landingLease(r.p), Rules: judgedRules{next}, Log: slog.New(slog.NewTextHandler(&next.logs, nil))}
 	g.failPrepare = true
 	next.step(t)
 	g.failPrepare = false
