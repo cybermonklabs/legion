@@ -810,6 +810,7 @@ The three share one module, which pins their dependency versions, and one image;
   That delete and its restart belong in one transaction: between two commits the log is empty and still the same log, so `/auth/whoami` can hand out a position of the old one.
   An observation of the horizon, a page of the ordered feed and a read ahead each read the identity in the statement that reads their events, so both are of one log.
   An observation of a new log forgets what the horizon held.
+  The delivery live hub therefore observes the horizon as it starts, after it has read the log: an old log's horizon would move its position past an event of the new log that is still open.
   A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.
   Its start takes several statements, so it reads the identity before and after them; an identity never comes back.
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.

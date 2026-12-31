@@ -45,9 +45,9 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 }
 
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
-	pool := h.Server.Deps.Store.Pool
+	pool, horizon := h.Server.Deps.Store.Pool, h.Server.Horizon()
 	var log hubEventLog
-	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, h.Server.Horizon(), h.Server.BootMark)
+	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, horizon, h.Server.BootMark)
 	if err != nil {
 		return log, nil, err
 	}
@@ -65,6 +65,9 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 			return log, nil, fmt.Errorf("read the newest event through %d: %w", floor, err)
 		}
 		log.taken.Reached(id, at)
+	}
+	if _, err := horizon.Safe(ctx); err != nil {
+		return log, nil, err
 	}
 	log.passTo(floor)
 	p0, err := delivery.OpenP0Keys(ctx, pool)

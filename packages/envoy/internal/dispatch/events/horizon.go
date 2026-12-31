@@ -145,11 +145,12 @@
 // on PostgreSQL 18.6, with 5,000 locks held in another database, the whole observation took 2 to
 // 6.4 ms with that read and under 0.9 ms without it (pull request #4913). A Horizon observes only
 // when a caller asks it to (Safe, Await): the relay on each wake and, while a gap is open, at once
-// (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub while it holds events above its
-// position; a references read since a cursor, the Legion facts, the suggestion outcome sweep and
-// the keyword fill on their own reads. No timer of its own starts one, and concurrent callers share
-// one observation. A process's LogWaker observes on a Horizon of its own, only while the newest id
-// stands above that Horizon's H, so while no event is written a process observes nothing.
+// (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub as it starts and while it holds
+// events above its position; a references read since a cursor, the Legion facts, the suggestion
+// outcome sweep and the keyword fill on their own reads. No timer of its own starts one, and
+// concurrent callers share one observation. A process's LogWaker observes on a Horizon of its own,
+// only while the newest id stands above that Horizon's H, so while no event is written a process
+// observes nothing.
 //
 // # Primary only
 //

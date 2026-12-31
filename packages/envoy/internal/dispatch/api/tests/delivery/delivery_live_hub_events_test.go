@@ -61,52 +61,102 @@ func TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	}
 
 	first, conn, body := watch()
-	ctx := t.Context()
-	open, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the write that stays open: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
-	low, err := deps.Events.Append(ctx, open, core.OwnerEventForTest(core.IssueOwnerForTest(held), "issue.updated", model.Actor{Kind: "user", ID: "alice"},
-		model.IssueEventPayload{Issue: model.Issue{Key: held, Title: "Held no more", Status: "todo"}}))
-	if err != nil {
-		t.Fatalf("append the event of the write that stays open: %v", err)
-	}
-	if _, err := open.Exec(ctx, `update issues set title = 'Held no more' where key = $1`, held); err != nil {
-		t.Fatalf("retitle the issue in the write that stays open: %v", err)
-	}
+	open, low := openRetitle(t, database, deps, held, "Held no more")
 
 	patchHubIssue(t, handler, other, map[string]any{"title": "Other, once"})
 	committed := time.Now()
-	if high := apitest.EventHead(t, database); high <= low.ID {
-		t.Fatalf("the event of the open write has the id %d and the committed one %d, want the open one below", low.ID, high)
-	}
-	standsBelowTheOpenWrite := func(rig *testserver.HubRig, taken int64) {
-		t.Helper()
-		rig.WaitFor(t, 0, fmt.Sprintf("the end of the look that took event %d", taken), func(note core.DeliveryHubNoteForTest) bool {
-			return core.DeliveryHubNoteWhatForTest(&note) == "events read" && core.DeliveryHubNoteEventIDForTest(&note) >= taken
-		})
-		if n := rig.Count(0, func(note core.DeliveryHubNoteForTest) bool {
-			return core.DeliveryHubNoteWhatForTest(&note) == "events read" && core.DeliveryHubNoteThroughForTest(&note) >= low.ID
-		}); n != 0 {
-			t.Errorf("%d looks left the hub's position at or above %d, the id of a write that is still open", n, low.ID)
-		}
+	if high := apitest.EventHead(t, database); high <= low {
+		t.Fatalf("the event of the open write has the id %d and the committed one %d, want the open one below", low, high)
 	}
 	titleWithin(conn, body, committed, other, "Other, once", "an event above an open write")
-	standsBelowTheOpenWrite(first, apitest.EventHead(t, database))
+	requireBelowOpenWrite(t, first, apitest.EventHead(t, database), low)
 	first.Stop()
 
 	restarted, conn, body := watch()
 	patchHubIssue(t, handler, other, map[string]any{"title": "Other, twice"})
 	body = titleWithin(conn, body, time.Now(), other, "Other, twice", "an event above an open write, in a hub that started while it was open")
 	restarted.Settle(t)
-	standsBelowTheOpenWrite(restarted, apitest.EventHead(t, database))
+	requireBelowOpenWrite(t, restarted, apitest.EventHead(t, database), low)
 
-	if err := open.Commit(ctx); err != nil {
+	if err := open.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the write that stayed open: %v", err)
 	}
 	titleWithin(conn, body, time.Now(), held, "Held no more", "the event of the write that was open")
 	restarted.RequireNothingSent(t, conn, "the three retitles")
+}
+
+func openRetitle(t *testing.T, database *store.Store, deps core.Deps, key, title string) (open pgx.Tx, id int64) {
+	t.Helper()
+	open, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the write that stays open: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
+	event, err := deps.Events.Append(t.Context(), open, core.OwnerEventForTest(core.IssueOwnerForTest(key), "issue.updated", model.Actor{Kind: "user", ID: "alice"},
+		model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title, Status: "todo"}}))
+	if err != nil {
+		t.Fatalf("append the event of the write that stays open: %v", err)
+	}
+	if _, err := open.Exec(t.Context(), `update issues set title = $2 where key = $1`, key, title); err != nil {
+		t.Fatalf("retitle the issue in the write that stays open: %v", err)
+	}
+	return open, event.ID
+}
+
+func requireBelowOpenWrite(t *testing.T, rig *testserver.HubRig, taken, open int64) {
+	t.Helper()
+	rig.WaitFor(t, 0, fmt.Sprintf("the end of the look that took event %d", taken), func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "events read" && core.DeliveryHubNoteEventIDForTest(&note) >= taken
+	})
+	if n := rig.Count(0, func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "events read" && core.DeliveryHubNoteThroughForTest(&note) >= open
+	}); n != 0 {
+		t.Errorf("%d looks left the hub's position at or above %d, the id of a write that is still open", n, open)
+	}
+}
+
+// TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen: a hub starts after a reset of the event log,
+// while the new log's first event is still open and its process's safe horizon is still the old
+// log's, which stands above that event. Its position stays below the open event all the same, and
+// the event reaches the view once its write commits.
+func TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.SeedHubSettings(t, database)
+	held := testserver.CreateHubIssue(t, handler, map[string]any{"title": "Held"})
+	other := testserver.CreateHubIssue(t, handler, map[string]any{"title": "Other"})
+	apitest.UpsertPR(t, database, prNaming(1, testserver.NoonToday().Add(-3*time.Hour), held))
+	apitest.UpsertPR(t, database, prNaming(2, testserver.NoonToday().Add(-2*time.Hour), other))
+	meter := testwait.StartStallMeter(t)
+	rig := testserver.HubOn(t, handler, database, deps, testserver.NewNoonHubClock(), nil)
+
+	horizon := api.DeliveryHubServerForTest(rig.Hub).Horizon()
+	old, err := horizon.Await(t.Context())
+	if err != nil {
+		t.Fatalf("prove the old log's horizon: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+		t.Fatalf("truncate events: %v", err)
+	}
+	open, low := openRetitle(t, database, deps, held, "Held no more")
+	patchHubIssue(t, handler, other, map[string]any{"title": "Other, once"})
+	if high, safe := apitest.EventHead(t, database), horizon.Proven(); low >= high || low > old || safe != old {
+		t.Fatalf("before the hub starts, the new log's open event is %d, its newest %d and the horizon %d, want the open one below the newest and a horizon still at the old log's %d, not below the open one", low, high, safe, old)
+	}
+
+	conn := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+	body := conn.Snapshot(t, "t").Body
+	rig.Settle(t)
+	patchHubIssue(t, handler, other, map[string]any{"title": "Other, twice"})
+	body = requireTitleWithin(t, handler, database, meter, conn, body, time.Now(), other, "Other, twice", "an event above an open write of a reset log")
+	rig.Settle(t)
+	requireBelowOpenWrite(t, rig, apitest.EventHead(t, database), low)
+
+	if err := open.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the write that stayed open: %v", err)
+	}
+	requireTitleWithin(t, handler, database, meter, conn, body, time.Now(), held, "Held no more", "the event of the reset log's write that was open")
 }
 
 func requireTitleWithin(t *testing.T, handler http.Handler, database *store.Store, meter *testwait.StallMeter, conn *testserver.FakeLiveConn, body json.RawMessage, committed time.Time, key, title, what string) json.RawMessage {
