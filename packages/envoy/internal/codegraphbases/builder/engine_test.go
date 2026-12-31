@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -184,7 +185,9 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 	accepted := map[string]string{
 		"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "37", "CODEGRAPH_PARSE_TIMEOUT_MS": "4321", "CODEGRAPH_VALUE_REFS": "0",
 	}
-	for _, refused := range []string{"", "PATH", "NODE_OPTIONS", "CODEGRAPH_TRACE_PARSE", "CODEGRAPH_SHARED_CONFIG", "codegraph_value_refs"} {
+	// NODE_OPTIONS and the three pins of the engine's isolates are the builder's alone.
+	for _, refused := range []string{"", "PATH", "NODE_OPTIONS", "CODEGRAPH_PARSE_WORKERS", "CODEGRAPH_NO_WATCHDOG", "CODEGRAPH_NO_STORE_WORKER",
+		"CODEGRAPH_TRACE_PARSE", "CODEGRAPH_SHARED_CONFIG", "codegraph_value_refs"} {
 		name := refused
 		if name == "" {
 			name = "accepted settings only"
@@ -216,22 +219,39 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 }
 
 // Ruling 191 item 7 and the s4 lead's decision on INFRA-6812: `--max-old-space-size` caps every
-// V8 isolate of the engine, and base build and update run several of them at once. The builder
-// pins the engine's parse pool to one worker, and gives each isolate an equal share of three
-// quarters of the Job's memory limit: the main thread, the parse worker, the store writer and the
-// liveness watchdog, four in all. The memory limit is the cgroup v2 memory.max or the cgroup v1
-// memory.limit_in_bytes of the Job's group, or the memory limit that jobspec renders for the Job
-// when that file is unreadable or sets no limit. engine-id runs with neither setting, and the
-// builder's own NODE_OPTIONS and CODEGRAPH_PARSE_WORKERS never reach the engine.
+// V8 isolate of the engine, and base build and update can run several of them at once. The
+// builder pins the engine to one parse worker, no liveness watchdog and no store writer thread,
+// and gives each isolate that can then be alive at once an equal share of three quarters of the
+// Job's memory limit: the main thread and two parse isolates, because the parse pool starts a
+// worker's replacement before the old worker exits. At a 16 GiB limit that share must not be
+// less than the old space Node gives an isolate by default. The memory limit is the cgroup v2
+// memory.max or the cgroup v1 memory.limit_in_bytes of the Job's group, or the memory limit that
+// jobspec renders for the Job when that file is unreadable or sets no limit. engine-id runs with
+// none of these settings, and the builder's own values of them never reach the engine.
 func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
+	// The heap rule below must give the old space that Node v24.22.1 chose, measured under
+	// prlimit, for these memory sizes.
+	for memory, measuredMiB := range map[int64]int64{3 << 30: 1536, 14 << 30: 2048, 15 << 30: 4096, 16 << 30: 4096} {
+		if got := nodeDefaultOldSpaceBytes(memory); got != measuredMiB<<20 {
+			t.Fatalf("Node's default old space for %d bytes of memory = %d bytes, measured %d MiB", memory, got, measuredMiB)
+		}
+	}
 	t.Setenv("NODE_OPTIONS", "--wrong-option")
 	t.Setenv("CODEGRAPH_PARSE_WORKERS", "7")
-	const isolates = 4 // the main thread, one parse worker, the store writer and the liveness watchdog
+	t.Setenv("CODEGRAPH_NO_WATCHDOG", "0")
+	t.Setenv("CODEGRAPH_NO_STORE_WORKER", "0")
+	const parseWorkers = 1
+	// The main thread, and each parse worker with the replacement that overlaps it as they swap.
+	const isolates = 1 + 2*parseWorkers
+	pins := map[string]string{
+		"CODEGRAPH_PARSE_WORKERS": strconv.Itoa(parseWorkers), "CODEGRAPH_NO_WATCHDOG": "1", "CODEGRAPH_NO_STORE_WORKER": "1",
+	}
 	rendered := resource.MustParse(jobspec.JobMemory)
 	jobMemory := rendered.Value()
 	const v2, v1 = "0::/kube/builder\n", "0::/\n4:cpu,cpuacct:/other\n2:memory:/kube/builder\n"
 	cg := prepareEngineFixture(t)
 	invocationsPath := filepath.Join(cg.workDir, "invocations")
+	sixteenGiB := 0
 	for _, tc := range []struct {
 		name, membership, file, body string
 		limit                        int64 // the memory limit the bound derives from
@@ -256,7 +276,8 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 			}
 			membership := filepath.Join(t.TempDir(), "cgroup")
 			writeCgroupFile(t, membership, tc.membership)
-			wantOption := "--max-old-space-size=" + strconv.FormatInt(heapShareMiB(tc.limit, isolates), 10)
+			budget := new(big.Int).Div(new(big.Int).Mul(big.NewInt(tc.limit), big.NewInt(3)), big.NewInt(4))
+			wantMiB := heapShareMiB(tc.limit, isolates)
 			for _, verb := range []string{"build", "update"} {
 				in := buildFixtureInputs(t)
 				in.cgroupRoot, in.cgroupMembership = root, membership
@@ -271,24 +292,69 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 				if last.verb != verb {
 					t.Fatalf("last engine command = %q, want %q", last.verb, verb)
 				}
-				if got := last.values("NODE_OPTIONS"); !slices.Equal(got, []string{wantOption}) {
-					t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want exactly [%q]", verb, got, wantOption)
+				options := last.values("NODE_OPTIONS")
+				if want := "--max-old-space-size=" + strconv.FormatInt(wantMiB, 10); !slices.Equal(options, []string{want}) {
+					t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want exactly [%q]", verb, options, want)
 				}
-				if got := last.values("CODEGRAPH_PARSE_WORKERS"); !slices.Equal(got, []string{"1"}) {
-					t.Errorf("codegraph base %s ran with CODEGRAPH_PARSE_WORKERS %q, want exactly [\"1\"]", verb, got)
+				for name, want := range pins {
+					if got := last.values(name); !slices.Equal(got, []string{want}) {
+						t.Errorf("codegraph base %s ran with %s %q, want exactly [%q]", verb, name, got, want)
+					}
+				}
+				if len(options) != 1 {
+					continue
+				}
+				mib, err := strconv.ParseInt(strings.TrimPrefix(options[0], "--max-old-space-size="), 10, 64)
+				if err != nil {
+					t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, not a MiB count", verb, options)
+					continue
+				}
+				// N × X ≤ B ≤ 0.75 × L: the isolates together stay within the budget, and the budget
+				// within three quarters of the memory limit.
+				all := new(big.Int).Mul(big.NewInt(isolates), big.NewInt(mib<<20))
+				threeQuarters := new(big.Int).Mul(big.NewInt(tc.limit), big.NewInt(3))
+				if all.Cmp(budget) > 0 || new(big.Int).Mul(budget, big.NewInt(4)).Cmp(threeQuarters) > 0 {
+					t.Errorf("codegraph base %s: %d isolates of %d MiB = %s bytes, budget %s bytes, for a memory limit of %d bytes; want N × X ≤ B ≤ 0.75 L",
+						verb, isolates, mib, all, budget, tc.limit)
+				}
+				if tc.limit == 16<<30 {
+					sixteenGiB++
+					if node := nodeDefaultOldSpaceBytes(tc.limit); mib<<20 < node {
+						t.Errorf("codegraph base %s ran with %d MiB for each isolate at a 16 GiB limit, below Node's default old space of %d bytes", verb, mib, node)
+					}
 				}
 			}
 		})
+	}
+	if sixteenGiB == 0 {
+		t.Fatal("no case compared the bound at a 16 GiB limit with Node's default old space")
 	}
 	first := fixtureInvocations(t, invocationsPath)[0]
 	if first.verb != "engine-id" {
 		t.Fatalf("first engine command = %q, want engine-id", first.verb)
 	}
-	for _, name := range []string{"NODE_OPTIONS", "CODEGRAPH_PARSE_WORKERS"} {
+	for _, name := range append(slices.Sorted(maps.Keys(pins)), "NODE_OPTIONS") {
 		if got := first.values(name); len(got) != 0 {
 			t.Errorf("codegraph base engine-id ran with %s %q, want none", name, got)
 		}
 	}
+}
+
+// nodeDefaultOldSpaceBytes is the old space that Node v24.22.1 (V8 13.6, x64, pointer compression
+// off) gives an isolate by default when it may use memory bytes. Node configures V8 with the
+// smaller of the total and the cgroup-constrained memory (src/api/environment.cc:210-221). V8
+// takes that memory / kPhysicalMemoryToOldGenerationRatio (4) × kHeapLimitMultiplier (the system
+// pointer size / 4 = 2) (deps/v8/src/heap/heap.h:303-314, heap.cc:229-244), at most kMaxSize,
+// 1024 MiB × kHeapLimitMultiplier, and at least kMinSize, 128 MiB × kHeapLimitMultiplier
+// (heap-controller.h:17-18), with kMaxSize doubled when the memory is at least 15 whole GiB
+// (heap.cc:291-311). V8 then rounds up to a whole page, which changes no value in these tests.
+func nodeDefaultOldSpaceBytes(memory int64) int64 {
+	const ratio, multiplier, mebibyte = 4, 2, 1 << 20
+	maxSize, minSize := int64(1024*multiplier*mebibyte), int64(128*multiplier*mebibyte)
+	if memory/(1<<30) >= 15 {
+		maxSize *= 2
+	}
+	return max(min(memory/ratio*multiplier, maxSize), minSize)
 }
 
 func TestCodegraphBuildUsesFreshGenerationAndPrivateSettings(t *testing.T) {
