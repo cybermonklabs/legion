@@ -71,17 +71,21 @@ const (
 //
 // Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
 // of its pull requests count as not read, so the edge is Late too.
+//
+// InsertWhen is, on an edge of Changes, the SQL condition on the new row under which the insert of a NarrowInsert table
+// reaches the row. Without one, only an update reaches it.
 type RowSecurityParent struct {
-	Table    string
-	On       string
-	Second   bool
-	Copy     bool
-	Required string
-	Late     bool
-	LateWhen string
-	Lookup   string
-	Value    string
-	Awaited  string
+	Table      string
+	On         string
+	Second     bool
+	Copy       bool
+	Required   string
+	Late       bool
+	LateWhen   string
+	Lookup     string
+	Value      string
+	Awaited    string
+	InsertWhen string
 }
 
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
@@ -225,6 +229,9 @@ type RowSecurityParent struct {
 //
 // GenericPlanPropagation sets plan_cache_mode = force_generic_plan on the propagation only where a measurement requires it.
 //
+// NarrowInsert says that a row is written before each row that takes its keys, but for a Late one and one of Changes with
+// an InsertWhen. An insert passes keys on by a trigger of its own, which stands only where one of the two needs it.
+//
 // KeyOrder is the order in which one write takes several rows of the table. It ends with the primary key, in the
 // key's own order. A column before the key is never null and never changes, and KeyOrderReason says why it is there.
 // A propagation locks rows that pass their keys on in this order before it writes them: the locks that the rows' own
@@ -294,6 +301,7 @@ type RowSecurityTable struct {
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
+	NarrowInsert                    bool
 	KeyOrder                        []string
 	KeyOrderReason                  string
 	OrdersRestamp                   bool

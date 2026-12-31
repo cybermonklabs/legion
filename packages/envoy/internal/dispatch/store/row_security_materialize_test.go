@@ -44,6 +44,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
+		{"20261231090000_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
