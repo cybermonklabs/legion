@@ -24,40 +24,53 @@ import (
 
 type repeatGuard struct {
 	name    string
-	setup   []string
+	stand   []string
 	indexes []string
 }
 
-const repeatIndex = "graph_tuples_repeat_key"
-
-var buildColumnGuards = []string{
-	`create unique index graph_tuples_once on graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event, asserted)
-		where to_kind <> 'value' and source_event <> 0`,
-	`create unique index graph_tuples_value_once on graph_tuples (from_kind, from_id, kind, md5(to_id), source_event, asserted)
-		where to_kind = 'value' and source_event <> 0`,
-}
+const (
+	onceIndex      = "graph_tuples_once"
+	valueOnceIndex = "graph_tuples_value_once"
+	repeatIndex    = "graph_tuples_repeat_key"
+)
 
 var columnGuards = repeatGuard{
 	name:  "the two column indexes alone",
-	setup: append(slices.Clone(buildColumnGuards), "drop index "+repeatIndex), indexes: []string{"graph_tuples_once"},
+	stand: []string{onceIndex, valueOnceIndex}, indexes: []string{onceIndex},
 }
 
 var repeatGuards = []repeatGuard{
 	columnGuards,
 	{
 		name:  "the hash index beside the two column indexes",
-		setup: buildColumnGuards, indexes: []string{"graph_tuples_once", repeatIndex},
+		stand: []string{onceIndex, valueOnceIndex, repeatIndex}, indexes: []string{onceIndex, repeatIndex},
 	},
 	{
-		name:    "the hash index alone",
-		indexes: []string{repeatIndex},
+		name:  "the hash index alone",
+		stand: []string{repeatIndex}, indexes: []string{repeatIndex},
 	},
 }
 
 func (g repeatGuard) open(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	for _, statement := range g.setup {
+	buildRepeatIndex, err := os.ReadFile(migrationsDirectory + "/20261231003000_graph_tuples_repeat_key.up.sql")
+	if err != nil {
+		t.Fatalf("read the build of %s: %v", repeatIndex, err)
+	}
+	statements := []string{
+		`create unique index if not exists graph_tuples_once on graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event, asserted)
+			where to_kind <> 'value' and source_event <> 0`,
+		`create unique index if not exists graph_tuples_value_once on graph_tuples (from_kind, from_id, kind, md5(to_id), source_event, asserted)
+			where to_kind = 'value' and source_event <> 0`,
+		string(buildRepeatIndex),
+	}
+	for _, index := range []string{onceIndex, valueOnceIndex, repeatIndex} {
+		if !slices.Contains(g.stand, index) {
+			statements = append(statements, "drop index "+index)
+		}
+	}
+	for _, statement := range statements {
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("guard the tuples with %s: %v", g.name, err)
 		}

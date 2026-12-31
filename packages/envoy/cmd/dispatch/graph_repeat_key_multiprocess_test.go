@@ -266,7 +266,7 @@ func (r *repeatKeyRace) end(t *testing.T) {
 func putTheOlderRepeatKeysBack(t *testing.T, database *store.Store) {
 	t.Helper()
 	statements := []string{
-		`drop index ` + smallRepeatKey,
+		`drop index if exists ` + smallRepeatKey,
 		`delete from index_build_declarations where index_name = '` + smallRepeatKey + `'`,
 		fmt.Sprintf(`delete from schema_migrations where version = %d`, smallRepeatKeyVersion),
 		`begin; set local session_replication_role = replica;

@@ -195,7 +195,8 @@ func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(retiredInd
 // those indexes that stands, with the leftovers of its concurrent rebuilds, under
 // IndexRetirementLockKey (store/README.md, "Retired indexes"). An index that waits for its
 // replacement holds back no other, and the error at the end names each such wait; every other
-// deferral ends the round. It answers each index it dropped, as schema.name.
+// deferral ends the round, and hides no wait that a build does not end. It answers each index it
+// dropped, as schema.name.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
 	retired := s.retiredIndexes()
 	schemas, names := make([]string, len(retired)), make([]string, len(retired))
@@ -235,6 +236,9 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 		if errors.As(err, &wait) {
 			waits = append(waits, wait)
 			continue
+		}
+		if len(waits) != 0 && errors.Is(err, ErrIndexRetirementBehindBuild) && !errors.Is(waits, ErrIndexRetirementBehindBuild) {
+			return dropped, fmt.Errorf("%w; %v", waits, err)
 		}
 		if err != nil {
 			return dropped, err

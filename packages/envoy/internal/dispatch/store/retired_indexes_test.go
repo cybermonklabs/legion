@@ -579,7 +579,8 @@ func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testin
 // rebuild of it, and leaves the partition's graph of one kind standing. An index of that name on a
 // table that is no partition of meaning_vectors stays too. It does so while the replacement of the
 // two older repeat keys is owed: both stay, and the error names both. A second call drops nothing.
-// Where one more index waits for a replacement that no build is declared for, no build ends the wait.
+// Where one more index waits for a replacement that no build is declared for, no build ends the wait,
+// and the error says so also where the next index waits behind a graph build.
 func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *testing.T) {
 	t.Parallel()
 	store := openLabelTestStore(t)
@@ -619,7 +620,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 	}
 	for _, statement := range []string{
 		"drop index graph_tuples_repeat_key",
-		"insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since) values (20261231003000, 'public', 'graph_tuples', 'graph_tuples_repeat_key', true, now())",
+		"insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since) values (20261231003000, 'public', 'graph_tuples', 'graph_tuples_repeat_key', true, now()) on conflict do nothing",
 	} {
 		if _, err := store.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -642,6 +643,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 	requireBothRepeatKeysWait("a second RetireIndexes", again, err)
 	for _, statement := range []string{
 		"drop index user_threads_unread_covering",
+		"delete from index_build_declarations where index_name = 'user_threads_unread_covering'",
 		"create index user_threads_unread on user_threads (login, replied_at desc, thread_id desc) where unread",
 	} {
 		if _, err := store.Pool.Exec(ctx, statement); err != nil {
@@ -650,6 +652,16 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 	}
 	if dropped, err := store.RetireIndexes(ctx); !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || len(dropped) != 0 {
 		t.Fatalf("RetireIndexes with one more index, whose replacement no build brings, answered %q, %v; want nothing dropped and a deferral that no build ends", dropped, err)
+	}
+	if _, err := store.Pool.Exec(ctx, "create index user_threads_dismissed on user_threads (login, dismissed_at desc, thread_id desc) where dismissed_at is not null"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectForTest(t, ctx, store).Exec(ctx, "select pg_advisory_lock($1)", MeaningGraphBuildsKey); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := store.RetireIndexes(ctx); !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || len(dropped) != 0 ||
+		!strings.Contains(err.Error(), "public.user_threads_unread waits for its replacement") || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") {
+		t.Fatalf("RetireIndexes with that index waiting, and the next one behind a graph build, answered %q, %v; want nothing dropped and a deferral that no build ends, naming both", dropped, err)
 	}
 }
 

@@ -206,6 +206,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1))`, replacement).Scan(&definition); err != nil {
 						t.Fatal(err)
 					}
+					if _, err := store.Pool.Exec(ctx, "delete from index_build_declarations where index_name = $1", pair.replacement); err != nil {
+						t.Fatal(err)
+					}
 					build := strings.Replace(definition, "INDEX ", "INDEX CONCURRENTLY ", 1)
 					drop := func() {
 						t.Helper()
@@ -347,7 +350,7 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 		}
 		requireReplacedIndexState(t, store, "public.graph_tuples_repeat_key", true, true)
 	}
-	const notBothStand = "graph_tuples_once and graph_tuples_value_once are not both there, unique and valid"
+	const notBothStand = "graph_tuples_once and graph_tuples_value_once do not both stand as they were"
 	refuses("with both older keys gone", notBothStand)
 	claim("issue", "graph_tuples_repeat_key")
 	claim("value", "graph_tuples_repeat_key")
@@ -356,15 +359,25 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 			continue
 		}
 		refuses("before "+index.name+" is back", notBothStand)
-		on := " index concurrently " + index.name + " on " + index.qualifiedTable() + " " + index.build
-		if _, err := conn.Exec(ctx, "create"+on); err != nil {
-			t.Fatalf("build %s without its uniqueness: %v", index.name, err)
+		on := " index concurrently " + index.name + " on " + index.qualifiedTable() + " "
+		for _, other := range []struct{ what, build string }{
+			{"is not unique", "create" + on + index.build},
+			{"has other columns", "create unique" + on + "(source_event, seq)"},
+		} {
+			if _, err := conn.Exec(ctx, other.build); err != nil {
+				t.Fatalf("build %s that %s: %v", index.name, other.what, err)
+			}
+			refuses("while "+index.name+" "+other.what, notBothStand)
+			if _, err := conn.Exec(ctx, "drop index "+index.name); err != nil {
+				t.Fatal(err)
+			}
 		}
-		refuses("while "+index.name+" is not unique", notBothStand)
+		failUnderLockTimeout(t, store, "lock table "+index.table+" in row exclusive mode", "create unique"+on+index.build)
+		refuses("while "+index.name+" is not valid", notBothStand)
 		if _, err := conn.Exec(ctx, "drop index "+index.name); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec(ctx, "create unique"+on); err != nil {
+		if _, err := conn.Exec(ctx, "create unique"+on+index.build); err != nil {
 			t.Fatalf("build %s again: %v", index.name, err)
 		}
 	}
