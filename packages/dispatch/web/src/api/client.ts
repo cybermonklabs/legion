@@ -1792,13 +1792,13 @@ export class DispatchApiClient {
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
-  defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/definitions", {}, input, bounds);
+  defineWords(input: Body<"/api/v2/definitions", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/definitions", {}, input, bounds);
   }
 
   getDefinition(id: string, signal?: AbortSignal) {
     return this.read(
-      "/api/v1/definitions/{id}",
+      "/api/v2/definitions/{id}",
       { id },
       undefined,
       signal ? { signal } : undefined
@@ -2337,14 +2337,14 @@ export class DispatchApiClient {
   }
 
   getReferencedByPage(
-    query: Query<"/api/v1/reference-rows", "get">,
+    query: Query<"/api/v2/reference-rows", "get">,
     options: { signal?: AbortSignal } = {}
   ) {
-    return this.read("/api/v1/reference-rows", {}, query, options);
+    return this.read("/api/v2/reference-rows", {}, query, options);
   }
 
-  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
-    return this.read("/api/v1/reference-row-count", {}, query);
+  getReferencedByCount(query: Query<"/api/v2/reference-row-count", "get">) {
+    return this.read("/api/v2/reference-row-count", {}, query);
   }
   getGitHubSnippet(
     owner: string,
