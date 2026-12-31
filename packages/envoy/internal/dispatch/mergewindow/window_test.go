@@ -3570,3 +3570,49 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 		requireUnreadPublication(t, x.h, x.p, "GitHub not read")
 	})
 }
+
+// Without a queue cap, the replay tries the stack of an upper layer whose stack is unread where it
+// may lend its rank to a layer below it, as it does under a cap (point 4 of the review of #18796).
+// #2 at rank 10 is the upper layer of stack 7 above #1 at rank 50, and #3 at rank 30 conflicts with
+// #1; there is no queue cap. Where #2's stack reads as a run on main, #1 lands with #2's rank 10 and
+// holds #3; where it reads as no stack, #2 lands on no default branch, #1 keeps rank 50, and #3 holds
+// #1. So with #2's stack unread, #3 is Not judged on the stack of #2, where it was Free. Controls:
+// #2's stack read as a run on main, so #3 is Held by #1; read as no stack, so #3 is Free.
+func TestWithoutACapTheReplayTriesTheStackOfALayerThatMayLendItsRank(t *testing.T) {
+	t.Parallel()
+	const fact = "the stack of #2"
+	for _, row := range []struct {
+		name     string
+		stack    func(*mergewindow.PullRequest)
+		want     mergewindow.VerdictKind
+		wantFact bool
+	}{
+		{"#2's stack unread", func(p *mergewindow.PullRequest) {
+			p.Stack, p.Unread = nil, []string{mergewindow.UnreadStack}
+		}, mergewindow.NotJudged, true},
+		{"control: #2's stack read as a run on main", func(*mergewindow.PullRequest) {}, mergewindow.Held, false},
+		{"control: #2's stack read as no stack", func(p *mergewindow.PullRequest) { p.Stack = nil }, mergewindow.Free, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 50), layerOf(7, "main")),
+				pull(2, issueAt("ACME", 10), layerOf(7, "b1"), row.stack),
+				pull(3, issueAt("ACME", 30)),
+			)
+			e := mergewindow.Evaluate(s, answer(s, conflictEdges("h3", "h1")...))
+			h, v := verdictOf(t, e.Heads, 3)
+			if v.Kind != row.want || slices.Contains(v.Unread, fact) != row.wantFact {
+				t.Errorf("#3 = kind %d on %q held by %+v, title %q; want kind %d, on %q %v", v.Kind, v.Unread, v.Holders, h.Title, row.want, fact, row.wantFact)
+			}
+			if row.want == mergewindow.Held && !slices.ContainsFunc(v.Holders, func(x mergewindow.Holder) bool { return x.Number == 1 }) {
+				t.Errorf("#3 held by %+v; want #1 among its holders", v.Holders)
+			}
+			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+				return a.Number == 3 && a.Kind == mergewindow.Free
+			}) {
+				t.Errorf("admissions %+v free #3", e.Admissions)
+			}
+		})
+	}
+}
