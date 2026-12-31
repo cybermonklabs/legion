@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -360,7 +361,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	dismissed := apitest.CreateThreadComment(t, w.Rig.Handler, issue, map[string]any{"body": "Does the **cut** hold for P?"}, apitest.DrivePerson)
 	apitest.CreateThreadComment(t, w.Rig.Handler, issue, map[string]any{"body": "It holds, as the *plan* says.", "reply_to": dismissed.ID}, "alice")
 	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/me/inbox/dismiss",
-		DismissBody(t, w.Raw, apitest.DrivePerson, []string{api.InboxDismissReplyPrefixForTest + dismissed.ID}), http.StatusOK)
+		DismissBody(t, w.Raw, apitest.DrivePerson, []string{inbox.InboxDismissReplyPrefixForTest + dismissed.ID}), http.StatusOK)
 }
 
 func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {

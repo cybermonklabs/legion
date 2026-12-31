@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -468,7 +469,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["comment"] = remark.ID
 	apitest.CreateThreadComment(t, w.Rig.Handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "reply_to": remark.ID}, ada)
 	w.As(t, ada, http.MethodPost, "/api/v1/me/inbox/dismiss",
-		DismissBody(t, w.Raw, ada, []string{api.InboxDismissReplyPrefixForTest + remark.ID}), http.StatusOK)
+		DismissBody(t, w.Raw, ada, []string{inbox.InboxDismissReplyPrefixForTest + remark.ID}), http.StatusOK)
 	apitest.CreateThreadComment(t, w.Rig.Handler, issue.Key, map[string]any{
 		"body": "A comment on the cut.", "anchor": map[string]any{"artifact": "spec", "quote": "before the cut"},
 	}, alice)

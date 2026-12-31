@@ -96,7 +96,7 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 func TestMuteKeepsAReplyOutAfterAnotherPersonWrites(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxMute(t)
-	row := api.InboxDismissReplyPrefixForTest + seed.First
+	row := apiMoveInbox.InboxDismissReplyPrefixForTest + seed.First
 	if unread := apitest.UnreadThreads(t, seed.Handler, "alice"); !slices.Contains(unread, seed.First) {
 		t.Fatalf("before muting, unread threads = %v, want %s", unread, seed.First)
 	}
@@ -109,7 +109,7 @@ func TestMuteKeepsAReplyOutAfterAnotherPersonWrites(t *testing.T) {
 
 	apitest.SessionComment(t, seed.Handler, "/api/v1/issues/"+seed.FirstIssue+"/comments",
 		map[string]any{"body": "A later reply.", "reply_to": seed.First})
-	if dismissed := apitest.ThreadsInState(t, seed.Handler, "alice", api.MyRepliesStateDismissedForTest); !slices.Contains(dismissed, seed.First) {
+	if dismissed := apitest.ThreadsInState(t, seed.Handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); !slices.Contains(dismissed, seed.First) {
 		t.Fatalf("after the reply, dismissed threads = %v, want %s", dismissed, seed.First)
 	}
 	if unread := apitest.UnreadThreads(t, seed.Handler, "alice"); slices.Contains(unread, seed.First) {

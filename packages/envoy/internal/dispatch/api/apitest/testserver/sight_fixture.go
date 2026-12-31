@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -118,7 +118,7 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 		return of.Issue
 	case "kind":
 		if strings.HasSuffix(route.Pattern, sightMuteStatusPattern) {
-			return api.MyReplyKindReplyForTest
+			return inbox.MyReplyKindReplyForTest
 		}
 	case "id":
 		kind := ""

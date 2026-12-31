@@ -16,10 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -351,14 +351,14 @@ func TestMuteAnswersAHiddenThreadAsAMissingOneBesideAStaleOne(t *testing.T) {
 	rig.makePrivate(t)
 	public, private := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
 	hidden, stale := rig.commentThread(t, private), rig.commentThread(t, public)
-	drawn := testserver.SeenRepliesOf(t, rig.database, markRigReader, []string{api.InboxDismissReplyPrefixForTest + hidden, api.InboxDismissReplyPrefixForTest + stale})
+	drawn := testserver.SeenRepliesOf(t, rig.database, markRigReader, []string{inbox.InboxDismissReplyPrefixForTest + hidden, inbox.InboxDismissReplyPrefixForTest + stale})
 	apitest.CreateThreadComment(t, rig.handler, public, map[string]any{"body": "One more thing.", "reply_to": stale}, "alice")
 	rig.revoke(t)
 	mute := func(thread, root string) *httptest.ResponseRecorder {
-		rows := []string{api.InboxDismissReplyPrefixForTest + thread, api.InboxDismissReplyPrefixForTest + stale, api.InboxDismissAgentPrefixForTest + root}
+		rows := []string{inbox.InboxDismissReplyPrefixForTest + thread, inbox.InboxDismissReplyPrefixForTest + stale, inbox.InboxDismissAgentPrefixForTest + root}
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, apitest.MuteRoute, map[string]any{"threads": rows, "seen_replies": map[string]any{
-			rows[0]: drawn[api.InboxDismissReplyPrefixForTest+hidden],
-			rows[1]: drawn[api.InboxDismissReplyPrefixForTest+stale],
+			rows[0]: drawn[inbox.InboxDismissReplyPrefixForTest+hidden],
+			rows[1]: drawn[inbox.InboxDismissReplyPrefixForTest+stale],
 			rows[2]: map[string]any{"newest_reply": markRigNewestReply, "unread_replies": []string{}},
 		}}, markRigReader)
 	}
@@ -374,5 +374,5 @@ func TestMuteAnswersAHiddenThreadAsAMissingOneBesideAStaleOne(t *testing.T) {
 	if after := callerMarkRows(t, rig.database, markRigReader); !maps.Equal(after, before) {
 		t.Errorf("the mutes that named no thread the reader may mute changed the reader's rows from %v to %v", before, after)
 	}
-	apitest.RequireMuteCount(t, rig.handler, markRigReader, testserver.DismissBody(t, rig.database, markRigReader, []string{api.InboxDismissReplyPrefixForTest + stale}), 1)
+	apitest.RequireMuteCount(t, rig.handler, markRigReader, testserver.DismissBody(t, rig.database, markRigReader, []string{inbox.InboxDismissReplyPrefixForTest + stale}), 1)
 }

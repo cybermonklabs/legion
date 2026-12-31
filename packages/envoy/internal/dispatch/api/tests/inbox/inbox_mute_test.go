@@ -16,10 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -41,7 +41,7 @@ func TestInboxMuteHeldRefusesCreationAndLeavesExistingMuteRestorable(t *testing.
 	`, seed.Other); err != nil {
 		t.Fatalf("seed a mute written by an enabled process: %v", err)
 	}
-	if done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, seed.Other); !done.Muted {
+	if done := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, seed.Other); !done.Muted {
 		t.Fatalf("Done must still show the existing mute: %+v", done)
 	}
 
@@ -104,7 +104,7 @@ func TestInboxMuteHeldRefusesCreationAndLeavesExistingMuteRestorable(t *testing.
 	reply := apitest.CreateThreadComment(t, handler, seed.OtherIssue, map[string]any{
 		"body": "A reply while new mutes are held.", "reply_to": seed.Other,
 	}, "bob")
-	if done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, seed.Other); !done.Muted ||
+	if done := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, seed.Other); !done.Muted ||
 		done.Unread || done.UnreadCount != 0 || done.Reply.ID != reply.ID {
 		t.Errorf("the existing mute must keep the later reply read and in Done: %+v", done)
 	}
@@ -112,7 +112,7 @@ func TestInboxMuteHeldRefusesCreationAndLeavesExistingMuteRestorable(t *testing.
 	if got := apitest.RestoreRows(t, handler, "alice", "reply:"+seed.Other); got != 1 {
 		t.Fatalf("restore of the existing mute changed %d rows, want 1", got)
 	}
-	restored := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, seed.Other)
+	restored := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, seed.Other)
 	if restored.Muted || restored.DismissedAt != nil {
 		t.Fatalf("Move to Inbox did not clear the existing mute: %+v", restored)
 	}
@@ -242,7 +242,7 @@ func TestMuteKeepsEachKindOfThreadOutWhileSomebodyElseWrites(t *testing.T) {
 			seed.First: reply.ID, ask: askReply.ID, message: issueReply.ID, seed.Agent: apitest.DecodeBody[model.Message](t, answer).ID,
 		}
 		for _, route := range []string{"/api/v1/me/replies", "/api/v2/me/threads"} {
-			dismissed := apitest.ThreadRowsOf(t, handler, route, api.MyRepliesStateDismissedForTest)
+			dismissed := apitest.ThreadRowsOf(t, handler, route, apiinbox.MyRepliesStateDismissedForTest)
 			for _, id := range threads {
 				index := slices.IndexFunc(dismissed, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == id })
 				if index < 0 {
@@ -253,7 +253,7 @@ func TestMuteKeepsEachKindOfThreadOutWhileSomebodyElseWrites(t *testing.T) {
 					t.Fatalf("%s round %d: %+v, want muted and read at reply %s", route, round, row, want[id])
 				}
 			}
-			for _, state := range []string{api.MyRepliesStateInboxForTest, api.MyRepliesStateUnreadForTest} {
+			for _, state := range []string{apiinbox.MyRepliesStateInboxForTest, apiinbox.MyRepliesStateUnreadForTest} {
 				for _, row := range apitest.ThreadRowsOf(t, handler, route, state) {
 					if slices.Contains(threads, row.ThreadID) {
 						t.Fatalf("%s round %d: %s contains muted thread %s", route, round, state, row.ThreadID)
@@ -376,7 +376,7 @@ func TestMuteRefusesFiltersRestoreMissingOrStaleDrawAndSessionScope(t *testing.T
 		t.Fatalf("agent reply: %d %s", answer.Code, answer.Body.String())
 	}
 	apitest.RequireMuteCount(t, handler, "alice", body, 0)
-	if got := apitest.ThreadsInState(t, handler, "alice", api.MyRepliesStateDismissedForTest); len(got) != 0 {
+	if got := apitest.ThreadsInState(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); len(got) != 0 {
 		t.Fatalf("refused and stale requests changed dismissed threads: %v", got)
 	}
 }
@@ -728,7 +728,7 @@ func TestMuteNeedsAVisibleReplyOrPriorDismissal(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Prepare a release", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "No replies yet."}, "alice")
 	row := "reply:" + root.ID
-	for _, state := range []string{api.MyRepliesStateInboxForTest, api.MyRepliesStateDismissedForTest} {
+	for _, state := range []string{apiinbox.MyRepliesStateInboxForTest, apiinbox.MyRepliesStateDismissedForTest} {
 		if ids := apitest.ThreadsInState(t, handler, "alice", state); slices.Contains(ids, root.ID) {
 			t.Fatalf("unreplied and undismissed %s is already in %s: %v", root.ID, state, ids)
 		}
@@ -745,11 +745,11 @@ func TestMuteNeedsAVisibleReplyOrPriorDismissal(t *testing.T) {
 	if mark := apitest.DecodeBody[core.MarkV2](t, dismissed); dismissed.Code != http.StatusOK || mark.DismissedAt == nil || mark.Muted {
 		t.Fatalf("ordinary Dismiss of an unreplied thread: %d %s", dismissed.Code, dismissed.Body.String())
 	}
-	done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, root.ID)
+	done := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, root.ID)
 	apitest.RequireMuteCount(t, handler, "alice", map[string]any{
 		"threads": []string{row}, "seen_replies": map[string]any{row: map[string]any{"version": done.Version}},
 	}, 1)
-	muted := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, root.ID)
+	muted := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, root.ID)
 	if !muted.Muted || muted.DismissedAt == nil || done.DismissedAt == nil || !muted.DismissedAt.Equal(*done.DismissedAt) {
 		t.Fatalf("muting the Done row changed its dismissal: before=%+v after=%+v", done, muted)
 	}
@@ -773,7 +773,7 @@ func TestNamedAgentMarksCheckUnreadRepliesPerRoot(t *testing.T) {
 			other, otherReply := apitest.AgentThread(t, handler, "btw", "When is the review?", "This afternoon.")
 			roots, newest := []string{first.ID, other.ID}, []string{firstReply.ID, otherReply.ID}
 			for i, root := range roots {
-				row := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root)
+				row := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root)
 				if row.Reply.ID != newest[i] || !slices.Equal(row.UnreadReplyIDs, []string{newest[i]}) {
 					t.Fatalf("the Agent row must show its own unread reply: %+v", row)
 				}
@@ -800,14 +800,14 @@ func TestNamedAgentMarksCheckUnreadRepliesPerRoot(t *testing.T) {
 			}
 			mark([]string{otherReply.ID, firstReply.ID}, 0)
 			for _, root := range roots {
-				row := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root)
+				row := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root)
 				if row.Muted || row.DismissedAt != nil || row.UnreadCount != 1 {
 					t.Fatalf("swapped draw changed the Inbox row: %+v", row)
 				}
 			}
 			mark(newest, 2)
 			for _, root := range roots {
-				row := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, root)
+				row := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, root)
 				if row.Muted != (route.name == "mute") || row.DismissedAt == nil || row.UnreadCount != 0 {
 					t.Fatalf("mark with each row's own draw did not dismiss and mark it read: %+v", row)
 				}
@@ -854,7 +854,7 @@ func TestMuteAndDismissFollowDeepAgentReplies(t *testing.T) {
 		t.Fatalf("root reply: %d %s", shallowResponse.Code, shallowResponse.Body.String())
 	}
 	shallow := apitest.DecodeBody[model.Message](t, shallowResponse)
-	drawn := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	drawn := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root.ID)
 	if drawn.Reply.ID != shallow.ID || drawn.UnreadCount != 1 || testserver.UnreadReplies(t, handler, "alice", "s1").UnreadReplies != 1 {
 		t.Fatalf("the root should show the session's first reply unread: %+v", drawn)
 	}
@@ -868,7 +868,7 @@ func TestMuteAndDismissFollowDeepAgentReplies(t *testing.T) {
 	if deep.InReplyTo == nil || *deep.InReplyTo != parent.ID {
 		t.Fatalf("the reply at depth 65 did not attach to the depth 64 message %s: %+v", parent.ID, deep)
 	}
-	done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, root.ID)
+	done := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, root.ID)
 	if state := testserver.UnreadReplies(t, handler, "alice", "s1"); done.Reply.ID != deep.ID || !done.Muted || done.UnreadCount != 0 ||
 		state.UnreadReplies != 0 || testserver.UnreadRepliesShownInWindow(t, handler, "s1", state) != 0 {
 		t.Errorf("the deep session reply must stay read at the real root: row=%+v state=%+v", done, state)
@@ -876,7 +876,7 @@ func TestMuteAndDismissFollowDeepAgentReplies(t *testing.T) {
 	if got := apitest.RestoreRows(t, handler, "alice", row); got != 1 {
 		t.Fatalf("restore of the deep Agent thread changed %d rows, want 1", got)
 	}
-	restored := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	restored := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root.ID)
 	if restored.Muted || restored.DismissedAt != nil {
 		t.Fatalf("restored Agent row: %+v", restored)
 	}
@@ -887,7 +887,7 @@ func TestMuteAndDismissFollowDeepAgentReplies(t *testing.T) {
 	if later.InReplyTo == nil || *later.InReplyTo != deep.ID {
 		t.Fatalf("the follow-up should be a child of the depth 65 reply: %+v", later)
 	}
-	inbox := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	inbox := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root.ID)
 	if state := testserver.UnreadReplies(t, handler, "alice", "s1"); inbox.Reply.ID != later.ID ||
 		!slices.Equal(inbox.UnreadReplyIDs, []string{later.ID}) || state.UnreadReplies != 1 {
 		t.Fatalf("ordinary Dismiss should clear after a deep reply: row=%+v state=%+v", inbox, state)
@@ -934,7 +934,7 @@ func TestSessionIssueReplyDoesNotLockTheRootAsAnAgentThread(t *testing.T) {
 	if reply.InReplyTo == nil || *reply.InReplyTo != parent.ID {
 		t.Fatalf("the issue reply should be a child of %s and not the held root: %+v", parent.ID, reply)
 	}
-	thread := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	thread := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root.ID)
 	if thread.Reply.ID != reply.ID || !thread.Unread || thread.UnreadCount != 1 {
 		t.Fatalf("the Reply trigger should record the session message on the root: %+v", thread)
 	}
@@ -955,7 +955,7 @@ func TestMuteAndDismissFollowDeepIssueMessages(t *testing.T) {
 		}
 		parent = child
 	}
-	drawn := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	drawn := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root.ID)
 	if drawn.Reply.ID != parent.ID || drawn.UnreadCount != 64 {
 		t.Fatalf("the root should show 64 unread replies through %s: %+v", parent.ID, drawn)
 	}
@@ -971,7 +971,7 @@ func TestMuteAndDismissFollowDeepIssueMessages(t *testing.T) {
 	if deep.InReplyTo == nil || *deep.InReplyTo != parent.ID {
 		t.Fatalf("the reply at depth 65 did not attach to the depth 64 message %s: %+v", parent.ID, deep)
 	}
-	done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, root.ID)
+	done := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, root.ID)
 	if !done.Muted || done.Reply.ID != deep.ID || done.Unread || done.UnreadCount != 0 {
 		t.Errorf("the deep issue message must stay read at the real root: %+v", done)
 	}
@@ -987,7 +987,7 @@ func TestMuteAndDismissFollowDeepIssueMessages(t *testing.T) {
 	later := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "A follow-up at depth 66.", "in_reply_to": deep.ID,
 	}, "bob")
-	inbox := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	inbox := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, root.ID)
 	if inbox.Reply.ID != later.ID || !inbox.Unread || inbox.UnreadCount != 1 {
 		t.Fatalf("ordinary Dismiss should clear after a deep reply: %+v", inbox)
 	}
@@ -1011,7 +1011,7 @@ func TestMutedAskThreadStaysRestorableWhenTheAskIsHandedToTheMuter(t *testing.T)
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "I can help.", "ask_id": ask.ID}, "alice")
 	apitest.SessionComment(t, handler, comments, map[string]any{"body": "I propose the first region.", "ask_id": ask.ID})
-	drawn := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, ask.ID)
+	drawn := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, ask.ID)
 	row := "reply:" + ask.ID
 	apitest.RequireMuteCount(t, handler, "alice", map[string]any{
 		"threads": []string{row}, "seen_replies": map[string]any{row: map[string]any{"version": drawn.Version}},
@@ -1045,23 +1045,23 @@ func TestMutedAskThreadStaysRestorableWhenTheAskIsHandedToTheMuter(t *testing.T)
 	}
 	write := writeDiscussion("The first region is ready.", false)
 	inbox := readUnifiedInboxAs(t, handler, "alice", "?issue="+issue.Key)
-	if !slices.ContainsFunc(inbox.Items, func(item api.MeInboxEntryForTest) bool {
+	if !slices.ContainsFunc(inbox.Items, func(item apiinbox.MeInboxEntryForTest) bool {
 		return item.Ask != nil && item.Ask.ID == ask.ID && item.Ask.WaitingOn == "human"
-	}) || slices.ContainsFunc(inbox.Items, func(item api.MeInboxEntryForTest) bool {
+	}) || slices.ContainsFunc(inbox.Items, func(item apiinbox.MeInboxEntryForTest) bool {
 		return item.Thread != nil && item.Thread.ThreadID == ask.ID
 	}) {
 		t.Errorf("Alice's Inbox must show the ask awaiting her answer and no Reply row: %+v", inbox.Items)
 	}
-	for _, counts := range []api.MeInboxCountsForTest{inbox.Counts, readUnifiedInboxAs(t, handler, "alice", "?shape=counts").Counts} {
+	for _, counts := range []apiinbox.MeInboxCountsForTest{inbox.Counts, readUnifiedInboxAs(t, handler, "alice", "?shape=counts").Counts} {
 		if counts.AsksWaiting != before.AsksWaiting+1 || counts.ThreadsUnread != before.ThreadsUnread || counts.NeedsYou != before.NeedsYou+1 {
 			t.Errorf("Alice's counts should gain just the assigned ask: before=%+v got=%+v", before, counts)
 		}
 	}
-	done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, ask.ID)
+	done := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateDismissedForTest, ask.ID)
 	if !done.Muted || done.UnreadCount != 0 || done.Reply.ID != write.ID {
 		t.Errorf("the muted Thread in Done should show the newest comment as read: %+v", done)
 	}
-	legacyDone := apitest.ThreadRowsOf(t, handler, "/api/v1/me/replies", api.MyRepliesStateDismissedForTest)
+	legacyDone := apitest.ThreadRowsOf(t, handler, "/api/v1/me/replies", apiinbox.MyRepliesStateDismissedForTest)
 	if !slices.ContainsFunc(legacyDone, func(candidate displaymodel.MyReplyRow) bool {
 		return candidate.ThreadID == ask.ID && candidate.Muted && candidate.UnreadCount == 0
 	}) {
@@ -1070,7 +1070,7 @@ func TestMutedAskThreadStaysRestorableWhenTheAskIsHandedToTheMuter(t *testing.T)
 	if got := apitest.RestoreRows(t, handler, "alice", row); got != 1 {
 		t.Fatalf("restore on the reassigned ask thread changed %d rows, want 1", got)
 	}
-	if ids := apitest.ThreadsInState(t, handler, "alice", api.MyRepliesStateDismissedForTest); slices.Contains(ids, ask.ID) {
+	if ids := apitest.ThreadsInState(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); slices.Contains(ids, ask.ID) {
 		t.Fatalf("restored Thread still appears in Done: %v", ids)
 	}
 	markResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/thread/"+ask.ID, nil, "alice")
@@ -1084,7 +1084,7 @@ func TestMutedAskThreadStaysRestorableWhenTheAskIsHandedToTheMuter(t *testing.T)
 	writeDiscussion("The first region has capacity.", true)
 	apitest.HandAskOn(t, handler, ask.ID, "bob", "alice")
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The schedule moved.", "ask_id": ask.ID}, "bob")
-	restored := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, ask.ID)
+	restored := requireInboxMuteRow(t, handler, apiinbox.MyRepliesStateInboxForTest, ask.ID)
 	if restored.Muted || !restored.Unread || restored.DismissedAt != nil {
 		t.Fatalf("ordinary traffic after restore and hand-back should make the Thread unread: %+v", restored)
 	}

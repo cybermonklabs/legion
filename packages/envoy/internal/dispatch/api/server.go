@@ -154,8 +154,7 @@ type DepsInput struct {
 	RewriteDefine            *core.RewriteDefine
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
-	// InboxMuteEnabled is DISPATCH_INBOX_MUTE_ENABLED. See Deps.InboxMuteEnabled.
-	InboxMuteEnabled bool
+	InboxMuteEnabled         bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
 

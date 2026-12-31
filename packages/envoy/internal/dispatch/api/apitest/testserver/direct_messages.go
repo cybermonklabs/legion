@@ -75,7 +75,7 @@ func UnreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID st
 			watermark = parsed
 		}
 	}
-	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
+	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
 	shown := 0
 	for _, read := range window {
 		if !read.Unread {
