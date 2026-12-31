@@ -12,7 +12,7 @@
 
 use crate::compile::Compiled;
 use crate::contrib;
-use crate::graph::{Graph, side_by_side};
+use crate::graph::{Graph, few_side_by_side, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::hold;
 use crate::keys::{self, wrong};
@@ -806,21 +806,28 @@ impl Plugin for Lake {
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
-    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
         // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
         // brings none, so the file of the source that made those outputs is written here, before they are in their
         // places: a run that is killed after this leaves no outputs of a module without their setup file.
-        let Some(node) = self.shared.node(unit) else { return Ok(()) };
-        locked(&self.shared.heads).made_anew(node);
-        if let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node) {
-            eprintln!("leanplug: {unit} has no setup file: {why}");
+        let nodes: Vec<(&str, usize)> =
+            units.iter().filter_map(|unit| Some((*unit, self.shared.node(unit)?))).collect();
+        {
+            let mut heads = locked(&self.shared.heads);
+            nodes.iter().for_each(|(_, node)| heads.made_anew(*node));
+        }
+        let write = |at: usize| crate::compile::write_setup(&self.shared.project, &self.shared.graph, nodes[at].1);
+        for ((unit, _), wrote) in nodes.iter().zip(few_side_by_side(nodes.len(), write)) {
+            if let Err(why) = wrote {
+                eprintln!("leanplug: {unit} has no setup file: {why}");
+            }
         }
         Ok(())
     }
 
-    fn writes_beside(&self, unit: &str) -> Vec<PathBuf> {
+    fn writes_beside(&self, units: &[&str]) -> Vec<PathBuf> {
         let file = |node| crate::compile::setup_file(&self.shared.project, &self.shared.graph, node);
-        self.shared.node(unit).and_then(file).into_iter().collect()
+        units.iter().filter_map(|unit| self.shared.node(unit).and_then(file)).collect()
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {

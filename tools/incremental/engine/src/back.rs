@@ -67,6 +67,13 @@ impl Back {
         self.now.insert((unit.to_owned(), output.to_owned()), one);
     }
 
+    /// The same for a file at a place of its own, where nothing was before, with the stamp that the store left on it: nothing where
+    /// somebody had changed it by then.
+    pub fn note_filled(&mut self, unit: &str, output: &str, at: &Path, put: Option<Stamp>) {
+        let one = One { at: at.to_owned(), files: put.map(|stamp| vec![(at.to_owned(), stamp)]) };
+        self.now.insert((unit.to_owned(), output.to_owned()), one);
+    }
+
     /// Each unit of this round of which a file is gone or another one than was put back, with the output and the path of the
     /// first one. This looks at each of them anew.
     pub fn changed(&self) -> BTreeMap<String, (String, PathBuf)> {

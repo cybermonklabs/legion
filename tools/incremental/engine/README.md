@@ -301,6 +301,11 @@ The engine says so, never removes it, and says that you can:
 `<path>: somebody saved something here as the engine replaced this or took it away, or it can't be removed. What was here is <path>.saved-1 now; delete it if you don't need it`.
 A unit that lists the directory sees the new name, so it runs once more, and then it is kept.
 
+Files that come back to places where nothing is come several at a time.
+Each is written without a name and gets its name once all of it is there, so an engine that is killed leaves no part of one.
+A place that is taken by then is not written over: that output comes in the way above, and what somebody saved lies beside it.
+A file that is put back has the time of its last write one nanosecond before that write: so each later write in it shows, also in the same step of the clock.
+
 What the engine takes away, as a file that an older result left, or changes for a check, leaves its place in the same way before it is compared.
 Anything else than it had found comes back there, or lies beside as `<name>.saved-1` where something new came to its place by then.
 
@@ -313,6 +318,7 @@ Two writes go unnoticed:
   The engine looks at each file of a directory once more right before it removes it, so that is a matter of microseconds.
 - A program that writes as many bytes as were there and then sets the time of the last write back is noticed by the time of the last change, which it can't set back.
   The step itself moves that time too, so such a write goes unnoticed in the microseconds between the engine's last look and the step, and in a directory that goes while the engine removes it.
+  It also goes unnoticed right after a file was put back, until the clock of its file system moves, 10 ms at most.
 
 If somebody renames a directory on the way to the output within such a step, the engine doesn't find what it had moved there.
 It lies in the renamed directory under its name `.incremental-...`, and a line says that name: `<path>: the engine replaced this or took it away, and what it had moved isn't where it was. If you miss something here, look for a file named .incremental-... in this project; a directory may have been renamed`.

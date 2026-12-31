@@ -213,7 +213,8 @@ fn a_file_written_in_place_right_after_it_was_put_back_is_not_given_out_as_resto
     let scratch = Scratch::new();
     let says = [("u", "out/u1 = aaaa, out/u2 = bbbb"), ("v", "out/v1 = cccc")];
     assert_eq!(words(&drive_says(&scratch, &says)), "u ran, v ran");
-    ["out/u1", "out/u2", "out/v1"].iter().for_each(|path| fs::remove_file(scratch.path(path)).unwrap());
+    // Where nothing is at the places, all three come side by side: `together.rs` has the same for that.
+    ["out/u1", "out/u2", "out/v1"].iter().for_each(|path| scratch.write(path, "else"));
     arm(Armed {
         name: "/out/v1",
         from: &["Store::restore", "Engine::place"],
@@ -302,8 +303,8 @@ fn a_file_written_after_it_was_put_back_and_before_the_engine_noted_it_is_not_gi
     let scratch = Scratch::new();
     let says = [("u", "out/u1 = aaaa, out/u2 = bbbb")];
     assert_eq!(words(&drive_says(&scratch, &says)), "u ran");
-    fs::remove_file(scratch.path("out/u1")).unwrap();
-    fs::remove_file(scratch.path("out/u2")).unwrap();
+    // Where nothing is at the places, both come side by side: `together.rs` has the same for that.
+    ["out/u1", "out/u2"].iter().for_each(|path| scratch.write(path, "else"));
     arm(Armed {
         name: "/out/u2",
         from: &["Store::restore", "Engine::place"],

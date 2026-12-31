@@ -348,16 +348,16 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
-    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
         if !self.hears_put_backs {
             return Ok(());
         }
         let _span = Span::new(Class::Plugin);
         Python::attach(|py| {
-            self.host
-                .bind(py)
-                .call_method1("outputs_come_back", (unit,))
-                .map(drop)
+            let host = self.host.bind(py);
+            units.iter().try_for_each(|unit| {
+                host.call_method1("outputs_come_back", (*unit,)).map(drop)
+            })
         })
         .map_err(python)
     }

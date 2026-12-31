@@ -419,14 +419,16 @@ impl Plugin for Closures<'_> {
         Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
     }
 
-    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
-        self.come_back.borrow_mut().push(unit.to_owned());
-        self.comes_back.iter_mut().for_each(|does| does(unit));
+    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
+        for unit in units {
+            self.come_back.borrow_mut().push((*unit).to_owned());
+            self.comes_back.iter_mut().for_each(|does| does(unit));
+        }
         Ok(())
     }
 
-    fn writes_beside(&self, unit: &str) -> Vec<PathBuf> {
-        self.beside.get(unit).cloned().unwrap_or_default()
+    fn writes_beside(&self, units: &[&str]) -> Vec<PathBuf> {
+        units.iter().filter_map(|unit| self.beside.get(*unit)).flatten().cloned().collect()
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {

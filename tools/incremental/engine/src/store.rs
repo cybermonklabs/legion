@@ -6,6 +6,7 @@ use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
+use crate::links;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
@@ -16,15 +17,16 @@ use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A name of this process that no other has, also none on another machine that uses the same store.
@@ -1200,6 +1202,19 @@ impl Store {
         }
     }
 
+    /// Puts files at places below `root` at which nothing is, several at a time ([`crate::store::threads`]). Each gets its name only once
+    /// all of it is there with a checked digest, so whoever kills this program leaves no half of one, and nothing is ever replaced.
+    ///
+    /// What can not come in this way is left to [`Store::restore`], which says why it can not come at all.
+    pub fn fill(&self, root: &Path, files: &[Fill<'_>]) -> Vec<Filled> {
+        let Ok(top) = fs::File::open(root) else { return files.iter().map(|_| Filled::Not).collect() };
+        let dirs: BTreeSet<&Path> = files.iter().filter_map(|file| file.at.strip_prefix(root).ok()?.parent()).collect();
+        // Where one can not be made, no file comes there.
+        dirs.into_iter().for_each(|dir| drop(links::make_without_links(&top, dir)));
+        let stores = [&self.dir].into_iter().chain(&self.others).map(|dir| dir.join("objects")).collect::<Vec<_>>();
+        shared_out(files, |file| fill(&stores, root, &top, file).unwrap_or(Filled::Not), || Filled::Not)
+    }
+
     /// Whether the store has the object of this content, without a look at what is in it. A link needs none.
     pub fn has_object(&self, content: &str) -> bool {
         let (kind, digest) = world::kind_of(content);
@@ -1448,13 +1463,7 @@ impl Store {
         let at = |error| Refused::of(path, error);
         if kind != Kind::Tree {
             let same = world::copy(&object, Some(path)).map_err(at)? == digest;
-            let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
-            // Nobody else knows the file yet. Whoever writes in it once it is in its place moves the time of its content.
-            let finish = |file: fs::File| {
-                file.set_modified(crate::clock::right_before(file.metadata()?.modified()?))?;
-                file.set_permissions(fs::Permissions::from_mode(mode))
-            };
-            fs::File::open(path).and_then(finish).map_err(at)?;
+            fs::File::open(path).and_then(|file| finish(&file, kind)).map_err(at)?;
             return Ok(same);
         }
         let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;
@@ -1477,6 +1486,100 @@ impl Store {
 
 /// Each part of what [`Store::restore`] built beside its place, by its path, with its stamp. `None` where it could not be asked.
 type Built = Option<Vec<(PathBuf, world::Stamp)>>;
+
+/// A file of the store that is to come to a place at which nothing is ([`Store::fill`]).
+pub struct Fill<'f> {
+    /// Its content.
+    pub content: &'f str,
+    /// The place.
+    pub at: &'f Path,
+}
+
+/// What became of a file that was to come to a place ([`Store::fill`]).
+pub enum Filled {
+    /// It is there. Beside it what the system said of it right after it had its name, and whether nobody had changed it by then.
+    Came(fs::Metadata, bool),
+    /// The store does not have all of it as it was.
+    Lost,
+    /// Something is at the place, a link is on the way, or the system refused a step.
+    Not,
+}
+
+fn fill(stores: &[PathBuf], root: &Path, top: &fs::File, file: &Fill<'_>) -> io::Result<Filled> {
+    let (kind, digest) = world::kind_of(file.content);
+    let (Ok(below), Some(name)) = (file.at.strip_prefix(root), file.at.file_name()) else { return Ok(Filled::Not) };
+    if !matches!(kind, Kind::File | Kind::Program) {
+        return Ok(Filled::Not);
+    }
+    let dir = links::open_without_links(top, below.parent().unwrap_or(Path::new("")))?;
+    let unnamed = open_in(&dir, c".", libc::O_TMPFILE | libc::O_WRONLY)?;
+    let object = stores.iter().map(|objects| objects.join(digest)).find(|object| object.exists());
+    let Some(object) = object else { return Ok(Filled::Lost) };
+    if world::copy_object(&object, &unnamed)? != digest {
+        return Ok(Filled::Lost);
+    }
+    finish(&unnamed, kind)?;
+    let before = world::Stamp::of(&unnamed.metadata()?);
+    let name = CString::new(name.as_bytes())?;
+    // A thread can have open files of its own.
+    let own = CString::new(format!("/proc/thread-self/fd/{}", unnamed.as_raw_fd()))?;
+    let from = SystemTime::now();
+    let follow = libc::AT_SYMLINK_FOLLOW;
+    if unsafe { libc::linkat(libc::AT_FDCWD, own.as_ptr(), dir.as_raw_fd(), name.as_ptr(), follow) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let to = SystemTime::now();
+    let there = unnamed.metadata()?;
+    let is_as_named = world::is_named_between(&before, &world::Stamp::of(&there), from, to);
+    Ok(Filled::Came(there, is_as_named))
+}
+
+fn open_in(dir: &fs::File, name: &CStr, flags: libc::c_int) -> io::Result<fs::File> {
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, 0o600) };
+    if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { fs::File::from_raw_fd(fd) }) }
+}
+
+/// Gives a file that nobody else knows yet its rights, and its content a time from before now: whoever writes in it once it is in its place
+/// moves that time, also in the same tick of the clock ([`crate::clock::right_before`]).
+fn finish(file: &fs::File, kind: Kind) -> io::Result<()> {
+    file.set_modified(crate::clock::right_before(file.metadata()?.modified()?))?;
+    let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+/// How many threads this process gives to work on files.
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from).min(8)
+}
+
+/// Does this work for each item, on [`threads`]. The items are taken one after the other, so a long one keeps no other waiting. Where
+/// a thread ends early, an item is as `else_` says.
+fn shared_out<N: Sync, T: Send>(items: &[N], work: impl Fn(&N) -> T + Sync, else_: impl Fn() -> T) -> Vec<T> {
+    const AT_ONCE: usize = 4;
+    let next = AtomicUsize::new(0);
+    let works = || {
+        let mut did = Vec::new();
+        loop {
+            let from = next.fetch_add(AT_ONCE, Ordering::Relaxed);
+            let Some(part) = items.get(from..(from + AT_ONCE).min(items.len())).filter(|part| !part.is_empty()) else {
+                return did;
+            };
+            did.extend(part.iter().enumerate().map(|(number, item)| (from + number, work(item))));
+        }
+    };
+    let did = std::thread::scope(|scope| {
+        let others = 1..threads().min(items.len().div_ceil(AT_ONCE));
+        // Where the system gives no more threads, the others do it all.
+        let others: Vec<_> =
+            others.filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, works).ok()).collect();
+        let mut did = works();
+        others.into_iter().for_each(|one| did.extend(one.join().unwrap_or_default()));
+        did
+    });
+    let mut all: Vec<T> = items.iter().map(|_| else_()).collect();
+    did.into_iter().for_each(|(number, one)| all[number] = one);
+    all
+}
 
 /// Where the system refused a step of a restore in the project, and its error.
 #[derive(Debug)]

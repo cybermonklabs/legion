@@ -2391,7 +2391,9 @@ fn a_unit_runs_of_which_an_output_went_right_after_it_was_put_back() {
     let mut says = Says::new(&scratch);
     let now = [("one", "out/a"), ("two", "far/b")];
     says.drive(&now, &[]);
-    ["out/a", "far/b"].iter().for_each(|path| fs::remove_file(scratch.path(path)).unwrap());
+    fs::remove_file(scratch.path("out/a")).unwrap();
+    // As something lies there, `two` comes back alone, after `one`. `together.rs` has the same for units that come side by side.
+    scratch.write("far/b", "else");
     says.before_put = Some(("two", &goes));
     let ends = says.drive(&now, &[]);
     assert_eq!((words(&ends).as_str(), scratch.read("out/a").as_str()), ("one ran, two restored", "the same"));
