@@ -938,6 +938,61 @@ func TestTheSweepTakesTheMarkOfADecidedSuggestionOffTheWordsItComesBackOn(t *tes
 	}
 }
 
+func TestTheRowOfADecidedSuggestionLosesTheIDOfABlockThatIsGone(t *testing.T) {
+	t.Parallel()
+	for _, accepted := range []bool{true, false} {
+		for _, test := range []struct {
+			name   string
+			remove func(t *testing.T, d *onePlaceDocument, id string)
+		}{
+			{"a page", func(t *testing.T, d *onePlaceDocument, _ string) {
+				var held *pmdoc.Node
+				d.peerEdits(t, cutBlock(1, &held))
+			}},
+			{"an agent's edit", func(t *testing.T, d *onePlaceDocument, id string) {
+				if _, err := joinedApplyOps(d.service, d.artifactID, []model.EditOp{{Op: "delete", Block: id}}, editingSession, nil); err != nil {
+					t.Fatalf("delete the block: %v", err)
+				}
+			}},
+			{"an upload", func(t *testing.T, d *onePlaceDocument, _ string) {
+				words := map[bool]string{true: "A green sky.", false: "A blue sky."}[accepted]
+				d.upload(t, words+"\n\n", "")
+			}},
+		} {
+			t.Run(fmt.Sprintf("accepted %t, the block deleted by %s", accepted, test.name), func(t *testing.T) {
+				t.Parallel()
+				d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA blue sky.\n\nTail.\n", "blue", onePlaceReplace)
+				suggestion := d.anchors[0]
+				d.decide(t, accepted)
+				d.settle(t)
+				decided := d.row(t, suggestion)
+				if decided.block != suggestion.block || decided.cleared != "" {
+					t.Fatalf("while its block stands, the decided row reads %s, want the block %q", decided.raw, suggestion.block)
+				}
+				requireCleared := func(when string) {
+					t.Helper()
+					row := d.row(t, suggestion)
+					if row.block != "" || row.cleared != suggestion.block {
+						t.Errorf("%s the row names the block %q and records the clear of %q, want no block and the clear of %q", when, row.block, row.cleared, suggestion.block)
+					}
+					if row.quote != decided.quote || row.orphaned != decided.orphaned {
+						t.Errorf("%s the row reads %s, want the quote and the state of %s", when, row.raw, decided.raw)
+					}
+				}
+				test.remove(t, d, suggestion.block)
+				d.settle(t)
+				requireCleared("after the block is gone")
+				d.peerEdits(t, putBlockOf(1, ":::check{#"+suggestion.block+" run=\"Press the button.\"}\nIt works.\n:::\n"))
+				d.settle(t)
+				if tree := liveTree(t, d.service, d.artifactID); tree.Children[1].ID() != suggestion.block {
+					t.Fatalf("the check stands under the id %q, want the old id %q", tree.Children[1].ID(), suggestion.block)
+				}
+				requireCleared("after a check took the old id")
+			})
+		}
+	}
+}
+
 func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

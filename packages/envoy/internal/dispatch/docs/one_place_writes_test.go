@@ -2,6 +2,9 @@ package docs
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -221,6 +224,71 @@ func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
 	}
 }
 
+func TestARejectedInsertLeavesWhatNoQuoteShows(t *testing.T) {
+	t.Parallel()
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	putInline := func(markdown string) onePlaceEdit {
+		return func(t *testing.T, tree *pmdoc.Node) {
+			parsed, err := pmdoc.Parse(markdown)
+			if err != nil {
+				t.Fatalf("parse %q: %v", markdown, err)
+			}
+			runs := parsed.Children[0].Children
+			putRuns(t, onePlaceTextblocks(tree)[1], "blue", []*pmdoc.Node{copyOfNode(runs[slices.IndexFunc(runs, func(run *pmdoc.Node) bool { return run.Type != "text" })])})
+		}
+	}
+	for _, test := range []struct {
+		name, kind, rejected string
+		between              []onePlaceEdit
+		stands, left         int
+	}{
+		{"a picture", "image", "A .", []onePlaceEdit{putInline("X ![x](https://example.com/a.png)\n")}, 1, 1},
+		{"HTML", "html", "A .", []onePlaceEdit{putInline("X <kbd>\n")}, 1, 1},
+		{"a footnote reference", "footnote_reference", "A .", []onePlaceEdit{putInline("X[^1]\n\n[^1]: Note.\n")}, 2, 2},
+		{"a divider", "hr", "A  | .", []onePlaceEdit{splitBlock(1, "A blue"), putBlockOf(2, "***\n")}, 1, 1},
+		{"a check that holds only its fields", "check", "A  |  | .",
+			[]onePlaceEdit{splitBlock(1, "A blue"), putBlockOf(2, ":::check{#c-first run=\"Press the button.\"}\n:::\n")}, 1, 1},
+		{"a line break", "hardbreak", "A .", []onePlaceEdit{putInline("X\\\nY\n")}, 1, 0},
+		{"an empty paragraph", "paragraph", "A .", []onePlaceEdit{splitBlock(1, "A blue"), writeParagraph(2, "")}, 7, 5},
+	} {
+		count := func(t *testing.T, d *onePlaceDocument) int {
+			held := 0
+			pmdoc.Walk(liveTree(t, d.service, d.artifactID), func(node *pmdoc.Node) bool {
+				if node.Type == test.kind {
+					held++
+				}
+				return true
+			})
+			return held
+		}
+		for _, uploaded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, after an upload %t", test.name, uploaded), func(t *testing.T) {
+				t.Parallel()
+				d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA blue sky.\n\nOther.\n\nTail.[^1]\n\n[^1]: Note.\n", "blue sky", onePlaceInsert)
+				d.peerEdits(t, test.between...)
+				d.settle(t)
+				if uploaded {
+					d.upload(t, "A blue", "The blue")
+				}
+				if stand := count(t, d); stand != test.stands {
+					t.Fatalf("before the reject the document holds %d of %s, want %d", stand, test.kind, test.stands)
+				}
+				if err := d.reject(bob); err != nil {
+					t.Fatalf("reject the insert: %v", err)
+				}
+				if left := count(t, d); left != test.left {
+					t.Errorf("the reject left %d of %s, want %d", left, test.kind, test.left)
+				}
+				want := "Intro. | " + test.rejected + " | Other. | Tail. | Note."
+				if uploaded {
+					want = strings.Replace(want, "A ", "The ", 1)
+				}
+				d.requireDrawnUntilSettled(t, "after the reject", want)
+			})
+		}
+	}
+}
+
 func TestAnUploadMarksNoTypedWordsAsAnInsertedSuggestion(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
@@ -237,6 +305,8 @@ func TestAnUploadMarksNoTypedWordsAsAnInsertedSuggestion(t *testing.T) {
 			"Intro. | A [blue] red[ sky]. | Other. | Tail, changed.", "Intro. | A  red. | Other. | Tail, changed."},
 		{"in two parts of a paragraph it changes elsewhere", "A blue", "The blue",
 			"Intro. | The [blue] red[ sky]. | Other. | Tail.", "Intro. | The  red. | Other. | Tail."},
+		{"in two parts of a paragraph in which it changes the word between them", "red sky", "green sky",
+			"Intro. | A blue green sky. | Other. | Tail.", "Intro. | A blue green sky. | Other. | Tail."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := inParts(t)
@@ -248,6 +318,19 @@ func TestAnUploadMarksNoTypedWordsAsAnInsertedSuggestion(t *testing.T) {
 			d.requireDrawnUntilSettled(t, "after the reject", row.rejected)
 		})
 	}
+	t.Run("in two parts, one of whose words stand elsewhere in the paragraph after it", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, "Intro.\n\nLabel: (sky). Forecast: A blue sky.\n\nTail.\n", "blue sky", onePlaceInsert)
+		d.peerEdits(t, pasteUnmarked(1, "blue", " today"))
+		d.settle(t)
+		d.requireStanding(t, "before the upload", "Intro. | Label: (sky). Forecast: A [blue] today[ sky]. | Tail.")
+		d.upload(t, "Label: (sky). Forecast: A blue today sky.", "Label: sky. Forecast: A blue today.")
+		const kept = "Intro. | Label: sky. Forecast: A blue today. | Tail."
+		d.requireDrawnUntilSettled(t, "after the upload", kept)
+		if err := d.reject(bob); err != nil {
+			t.Fatalf("reject the insert: %v", err)
+		}
+		d.requireDrawnUntilSettled(t, "after the reject", kept)
+	})
 	t.Run("in one part whose own words the upload does not hold", func(t *testing.T) {
 		d := inParts(t)
 		d.peerEdits(t, deleteWords(1, " sky"), changeWords(1, "blue", "bluish"))

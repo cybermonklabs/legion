@@ -1248,6 +1248,7 @@ func MarkSpans(doc *Node, markType, id string) []Range {
 	between := false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type != "text" {
+			between = between || noQuoteShows(node)
 			return true
 		}
 		if !nodeHasMarkID(node, markType, id) {

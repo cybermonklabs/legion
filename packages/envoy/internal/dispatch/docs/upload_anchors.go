@@ -33,7 +33,11 @@ func (u uploadAnchors) choose(rows []anchoredMark) (map[pmdoc.MarkRef]uploadPlac
 			continue
 		}
 		if insertsText(attrs) {
-			chosen[ref] = uploadPlace{attrs: attrs, parts: finder.Pieces(ref)}
+			pieces, err := finder.Pieces(ref)
+			if err != nil {
+				return nil, reanchorError(row, err)
+			}
+			chosen[ref] = uploadPlace{attrs: attrs, parts: pieces}
 			continue
 		}
 		place, found, err := finder.Find(named[index])
@@ -88,7 +92,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 				quotes = append(quotes, row.anchor.Quote)
 			}
 			for _, quote := range slices.Compact(quotes) {
-				place, placed, err := u.placeOf(blocks[at[ref]+index], spans, order, part, quote, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
+				standing, err := u.placesOf(blocks[at[ref]+index], spans, order, part, quote, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
 					if alike == nil {
 						alike = newAlikeBlocks(u)
 					}
@@ -100,8 +104,8 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 				if err != nil {
 					return nil, nil, 0, reanchorError(row, err)
 				}
-				if placed {
-					places[ref] = append(places[ref], place)
+				if len(standing) > 0 {
+					places[ref] = append(places[ref], standing...)
 					break
 				}
 			}
@@ -138,11 +142,11 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 	return places, decided, orphans, nil
 }
 
-func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int,
+func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int,
 	found pmdoc.PlacePart, quote string, changedOrNone func(*pmdoc.Node) (pmdoc.BlockSpan, bool),
-) (pmdoc.Range, bool, error) {
+) ([]pmdoc.Range, error) {
 	if len(lies) == 0 || quote == "" {
-		return pmdoc.Range{}, false, nil
+		return nil, nil
 	}
 	standing := make([]pmdoc.BlockSpan, 0, len(lies))
 	unchanged := true
@@ -154,37 +158,47 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pmd
 			span, placed = changedOrNone(block.Node)
 			same = placed && pmdoc.UnchangedUploadedBlock(span.Node, block.Node)
 		}
-		if !placed {
-			return pmdoc.Range{}, false, nil
-		}
-		if index > 0 && !followsIn(order, standing[index-1].Node, stand) {
-			return pmdoc.Range{}, false, nil
+		if !placed || index > 0 && !followsIn(order, standing[index-1].Node, stand) {
+			return nil, nil
 		}
 		unchanged = unchanged && same
 		standing = append(standing, span)
 	}
 	last := len(lies) - 1
 	if unchanged {
-		place := pmdoc.Range{
-			From: found.Range.From - lies[0].Content.From + standing[0].Content.From,
-			To:   min(found.Range.To-lies[last].Content.From+standing[last].Content.From, standing[last].Content.To),
+		marked := found.Marked
+		if marked == nil {
+			marked = []pmdoc.Range{found.Range}
 		}
-		return place, place.From < place.To, nil
+		var places []pmdoc.Range
+		for _, own := range marked {
+			place := pmdoc.Range{
+				From: own.From - lies[0].Content.From + standing[0].Content.From,
+				To:   min(own.To-lies[last].Content.From+standing[last].Content.From, standing[last].Content.To),
+			}
+			if place.From < place.To {
+				places = append(places, place)
+			}
+		}
+		return places, nil
 	}
 	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
 	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
 	certain, err := u.quoteStandsForTheMark(found, quote, lay, stand)
 	if err != nil || !certain {
-		return pmdoc.Range{}, false, err
+		return nil, err
 	}
 	uploaded, unique, err := u.uploaded.FindPlainIn(quote, stand)
 	if err != nil || !unique {
-		return pmdoc.Range{}, false, err
+		return nil, err
 	}
 	if last > 0 && (uploaded.From >= standing[0].Content.To || uploaded.To <= standing[last].Content.From) {
-		return pmdoc.Range{}, false, nil
+		return nil, nil
 	}
-	return uploaded, true, nil
+	if found.Marked != nil {
+		return u.liveQuotes.SameWords(found.Range, found.Marked, u.uploaded, uploaded)
+	}
+	return []pmdoc.Range{uploaded}, nil
 }
 
 func (u uploadAnchors) quoteStandsForTheMark(found pmdoc.PlacePart, quote string, lay, stand pmdoc.Range) (bool, error) {

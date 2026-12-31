@@ -208,16 +208,20 @@ The four share one module, which pins their dependency versions, and one image; 
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell.
+  It takes no text of a paragraph without the mark while other words of the comment are marked outside it: a copy of one commented paragraph between two of them is not part of the comment.
   A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask it, so they agree on the place.
+  An upload asks it for all but an inserted suggestion, which has no single place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
   A settlement decides once, on the text before it repairs the block ids: it takes the mark off all text outside the place, and where there is no place it takes off every mark and the row becomes an orphan.
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
-  It leaves the row of a decided suggestion where the decision left it, and takes off a mark of it that comes back.
-  The accept of a replace or a delete is always refused where a picture, a footnote reference or HTML stands between the marked words.
+  It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
+  The accept of a replace or a delete is always refused where something stands between the marked words that no quote shows: a picture, a footnote reference, HTML, a divider or a typed block without text.
+  The reject of an insert leaves the same things in the document.
   Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
   An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
-  For an inserted suggestion it looks for each marked piece by the words of that piece alone, never by the quote, and a piece without a certain place loses its mark: a mark on words typed between the pieces would let a reject remove them.
+  For an inserted suggestion it never looks for the quote.
+  In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
   A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
   A read, and a page that only opens the document, changes nothing.
 

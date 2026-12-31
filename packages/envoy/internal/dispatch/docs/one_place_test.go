@@ -763,6 +763,125 @@ func insertColumn(at int, words string) onePlaceEdit {
 	}
 }
 
+func TestACommentOverTwoParagraphsStaysOnThemBesideACopyOfOne(t *testing.T) {
+	t.Parallel()
+	const text, both = "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", "blue sky green sea"
+	service := newOnePlaceService(t)
+	for _, test := range []struct {
+		name  string
+		steps []onePlaceStep
+	}{
+		{"other text between", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(2, "Between.")}, onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: both}}}},
+		{"the second one's words between", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(2, "green sea")}, onePlaceWant{drawn: "Intro. | [blue sky] | green sea | [green sea] | Tail.", quote: both}}}},
+		{"the first one's words between", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(2, "blue sky")}, onePlaceWant{drawn: "Intro. | [blue sky] | blue sky | [green sea] | Tail.", quote: both}}}},
+		{"the second one's words below", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(3, "green sea")}, onePlaceWant{drawn: "Intro. | [blue sky] | [green sea] | green sea | Tail.", quote: both}}}},
+		{"the first one's words above", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(1, "blue sky")}, onePlaceWant{drawn: "Intro. | blue sky | [blue sky] | [green sea] | Tail.", quote: both}}}},
+		{"the second one's words between, and the first one changed", []onePlaceStep{
+			{[]onePlaceEdit{changeWords(1, "blue", "blew"), writeParagraph(2, "green sea")},
+				onePlaceWant{drawn: "Intro. | [blew sky] | green sea | [green sea] | Tail.", quote: "blew sky green sea"}}}},
+		{"the second one's words between, and the second one changed", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(2, "green sea"), changeWords(3, "sea", "seal")},
+				onePlaceWant{drawn: "Intro. | [blue sky] | green sea | [green seal] | Tail.", quote: "blue sky green seal"}}}},
+		{"other text between, then the second one's words beside the first", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(2, "Between.")}, onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: both}},
+			{[]onePlaceEdit{writeParagraph(2, "green sea")}, onePlaceWant{drawn: "Intro. | [blue sky] | green sea | Between. | [green sea] | Tail.", quote: both}}}},
+		{"other text between, and the words of both at the end", []onePlaceStep{
+			{[]onePlaceEdit{writeParagraph(2, "Between."), writeParagraph(4, "blue sky"), writeParagraph(5, "green sea")},
+				onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | blue sky | green sea | Tail.", quote: both}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			newOnePlaceOverTwoParagraphs(t, service, text, 1, onePlaceOpenComment, onePlaceOpenAsk).run(t, test.steps)
+		})
+	}
+}
+
+func putBlockOf(at int, markdown string) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		parsed, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatalf("parse %q: %v", markdown, err)
+		}
+		block := copyOfNode(parsed.Children[0])
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			if node.ID() == "" {
+				freshBlockID(node)
+			}
+			return true
+		})
+		tree.Children = slices.Insert(tree.Children, at, block)
+	}
+}
+
+func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
+	t.Parallel()
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, suggestion := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+		for _, test := range []struct {
+			name, markdown, kind string
+		}{
+			{"a divider", "***\n", "hr"},
+			{"a check that holds only its fields", ":::check{#c-first run=\"Press the button.\"}\n:::\n", "check"},
+			{"an empty paragraph", "", "paragraph"},
+		} {
+			held := func(t *testing.T, d *onePlaceDocument) int {
+				count := 0
+				for _, block := range liveTree(t, d.service, d.artifactID).Children {
+					if block.Type == test.kind && pmdoc.QuotableText(block) == "" {
+						count++
+					}
+				}
+				return count
+			}
+			for _, settled := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, a settlement %t", suggestion.name, test.name, settled), func(t *testing.T) {
+					t.Parallel()
+					d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion, 1, 2)
+					between := putBlockOf(2, test.markdown)
+					if test.markdown == "" {
+						between = writeParagraph(2, "")
+					}
+					d.peerEdits(t, between)
+					if settled {
+						d.settle(t)
+					}
+					if test.markdown == "" {
+						if err := d.accept(bob); err != nil {
+							t.Fatalf("accept over an empty paragraph: %v", err)
+						}
+						return
+					}
+					d.requireRefusedAccept(t, bob)
+					if count := held(t, d); count != 1 {
+						t.Fatalf("the refused accept left %d blocks %s without text, want 1", count, test.kind)
+					}
+				})
+			}
+			t.Run(fmt.Sprintf("%s, %s, the reject", suggestion.name, test.name), func(t *testing.T) {
+				t.Parallel()
+				d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion, 1, 2)
+				if test.markdown == "" {
+					d.peerEdits(t, writeParagraph(2, ""))
+				} else {
+					d.peerEdits(t, putBlockOf(2, test.markdown))
+				}
+				before := drawPlaces(liveTree(t, d.service, d.artifactID), "", "")
+				if err := d.reject(bob); err != nil {
+					t.Fatalf("reject: %v", err)
+				}
+				tree := liveTree(t, d.service, d.artifactID)
+				if after := drawPlaces(tree, d.anchors[0].mark, d.anchors[0].id); after != before || held(t, d) != 1 {
+					t.Errorf("the reject left\n\t%s\nwith %d blocks %s without text, want\n\t%s\nwith 1", after, held(t, d), test.kind, before)
+				}
+			})
+		}
+	}
+}
+
 func TestAnAcceptRemovesNoBlockWrittenBetweenTheSuggestedOnes(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}

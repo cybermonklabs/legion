@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -21,7 +22,8 @@ type PlaceRow struct {
 // OwnPlace is the one text of a document on which a comment, a suggestion or an ask stands.
 // Range runs from its first character to its last, and Quote is the text a quote of it reads.
 // Torn says that words without the mark stand between the marked ones, where all the text from the first to the last is not
-// the row's quote, or that a picture, a footnote reference or HTML does, which no quote shows.
+// the row's quote, or that something does which no quote shows: a picture, a footnote reference, HTML, a divider or a typed
+// block without text.
 // Parts holds the text of each textblock where the marked text stands in several table cells, or where that of several
 // textblocks is one place only because nothing tells one part from another; it is nil for every other place.
 type OwnPlace struct {
@@ -33,9 +35,11 @@ type OwnPlace struct {
 }
 
 // PlacePart is the text that an OwnPlace has in one textblock.
+// Marked is nil but in a part that PlaceFinder.Pieces returns.
 type PlacePart struct {
-	Range Range
-	Quote string
+	Range  Range
+	Quote  string
+	Marked []Range
 }
 
 // PlaceFinder finds the own place of each comment, suggestion and ask of one document.
@@ -44,6 +48,8 @@ type PlacePart struct {
 // textblocks whose marked text contains the quote, and one for what is left on each side of such a group. Marked text
 // that does not contain the quote stands for the stretch of the document that is the quote, where the stretch holds it,
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
+// A stretch takes no words of a textblock without the mark while other marked words, which are no copy of the ones it
+// holds, are left outside it, in the named block where that holds the stretch.
 type PlaceFinder struct {
 	text   *QuoteFinder
 	marks  map[MarkRef][]MarkFound
@@ -51,6 +57,7 @@ type PlaceFinder struct {
 	spans  map[string][]BlockSpan
 	unread []Range
 	cells  []Range
+	worded []Range
 }
 
 // NewPlaceFinder reads the marks of rows in the document of text.
@@ -75,14 +82,46 @@ func (f *PlaceFinder) Marked(mark MarkRef) (MarkAttrs, bool) {
 	return runs[0].Attrs, true
 }
 
-// Pieces returns, in document order, each stretch of one textblock that carries the mark, with its own words.
-func (f *PlaceFinder) Pieces(mark MarkRef) []PlacePart {
-	parts := markedParts(f.marks[mark])
-	pieces := make([]PlacePart, len(parts))
-	for index, part := range parts {
-		pieces[index] = PlacePart{Range: part.Range, Quote: part.text}
+// Pieces returns, in document order, the text of each textblock from its first marked character to its last.
+// Marked holds the stretches of it that carry the mark.
+func (f *PlaceFinder) Pieces(mark MarkRef) ([]PlacePart, error) {
+	runs := f.marks[mark]
+	parts := markedParts(runs)
+	var pieces []PlacePart
+	for from := 0; from < len(parts); {
+		piece, to := PlacePart{Marked: []Range{parts[from].Range}}, from+1
+		for ; to < len(parts) && parts[to].block == parts[from].block; to++ {
+			piece.Marked = append(piece.Marked, parts[to].Range)
+		}
+		place, err := f.together(runs, parts[from:to])
+		if err != nil {
+			return nil, err
+		}
+		piece.Range, piece.Quote = place.Range, place.Quote
+		pieces = append(pieces, piece)
+		from = to
 	}
-	return pieces
+	return pieces, nil
+}
+
+// SameWords returns the ranges that own, stretches of the text of f in from, have in the text of other in to, which holds
+// the same words. It returns nil where the two texts are not of one length.
+func (f *QuoteFinder) SameWords(from Range, own []Range, other *QuoteFinder, to Range) ([]Range, error) {
+	words, err := f.textIn(from)
+	if err != nil {
+		return nil, err
+	}
+	same, err := other.textIn(to)
+	if err != nil || len(words.positions) != len(same.positions) {
+		return nil, err
+	}
+	ranges := make([]Range, len(own))
+	for index, stretch := range own {
+		first, _ := slices.BinarySearch(words.positions, stretch.From)
+		after, _ := slices.BinarySearch(words.positions, stretch.To)
+		ranges[index] = Range{From: same.positions[first], To: same.positions[after-1] + 1}
+	}
+	return ranges, nil
 }
 
 // MarkedOutside says whether text outside ranges carries the mark.
@@ -125,7 +164,7 @@ func (f *PlaceFinder) holdsUnread(place Range) bool {
 	if f.unread == nil {
 		f.unread = []Range{}
 		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
-			if isInlineNodeType(node.Type) && node.Type != "text" && node.Type != "hardbreak" {
+			if noQuoteShows(node) {
 				f.unread = append(f.unread, Range{From: pos, To: end})
 			}
 			return true
@@ -161,7 +200,7 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 		first := OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}
 		return candidatePlace{OwnPlace: first}, true, nil
 	}
-	places, err := f.places(row.Quote, runs, parts)
+	places, err := f.places(row, runs, parts)
 	if err != nil {
 		return candidatePlace{}, false, err
 	}
@@ -228,13 +267,16 @@ func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
 	if len(parts) < 2 {
 		return false
 	}
-	held := 0
+	held := false
 	for _, cell := range f.tableCells() {
 		if slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, cell) }) {
-			held++
+			if held {
+				return true
+			}
+			held = true
 		}
 	}
-	return held > 1
+	return false
 }
 
 func (f *PlaceFinder) crossesCells(place Range) bool {
@@ -254,6 +296,53 @@ func (f *PlaceFinder) tableCells() []Range {
 		})
 	}
 	return f.cells
+}
+
+func (f *PlaceFinder) wordedTextblocks() []Range {
+	if f.worded == nil {
+		f.worded = []Range{}
+		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
+			if isTextblock(node.Type) && holdsWords(node) {
+				f.worded = append(f.worded, Range{From: pos, To: end})
+			}
+			return true
+		})
+	}
+	return f.worded
+}
+
+func holdsWords(node *Node) bool { return strings.TrimSpace(QuotableText(node)) != "" }
+
+func noQuoteShows(node *Node) bool {
+	switch {
+	case isInlineNodeType(node.Type):
+		return node.Type != "text" && node.Type != "hardbreak"
+	case IsTypedBlock(node.Type):
+		return !holdsWords(node)
+	}
+	return node.Type == "hr"
+}
+
+func (f *PlaceFinder) takesAnotherBlock(row PlaceRow, stretch clearStretch, parts, pieces []markedPart) bool {
+	inside := Range{To: math.MaxInt}
+	if blocks := f.blocksNamed(row.BlockID); len(blocks) > 0 {
+		inside = blocks[0].Content
+		if stretch.From < inside.From || inside.To < stretch.To {
+			return false
+		}
+	}
+	held := pieces[stretch.first : stretch.last+1]
+	left := func(piece markedPart) bool {
+		return overlap(piece.Range, inside) &&
+			!slices.ContainsFunc(held, func(own markedPart) bool { return own.text == piece.text })
+	}
+	if !slices.ContainsFunc(pieces[:stretch.first], left) && !slices.ContainsFunc(pieces[stretch.last+1:], left) {
+		return false
+	}
+	return slices.ContainsFunc(f.wordedTextblocks(), func(block Range) bool {
+		return overlap(block, stretch.Range) &&
+			!slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block) })
+	})
 }
 
 type markedPart struct {
@@ -281,7 +370,7 @@ type candidatePlace struct {
 	quoted bool
 }
 
-func (f *PlaceFinder) places(quote string, runs []MarkFound, parts []markedPart) ([]candidatePlace, error) {
+func (f *PlaceFinder) places(row PlaceRow, runs []MarkFound, parts []markedPart) ([]candidatePlace, error) {
 	var places []candidatePlace
 	add := func(parts []markedPart, quote string, quoted bool) {
 		places = append(places, candidatePlace{quoted: quoted, OwnPlace: OwnPlace{
@@ -294,7 +383,7 @@ func (f *PlaceFinder) places(quote string, runs []MarkFound, parts []markedPart)
 		for to < len(parts) && parts[to].run == parts[from].run {
 			to++
 		}
-		for _, group := range groupsContaining(parts[from:to], quote) {
+		for _, group := range groupsContaining(parts[from:to], row.Quote) {
 			add(parts[from+group.from:from+group.to], group.text, true)
 			for index := group.from; index < group.to; index++ {
 				taken[from+index] = true
@@ -302,26 +391,26 @@ func (f *PlaceFinder) places(quote string, runs []MarkFound, parts []markedPart)
 		}
 		from = to
 	}
-	var pieces []Range
+	var pieces []markedPart
 	var at []int
 	for index, part := range parts {
 		if !taken[index] {
-			pieces, at = append(pieces, part.Range), append(at, index)
+			pieces, at = append(pieces, part), append(at, index)
 		}
 	}
-	stretches, err := f.text.clearStretches(quote, pieces)
+	stretches, err := f.text.clearStretches(row.Quote, pieces)
 	if err != nil {
 		return nil, err
 	}
 	for _, stretch := range stretches {
-		if f.crossesCells(stretch.Range) {
+		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces) {
 			continue
 		}
-		run := runs[parts[at[stretch.first]].run]
+		run := runs[pieces[stretch.first].run]
 		if run.Range.From <= stretch.From && stretch.To <= run.Range.To {
 			continue
 		}
-		places = append(places, candidatePlace{quoted: true, OwnPlace: OwnPlace{Range: stretch.Range, Quote: quote, Attrs: run.Attrs}})
+		places = append(places, candidatePlace{quoted: true, OwnPlace: OwnPlace{Range: stretch.Range, Quote: row.Quote, Attrs: run.Attrs}})
 		for index := stretch.first; index <= stretch.last; index++ {
 			taken[at[index]] = true
 		}
@@ -508,7 +597,7 @@ type clearStretch struct {
 	first, last int
 }
 
-func (f *QuoteFinder) clearStretches(quote string, pieces []Range) ([]clearStretch, error) {
+func (f *QuoteFinder) clearStretches(quote string, pieces []markedPart) ([]clearStretch, error) {
 	if quote == "" || len(pieces) == 0 {
 		return nil, nil
 	}
@@ -533,8 +622,8 @@ func (f *QuoteFinder) clearStretches(quote string, pieces []Range) ([]clearStret
 	found = append(found, f.plainMatches(quote, from, to)...)
 	var clear []clearStretch
 	for index, match := range found {
-		first, _ := slices.BinarySearchFunc(pieces, match.From, func(piece Range, from int) int { return piece.From - from })
-		after, _ := slices.BinarySearchFunc(pieces, match.To+1, func(piece Range, to int) int { return piece.To - to })
+		first, _ := slices.BinarySearchFunc(pieces, match.From, func(piece markedPart, from int) int { return piece.From - from })
+		after, _ := slices.BinarySearchFunc(pieces, match.To+1, func(piece markedPart, to int) int { return piece.To - to })
 		last := after - 1
 		if first > last ||
 			(index > 0 && found[index-1].To >= pieces[last].To) ||

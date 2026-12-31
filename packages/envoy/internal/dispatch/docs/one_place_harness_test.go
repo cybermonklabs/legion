@@ -563,7 +563,10 @@ func moveBlock(from, to int) onePlaceEdit {
 
 func writeParagraph(at int, text string) onePlaceEdit {
 	return func(_ *testing.T, tree *pmdoc.Node) {
-		added := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+		added := &pmdoc.Node{Type: "paragraph"}
+		if text != "" {
+			added.Children = []*pmdoc.Node{{Type: "text", Text: text}}
+		}
 		added.SetID(pmdoc.MintBlockID())
 		tree.Children = slices.Insert(tree.Children, at, added)
 	}

@@ -18,8 +18,30 @@ var findMarksAbsentKeys = []MarkRef{
 	{Type: "dispatchAsk", ID: ""},
 }
 
+func frozenMarkSpans(doc *Node, markType, id string) []Range {
+	var spans []Range
+	between := false
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type != "text" {
+			return true
+		}
+		if !nodeHasMarkID(node, markType, id) {
+			between = true
+			return true
+		}
+		if last := len(spans) - 1; last >= 0 && !between {
+			spans[last].To = end
+		} else {
+			spans = append(spans, Range{From: pos, To: end})
+		}
+		between = false
+		return true
+	})
+	return spans
+}
+
 func frozenFindMark(doc *Node, markType, id string) (Range, string, bool) {
-	spans := MarkSpans(doc, markType, id)
+	spans := frozenMarkSpans(doc, markType, id)
 	if len(spans) == 0 {
 		return Range{}, "", false
 	}
@@ -103,12 +125,12 @@ func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []M
 		if !ok {
 			continue
 		}
-		spans := MarkSpans(doc, key.Type, key.ID)
+		spans := frozenMarkSpans(doc, key.Type, key.ID)
 		if splits[key] != (len(spans) > 1) {
 			t.Errorf("%s: key %d (%s): ListMarks says split %t of a mark on %d places", name, index, key.Type, splits[key], len(spans))
 		}
 		if len(places[key]) != len(spans) {
-			t.Errorf("%s: key %d (%s): FindMarkPlaces found %d places, MarkSpans %d", name, index, key.Type, len(places[key]), len(spans))
+			t.Errorf("%s: key %d (%s): FindMarkPlaces found %d places, the frozen spans are %d", name, index, key.Type, len(places[key]), len(spans))
 		} else if !reflect.DeepEqual(places[key][0], hit) {
 			t.Errorf("%s: key %d (%s): FindMarkPlaces' first place is %v, FindMarks' %v", name, index, key.Type, places[key][0].Range, hit.Range)
 		} else {

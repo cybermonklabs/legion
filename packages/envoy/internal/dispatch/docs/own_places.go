@@ -71,7 +71,7 @@ func (s *Service) marksToPlace(ctx context.Context, tx batchSender, artifactID s
 	if err != nil {
 		return nil, fmt.Errorf("read the anchored marks to place in %s: %w", artifactID, err)
 	}
-	return slices.Concat(open, closed), nil
+	return slices.DeleteFunc(slices.Concat(open, closed), func(mark anchoredMark) bool { return mark.decided }), nil
 }
 
 func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error) {

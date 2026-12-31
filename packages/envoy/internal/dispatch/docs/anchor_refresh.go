@@ -22,6 +22,7 @@ type anchoredMark struct {
 	anchor   model.Anchor
 	closed   bool
 	unplaced bool
+	decided  bool
 	pending  *PendingAnchor
 }
 
@@ -41,7 +42,7 @@ func (m anchoredMark) isComment(id string) bool {
 
 func openAnchoredMarksQuery(target anchorTarget) string {
 	return fmt.Sprintf(`
-			select id::text, anchor, %s
+			select id::text, anchor, %s, false
 			from %s
 			where %s and %s
 			order by created_at, id
@@ -50,7 +51,7 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 
 var (
 	closedAnchoredRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
-		return fmt.Sprintf(`%s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[]) and %s`, namingABlock, target.open, target.follows)
+		return fmt.Sprintf(`%s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[])`, namingABlock, target.open)
 	})
 	clearedClosedRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
 		return fmt.Sprintf(`%s and not (%s) and anchor->>'block_id' is null and anchor ? 'cleared_block_id'
@@ -66,12 +67,12 @@ func anchorTablesUnion(where func(anchorTarget) string) string {
 	branches := make([]string, len(anchorTargets))
 	for index, target := range anchorTargets {
 		branches[index] = fmt.Sprintf(`
-				select %d as branch, id, created_at, anchor, %s as mark_type
+				select %d as branch, id, created_at, anchor, %s as mark_type, not (%s) as decided
 				from %s
-				where %s`, index, commentMarkType(target.table), target.from, where(target))
+				where %s`, index, commentMarkType(target.table), target.follows, target.from, where(target))
 	}
 	return `
-			select listed.id::text, listed.anchor, listed.mark_type
+			select listed.id::text, listed.anchor, listed.mark_type, listed.decided
 			from (` + strings.Join(branches, `
 				union all`) + `
 			) as listed
@@ -149,7 +150,7 @@ func scanAnchoredRows(what string, closed bool, into *[]anchoredMark) func(pgx.R
 		for rows.Next() {
 			mark := anchoredMark{closed: closed}
 			var encoded []byte
-			if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
+			if err := rows.Scan(&mark.id, &encoded, &mark.markType, &mark.decided); err != nil {
 				return fmt.Errorf("scan %s anchor: %w", what, err)
 			}
 			if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
@@ -179,10 +180,11 @@ func mergePendingAnchors(listed []anchoredMark, pending []*PendingAnchor, table 
 		}
 		stored[mark.id] = struct{}{}
 		if row := pendingAnchor(pending, mark.id); row != nil {
-			var kept bool
+			decided, kept := mark.decided, false
 			if mark, kept = read(row); !kept {
 				continue
 			}
+			mark.decided = decided
 		}
 		marks = append(marks, mark)
 	}
@@ -373,7 +375,7 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 	var ranges []pmdoc.Range
 	var at []int
 	for index, row := range rows {
-		if _, marked := finder.Marked(row.Mark); !marked {
+		if _, marked := finder.Marked(row.Mark); !marked || marks[index].decided {
 			continue
 		}
 		places[index].marked = true
