@@ -98,15 +98,6 @@ func BranchRulesOf(rules []BranchRuleEvidence) (BranchRuleResult, error) {
 	return result, nil
 }
 
-// branchRulesVersion is the hex sha256 of every rule of rules, each its type and its parameters in
-// one canonical encoding, in sorted order: any change GitHub makes to a rule that applies changes
-// it, a parameter the window does not use too (a required reviewer's team, the strict status check
-// policy), and two reads that found the same rules give the same version whichever token read them.
-// The lists GitHub gives as sets, a rule's required status checks and its allowed merge methods
-// (unorderedRuleLists), are sorted first, so the order GitHub lists them in changes no version.
-// GitHub's ETag of the same answer differs from one token to the next (its Vary names
-// Authorization), so it can validate a conditional request but cannot tell whether the rules
-// changed.
 func branchRulesVersion(rules []BranchRuleEvidence) (string, error) {
 	values := make([]string, 0, len(rules))
 	for _, rule := range rules {
@@ -136,13 +127,8 @@ func branchRulesVersion(rules []BranchRuleEvidence) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-// unorderedRuleLists are the parameters of a rule that hold a set in a JSON list: the order in which
-// GitHub lists the required status checks of a required_status_checks rule, or the merge methods a
-// pull_request rule allows, means nothing.
 var unorderedRuleLists = []string{"required_status_checks", "allowed_merge_methods"}
 
-// sortRuleSets sorts each list of parameters that unorderedRuleLists names by the JSON encoding of
-// its elements, in place.
 func sortRuleSets(parameters any) error {
 	object, ok := parameters.(map[string]any)
 	if !ok {

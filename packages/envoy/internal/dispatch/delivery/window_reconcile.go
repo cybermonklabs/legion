@@ -498,10 +498,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		return whole, err
 	}
-	// The pass records no rules on this row: each decision reads the rules GitHub applies to the
-	// default branch (mergewindow.Evaluator.ReadBranchRules) and records them there. The pass reads
-	// them only for its first check reads, whose required_check_started_at needs the required
-	// checks and their Apps at the moment of the read (withWindowCheckRules, windowCheckRulesOf).
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
@@ -727,8 +723,6 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
-// readRules reads the rules GitHub applies to branch of repo through the shared reader, with the
-// reconcile's clock for its page retries.
 func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (mergewindow.GitHubReadinessRules, error) {
 	return r.branchRules().read(ctx, repo, branch, r.clock)
 }

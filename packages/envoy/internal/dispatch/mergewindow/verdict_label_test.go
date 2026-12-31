@@ -154,8 +154,6 @@ func TestMergeWindowRunningHolderLabelExpiresAtTheOriginalLimit(t *testing.T) {
 	r.at(r.firstRead, time.Hour)
 	r.read(1, r.a, holderRead{runs: []holderRun{queuedRun("ci-ok", holderActions), queuedRun("ci-ok", holderOther)}})
 	r.h.PinChecks(holderOther, "ci-ok")
-	// The facts read under the rules before the switch are unread under the new ones: a read of
-	// them again, as a ruleset wake owes, lets the window judge both pull requests.
 	r.h.ReadGitHub(1, 2)
 	r.pass(false)
 	requireLabel("after the rules switch to the second App", true)

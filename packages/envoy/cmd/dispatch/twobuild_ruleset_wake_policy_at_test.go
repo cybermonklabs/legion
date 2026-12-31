@@ -80,16 +80,9 @@ func TestTheReleaseBeforeAnswersYesOnFactsThisReleaseReadAfterARulesetWake(t *te
 	if err := reader.Pass(ctx); err != nil {
 		t.Fatalf("this build's merge window pass: %v", err)
 	}
-	// The release before recorded the repositories it watches, none, at its start: this build's
-	// record comes after it.
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, pool, []string{windowOffRepo}); err != nil {
 		t.Fatal(err)
 	}
-	// ACME-1 selects a plan of tasks, and #7 is bound to its task work (default/work), as the plan's
-	// selection and its bind record them. The release before lists an issue's pull requests with
-	// their GitHub readiness only where the issue's plan is a plan of tasks (readTaskPulls in
-	// workflowstore/task_pull_evidence.go there); its plan route takes such a plan only from the
-	// project's broker-proven daemon, so this build's store writes it, as this build's route does.
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
@@ -110,7 +103,6 @@ func TestTheReleaseBeforeAnswersYesOnFactsThisReleaseReadAfterARulesetWake(t *te
 	}); err != nil {
 		t.Fatalf("setup: ACME-1's plan of tasks and #7's bind: %v", err)
 	}
-	// #7's head is its repository's own, as the head's verification records it.
 	tag, err := pool.Exec(ctx, `update pull_request_heads set event_at = now(), verified_repository_head_sha = head_sha,
 		verified_head_repository = repo, verified_repository_event_at = now()
 		where lower(repo) = $1 and number = 7 and head_sha = $2`, windowOffRepo, windowOffHead)
@@ -145,7 +137,6 @@ func TestTheReleaseBeforeAnswersYesOnFactsThisReleaseReadAfterARulesetWake(t *te
 	if err := delivery.ApplyWindowEnvelope(ctx, pool, []string{windowOffRepo}, wake); err != nil {
 		t.Fatalf("apply the ruleset delivery: %v", err)
 	}
-	// The wake's settle margin passes: its fence moves an hour back, so the next read stores facts.
 	if tag, err := pool.Exec(ctx, `update merge_window_readiness_policy_fences set recorded_at = recorded_at - interval '1 hour'
 		where repo = $1`, windowOffRepo); err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("setup: the wake recorded no fence to settle: %v (%d rows)", err, tag.RowsAffected())
@@ -160,7 +151,6 @@ func TestTheReleaseBeforeAnswersYesOnFactsThisReleaseReadAfterARulesetWake(t *te
 	}
 }
 
-// policyAtFacts is what #7's stored GitHub facts hold of their read and their rules.
 type policyAtFacts struct {
 	current     bool
 	policyAt    *time.Time
@@ -172,8 +162,6 @@ func (f policyAtFacts) String() string {
 	return fmt.Sprintf("facts current %t, rules policy_at %v, latest fence %v, facts %s", f.current, f.policyAt, f.latestFence, f.raw)
 }
 
-// readPolicyAtFacts reads #7's facts: current where they hold rules and a read after their last
-// invalidation and after the latest fence of the repository.
 func readPolicyAtFacts(t *testing.T, pool *store.Pool) policyAtFacts {
 	t.Helper()
 	var f policyAtFacts
@@ -190,8 +178,6 @@ func readPolicyAtFacts(t *testing.T, pool *store.Pool) policyAtFacts {
 	return f
 }
 
-// previousReadinessOfSeven is the GitHub readiness the release before answers for #7 in ACME-1's
-// workflow (GET /api/v2/issues/{key}/workflow), and the whole answer.
 func previousReadinessOfSeven(t *testing.T, previous *dispatchProcess) (string, string) {
 	t.Helper()
 	var answer any
@@ -205,7 +191,6 @@ func previousReadinessOfSeven(t *testing.T, previous *dispatchProcess) (string, 
 	return state, string(raw)
 }
 
-// workflowPullOf finds the pull request number of repo in an answer's pull_requests, at any depth.
 func workflowPullOf(value any, repo string, number int) map[string]any {
 	switch v := value.(type) {
 	case map[string]any:
@@ -232,18 +217,12 @@ func workflowPullOf(value any, repo string, number int) map[string]any {
 	return nil
 }
 
-// policyAtGitHub answers this build's reads of acme/window, whose one open pull request #7 is
-// ready: its default branch main requires the check build, which passed at the head, and an
-// approval at the head meets its review rules (windowOffGitHub). It answers a request it does not
-// know with 404 and records it.
 type policyAtGitHub struct {
 	pulls *windowOffGitHub
 	mu    sync.Mutex
 	other []string
 }
 
-// policyAtPullIDs are GitHub's ids of #7 and its repository, as windowOffGitHub's readiness read
-// answers them.
 const policyAtPullIDs = `"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"}`
 
 func (g *policyAtGitHub) unanswered() []string {
@@ -283,9 +262,6 @@ func (g *policyAtGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&query); err == nil && policyAtKnownQuery(query.Query, query.Variables) {
 			kind, data := g.pulls.graphQL(query.Query, query.Variables)
 			if kind == "open pull request list" && strings.Contains(query.Query, "fullDatabaseId") {
-				// GitHub answers each field a query names. The readiness census names the ids, and
-				// for a pull request bound to a task compares the ids its list answers with the ids
-				// its batch read answers (censusHead), so the list answers the batch's ids.
 				listed := strings.Replace(data, `{"number":7,`, `{"number":7,`+policyAtPullIDs+`,`, 1)
 				if listed == data {
 					g.pulls.t.Errorf("the open pull request list holds no #7 to answer its ids: %s", data)
@@ -296,8 +272,6 @@ func (g *policyAtGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
 		}
 	case label == "GET "+windowOffRepoPath+"/pulls/7":
-		// The reconcile records #7's head row from this read, in the shape the pull request intake
-		// reads (windowOffPullRequestEnvelope).
 		repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 		body, err := json.Marshal(map[string]any{"number": 7, "state": "open", "title": "ACME-1: Policy at",
 			"user": map[string]any{"login": "octocat"}, "body": "Dispatch: ACME-1",
@@ -324,8 +298,6 @@ func (g *policyAtGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, answer)
 }
 
-// policyAtKnownQuery reports whether windowOffGitHub.graphQL answers query: the open list, the
-// merge queue, or a read of #7 alone.
 func policyAtKnownQuery(query string, variables map[string]any) bool {
 	if variables["owner"] != windowOffOwner || variables["name"] != windowOffName {
 		return false

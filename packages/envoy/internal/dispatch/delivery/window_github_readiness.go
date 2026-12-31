@@ -79,10 +79,6 @@ func (c *windowPassCost) rememberReadinessRules(repo windowRepo, ref string, rul
 	return result
 }
 
-// readinessRules answers the rules GitHub applies to ref of repo, read once a pass: the read cost
-// holds where this pass read them, else a read now, which cost then holds
-// (rememberReadinessRules). A failure to read the database clock answers its error and keeps
-// nothing, so a later call reads again.
 func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadinessRepo, ref string, cost *windowPassCost) windowReadinessRuleResult {
 	if result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; ok {
 		return result
@@ -299,10 +295,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if out.NonCandidate {
 		return out
 	}
-	// GitHub answered the facts, its review decision among them, under the rules it applied when
-	// their query ran. The facts keep rules read before that query (readReadinessBatch reads them
-	// first): rules read after it may be newer than the ones the facts answer, which would then
-	// pass as current, where older rules make the facts stale and owe them another read.
 	ref := windowReadinessRulesRef(p)
 	result := r.readinessRules(ctx, repo, ref, cost)
 	if result.err != nil {
@@ -334,7 +326,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 
 func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
 	if len(o.Rules.Required) == 0 {
-		return nil // no stored run can be a required check without an App
+		return nil
 	}
 	var settlement []byte
 	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks

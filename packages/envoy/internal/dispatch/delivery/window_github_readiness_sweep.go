@@ -148,7 +148,6 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			cost.readinessSubjects++
 			if scope.candidate(p) {
 				cost.readinessCandidates++
-				// The batch keeps the rules read before its facts (githubReadiness).
 				r.readinessRules(ctx, scope, windowReadinessRulesRef(p), cost)
 				candidates = append(candidates, p.Number)
 				listed[p.Number] = scope.censusHead(p)
@@ -335,7 +334,6 @@ type windowReadinessTaskSubject struct {
 
 func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, trunk string, numbers []int) (windowReadinessRepo, error) {
 	scope := windowReadinessRepo{windowRepo: repo, trunk: trunk}
-	// Resolve the current head before checking the same task ownership as the readiness wake writer.
 	rows, err := r.pool.Query(ctx, `
 		select h.number, h.head_sha, h.base_ref, coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
 		from (
@@ -385,7 +383,6 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	if ref == repo.trunk {
 		return true
 	}
-	// Other policy refs need a full read only for an exact current native task pull.
 	task, ok := repo.taskSubjects[p.Number]
 	return ok && task.head == p.Head && task.base == p.BaseRef
 }
@@ -403,10 +400,6 @@ func readinessCoverageError(uncovered map[int]error) error {
 	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
 }
 
-// readReadinessBatch reads and stores the GitHub facts of numbers. The facts keep only rules read
-// before their query (githubReadiness), so the caller reads the rules it knows the batch needs
-// first (readinessRulesFirst). A candidate whose rules the pass has not read is read again, once
-// its rules are read.
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
 	missing, late, err := r.readReadinessFacts(ctx, repo, numbers, expected, cost)
@@ -421,8 +414,6 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	return missing, err
 }
 
-// readinessRulesFirst reads, before a batch of numbers whose pull requests are not known yet, the
-// rules their facts most likely keep: the trunk's, and each task pull request's base's.
 func (r *WindowReconcile) readinessRulesFirst(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) {
 	if repo.trunk != "" {
 		r.readinessRules(ctx, repo, repo.trunk, cost)
@@ -434,9 +425,6 @@ func (r *WindowReconcile) readinessRulesFirst(ctx context.Context, repo windowRe
 	}
 }
 
-// readReadinessFacts reads the facts of numbers in one query and stores them. A candidate whose
-// rules the pass has not read yet is left out (late): its rules are read now, after the query, so
-// the caller reads its facts again.
 func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (missing map[int]error, late []int, err error) {
 	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
@@ -597,13 +585,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err != nil {
 		return false, err
 	}
-	// The repository's row, held shared until this write commits, orders it with a ruleset wake,
-	// which locks the row before the facts rows (writeRulesetWake): a wake that commits first
-	// leaves its fence for the read below, and one that commits after drops the rules this write
-	// stores, in a facts row this write inserts too, which the wake's update would not see before
-	// this write commits. Without the row there is nothing to hold: a wake may be dropping the
-	// facts of the repository now, so the write stores nothing and the subject stays uncovered
-	// for a later pass, as the census's completion clock needs the row too.
 	var repositoryHeld bool
 	if err := tx.QueryRow(ctx, `select true from merge_window_repositories where repo = $1 for share`, repo.full).Scan(&repositoryHeld); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -637,13 +618,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &settled, &latestFence); err != nil {
 		return false, err
 	}
-	// A read is as old as its oldest part. A pass reads a branch's rules once and keeps them for each
-	// later batch (githubReadiness), so where an invalidation, a ruleset wake among them, came after
-	// that rules read, the read answers rules that may have changed: it stores nothing, and the
-	// facts stay owed to the readiness repair. A ruleset wake also fences the repository (settled):
-	// a read must start after the wake and the settle margin past it, since GitHub's rules endpoint
-	// can answer the old rules for a while after it sends the delivery, and a pull request whose
-	// facts row did not exist at the wake has no invalidation of its own.
 	read := started
 	if o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
@@ -672,10 +646,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 		o = held
 	}
-	// The release before this reader takes stored rules as the ones in force only where they hold
-	// the time of the repository's latest fence (mergewindow.GitHubReadinessRules.PolicyAt). A write
-	// that reaches here read after that fence and its settle margin, so its rules are in force
-	// past it. The rules may be shared with other subjects of the pass, so the write copies them.
 	if o != nil && o.Rules != nil {
 		rules := *o.Rules
 		rules.PolicyAt = time.Time{}
@@ -705,10 +675,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	covered := repo.covered(p, o)
-	// A read after an invalidation that left the pull request uncovered owes another read, whether
-	// it kept no rules, as where the rules read failed, or kept them and not all else, as where the
-	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
-	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
 	if o != nil && !covered && owed && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}

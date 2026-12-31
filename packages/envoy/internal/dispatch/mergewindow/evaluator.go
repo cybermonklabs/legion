@@ -59,29 +59,27 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool           *store.Pool
-	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub         *githubapp.Client
-	Worker         *conflicts.Client
-	ContentsTokens githubapp.RepositoryTokenSource
-	ReadOnly       bool
-	Repos          []string
-	ClaimRepos     []string
-	QueueCaps      QueueCaps
-	Log            *slog.Logger
-	Clock          clock.Clock
-	Build          string
-	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement func(repo string) bool
-	OnPass         func(ctx context.Context, repo string)
-	Bot            BotView
-	CIGate         []string
-	Labels         LabelWrites
-	LabelBudget    time.Duration
-	FactWait       time.Duration
-	Events         *events.Broker
-	// Rules reads the rules GitHub applies to each repository's default branch at each decision
-	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
+	Pool                *store.Pool
+	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub              *githubapp.Client
+	Worker              *conflicts.Client
+	ContentsTokens      githubapp.RepositoryTokenSource
+	ReadOnly            bool
+	Repos               []string
+	ClaimRepos          []string
+	QueueCaps           QueueCaps
+	Log                 *slog.Logger
+	Clock               clock.Clock
+	Build               string
+	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement      func(repo string) bool
+	OnPass              func(ctx context.Context, repo string)
+	Bot                 BotView
+	CIGate              []string
+	Labels              LabelWrites
+	LabelBudget         time.Duration
+	FactWait            time.Duration
+	Events              *events.Broker
 	Rules               BranchRulesReader
 	leaseMu             sync.Mutex
 	RunningHolderLimits RunningHolderLimits
@@ -101,12 +99,6 @@ type Evaluator struct {
 	ownEvents        *events.Broker
 }
 
-// needsInputJudgement reports whether the pass over input must judge it again for the merge bot of
-// repo: where the bot holds no judgment of input from this evaluator, or where the judgment recorded
-// for repo (recorded, merge_window_decision_inputs) is not the one this evaluator gave its bot. A
-// bot starts a staging only under the recorded judgment (mergebotstore's start), so after another
-// replica judged the same input and left, this replica's bot holds a judgment no start accepts
-// until this replica judges again.
 func (e *Evaluator) needsInputJudgement(repo, input string, recorded int64) bool {
 	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
 		return false
@@ -549,9 +541,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if mintHeld && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	}
-	// A pass that waits for the next try of a failed rules read has read no rules of its own: another
-	// replica may have read them since and decided under them. It decides nothing until its own read
-	// is due (ReadBranchRules).
 	if s.rulesWaiting && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, s.rulesRetryAt)
 	}
@@ -632,8 +621,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
-	// A read of the rules that failed is tried again at its stored time (rulesRetryAt), which the
-	// pass stores as its retry, so another replica or a restart tries it then too.
 	peerWake = sooner(peerWake, s.rulesRetryAt)
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
@@ -1055,8 +1042,6 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	if len(heads) == 0 {
 		return nil, nil
 	}
-	// An older publisher could change a success to an unread title in an output patch.
-	// Wait for journal recovery before using a success whose patch went unanswered.
 	rows, err := lease.Query(ctx, `
 		select v.head_sha from merge_window_verdicts v
 		where v.repo = $1 and v.head_sha = any($2::text[]) and v.confirmed and v.conclusion = 'success'

@@ -135,14 +135,6 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // name, so no repository's subject has it.
 const GithubOrganizationSegment = "~organization"
 
-// githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
-// repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
-// branch's rules from GitHub where it decides on them, so the envelope carries no rules. Dispatch
-// takes it as a wake of each repository the change can reach: it drops each pull request's stored
-// rules and GitHub's review decision, and owes a readiness read of each pull request, one with no
-// stored facts too. A tag or push ruleset applies no rule to a branch, so its delivery makes no
-// envelope; one whose target the delivery omits is taken as a branch ruleset. A body that holds a
-// repository is a repository's ruleset, whatever the repository is named.
 func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
 	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
 	if !ok {
@@ -814,8 +806,6 @@ func githubRepo(body map[string]any) (string, string) {
 	return owner, repo
 }
 
-// githubRepoNamed is the owner and name of the repository a delivery's body holds, each empty where
-// the body names none.
 func githubRepoNamed(body map[string]any) (string, string) {
 	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {

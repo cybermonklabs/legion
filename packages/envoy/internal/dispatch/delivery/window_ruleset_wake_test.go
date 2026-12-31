@@ -14,15 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// releaseBeforeRulesetWitness is the witness that the release before this reader,
-// legion-envoy-v67.4.1, stores for a delivered ruleset (recordReadinessPolicy there), the ruleset's
-// own id in it: GitHub's body of the ruleset, its rules whole.
 const releaseBeforeRulesetWitness = `{"action":"edited","id":%d,"target":"branch","enforcement":"active",
 	"updated_at":"2026-12-31T01:34:44Z","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},
 	"rules":[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}]}`
 
-// recordReleaseBeforeRuleset stores the row that the release before this reader stores for a
-// delivery of ruleset id of repo: the ruleset's own id, and its rules (releaseBeforeRulesetWitness).
 func recordReleaseBeforeRuleset(t *testing.T, r *WindowReconcile, repo string, id int64) {
 	t.Helper()
 	if _, err := r.pool.Exec(t.Context(), `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
@@ -31,8 +26,6 @@ func recordReleaseBeforeRuleset(t *testing.T, r *WindowReconcile, repo string, i
 	}
 }
 
-// policyFenceRows is each row of merge_window_readiness_policy_fences, as repository:ruleset id, in
-// that order.
 func policyFenceRows(t *testing.T, r *WindowReconcile) []string {
 	t.Helper()
 	rows, err := r.pool.Query(t.Context(), `select repo || ':' || ruleset_id from merge_window_readiness_policy_fences order by repo, ruleset_id`)
@@ -71,11 +64,6 @@ func TestARulesetWakeDropsTheRulesetRowsOfTheReleaseBefore(t *testing.T) {
 	}
 }
 
-// releaseBeforeRulesetDelivery is the envelope that the listener of legion-envoy-v67.4.1 publishes
-// for a repository_ruleset delivery of the readiness App to acme/widgets (GithubReadinessEnvelope
-// there): a payload of kind policy on the repository's readiness subject, with GitHub's whole body,
-// or, where omitted is set, with the marker that takes the body's place when the envelope is past
-// the hub's size (GithubBodyMarker there).
 func releaseBeforeRulesetDelivery(t *testing.T, delivery string, omitted bool) *contracts.Envelope {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"action": "edited",
@@ -158,7 +146,6 @@ func TestARulesetWakeJournalsOneEntryPerDelivery(t *testing.T) {
 		}
 		return n
 	}
-	// rulesetWake's delivery GUID is its event's name (readinessDelivery).
 	const delivery = "repository_ruleset"
 	wake := rulesetWake(t, r)
 	for _, step := range []string{"the delivery", "its redelivery"} {

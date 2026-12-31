@@ -115,16 +115,12 @@ func withFixtureCICopies() GitHubOption {
 	return WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345))
 }
 
-// copyEpochRead answers each read of the copy stream's identity with *epoch, the value the
-// test's cache holds: a test that replaces the copy stream sets it to the new stream's.
 func copyEpochRead(epoch *int64) func(context.Context) (int64, error) {
 	return func(context.Context) (int64, error) { return *epoch, nil }
 }
 
 func copyEpochAt(epoch int64) func(context.Context) (int64, error) { return copyEpochRead(&epoch) }
 
-// replacingCopyPublisher deletes and recreates ENVOY_CI_COPIES once, around the first copy it
-// publishes: before that publish when before is set, else right after its acknowledgement.
 type replacingCopyPublisher struct {
 	*bus.Client
 	before  bool
@@ -312,7 +308,7 @@ func TestCICopyPublishFailuresShareOneRefreshWithinTheRequestDeadline(t *testing
 		WithCICopies(true, func() int64 { return 12345 }, func(ctx context.Context) (int64, error) {
 			reads.Add(1)
 			reading <- struct{}{}
-			select { // A read that NATS does not answer, bounded so that the test ends.
+			select {
 			case <-ctx.Done():
 				return 0, ctx.Err()
 			case <-time.After(5 * deadline):
@@ -343,7 +339,7 @@ func TestCICopyPublishFailuresShareOneRefreshWithinTheRequestDeadline(t *testing
 	case <-time.After(deadline):
 		t.Fatal("the first failed publish did not read the copy stream's epoch")
 	}
-	go post() // Both fail while the first read waits.
+	go post()
 	go post()
 	for range 3 {
 		a := <-answers

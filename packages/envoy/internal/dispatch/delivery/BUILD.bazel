@@ -6,7 +6,6 @@ WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 # keep
 UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
 
-# Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
     "TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap",
@@ -459,7 +458,6 @@ go_test(
         "resources:memory:1600",
     ],  # keep
     tools = ["git"],  # keep
-    # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// releaseBeforeRuleset is the id of the ruleset whose row the release before stored in production
-// (recorded at 2026-12-31 01:34:44Z, the table's only row when read at 10:50:55Z).
 const releaseBeforeRuleset = 30826390
 
 // A ruleset delivery to this build records a wake of its repository in
@@ -58,8 +56,6 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	github := &rulesetWakeGitHub{pulls: &windowOffGitHub{t: t}, required: []string{"build"}}
-	// The row the release before stores for a delivery of the ruleset (recordReadinessPolicy there):
-	// the ruleset's id, and its rules as the delivery's body gave them, the rules GitHub applies now.
 	witness, err := json.Marshal(map[string]any{"action": "edited", "id": releaseBeforeRuleset, "target": "branch", "enforcement": "active",
 		"updated_at": "2026-12-31T01:34:44Z", "rules": github.rules()})
 	if err != nil {
@@ -121,9 +117,6 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 		t.Fatalf("record #7's facts row: %v", err)
 	}
 
-	// The ruleset changes: it requires lint too. This build's intake then applies the ruleset
-	// delivery: it drops the rules of #7's facts, records the repository's wake and wakes the release
-	// before's readiness repair.
 	github.require("build", "lint")
 	wake, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: "repository_ruleset",
 		Delivery: "ruleset-wake-delivery", EventID: "ruleset-wake-event", TraceID: "ruleset-wake-trace",
@@ -156,10 +149,6 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 	})
 }
 
-// rulesetWakeGitHub answers the GitHub reads of one open pull request, #7 of acme/window, whose
-// default branch main has the rules of ruleset 30826390, which require the checks named in required.
-// It answers a request it does not know with 404 and records it, since the release before may read
-// more than this build does.
 type rulesetWakeGitHub struct {
 	pulls    *windowOffGitHub
 	mu       sync.Mutex
@@ -167,15 +156,12 @@ type rulesetWakeGitHub struct {
 	required []string
 }
 
-// require makes the ruleset require the checks named.
 func (g *rulesetWakeGitHub) require(checks ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.required = checks
 }
 
-// rules is the ruleset's rules as GitHub gives them, a required_status_checks rule of the checks it
-// requires.
 func (g *rulesetWakeGitHub) rules() []map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -257,8 +243,6 @@ func (g *rulesetWakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, answer)
 }
 
-// rulesetWakeKnownQuery reports whether windowOffGitHub.graphQL answers query: the open list, the
-// merge queue, or a read of #7 alone.
 func rulesetWakeKnownQuery(query string, variables map[string]any) bool {
 	if variables["owner"] != windowOffOwner || variables["name"] != windowOffName {
 		return false
@@ -270,7 +254,6 @@ func rulesetWakeKnownQuery(query string, variables map[string]any) bool {
 	return strings.Contains(query, "p0:pullRequest(") && variables["n0"] == float64(7) && !more
 }
 
-// cleanConflictWorker answers each conflict question clean.
 func cleanConflictWorker() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request conflicts.Request
