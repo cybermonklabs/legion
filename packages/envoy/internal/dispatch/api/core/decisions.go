@@ -23,7 +23,9 @@ import (
 func (s *Server) WriteDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(*document.IssueKey))
+	})
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
@@ -49,9 +51,6 @@ func (s *Server) WriteDecisionKeep(
 // kept for one release: heading-keep
 func (s *Server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := IssueOwner(*document.IssueKey)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
 	document, err := LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
@@ -90,9 +89,6 @@ func (s *Server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 
 func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := IssueOwner(*document.IssueKey)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
 	document, err := LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
