@@ -149,6 +149,9 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
+	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Config.Name != stream {
+		return leaderAnswer{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
+	}
 	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return leaderAnswer{}, err
 	}

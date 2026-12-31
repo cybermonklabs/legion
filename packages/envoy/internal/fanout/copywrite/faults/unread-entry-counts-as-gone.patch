@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -595,7 +595,7 @@
+@@ -606,7 +606,7 @@
  		case !held:
  			return nil, err
  		case again:
