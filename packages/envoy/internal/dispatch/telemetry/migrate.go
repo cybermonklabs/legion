@@ -62,32 +62,34 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
 }
 
-// baseLacks is how many of the newest migrations MigrateBase leaves out where the change adds none, so
-// that one pass of the runner over its store applies several: cmd/dispatch's boot test applies one.
+// baseLacks is the fewest migrations that MigrateBase leaves out, so that one pass of the runner over
+// its store applies several: cmd/dispatch's boot test applies one.
 const baseLacks = 2
 
 // MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
 // no key held: the store that the change's own migrations meet (telemetrytest/cmd/storestate). A file
-// renamed since then keeps its version, and a store that recorded the version skips it. Where the
-// change adds a file, the store holds every version of base, so that a file older than base's newest
-// runs after it, as a running store applies it. Where base has every version, or names no file, the
-// baseLacks newest stay out.
+// renamed since then keeps its version, and a store that recorded the version skips it. Where fewer
+// than baseLacks versions are not in base, base's newest stay out too, and a base that names no file
+// counts as one that has every version.
 func MigrateBase(ctx context.Context, client *Client, base []string) ([]int, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
 	held := make(map[int]bool, len(migrations))
-	added := false
+	lacking := 0
 	for _, migration := range migrations {
-		held[migration.Version] = slices.ContainsFunc(base, func(name string) bool {
+		held[migration.Version] = len(base) == 0 || slices.ContainsFunc(base, func(name string) bool {
 			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
 		})
-		added = added || !held[migration.Version]
+		if !held[migration.Version] {
+			lacking++
+		}
 	}
-	if len(base) == 0 || !added {
-		for index, migration := range migrations {
-			held[migration.Version] = index < len(migrations)-baseLacks
+	for index := len(migrations) - 1; index >= 0 && lacking < baseLacks; index-- {
+		if held[migrations[index].Version] {
+			held[migrations[index].Version] = false
+			lacking++
 		}
 	}
 	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return held[migration.Version] })
