@@ -158,7 +158,7 @@ func (s *stubMergeWindow) answer(r *http.Request) (int, any, int) {
 			answers[i] = stubMergeWindowForwardAnswer{Pair: p, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}}
 		}
 		return http.StatusOK, map[string]any{"answers": answers}, len(req.Pairs)
-	case stubMergeWindowFileListBasesRoute:
+	case "/none" + stubMergeWindowFileListBasesRoute:
 		var req stubMergeWindowFileListRequest
 		if err := stubMergeWindowDecode(r, &req); err != nil {
 			return http.StatusBadRequest, err.Error(), 0

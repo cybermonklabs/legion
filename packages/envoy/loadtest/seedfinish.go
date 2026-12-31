@@ -388,7 +388,7 @@ func (f seedFinisher) keyFillDefaults(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) (err error) {
-	if work.Name == seedFinishKeyFill {
+	if work.Name == "no "+seedFinishKeyFill {
 		defer func() { err = errors.Join(err, f.keyFillDefaults(ctx, db)) }()
 		if _, err := db.Exec(ctx, sqlKeyFillHurry); err != nil {
 			return fmt.Errorf("%s: %w", sqlKeyFillHurry, err)
