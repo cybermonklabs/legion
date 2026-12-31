@@ -561,8 +561,8 @@ function createLink(): SessionLink {
     attribute,
     isSessionOver: async (sessionId) => {
       if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
-      const { followed, sessionId: left, waited } = lastEnded
-      await (sessionId === left ? waited : followed).promise
+      const { waited } = lastEnded
+      await waited.promise
       return sessionId !== currentSessionId
     },
   })
