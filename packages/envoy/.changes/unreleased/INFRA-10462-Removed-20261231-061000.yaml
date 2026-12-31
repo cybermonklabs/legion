@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  `GET /api/v1/me/reviews` is gone, and answers `410 API_V1_ENDED`. `GET /api/v2/me/reviews` takes its place: `rows` is `items` there, `through_token=yes|no` is `true|false`, a token's name goes in `token_name`, `since` is `from`, and `until`, inclusive, is `to`, exclusive.
-time: 2026-12-31T06:10:00.000000000Z
-custom:
-  Issue: INFRA-10462

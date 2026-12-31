@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
-  The read of a person's own document reviews finds them by an index, counts them and picks the page
+  `GET /api/v1/me/reviews` finds a person's own reviews by an index, counts them and picks the page
   from their ids and times, and reads the document, the event and the root issue for the page alone.
-  Before, it read every review, and the document and event of each one it listed, for each page. Two
-  partial indexes of `artifact_reviews` serve it:
+  Before, it read every review, and the document and event of each one it listed, for each page. The
+  answer is the same. Two partial indexes of `artifact_reviews` serve it:
   `artifact_reviews_person_newest` (migration 20261229070214) holds each person's own reviews,
   newest first, and `artifact_reviews_parent_owner` (migration 20261229070231) holds the approvals
   that followed a parent's, which the read lists for the document's present assignee. Both are

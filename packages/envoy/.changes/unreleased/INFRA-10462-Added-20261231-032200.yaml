@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `GET /api/v2/me/reviews` lists the caller's document reviews made without an approval ask, newest first, as `{items, total, limit, offset}`. `project`, `root`, `through_token=true|false` and `token_name` narrow it, and `from` and `to` bound `created_at`, `to` exclusive. It leaves out, from the page and from its `total`, the reviews in a private project that the caller may not read. It takes the place of `GET /api/v1/me/reviews`.
+  `GET /api/v2/me/reviews` lists the caller's document reviews made without an approval ask, newest first, as `{items, total, limit, offset}`. `project`, `root`, `through_token=true|false` and `token_name` narrow it, and `from` and `to` bound `created_at`, `to` exclusive. It leaves out, from the page and from its `total`, the reviews in a private project that the caller may not read. `GET /api/v1/me/reviews` stays as it was. Where that route has `rows`, the new one has `items`; `through_token=yes|no` is `true|false`, a token's name goes in `token_name`, `since` is `from`, and `until`, inclusive, is `to`, exclusive.
 time: 2026-12-31T03:22:00.000000000Z
 custom:
   Issue: INFRA-10462
