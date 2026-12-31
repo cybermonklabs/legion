@@ -819,6 +819,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    "//packages/envoy:docs/architecture.md",
 ]
 
 _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
