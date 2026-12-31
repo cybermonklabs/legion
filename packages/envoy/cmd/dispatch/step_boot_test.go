@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -504,12 +504,12 @@ func holdTaskRunStartsLease(t *testing.T, db *store.Store) (release func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Close(context.Background()) })
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1, hashtext('fill-task-run-starts'))`, duty.LeaseNamespace); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1, hashtext('fill-task-run-starts'))`, advisorystore.LeaseNamespace); err != nil {
 		t.Fatalf("hold the task run starts fill's lease: %v", err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1, hashtext('fill-task-run-starts'))`, duty.LeaseNamespace); err != nil {
+		if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1, hashtext('fill-task-run-starts'))`, advisorystore.LeaseNamespace); err != nil {
 			t.Fatalf("give the task run starts fill's lease back: %v", err)
 		}
 	}
