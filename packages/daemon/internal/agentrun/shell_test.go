@@ -313,8 +313,8 @@ func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 		pass(time.Minute)
 		writer = r.viewAs(ana, "write")
 		writer.ended(writer.prompt("m-2", "Do it."), `{"stopReason":"_interrupted"}`)
-		if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") {
-			t.Fatalf("the program got %q, want m-2 once and then the interrupted work", got)
+		if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") || strings.Contains(got[1], "!true") {
+			t.Fatalf("the program got %q, want m-2 and the command once, and then the interrupted work", got)
 		}
 		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
 		pass(time.Second)

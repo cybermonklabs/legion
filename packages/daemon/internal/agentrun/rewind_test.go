@@ -859,26 +859,38 @@ func TestTheEndOfAJobDuringATakeBackDoesNotComeAgain(t *testing.T) {
 }
 
 func TestAResultThatTheProgramStillHasStaysHeldAfterALaterTakeBack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const hint = "Your background subagent One ended."
-		r, s := scripted(t)
-		s.untold.Store(hint)
-		r.agent.Steering, r.agent.Unshown = true, true
-		r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
-		r.launch()
-		writer := r.viewAs(ana, "write")
-		writer.sends("m-1")
-		r.sendJob(map[string]any{"id": "job:One", "name": "subagent One", "untold": true})
-		pass(time.Minute)
-		writer.sends("m-2")
-		writer.gets(writer.takesBack("m-2"), rewound)
-		pass(time.Minute)
-		wantHeld(t, r, "job:One")
-		r.crash()
-		r.launch()
-		pass(time.Hour)
-		wantPrompts(t, r, "Do m-1.", hint, "Do m-2.", "subagent One")
-	})
+	for name, told := range map[string]bool{"the program ends first": false, "the program tells it later": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const hint = "Your background subagent One ended."
+				r, s := scripted(t)
+				s.untold.Store(hint)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
+				r.launch()
+				writer := r.viewAs(ana, "write")
+				writer.sends("m-1")
+				r.sendJob(map[string]any{"id": "job:One", "name": "subagent One", "untold": true})
+				pass(time.Minute)
+				writer.sends("m-2")
+				writer.gets(writer.takesBack("m-2"), rewound)
+				pass(time.Minute)
+				wantHeld(t, r, "job:One")
+				want := []string{"Do m-1.", hint, "Do m-2.", "subagent One"}
+				if told {
+					s.untold.Store("")
+					writer.sends("m-3")
+					pass(time.Minute)
+					wantHeld(t, r)
+					want[3] = "Do m-3."
+				}
+				r.crash()
+				r.launch()
+				pass(time.Hour)
+				wantPrompts(t, r, want...)
+			})
+		})
+	}
 }
 
 func TestNoTurnStartsUntilTheOutcomeOfATakeBackIsSaved(t *testing.T) {
