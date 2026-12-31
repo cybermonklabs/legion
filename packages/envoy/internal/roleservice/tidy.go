@@ -52,9 +52,9 @@ func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role
 	}
 	next, do := rolelease.TidyLease(f, false)
 	if do == rolelease.Delete {
-		box, failed := e.mailboxOf(ctx, role)
-		next, do = rolelease.TidyLease(f, failed != nil || len(box.Copies)+box.Unreadable > 0)
-		err = failed
+		var waits bool
+		waits, err = e.mailWaits(ctx, role)
+		next, do = rolelease.TidyLease(f, waits)
 	}
 	switch do {
 	case rolelease.Write:
@@ -66,6 +66,16 @@ func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role
 		}
 	}
 	return err
+}
+
+func (e *Engine) mailWaits(ctx context.Context, role rolelease.Role) (bool, error) {
+	for range 2 {
+		box, err := e.mailboxOf(ctx, role)
+		if err != nil || len(box.Copies)+box.Unreadable > 0 {
+			return true, err
+		}
+	}
+	return false, nil
 }
 
 func (e *Engine) tidyLink(ctx context.Context, key string) error {

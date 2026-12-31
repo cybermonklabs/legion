@@ -454,6 +454,72 @@ func TestACrossedAnswerIsNoAnswer(t *testing.T) {
 	}
 }
 
+func TestAListThatCountsLessThanItsStreamIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
+	}
+	beside := native.RoleMailboxPrefix + roleIn(t, ofAB) + ".1"
+	for _, subject := range []string{mailboxAB + ".1", beside} {
+		if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for others, fails := range map[int]error{0: nil, 1: nil, 2: bus.ErrCrossed} {
+		left := others
+		relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
+			if left == 0 || !bytes.Contains(request, []byte(`"\u003e"`)) {
+				return request, nil
+			}
+			left--
+			return bytes.Replace(request, []byte(`\u003e`), []byte(placed(beside)), 1), nil
+		})
+		part := jsstore.New(connect(t, relay.URL())).Parts(testwait.Context(t))[ofAB]
+		if !errors.Is(part.Err, fails) || part.Err == nil && len(part.Subjects) != 2 || left != 0 {
+			t.Errorf("after %d answers for one copy the list is %q, %v; want both copies, or %v", others, part.Subjects, part.Err, fails)
+		}
+	}
+}
+
+func TestAPutWritesNothingBehindOneEmptyList(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
+	}
+	const subject = mailboxAB + ".1"
+	if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("the copy")); err != nil {
+		t.Fatal(err)
+	}
+	writes, err := direct.SubscribeSync(placed(subject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	lists := 0
+	relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
+		lists++
+		if lists > 1 {
+			return request, nil
+		}
+		return bytes.Replace(request, []byte(placed(subject)), []byte(placed(mailboxAB+".2")), 1), nil
+	})
+	if err := jsstore.New(connect(t, relay.URL())).Put(testwait.Context(t), subject, nil, []byte("another copy")); !errors.Is(err, rolemailbox.ErrThere) {
+		t.Errorf("a put on a subject with a copy ends with %v, want %v", err, rolemailbox.ErrThere)
+	}
+	if err := direct.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _, err := writes.Pending(); err != nil || sent != 0 {
+		t.Errorf("behind one empty list the put sent %d writes (%v), want none", sent, err)
+	}
+}
+
 func TestACrossedAnswerOfAPutIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	const subject = mailboxAB + ".1"
