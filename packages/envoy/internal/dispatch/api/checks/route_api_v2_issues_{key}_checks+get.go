@@ -10,13 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-const issueChecksAtACut = "At a cut the route reads the checks of the Verification document's newest version at the cut, " +
-	"with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. " +
+const issueChecksAtACut = "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, " +
+	"or of its newest version at the cut where none was approved, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. " +
 	"So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:...). " +
 	"results=standing keeps the newest result of each check, and each other result that the stored records do not refuse, " +
 	"because which of them counts is a read of the present. " +
 	"At a cut at is 400 " + contracts.DispatchAsOfNotServed + ". An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
-	"A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+	"A version so read that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
 	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
 
 var (

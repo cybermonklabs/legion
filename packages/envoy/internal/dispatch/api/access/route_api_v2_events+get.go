@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/events/log"), "At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. "+
-			"after is still judged by the highest event id written now, so an after between the two answers no items. "+core.AsOfEventLogAtACut),
+			"An after at or above that id answers no items, however far above it is: the answer does not say how far the log reaches now. "+core.AsOfEventLogAtACut),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +

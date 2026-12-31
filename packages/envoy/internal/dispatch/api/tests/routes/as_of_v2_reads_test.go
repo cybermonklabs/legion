@@ -5,9 +5,12 @@ package routes_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,11 +33,41 @@ type v2ReadAtACut struct {
 	sameByV1Name map[string]string
 	pageSizes    []int
 	nullTotal    bool
+	onlyInV2     []string
+	presentV2    string
+	presentAs    *apitest.AsOfReader
 }
 
 func (read v2ReadAtACut) with(pair string) v2ReadAtACut {
 	read.v1, read.v2 = withRawPair(read.v1, pair), withRawPair(read.v2, pair)
 	return read
+}
+
+func withPayloadMembersOf(rows, present []any, members []string) (whole []any, added int) {
+	payloads := map[string]map[string]any{}
+	for _, row := range present {
+		event, _ := row.(map[string]any)
+		payloads[fmt.Sprint(event["id"])], _ = event["payload"].(map[string]any)
+	}
+	whole = slices.Clone(rows)
+	for index, row := range rows {
+		event, _ := row.(map[string]any)
+		payload, object := event["payload"].(map[string]any)
+		if !object {
+			continue
+		}
+		event, payload = maps.Clone(event), maps.Clone(payload)
+		for _, member := range members {
+			value, held := payloads[fmt.Sprint(event["id"])][member]
+			if _, given := payload[member]; held && !given {
+				payload[member] = value
+				added++
+			}
+		}
+		event["payload"] = payload
+		whole[index] = event
+	}
+	return whole, added
 }
 
 func v2ReadsAtACut(issue, session string) []v2ReadAtACut {
@@ -48,15 +81,18 @@ func v2ReadsAtACut(issue, session string) []v2ReadAtACut {
 			v1Rows: "items", sameByV1Name: answers},
 		{name: "checks", v1: "/api/v1/issues/" + issue + "/results", v2: "/api/v2/issues/" + issue + "/checks",
 			v1Rows: "checks", sameByV1Name: map[string]string{"issue": "issue", "verification_artifact_id": "verification_artifact_id"}, pageSizes: []int{1}},
-		{name: "events", v1: "/api/v1/events/log", v2: "/api/v2/events", pageSizes: []int{7}, nullTotal: true},
+		{name: "events", v1: "/api/v1/events/log", v2: "/api/v2/events", pageSizes: []int{7}, nullTotal: true,
+			onlyInV2: []string{"eligible", "unmet_blockers"}, presentV2: "/api/v2/events"},
+	}
+	for name, narrowing := range map[string]string{
+		"of one kind": "&kind=comment", "of one project": "&project=" + apitest.AsOfProject, "of an author": "&author=alice", "of a status": "&status=triage",
+	} {
+		reads = append(reads, v2ReadAtACut{name: "/api/v1/search/results " + name, v1: "/api/v1/search/results?" + words + narrowing,
+			v2: "/api/v2/search-results?" + words + narrowing, v1Rows: "results", sameByV1Name: hits})
 	}
 	for _, old := range []string{"/api/v1/search/results", "/api/v1/search"} {
-		for name, narrowing := range map[string]string{
-			"whole": "", "of one kind": "&kind=comment", "of one project": "&project=" + apitest.AsOfProject, "of an author": "&author=alice", "of a status": "&status=triage",
-		} {
-			reads = append(reads, v2ReadAtACut{name: old + " " + name, v1: old + "?" + words + narrowing, v2: "/api/v2/search-results?" + words + narrowing,
-				v1Rows: "results", sameByV1Name: hits, pageSizes: []int{1, 2}})
-		}
+		reads = append(reads, v2ReadAtACut{name: old + " whole", v1: old + "?" + words, v2: "/api/v2/search-results?" + words,
+			v1Rows: "results", sameByV1Name: hits, pageSizes: []int{1, 2}})
 		reads = append(reads, v2ReadAtACut{name: old + " with meaning", v1: old + "?q=" + apitest.AsOfSearchWord, v2: "/api/v2/search-results?q=" + apitest.AsOfSearchWord,
 			v1Rows: "results", sameByV1Name: hits, pageSizes: []int{1}})
 	}
@@ -107,8 +143,26 @@ func requireTheSameReadAtACut(t *testing.T, rig *testserver.AsOfRig, caller apit
 	t.Helper()
 	old := readAtACut(t, rig, caller, read.v1, read.v1Rows, cut)
 	whole := readAtACut(t, rig, caller, read.v2, "items", cut)
-	if len(whole.rows) != len(old.rows) || !reflect.DeepEqual(whole.rows, old.rows) {
-		difference, _ := apitest.FirstDifference("", any(old.rows), any(whole.rows))
+	rows := old.rows
+	if read.onlyInV2 != nil {
+		reader := caller
+		if read.presentAs != nil {
+			reader = *read.presentAs
+		}
+		present := rig.Read(t, reader, read.presentV2, false)
+		body, err := apitest.DecodeAsOfBody(present.Body)
+		page, _ := body.(map[string]any)
+		events, _ := page["items"].([]any)
+		if err != nil || present.Status != http.StatusOK {
+			t.Fatalf("%s: GET %s: status=%d (%v): %s", reader.Name, read.presentV2, present.Status, err, apitest.AbbreviateAnswer(present.Body))
+		}
+		added := 0
+		if rows, added = withPayloadMembersOf(old.rows, events, read.onlyInV2); added == 0 {
+			t.Errorf("%s: no event of GET %s holds %v, which GET %s leaves out", reader.Name, read.presentV2, read.onlyInV2, read.v1)
+		}
+	}
+	if len(whole.rows) != len(rows) || !reflect.DeepEqual(whole.rows, rows) {
+		difference, _ := apitest.FirstDifference("", any(rows), any(whole.rows))
 		t.Errorf("%s: GET %s answers %d rows, want the %d of GET %s: %s", caller.Name, read.v2, len(whole.rows), len(old.rows), read.v1, difference)
 	}
 	if want := v2Pointers(old.absent, read.v1Rows); !slices.Equal(whole.absent, want) {
@@ -141,9 +195,9 @@ func requireTheSameReadAtACut(t *testing.T, rig *testserver.AsOfRig, caller apit
 			}
 			paged = append(paged, page.rows...)
 		}
-		if len(paged) != len(old.rows) || !reflect.DeepEqual(paged, old.rows) {
-			difference, _ := apitest.FirstDifference("", any(old.rows), any(paged))
-			t.Errorf("%s: the pages of %d of GET %s hold %d rows, want the %d of GET %s: %s", caller.Name, limit, read.v2, len(paged), len(old.rows), read.v1, difference)
+		if len(paged) != len(whole.rows) || !reflect.DeepEqual(paged, whole.rows) {
+			difference, _ := apitest.FirstDifference("", any(whole.rows), any(paged))
+			t.Errorf("%s: the pages of %d of GET %s hold %d rows, want the %d of the whole read: %s", caller.Name, limit, read.v2, len(paged), len(whole.rows), difference)
 		}
 	}
 	return whole
@@ -179,9 +233,14 @@ func TestEachV2ReadAtACutAnswersWhatItsV1ReadAnswers(t *testing.T) {
 		t.Run(read.name, func(t *testing.T) {
 			sent := read.with("as_of=" + url.QueryEscape(cut.String()))
 			held := 0
-			for _, caller := range rig.Callers(t) {
+			callers := rig.Callers(t)
+			for index, caller := range callers {
+				if index > 0 {
+					sent.pageSizes = nil
+				}
 				held = max(held, len(requireTheSameReadAtACut(t, rig, caller, sent, cut).rows))
 			}
+			read.presentAs = &callers[1]
 			requireTheSameReadAtACut(t, rig, rig.CutCaller(t, cut), read, cut)
 			if held < 2 {
 				t.Errorf("GET %s holds %d rows at the cut, want two or more: no page boundary stands inside it", read.v2, held)
@@ -322,9 +381,95 @@ func TestAV2EventLogPageStopsAtTheCut(t *testing.T) {
 			t.Errorf("GET /api/v2/events?%s as of the cut holds the events %v, want %v", query, got, want)
 		}
 	}
-	past := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, fmt.Sprintf("/api/v2/events?after=%d", highest+1), cut))
-	var refusal apitest.RefusalAnswer
-	if _ = json.Unmarshal(past.Body, &refusal); past.Status != http.StatusBadRequest || refusal.Code != "POSITION_INVALID" {
-		t.Errorf("an after above the log's highest id, as of the cut: status=%d body=%s, want 400 POSITION_INVALID", past.Status, past.Body)
+	names := regexp.MustCompile(fmt.Sprintf(`(^|[^0-9A-Za-z:.-])%d($|[^0-9A-Za-z.-])`, highest))
+	for _, after := range []string{strconv.FormatInt(highest+1, 10), strconv.FormatInt(math.MaxInt64, 10), "-1", "latest"} {
+		query := "after=" + after
+		if number, err := strconv.ParseInt(after, 10, 64); err == nil && number >= 0 {
+			if got := ids(query); len(got) != 0 {
+				t.Errorf("GET /api/v2/events?%s as of the cut holds the events %v, want none", query, got)
+			}
+		}
+		past := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, "/api/v2/events?"+query, cut))
+		if names.Match(past.Body) {
+			t.Errorf("GET /api/v2/events?%s as of the cut names %d, the log's highest id now: %s", query, highest, past.Body)
+		}
+		for header, values := range past.Header {
+			if header != "Date" && names.MatchString(strings.Join(values, "\n")) {
+				t.Errorf("GET /api/v2/events?%s as of the cut names %d, the log's highest id now, in %s: %q", query, highest, header, values)
+			}
+		}
+	}
+	for _, refused := range []string{
+		testserver.WithAsOf(t, "/api/v2/events?after=-1", cut),
+		testserver.WithAsOf(t, "/api/v2/events?after=latest", cut),
+		fmt.Sprintf("/api/v2/events?after=%d", highest+1),
+	} {
+		answer := apitest.DocumentRead(t, handler, refused)
+		var refusal apitest.RefusalAnswer
+		if _ = json.Unmarshal(answer.Body, &refusal); answer.Status != http.StatusBadRequest || refusal.Code != "POSITION_INVALID" {
+			t.Errorf("GET %s: status=%d body=%s, want 400 POSITION_INVALID", refused, answer.Status, answer.Body)
+		}
+	}
+}
+
+func TestAV2AnswerAtACutIsTheSameAfterALaterEvent(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASVM", "name": "Answers that stand"}, "alice")
+	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASVM", "title": "An issue read at a cut"}).Key
+	comment := func(body string) {
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
+	}
+	comment("Written before the cut.")
+	testserver.SettleServed(t, served)
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	comment("Written after the cut, before the first reads.")
+	testserver.SettleServed(t, served)
+	var newest int64
+	if err := database.Pool.QueryRow(t.Context(), `select max(id) from events where created_at <= $1`, cut.Time()).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event at the cut: %v", err)
+	}
+	fromTheCut := func(distance time.Duration) string {
+		return url.QueryEscape(cut.Time().Add(distance).UTC().Format(time.RFC3339Nano))
+	}
+	const later = "ASVM-2"
+	answers := "/api/v2/agents/" + apitest.AsOfListenerSession + "/answers"
+	targets := []struct {
+		target string
+		status int
+	}{
+		{fmt.Sprintf("/api/v2/events?after=%d", newest), http.StatusOK},
+		{fmt.Sprintf("/api/v2/events?after=%d", newest+1), http.StatusOK},
+		{fmt.Sprintf("/api/v2/events?after=%d", newest+1_000_000), http.StatusOK},
+		{fmt.Sprintf("/api/v2/events?after=%d", int64(math.MaxInt64)), http.StatusOK},
+		{fmt.Sprintf("/api/v2/events?before=%d", int64(math.MaxInt64)), http.StatusOK},
+		{"/api/v2/events?after=latest", http.StatusBadRequest},
+		{"/api/v2/events?before=-1", http.StatusBadRequest},
+		{answers + "?from=" + fromTheCut(time.Hour), http.StatusOK},
+		{answers + "?from=" + fromTheCut(-8*24*time.Hour), http.StatusBadRequest},
+		{"/api/v2/issues/" + issue + "/checks?at=" + apitest.HeadCommit, http.StatusBadRequest},
+		{"/api/v2/issues/" + later + "/checks", http.StatusNotFound},
+		{"/api/v2/search-results?q=stand&to=2026-12-31T00:00:00Z", http.StatusBadRequest},
+		{"/api/v2/search-results?q=stand&project=ASVM&project=OTHER", http.StatusBadRequest},
+	}
+	first := make([]apitest.AsOfAnswer, len(targets))
+	for index, read := range targets {
+		first[index] = apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
+		if first[index].Status != read.status {
+			t.Errorf("GET %s as of the cut: status=%d body=%s, want %d", read.target, first[index].Status, first[index].Body, read.status)
+		}
+	}
+	comment("Written after the first reads.")
+	if made := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASVM", "title": "An issue made after the first reads"}).Key; made != later {
+		t.Fatalf("the later issue is %s, want %s", made, later)
+	}
+	testserver.SettleServed(t, served)
+	for index, read := range targets {
+		again := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
+		if !reflect.DeepEqual(again, first[index]) {
+			t.Errorf("GET %s as of the cut changed with a later event:\nfirst status=%d header=%v body=%s\nagain status=%d header=%v body=%s", read.target,
+				first[index].Status, first[index].Header, first[index].Body, again.Status, again.Header, again.Body)
+		}
 	}
 }

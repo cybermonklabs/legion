@@ -16,8 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"), "At a cut the window counts from the cut: from defaults to 72 hours before the cut, "+
 			"a from more than 7 days before the cut is 400 INVALID_QUERY, and a from after the cut answers no items. Each item has its words at the cut. "+
-			"An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. "+
-			"If an event for an item the caller may read names the session's topic but has no such publication time, the answer leaves out both items and total."),
+			"An event counts as outbox delivery to the session only if published_at is at or before the cut. Each event from from to the cut is read, also one after to. "+
+			"If one of them for an item the caller may read names the session's topic but has no such publication time, the answer leaves out both items and total."),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +

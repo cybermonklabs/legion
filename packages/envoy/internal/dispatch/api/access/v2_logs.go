@@ -26,7 +26,11 @@ type eventLogV2Query struct {
 
 func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[eventLogV2Query](r)
-	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, s.HighestEventID(asof.WithoutCut(r.Context())))
+	last := s.HighestEventID(r.Context())
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		last = nil
+	}
+	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, last)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
