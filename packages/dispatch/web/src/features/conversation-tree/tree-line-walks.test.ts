@@ -1062,6 +1062,26 @@ const CASES: readonly {
     what: "words written after the person emptied a post whose edit was still out go out once that edit is answered, over the words it stored",
   },
   {
+    kind: "post",
+    row: { text: "T1" },
+    sent: [{ body: "T2" }, { body: "T1" }],
+    steps: [
+      "type:T2",
+      "wait",
+      "type:",
+      "leave",
+      "reopen",
+      "type:",
+      "leave",
+      "reopen",
+      "type:T1",
+      "leave",
+      "answer",
+      "answer",
+    ],
+    what: "words written after the person emptied a post twice while its edit was out go out once that edit is answered",
+  },
+  {
     kind: "check",
     sent: [setText("T1"), setNegative("", "2")],
     steps: [
