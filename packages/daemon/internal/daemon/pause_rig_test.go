@@ -46,7 +46,7 @@ const (
 const (
 	pausePausedLine     = "pause: the project is paused"
 	pauseStoppedLine    = "outbox pause stop ended its stop row"
-	pauseOwedLaunchLine = "supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end"
+	pauseOwedLaunchLine = "supervise: the launch owed by the pause was recorded with the claim's end"
 	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 

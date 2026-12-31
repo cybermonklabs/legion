@@ -1273,6 +1273,10 @@ type ListenerWake struct {
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
+func (w ListenerWake) NamesSession() bool {
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
+}
+
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
@@ -1308,6 +1312,7 @@ type Result struct {
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+	Discarded  bool
 }
 
 type Refusal struct {
@@ -1342,12 +1347,6 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
-}
-
-func PlanNotTaken(issue string, group record.Assignment) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default." +
-		" This plan changed nothing."}
 }
 
 func TaskNotStopped(issue string, group record.Assignment) *Refusal {
@@ -1567,6 +1566,21 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		} else if stale != nil {
 			result = Result{Refusal: stale}
 			return nil
+		}
+		if _, wake := fact.(ListenerWake); wake {
+			discarded, err := discardedCopy(ctx, tx, source, eventID)
+			if err != nil {
+				return err
+			}
+			if discarded != 0 {
+				result = Result{Discarded: true}
+				if err := recordStreamPosition(ctx, tx); err != nil {
+					return err
+				}
+				return endReplay(ctx, func(replay replayClose) (bool, error) {
+					return record.NewStore().FollowIntakeDiscard(ctx, tx, replay.project, replay.id, discarded, replay.by, replay.now())
+				})
+			}
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
