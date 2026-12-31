@@ -1,0 +1,265 @@
+name: Build service time limit trial
+
+on:
+  push:
+    branches: [ci/build-service-time-limit-trial]
+    paths:
+      - .github/workflows/build-service-time-limit-trial.yaml
+
+permissions: {}
+
+jobs:
+  probe:
+    name: Worker probe on the ${{ matrix.arm }}
+    if: github.ref == 'refs/heads/ci/build-service-time-limit-trial'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [build service, GitHub runner]
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: build-service
+      deployment: false
+    env:
+      BAZEL_REPOSITORY_CACHE: ''
+      SIGNED: ${{ matrix.arm == 'build service' && 'yes' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+
+      - name: Read the build service's private network
+        id: tailnet
+        if: matrix.arm == 'build service'
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: bash .github/scripts/build-service.sh tailnet >> "$GITHUB_OUTPUT"
+
+      - name: Join the build service's private network
+        if: matrix.arm == 'build service' && steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
+      - name: Run the probes and print their output
+        timeout-minutes: 45
+        env:
+          BUILD_SERVICE: ${{ matrix.arm == 'build service' && secrets.BUILD_SERVICE || '' }}
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 2600
+          if [[ -n $SIGNED && -z ${ci_bazel_remote[*]-} ]]; then
+            echo '::error::The sign-in printed no build service options.' >&2
+            exit 1
+          fi
+          if [[ -z $SIGNED && -n ${ci_bazel_remote[*]-} ]]; then
+            echo '::error::The GitHub runner arm signed in.' >&2
+            exit 1
+          fi
+          bazel() { ci_bazel_run "$@"; }
+          status=0
+          bazel test --config=ci --remote_download_minimal --package_path=%workspace% \
+            --nobuild_runfile_links "--repository_cache=$BAZEL_REPOSITORY_CACHE" \
+            --config=test-env --config=ci-test-env \
+            --nocache_test_results --keep_going --test_output=all \
+            //tools/ci_probe:all || status=$?
+          echo "bazel test ended with status $status at $(date -u +%FT%TZ)."
+          ci_bazel_exit "$status"
+
+  tests:
+    name: The tests that failed on the build service, on a GitHub runner, ${{ matrix.part }}
+    if: github.ref == 'refs/heads/ci/build-service-time-limit-trial'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: daemon and others
+            targets: >-
+              //packages/daemon/internal/runtime/tmux:tmux_test
+              //packages/daemon/internal/daemon:daemon_project_move_test
+              //packages/daemon/internal/daemon:daemon_step_models_chain_test
+              //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test
+              //packages/dispatch:e2e_full_shard_2058
+              //packages/envoy/cmd/event-jobs:mergeproofs_cli_imports_uncertain_side_test
+              //packages/envoy/cmd/event-jobs:leanreader_toolchain_import_test
+              //packages/claude-envoy:bun_test_codex
+          - part: documents and routes
+            targets: >-
+              //packages/envoy/internal/dispatch/api/tests/documents:documents_test
+              //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3
+              //packages/envoy/internal/dispatch/api/tests/routes:routes_test
+              //packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_3
+              //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test
+          - part: issues
+            targets: >-
+              //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2
+              //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_4
+              //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
+              //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_6
+              //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
+          - part: search
+            targets: >-
+              //packages/envoy/internal/dispatch/api/tests/search:search_test
+              //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_2
+              //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3
+              //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4
+    permissions:
+      contents: read
+    env:
+      BAZEL_REPOSITORY_CACHE: ''
+      TARGETS: ${{ matrix.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
+          GIT_HTTP_LOW_SPEED_TIME: '120'
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch the comparison base and stage its files
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
+          base=$(git rev-parse "$head^1")
+          snapshots=$RUNNER_TEMP/change-base
+          python3 -I bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
+          {
+            printf 'TESTED_SHA=%s\n' "$head"
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=merged-range\n'
+            printf 'REGISTRY_MODE=merged-range\n'
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots"
+            printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+          printf 'Testing %s against %s (merged-range)\n' "$head" "$base"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - name: Test as ci tests, every size
+        id: test
+        timeout-minutes: 100
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 5800
+          if [[ -n ${ci_bazel_remote[*]-} ]]; then
+            echo '::error::The GitHub runner signed in.' >&2
+            exit 1
+          fi
+          bazel() { ci_bazel_run "$@"; }
+          targets=$RUNNER_TEMP/trial-targets.txt
+          tr ' ' '\n' <<< "$TARGETS" | sed '/^$/d' > "$targets"
+          cat "$targets"
+          status=0
+          bazel test --config=ci --remote_download_minimal \
+            --flaky_test_attempts=1 \
+            --package_path=%workspace% \
+            --nobuild_runfile_links \
+            --skip_incompatible_explicit_targets \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" \
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" \
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA" \
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            "--repository_cache=$BAZEL_REPOSITORY_CACHE" \
+            --jobs=100 \
+            "--target_pattern_file=$targets" --jobs=8 --build_tests_only \
+            --test_tag_filters=-manual --test_timeout=60,300,900,4200 \
+            --nocache_test_results --keep_going --test_output=errors \
+            --build_event_json_file="$BEP_DIR/bep.json" || status=$?
+          echo "bazel test ended with status $status at $(date -u +%FT%TZ)."
+          ci_bazel_exit "$status"
+
+      - name: Report each test's result and its slow cases
+        if: always() && steps.test.outcome != 'skipped'
+        run: |
+          set -uo pipefail
+          echo "== Results"
+          jq -r 'select(.id.testSummary) | [.id.testSummary.label, .testSummary.overallStatus,
+            ((.testSummary.totalRunDurationMillis // "0" | tonumber) / 1000 | tostring)] | @tsv' "$BEP_DIR/bep.json" | sort
+          jq -r 'select(.progress.stderr) | .progress.stderr' "$BEP_DIR/bep.json" | grep -E ' processes: |^Executed ' || :
+          logs=$(bazel info --config=ci bazel-testlogs 2> /dev/null) || logs=
+          echo "== Case cap lines and slow cases under ${logs:-UNKNOWN: no testlogs directory}"
+          if [[ -n $logs && -d $logs ]]; then
+            find "$logs/" -name test.log -print0 | xargs -0 -r grep -h -E 'took [0-9.]+ s(,.*)?; cap ' || :
+            python3 -I - "$logs" << 'PY'
+          import pathlib
+          import sys
+          import xml.etree.ElementTree as ET
+          root = pathlib.Path(sys.argv[1])
+          rows = []
+          for xml in root.rglob('test.xml'):
+              label = '//' + str(xml.parent.relative_to(root))
+              try:
+                  tree = ET.parse(xml)
+              except ET.ParseError as error:
+                  print(f'{label}: unreadable test.xml ({error})')
+                  continue
+              for case in tree.iter('testcase'):
+                  try:
+                      seconds = float(case.get('time') or 0)
+                  except ValueError:
+                      continue
+                  if seconds >= 20:
+                      failed = case.find('failure') is not None or case.find('error') is not None
+                      rows.append((seconds, label, case.get('name', '?'), 'FAILED' if failed else 'passed'))
+          for seconds, label, name, state in sorted(rows, reverse=True):
+              print(f'{seconds:8.1f} s  {state:6}  {label}  {name}')
+          print(f'{len(rows)} cases took 20 s or more')
+          PY
+          fi
+
+      - name: Stop Bazel and the isolated test Docker
+        if: always() && steps.test-docker.outcome != 'skipped'
+        run: |
+          if ! timeout --kill-after=5s 60s bazel shutdown; then
+            echo '::warning::Bazel did not shut down, so the isolated test Docker stays until the runner ends.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop

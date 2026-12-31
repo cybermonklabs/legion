@@ -1,0 +1,14 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "go_test")
+
+sh_test(
+    name = "worker_probe_test",
+    size = "small",
+    srcs = ["worker_probe.sh"],
+)
+
+go_test(
+    name = "go_probe_test",
+    size = "small",
+    srcs = ["probe_test.go"],
+)
