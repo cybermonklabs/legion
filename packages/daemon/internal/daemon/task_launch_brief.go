@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -40,6 +42,20 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 type taskTextOptions struct {
 	CommentReviews bool
 	TaskByCommand  bool
+	Branch         *taskbranch.Choice
+}
+
+func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	launch store.SavedTaskLaunch, placement report.Placement) (*taskbranch.Choice, error) {
+	if !taskbranch.ProducesWork(taskLaunchDefinition(snapshot, attempt)) {
+		return nil, nil
+	}
+	launches, err := w.bootStore.TaskLaunchBranches(ctx, launch.Issue)
+	if err != nil {
+		return nil, err
+	}
+	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
+	return &chosen, w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
 }
 
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
@@ -71,6 +87,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
 			}
 		}
+	}
+	if b := options.Branch; b != nil {
+		text.WriteString("\n\n" + b.Brief(p))
 	}
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
@@ -121,6 +140,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
 		reportTaskContext: reportTaskContext{Phase: at, ReportWriteRoute: confirmed.ReportWriteRoute}}
+	if b := options.Branch; b != nil && b.OwnCopy(p) {
+		identity.Branch = b.Branch
+	}
 	if attempt.TeamIssue != "" && attempt.TeamIssue != launch.Issue {
 		identity.Issue = launch.Issue
 	}
