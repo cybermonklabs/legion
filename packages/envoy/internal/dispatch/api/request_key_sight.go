@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -12,9 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 type keptAnswer int
@@ -76,7 +75,7 @@ var keptAnswers = map[string]keptAnswer{
 }
 
 func keptAnswerOf(route core.ApiRoute) keptAnswer {
-	if sightHoldsNoRow(route.Sight) {
+	if apiaccess.SightHoldsNoRow(route.Sight) {
 		return keptNoProject
 	}
 	return keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
@@ -118,9 +117,11 @@ var (
 // The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
 // as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
 // missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
-// that doesn't exist does too, and any difference would tell the two apart.
+// that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of the routes under /me,
+// which names the path's own id.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
-	if missing := s.missingTargetAnswer(mounted); missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
+	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
+	if missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
 		if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.handler != nil {
 			missing = prepared.handler
 		}
@@ -129,9 +130,10 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		return false
 	}
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
+	notThere := missing != nil && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case route.JudgesStoredSuccess(held):
+	case notThere, route.JudgesStoredSuccess(held):
 	case refused && (names == keptCheck || names == keptDryRun):
 		err = s.refuseResultOfHiddenCheck(r)
 	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
@@ -159,12 +161,6 @@ func hidesPathTarget(r *http.Request) bool {
 	return access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))
 }
 
-// viewerHidingRows is the caller's own view, and whether any row is hidden from it.
-func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
-	viewer, err = s.RequestViewer(core.RequestWithViewer(r, caller).Context())
-	return viewer, err == nil && !access.SeesEveryRow(viewer), err
-}
-
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
 // A lost answer has no words to hold back (recoveredNamingWrites).
 func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
@@ -187,12 +183,8 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return nil
 	}
 	if names == keptCheck {
-		var recorded checkResultRecorded
-		if json.Unmarshal(stored, &recorded) != nil || recorded.Result.CheckIssueKey == "" {
-			return errKeptUnjudged
-		}
-		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{recorded.Result.CheckIssueKey})
-		if err == nil && len(seen) == 0 {
+		seen, err := (&apiissues.Server{Server: s.Server}).SeesTheCheckOf(ctx, stored)
+		if err == nil && !seen {
 			err = errKeptUnjudged
 		}
 		return err
@@ -233,39 +225,17 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 // The code of a refused result tells what kind of check the request named. Whoever doesn't see the issue on which that
 // check stands finds another one by the same name, or none.
 func (s *server) refuseResultOfHiddenCheck(r *http.Request) error {
-	ctx := r.Context()
-	if !core.ViewerHidesRows(ctx) {
+	if !core.ViewerHidesRows(r.Context()) {
 		return nil
 	}
 	if prepared := preparedKeyedRequestOf(r); prepared == nil || prepared.handler == nil {
 		return errKeptUnjudged
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		return fmt.Errorf("read which check a repeated result names: %w", err)
+	same, err := (&apiissues.Server{Server: s.Server}).FindsTheCheckThatStands(r)
+	if err == nil && !same {
+		err = errKeptUnjudged
 	}
-	var input struct {
-		Check string `json:"check"`
-	}
-	if json.Unmarshal(body, &input) != nil || input.Check == "" {
-		return nil
-	}
-	project, _, err := s.CallerProject(r)
-	if err != nil {
-		return err
-	}
-	seen, seenErr := s.resolveCheckRows(ctx, s.Deps.Store.Pool, r.PathValue("key"), project, input.Check)
-	stands, standsErr := s.resolveCheckRows(core.WithHeldViewer(ctx, *model.ServerViewer), s.Deps.Store.Pool, r.PathValue("key"), "", input.Check)
-	for _, err := range []error{seenErr, standsErr} {
-		if refusal := (*apicode.Refused)(nil); err != nil && !errors.As(err, &refusal) {
-			return err
-		}
-	}
-	if seenErr == nil && standsErr == nil && seen.checkBlockRef == stands.checkBlockRef ||
-		seenErr != nil && standsErr != nil && seenErr.Error() == standsErr.Error() {
-		return nil
-	}
-	return errKeptUnjudged
+	return err
 }
 
 // Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote
@@ -275,7 +245,7 @@ func (s *server) refuseTitles(r *http.Request) error {
 	if !admitted {
 		return core.ErrNoAdmittedCaller
 	}
-	_, hides, err := s.viewerHidingRows(r, caller)
+	_, hides, err := s.ViewerHidingRows(r, caller)
 	if hides {
 		return errKeptUnjudged
 	}
@@ -294,7 +264,7 @@ func (s *server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) er
 	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession) {
 		return nil
 	}
-	_, hides, err := s.viewerHidingRows(r, caller)
+	_, hides, err := s.ViewerHidingRows(r, caller)
 	if hides {
 		return errKeptForAnother
 	}

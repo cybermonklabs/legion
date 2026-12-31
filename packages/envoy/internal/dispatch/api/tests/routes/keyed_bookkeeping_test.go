@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -44,7 +45,7 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	}
 	original := seed("old report digest", 48*time.Hour)
 	deleted, err := database.Pool.Exec(ctx, `
-		delete from request_keys where login = $1 and idempotency_key = $2 and `+api.RequestKeyExpiredForTest("$3")+`
+		delete from request_keys where login = $1 and idempotency_key = $2 and `+platform.RequestKeyExpiredForTest("$3")+`
 	`, core.RequestKeyClaimLoginForTest(&original), key, (24 * time.Hour).Seconds())
 	if err != nil || deleted.RowsAffected() != 1 {
 		t.Fatalf("expire the original claim: %v (%v)", deleted, err)
