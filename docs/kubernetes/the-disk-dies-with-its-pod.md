@@ -197,10 +197,9 @@ If the new pod can reuse a complete checkout for the same repository on its kept
 The daemon still checks the cache resources that provisioning needs.
 A repository correction needs a new checkout and can still wait for the cache pod.
 A cache pod that needs to restart does not count as ready for the replacement, even if it can still serve requests.
-If an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening for 30 minutes (`podOpeningNoticeDelay`), the daemon sends a `pod-wait-held` notice to the controller.
-The notice names the pod, the drift kinds, and what held the opening.
-It is sent once for each distinct failure while the hold lasts.
-A sweep that skips the check because of a project limit does not restart the wait.
+While an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening, each sweep writes one line that names the issue, the round, the pod and what holds the opening:
+`supervise: the pod update round waits for the replacement repository cache before opening`, or `supervise: no update round opens while the replacement's repository is unread`.
+Nobody is told: the controller's only automatic notices are of an issue's creation, its close and its priority change.
 No round is open yet.
 The round and its opening log name every kind of drift, including kinds that drain.
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
