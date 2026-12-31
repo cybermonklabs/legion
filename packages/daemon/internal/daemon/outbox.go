@@ -80,6 +80,7 @@ type outbox struct {
 	wakeFoldTasks         func(string)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
+	noticeUnprovedEnd     func(context.Context, store.SavedTaskLaunch, error) error
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
