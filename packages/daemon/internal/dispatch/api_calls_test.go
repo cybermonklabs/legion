@@ -565,8 +565,7 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
-		"a tester's decision brings it, and no Dispatch answers it yet": {"TaskAttempt checks_not_passed tested_commit"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
@@ -601,7 +600,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
+			"TaskAttempt check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",

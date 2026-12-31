@@ -254,14 +254,14 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 
 // R22 and R23 beside a run: A, B, Y and W each merge by themselves. Before A merges, Y's implementer
 // declares a task wait of 24 hours, the longest Dispatch takes, and its attempt stays current. A
-// merges while B's implementer runs, and A's retro and production check start beside the merge. While
-// B and the retro run, three defects of A come: a reviewer's failed report after the merge, the check
-// of A's tester failing after the merge, and A's production check failing. Each is on the issue at
-// the first read after it came. B and the retro go on with their one attempt and their reports are
-// taken. The next change, one task for each defect, is held while B runs; after B merged and the retro
-// ended, while Y's waiting attempt is the one unfinished task; once the owner adds W, which needs Y,
-// while Y waits and W needs Y; and once Y's pass stands, while W has not run. It is ready once Y and W
-// are delivered and no planned work is left.
+// merges while B's implementer runs, and A's retro starts beside the merge. While B and the retro run,
+// three defects of A come: a reviewer's failed report after the merge, the check of A's tester failing
+// after the merge, and the failure of A's production check, which runs once the Verification lists work
+// after the merge. Each is on the issue at the first read after it came. B and the retro go on with
+// their one attempt and their reports are taken. The next change, one task for each defect, is held
+// while B runs; after B merged and the retro ended, while Y's waiting attempt is the one unfinished
+// task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
+// while W has not run. It is ready once Y and W are delivered and no planned work is left.
 func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *testing.T) {
 	a := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
 	b := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apitest.SettlementPull + 1}
@@ -319,23 +319,20 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 
 	merged := f.Workflow(t)
 	aKey := apitest.TaskSlotIn(t, merged, "a").Key
-	generated := func(role string) workflowstore.TaskSlot {
+	generated := func(read workflowstore.TaskWorkflow, role string) workflowstore.TaskSlot {
 		t.Helper()
-		for _, slot := range merged.Tasks {
+		for _, slot := range read.Tasks {
 			if slot.Role == role && slot.Serves != nil && *slot.Serves == aKey && slot.Ready {
 				return slot
 			}
 		}
-		t.Fatalf("UNKNOWN: A's merge started no ready %s: %+v", role, merged.Tasks)
+		t.Fatalf("UNKNOWN: A's merge started no ready %s: %+v", role, read.Tasks)
 		return workflowstore.TaskSlot{}
 	}
-	retroSlot, productionSlot := generated("retro"), generated("tester")
+	retroSlot := generated(merged, "retro")
 	retro := testserver.TakeGeneratedRolesTask(t, f, retroSlot)
 	retroWorker := f.Worker(t, "session-a-retro")
 	retroBinding := a.confirm(t, f, retro, retroWorker, a.head)
-	production := testserver.TakeGeneratedRolesTask(t, f, productionSlot)
-	productionWorker := f.Worker(t, "session-a-production")
-	productionBinding := a.confirm(t, f, production, productionWorker, a.merge)
 
 	var recorded []report.TaskDefect
 	record := func(what string, receipt string) {
@@ -355,6 +352,12 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	(*apiMoveDelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
+	// The Verification is listed only now: the settlements above publish the tester's check for an
+	// issue without one.
+	listAfterMergeCheck(t, f)
+	production := testserver.TakeGeneratedRolesTask(t, f, generated(f.Workflow(t), "tester"))
+	productionWorker := f.Worker(t, "session-a-production")
+	productionBinding := a.confirm(t, f, production, productionWorker, a.merge)
 	productionFailure := f.ReportFor(t, production, productionBinding, productionWorker, report.Facts{Summary: "A's production check fails",
 		Verdict: "fail", Commit: a.merge, Body: "{}", FailedTasks: []string{"a"}})
 	record("the failed production check", productionFailure.ID)
