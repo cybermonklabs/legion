@@ -1,0 +1,15 @@
+# nats-mailrules-same-count-takes-over: a cancelled writing replaces the finished one at the same count.
+# package: ./internal/catchup/mailrules/
+# must fail: TestACancelledWritingNeverReplacesTheFinishedOne
+# must fail: TestTheCopyOfAListIsNeverBehindTheLog/same_count_another_identity
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -433,7 +433,7 @@
+ }
+ 
+ func newerEntry(last, chosen ListEntry, finished *ListEntry) bool {
+-	return last.Count > chosen.Count || last.Count == chosen.Count && (finished == nil || chosen.WriteID != finished.WriteID)
++	return last.Count >= chosen.Count
+ }
+ 
+ func namesEntry(position LogPosition, id string, entry *ListEntry) bool {

@@ -37,12 +37,23 @@ function changesOf(patch: string): Change[] {
     });
 }
 
+function placesOf(lines: string, text: string): number[] {
+  const places: number[] = [];
+  for (let at = text.indexOf(lines); at !== -1; at = text.indexOf(lines, at + 1)) {
+    if (at === 0 || text[at - 1] === "\n") places.push(at);
+  }
+  return places;
+}
+
 function applied({ path, isNew, hunks }: Change, read: (path: string) => string): string {
   let text = isNew ? "" : read(path);
   for (const { before, after } of hunks) {
-    const places = before === "" ? 1 : text.split(before).length - 1;
-    if (places !== 1) throw new Error(`${path} has ${places} places for a change of the patch`);
-    text = before === "" ? after : text.replace(before, () => after);
+    const places = before === "" ? [0] : placesOf(before, text);
+    const [at] = places;
+    if (at === undefined || places.length > 1) {
+      throw new Error(`${path} has ${places.length} places for a change of the patch`);
+    }
+    text = text.slice(0, at) + after + text.slice(at + before.length);
   }
   return text;
 }
@@ -68,14 +79,32 @@ test.each(patches)("%s no longer applies once the product changes at one of its 
   ).toThrow("has 0 places");
 });
 
+test("a change of a patch whose first line is only the end of a line of the product does not apply", () => {
+  const change: Change = {
+    path: "product.ts",
+    isNew: false,
+    hunks: [{ before: '} from "./b";\nlet c;\n', after: '} from "./b";\nlet d;\nlet c;\n' }],
+  };
+  expect(applied(change, () => 'import {\n  a,\n} from "./b";\nlet c;\n')).toBe(
+    'import {\n  a,\n} from "./b";\nlet d;\nlet c;\n'
+  );
+  expect(() => applied(change, () => 'import { a } from "./b";\nlet c;\n')).toThrow("has 0 places");
+});
+
 interface Saved {
   readonly id: string;
   readonly payload: { readonly identity: { readonly eventId: string } };
 }
-type Append = (binding: object, records: readonly Saved[]) => Promise<{ readonly kind: string }>;
+type Append = (
+  binding: object,
+  records: readonly Saved[],
+  may?: () => undefined
+) => Promise<{ readonly kind: string }>;
+const DOORS = ["append", "appendIf"] as const;
+type Door = (typeof DOORS)[number];
 interface Records {
   readonly binding: object;
-  readonly store: { readonly capability: "confirmed"; readonly append: Append };
+  readonly store: { readonly capability: "confirmed" } & Readonly<Record<Door, Append>>;
 }
 
 const PROOF_DIR = "LEGION_HOST_RECORDS_PROOF_DIR";
@@ -93,7 +122,10 @@ afterEach(() => {
   else process.env[PROOF_DIR] = inherited;
 });
 
-async function throughTheHook(append: Append): Promise<(id: string) => ReturnType<Append>> {
+async function throughTheHook(
+  append: Append,
+  door: Door = "append"
+): Promise<(id: string) => ReturnType<Append>> {
   const change = changesOf(readFileSync(join(controls, "pi.patch"), "utf8")).find(
     ({ isNew }) => isNew
   );
@@ -101,8 +133,12 @@ async function throughTheHook(append: Append): Promise<(id: string) => ReturnTyp
   const path = join(dir, "host-records-proof.ts");
   writeFileSync(path, applied(change, fromTree));
   const { provenRecords }: { provenRecords(records: Records): Records } = await import(path);
-  const { store } = provenRecords({ binding, store: { capability: "confirmed", append } });
-  return (id) => store.append(binding, [{ id, payload: { identity: { eventId: id } } }]);
+  const { store } = provenRecords({
+    binding,
+    store: { capability: "confirmed", append, appendIf: append },
+  });
+  return (id) =>
+    store[door](binding, [{ id, payload: { identity: { eventId: id } } }], () => undefined);
 }
 
 function controlled(control: object): string {
@@ -128,12 +164,12 @@ test("a save that waits for its confirmation keeps no later save from the store"
   expect(beforeTheConfirmation).toEqual(["first", "second"]);
 });
 
-test("a refused save does not reach the store", async () => {
+test.each(DOORS)("a refused save does not reach the store (%s)", async (door) => {
   const begun: string[] = [];
   const save = await throughTheHook(async (_binding, [saved]) => {
     begun.push(saved?.id ?? "");
     return { kind: "committed" };
-  });
+  }, door);
   controlled({ operation: "append", action: "unavailable", eventId: "refused" });
   expect(await save("refused")).toMatchObject({ kind: "unavailable" });
   expect(await save("other")).toEqual({ kind: "committed" });

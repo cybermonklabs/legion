@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var (
@@ -1005,6 +1006,79 @@ func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 		t.Fatalf("root after the retraction = %#v, want it still waiting, on ask-q2", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+}
+
+func guardingMember(t *testing.T, pool *pgxpool.Pool) func() {
+	t.Helper()
+	putIssue(t, pool, record.Issue{Key: "LEGION-101", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: "child", Tree: "LEGION-100", Parent: new("LEGION-100"), Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "V", HandedOver: true})
+	return func() {
+		t.Helper()
+		member := issue(t, pool, "LEGION-101")
+		member.Phase, member.Status = phase.Done, "done"
+		putIssue(t, pool, member)
+	}
+}
+
+func TestAQuestionOpenedAfterALegacyHandBackTakesNoWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		guarded bool
+	}{
+		{name: "the root already waits on the legacy question"},
+		{name: "the legacy wait is decided once the guard clears", guarded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			runningRoot(t, pool)
+			release := func() {}
+			if tc.guarded {
+				release = guardingMember(t, pool)
+			}
+			legacyQuestion(t, pool, admission, "q", "ask-q", 10)
+			applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+			applyFact(t, pool, admission, "closed", intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-q", Kind: "question", State: "resolved",
+				Actor: architect, Mark: seqMark(12)})
+			if tc.guarded {
+				if got := issue(t, pool, "LEGION-100"); got.AwaitingPerson() {
+					t.Fatalf("root while its member works = %#v, want the guard to hold its wait", got)
+				}
+				release()
+				tick(t, pool, admission, "tick")
+			}
+			got := issue(t, pool, "LEGION-100")
+			if got.Awaiting != nil && !got.Answered() {
+				t.Fatalf("root = %#v, want no wait on ask-q2: no hand-back declared it, and the question its legacy hand-back declared is closed", got)
+			}
+		})
+	}
+}
+
+func TestAnAnswerADeclaredWaitOwnsTellsNoLegacyWaitOnceTheGuardClears(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	runningRoot(t, pool)
+	release := guardingMember(t, pool)
+	legacyQuestion(t, pool, admission, "q", "ask-q", 10)
+	applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+	owned := workflow.WithDeclaredAnswers(context.Background(), "LEGION-100", map[string]workflow.DeclaredAnswer{"ask-q2": {Revision: 11, Answered: 12}})
+	if _, err := applyRankedFact(t, owned, pool, "dispatch", "answer-q2", answeredBy("ask-q2", 12), admission.engine, admission); err != nil {
+		t.Fatalf("apply the answer the declared wait owns: %v", err)
+	}
+	if got := issue(t, pool, "LEGION-100"); got.AwaitingPerson() {
+		t.Fatalf("root while its member works = %#v, want the guard to hold its wait", got)
+	}
+	release()
+	tick(t, pool, admission, "tick")
+	got := issue(t, pool, "LEGION-100")
+	if !got.AwaitingPerson() || got.Answered() || got.Awaiting.Ask != "ask-q" {
+		t.Fatalf("root once the guard cleared = %#v, task %q; want it waiting on ask-q, unanswered: only the declared wait tells the architect of the answer to ask-q2",
+			got, lastArchitectTask(t, pool, "LEGION-100"))
+	}
 }
 
 func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {

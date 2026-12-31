@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -20,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -577,4 +581,149 @@ func assertPersonWaitWithoutClaim(t *testing.T, snapshot dispatch.WorkflowSnapsh
 		t.Fatalf("replay with no architect: claims=%d starts=%d error=%v", claims, starts, err)
 	}
 	t.Logf("without a live architect claims=%d durable starts=%d identity=%s", claims, starts, identity)
+}
+
+var (
+	askerRegistered = time.Date(2026, 10, 23, 16, 0, 0, 0, time.UTC)
+	askerLeft       = askerRegistered.Add(time.Hour)
+	gapAnswer       = askerLeft.Add(30 * time.Minute)
+	nextRegistered  = askerLeft.Add(time.Hour)
+)
+
+func answeredBefore(answered time.Time) dispatch.WorkflowSnapshot {
+	return dispatch.WorkflowSnapshot{Issue: "CAPTURE-100", Project: "CAPTURE", Open: true, Status: "in_progress", People: &dispatch.WorkflowPeople{
+		Asks: []dispatch.WorkflowAsk{{ID: "ask-q", Link: "dispatch://CAPTURE-100/ask/ask-q", Kind: record.AskQuestion, State: "answered", Revision: 9,
+			Author:   dispatch.Actor{Kind: "session", ID: "session-asker"},
+			Answered: &dispatch.WorkflowPeopleSource{EventID: 1012, Sequence: 12, At: answered, Actor: alice}}},
+	}}
+}
+
+const gapAnswerID = "person/ask/ask-q/answer/1012"
+
+func handoffClaim(t *testing.T, current string, abandoned bool, sessions map[string]time.Time) (*store.Pool, *workflowRuntime, *declaringDispatch) {
+	t.Helper()
+	client := &declaringDispatch{awaitingDispatch: &awaitingDispatch{}}
+	pool, w := catchUpRig(t, client, 0)
+	slottedCapture(t, pool, nil, nil)
+	var left *string
+	if abandoned {
+		encoded, err := json.Marshal(supervise.AbandonedSession{Session: "session-asker", Why: "a fresh session was asked for", At: askerLeft})
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = new(string(encoded))
+	}
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		if _, err := tx.Exec(ctx, `update claims set session = $2, abandoned_session = $3::text::jsonb where token = $1`,
+			"legion-capture-capture-100-architect", current, left); err != nil {
+			return err
+		}
+		for name, at := range sessions {
+			if _, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim, recorded_at)
+				values ('CAPTURE', 'session', $1, 'legion-capture-capture-100-architect', $2)`, name, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	w.now = func() time.Time { return nextRegistered.Add(time.Hour) }
+	return pool, w, client
+}
+
+func queuedAnswerTask(t *testing.T, pool *store.Pool) (int, string) {
+	t.Helper()
+	var count int
+	var task string
+	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'task'), '') from outbox
+		where issue = 'CAPTURE-100' and kind = 'supervise' and payload->>'role' = 'architect' and payload->>'waitId' = $1`, gapAnswerID).Scan(&count, &task); err != nil {
+		t.Fatal(err)
+	}
+	return count, task
+}
+
+func TestAnAnswerAfterTheAskingSessionLeftReachesTheNextArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		current   string
+		abandoned bool
+		sessions  map[string]time.Time
+		answered  time.Time
+		told      bool
+	}{
+		{name: "while no session holds the role", abandoned: true, sessions: map[string]time.Time{"session-asker": askerRegistered},
+			answered: gapAnswer, told: true},
+		{name: "before the next session registered", current: "session-next", abandoned: true,
+			sessions: map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered}, answered: gapAnswer, told: true},
+		{name: "before the asking session left", current: "session-next", abandoned: true,
+			sessions: map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered}, answered: askerLeft.Add(-time.Minute)},
+		{name: "to the session that still holds the role", current: "session-asker",
+			sessions: map[string]time.Time{"session-asker": askerRegistered}, answered: gapAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w, _ := handoffClaim(t, tc.current, tc.abandoned, tc.sessions)
+			for range 2 {
+				if err := w.reconcilePersonWaits(t.Context(), answeredBefore(tc.answered)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			count, task := queuedAnswerTask(t, pool)
+			if !tc.told {
+				if count != 0 {
+					t.Fatalf("queued %d architect tasks for the answer, want none: the asking session had it, or holds the role", count)
+				}
+				return
+			}
+			at := tc.answered.UTC().Format(time.RFC3339)
+			if count != 1 || !strings.Contains(task, "dispatch://CAPTURE-100/ask/ask-q") || !strings.Contains(task, at) ||
+				!strings.Contains(task, "session-asker") || !strings.Contains(task, "alice") {
+				t.Fatalf("queued %d architect tasks %q, want one that names the ask, the answer time %s, the person and the asking session", count, task, at)
+			}
+			t.Logf("current=%q abandoned=%t answered=%s: one task %q", tc.current, tc.abandoned, at, task)
+		})
+	}
+}
+
+func TestADroppedPersonTaskIsQueuedAgainOnceItIsCurrent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		drop func(t *testing.T, pool *store.Pool, w *workflowRuntime, client *declaringDispatch)
+	}{
+		{name: "the outbox drops the start", drop: func(t *testing.T, pool *store.Pool, _ *workflowRuntime, _ *declaringDispatch) {
+			if err := (&outbox{pool: pool}).owedRowDropped(t.Context(), "CAPTURE-100", record.SuperviseRequest{WaitID: gapAnswerID}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "the claim drops the delivery of a parked issue", drop: func(t *testing.T, _ *store.Pool, w *workflowRuntime, client *declaringDispatch) {
+			client.snapshot.Status = "backlog"
+			current, err := w.waitTaskCurrent(t.Context(), supervise.Claim{Role: claim.RoleArchitect, Issue: "CAPTURE-100"}, gapAnswerID)
+			if err != nil || current {
+				t.Fatalf("the delivery of a parked issue is current %t, error %v; want it dropped", current, err)
+			}
+			client.snapshot.Status = "in_progress"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w, client := handoffClaim(t, "session-next", true,
+				map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered})
+			client.snapshot = answeredBefore(gapAnswer)
+			if err := w.reconcilePersonWaits(t.Context(), client.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if count, _ := queuedAnswerTask(t, pool); count != 1 {
+				t.Fatalf("queued %d architect tasks before the drop, want one", count)
+			}
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = 'CAPTURE-100' and payload->>'waitId' = $1`, gapAnswerID); err != nil {
+				t.Fatal(err)
+			}
+			tc.drop(t, pool, w, client)
+			if err := w.reconcilePersonWaits(t.Context(), client.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if count, _ := queuedAnswerTask(t, pool); count != 1 {
+				t.Fatalf("queued %d architect tasks once the dropped task was current again, want it queued again", count)
+			}
+		})
+	}
 }

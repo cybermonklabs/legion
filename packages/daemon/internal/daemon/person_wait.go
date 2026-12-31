@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const personWaitPrefix = "person/"
@@ -72,17 +76,17 @@ func (p personWait) deliveryID() string {
 	return fmt.Sprintf("%s%s/%d/%s/%d", personWaitPrefix, p.ID, p.Declared.EventID, p.kind, p.source)
 }
 
-func declaredAnswers(snapshot dispatch.WorkflowSnapshot, now time.Time) map[string]int64 {
-	answers := map[string]int64{}
+func declaredAnswers(snapshot dispatch.WorkflowSnapshot, now time.Time) map[string]workflow.DeclaredAnswer {
+	answers := map[string]workflow.DeclaredAnswer{}
 	for _, p := range personWaits(snapshot, now) {
 		if p.kind == "answer" {
-			answers[p.AskID] = p.Answered.Sequence
+			answers[p.AskID] = workflow.DeclaredAnswer{Revision: p.AskRevision, Answered: p.Answered.Sequence}
 		}
 	}
 	return answers
 }
 
-func (w *workflowRuntime) declaredAnswersOf(ctx context.Context, issue string) (map[string]int64, error) {
+func (w *workflowRuntime) declaredAnswersOf(ctx context.Context, issue string) (map[string]workflow.DeclaredAnswer, error) {
 	if _, reads := w.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	}); !reads {
@@ -193,14 +197,21 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 		return err
 	}
 	var current string
-	err = tx.QueryRow(ctx, `select session from claims where token = $1`, string(token)).Scan(&current)
+	var left []byte
+	err = tx.QueryRow(ctx, `select session, abandoned_session from claims where token = $1`, string(token)).Scan(&current, &left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read the architect's session of %s: %w", issue.Key, err)
 	}
-	answers = slices.DeleteFunc(slices.Clone(answers), func(ask dispatch.WorkflowAsk) bool { return current == "" || ask.Author.ID == current })
+	var abandoned supervise.AbandonedSession
+	if len(left) > 0 {
+		if err := json.Unmarshal(left, &abandoned); err != nil {
+			return fmt.Errorf("read the session the architect's claim of %s left: %w", issue.Key, err)
+		}
+	}
+	answers = slices.DeleteFunc(slices.Clone(answers), func(ask dispatch.WorkflowAsk) bool { return ask.Author.ID == current })
 	if len(answers) == 0 {
 		return nil
 	}
@@ -224,17 +235,8 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 		return fmt.Errorf("read the sessions of the architect's claim of %s: %w", issue.Key, err)
 	}
 	for _, ask := range answers {
-		asked, ok := recorded[ask.Author.ID]
-		if !ok {
-			continue
-		}
-		var replaced time.Time
-		for name, at := range recorded {
-			if name != ask.Author.ID && at.After(asked) && (replaced.IsZero() || at.Before(replaced)) {
-				replaced = at
-			}
-		}
-		if replaced.IsZero() || !ask.Answered.At.After(replaced) {
+		gone, ok := sessionLeft(ask.Author.ID, recorded, abandoned)
+		if !ok || !ask.Answered.At.After(gone) {
 			continue
 		}
 		identity := unwaitedAnswerID(ask)
@@ -245,8 +247,9 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 		if !fresh {
 			continue
 		}
-		text := fmt.Sprintf("A person answered ask %s, which session %s asked before your session took the architect's role, "+
-			"and no wait was declared on it. Read the ask and its answer, then continue the work.", ask.Link, ask.Author.ID)
+		text := fmt.Sprintf("Person %s answered ask %s at %s (event %d). Session %s asked it before your session took the architect's role, "+
+			"and no wait was declared on it. Read the ask and its answer, then continue the work.",
+			ask.Answered.Actor.ID, ask.Link, ask.Answered.At.UTC().Format(time.RFC3339), ask.Answered.EventID, ask.Author.ID)
 		row, err := record.NewOutboxRow(issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
 			Generation: issue.GenerationOf("start", claim.RoleArchitect), WaitID: identity, Task: text}, now)
 		if err != nil {
@@ -257,6 +260,37 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 		}
 	}
 	return nil
+}
+
+func sessionLeft(asker string, recorded map[string]time.Time, abandoned supervise.AbandonedSession) (time.Time, bool) {
+	if abandoned.Session == asker && !abandoned.At.IsZero() {
+		return abandoned.At, true
+	}
+	asked, ok := recorded[asker]
+	if !ok {
+		return time.Time{}, false
+	}
+	var replaced time.Time
+	for name, at := range recorded {
+		if name != asker && at.After(asked) && (replaced.IsZero() || at.Before(replaced)) {
+			replaced = at
+		}
+	}
+	return replaced, !replaced.IsZero()
+}
+
+var personTaskSources = []string{"person-wait-reconciliation", "person-answer-reconciliation"}
+
+func forgetPersonTask(ctx context.Context, pool store.TxPool, issue, id string) error {
+	if !strings.HasPrefix(id, personWaitPrefix) {
+		return nil
+	}
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from processed_events where source = any($1) and event_id = $2`, personTaskSources, issue+"/"+id); err != nil {
+			return fmt.Errorf("forget the queued person task %s of %s: %w", id, issue, err)
+		}
+		return nil
+	})
 }
 
 func currentPeopleSnapshot(ctx context.Context, client any, issue string) (dispatch.WorkflowSnapshot, bool, error) {
