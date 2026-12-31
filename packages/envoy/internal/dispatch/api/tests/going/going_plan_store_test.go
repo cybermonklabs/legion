@@ -1013,7 +1013,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
 				t.Fatal(err)
 			}
-			holderPID := holder.Conn().PgConn().PID()
+			holderPID := store.BackendPID(holder)
 
 			client, req := testserver.E4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{

@@ -985,6 +985,8 @@ type stepClaimant struct {
 	overflowed     bool
 	read           uint64
 	holdReads      atomic.Bool
+	holdNextRead   atomic.Pointer[chan shimwire.ModelTotalsResult]
+	totalsRequests atomic.Uint64
 	harnessExits   atomic.Bool
 	finalSent      bool
 	hold           atomic.Bool
@@ -1129,6 +1131,11 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				return
 			}
 		case shimwire.ModelTotals:
+			c.totalsRequests.Add(1)
+			if held := c.holdNextRead.Swap(nil); held != nil {
+				*held <- c.readTotals(f.ID)
+				continue
+			}
 			if c.harnessExits.Load() {
 				reply(shimwire.ModelTotalsResult{ID: f.ID, Error: shimwire.ModelTotalsExited})
 				c.mu.Lock()

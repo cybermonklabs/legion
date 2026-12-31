@@ -160,12 +160,14 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot cha
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.drainAfterSnapshotBuild(t, "", documentIndexSlot)
-	if documentIndexSlot == nil {
-		return
-	}
+	h.drainSnapshotFixture(t, "", documentIndexSlot)
+}
+
+func (h *memoryHarness) drainSnapshotFixture(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+	t.Helper()
+	h.drainAfterSnapshotBuild(t, origin, documentIndexSlot)
 	began := time.Now()
-	drained, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+	drained, err := h.database.DrainSearchItemsQueue(testwait.Context(t), dispatchversions.HeadForm)
 	if err != nil {
 		t.Fatalf("project the snapshot's search items: %v", err)
 	}

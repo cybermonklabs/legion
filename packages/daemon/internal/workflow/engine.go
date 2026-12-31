@@ -59,8 +59,9 @@ type Config struct {
 	ExperimentSource     func(uint64) (uint64, error)
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
-	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
-	FinalWriteStarted    func(record.LaunchKey) bool
+	ReadTotals           func(issue string, discover FactAgents) *FactTotals
+	FinalWriteCovers     func(record.LaunchKey, time.Time) bool
+	RecoverDeliveredEnds bool
 	WorkspaceDir         WorkspaceDir
 }
 
@@ -70,6 +71,7 @@ type Engine struct {
 	log                   *slog.Logger
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
+	deliveredEndsRead     atomic.Bool
 	unprovedStarts        atomic.Int64
 	coreEvents            CoreEvents
 }
