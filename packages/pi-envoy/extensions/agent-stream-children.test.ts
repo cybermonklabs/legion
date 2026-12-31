@@ -204,6 +204,61 @@ describe("envoy OMP extension", () => {
     });
   }
 
+  test("a subagent's failed reply says so in its own row on the subagent's page", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-children-failed"
+    );
+    const session = "ses_children_failed";
+    const childFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}/Scout.jsonl`;
+    const entries = [
+      { cwd: "/work", id: "child", timestamp: "2026-12-28T20:00:00.000Z", type: "session" },
+      { id: "c1", message: said("user", "Read the relay", 10), parentId: null, type: "message" },
+      {
+        id: "c2",
+        message: {
+          content: [],
+          errorMessage: "429 Too Many Requests",
+          role: "assistant",
+          stopReason: "error",
+          timestamp: 20,
+        },
+        parentId: "c1",
+        type: "message",
+      },
+    ];
+    const stored = new Map([
+      [childFile, entries.map((entry) => `${JSON.stringify(entry)}\n`).join("")],
+    ]);
+    const context = storedContext(session, stored);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      await replayAnswer(session, "inbox-failed-watch");
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        agent: "task",
+        description: "Read the relay",
+        id: "Scout",
+        sessionFile: childFile,
+        status: "started",
+      });
+      ask(session, newestCursor(session), "inbox-failed-page");
+      const answered = await until("the subagent's page", () => answerOn("inbox-failed-page"));
+      const { frames } = JSON.parse(decoder.decode(answered.data)) as AgentStreamHistoryPage;
+      expect(
+        frames.flatMap((frame) =>
+          frame.kind === "message" ? [[frame.message.role, frame.message.failure]] : []
+        )
+      ).toEqual([
+        ["user", undefined],
+        ["assistant", { title: "Oh My Pi reply failed", words: "429 Too Many Requests" }],
+      ]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("a subagent's page describes its tool calls from its own record, with no start time or to-do changes from the parent", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import(
