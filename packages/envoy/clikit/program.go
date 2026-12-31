@@ -22,6 +22,9 @@ type Program struct {
 	Settings    *Settings
 	Before      func([]string) (*cobra.Command, error)
 	GroupError  func(*cobra.Command, []string) error
+	// VersionJSON gives the value that NAME --version --json prints. When it is nil, the program
+	// prints {"name":NAME,"version":Version}.
+	VersionJSON func() any
 	decls       map[*cobra.Command]Declaration
 	prepared    bool
 }

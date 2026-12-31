@@ -12,12 +12,14 @@ import (
 	"testing"
 )
 
-// Answer is one scripted response. Drop closes the connection after reading the request.
+// Answer is one scripted response. Drop closes the connection after reading the request. Hold
+// reads the request and never answers: the handler returns when the client closes the connection.
 type Answer struct {
 	Status int
 	Header http.Header
 	Body   string
 	Drop   bool
+	Hold   bool
 }
 
 // Request is a recorded socket request.
@@ -192,6 +194,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := sequence[0]
+	if answer.Hold {
+		<-r.Context().Done()
+		return
+	}
 	if answer.Drop {
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err == nil {

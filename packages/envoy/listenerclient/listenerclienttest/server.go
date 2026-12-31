@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Answer is one scripted HTTP response. Drop closes the connection after reading the request.
+// Answer is one scripted HTTP response. Drop closes the connection after reading the request. Hold
+// reads the request and never answers: the handler returns when the client closes the connection.
 // EchoCredentials answers Status with an APIError whose error text holds the request's
 // Authorization and DPoP headers, as a careless server might. Receipt answers a send (POST
 // /v1/messages/send) as the listener does: the stored message's receipt, whose event_id is the
@@ -30,6 +31,7 @@ type Answer struct {
 	Drop            bool
 	EchoCredentials bool
 	Receipt         bool
+	Hold            bool
 }
 
 // Request records what the listener received.
@@ -170,6 +172,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			Recipient: message.TargetSession, State: "connected", Duplicate: duplicate,
 		})
 		answer.Body = string(receipt)
+	}
+	if answer.Hold {
+		<-r.Context().Done()
+		return
 	}
 	reply(w, answer)
 }
