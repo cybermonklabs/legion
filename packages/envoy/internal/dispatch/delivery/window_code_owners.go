@@ -82,15 +82,14 @@ func writeWindowCodeOwners(ctx context.Context, tx pgx.Tx, repo, branch, base, p
 			return false, nil
 		}
 	}
-	// A refused read keeps the file stored for the same base, but it is no read of the file.
-	_, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
 		repo, base, owners.Path, owners.Content, owners.Unread)
-	return err == nil && owners.Unread == "", err
+	return err == nil && (owners.Unread == "" || tag.RowsAffected() == 0), err
 }
 
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
