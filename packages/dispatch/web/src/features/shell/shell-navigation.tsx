@@ -18,10 +18,7 @@ export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "varian
       aria-haspopup="dialog"
       icon="menu"
       label="Open navigation"
-      onClick={({ currentTarget }) => {
-        currentTarget.focus({ preventScroll: true });
-        navigation.onOpen();
-      }}
+      onClick={navigation.onOpen}
       ref={navigation.hold}
       variant={variant}
     />
