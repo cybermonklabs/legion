@@ -249,6 +249,12 @@ func buildReplicas(kind string, files replicaFiles, migrations []string, out str
 			return err
 		}
 	}
+	if kind == replicasState {
+		// plant view-text: the state alone, not the live digest, runs this statement.
+		if err := telemetry.NewClient(servers[0].URL, telemetrytest.Schema).Exec(ctx, `CREATE OR REPLACE VIEW events.private_repositories DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT DISTINCT arrayJoin(repositories) AS repository FROM (SELECT project_key, argMax(repositories, (event_id, written_at)) AS repositories FROM events.project_visibility WHERE is_snapshot = 1 GROUP BY project_key) WHERE project_key NOT IN (SELECT project_key FROM events.public_projects) AND project_key != 'plant'`); err != nil {
+			return fmt.Errorf("plant view-text: %w", err)
+		}
+	}
 	keep, err := quiesceReplicas(ctx, servers)
 	if err != nil {
 		return err
