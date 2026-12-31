@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const PrivateProjectsSyncedKey = "synced"
@@ -104,7 +105,10 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // database explains and deletes each key a cancelled one ends, and answers the projects neither
 // explains, also where a write failed. It never deletes the key of one of those. The completion
 // marker waits for each private project to have its key and not for an explanation: a listener that
-// has read no marker since it started takes every project for public.
+// has read no marker since it started takes every project for public. Where another writer moved the
+// marker after the list, Compared is false with no error, and the next Sync compares again. A marker
+// that the leader lists and does not give is written again over its own number, since a reader that
+// asks the leader finds none there.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -202,7 +206,11 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		return pass, nil
 	}
 	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
-		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		if _, err := p.kv.UpdateWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)), standing.marker); err != nil {
+			if IsCASConflict(err) {
+				pass.Compared = false
+				return pass, nil
+			}
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
 		return pass, nil
@@ -264,6 +272,7 @@ type privateProjectsStanding struct {
 	deleted  map[string]uint64
 	projects map[string]ProjectPrivacy
 	marked   bool
+	marker   uint64
 	state    StreamState
 }
 
@@ -288,13 +297,32 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
 		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
-		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, state: listed.State}
+		standing := privateProjectsStanding{
+			keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, marker: listed.Deleted[PrivateProjectsSyncedKey], state: listed.State,
+		}
+		changed := false
 		for _, entry := range listed.Entries {
-			if entry.Key() == PrivateProjectsSyncedKey {
-				standing.marked = true
-			} else if projectKeyPattern.MatchString(entry.Key()) {
+			switch {
+			case entry.Key() == PrivateProjectsSyncedKey:
+				standing.marker = entry.Revision()
+				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
+					continue
+				}
+				block, err := p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
+				if errors.Is(err, ErrNoMessage) {
+					changed = true
+					continue
+				}
+				if err != nil {
+					return privateProjectsStanding{}, err
+				}
+				standing.marked = listenerwire.CheckOperatorEndKey(block) == nil
+			case projectKeyPattern.MatchString(entry.Key()):
 				standing.keys[entry.Key()] = readProjectKey(entry)
 			}
+		}
+		if changed {
+			continue
 		}
 		if standing.projects, err = read(ctx, standing.named()); err != nil {
 			pass.readFailed = true
