@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"os"
 	"os/exec"
@@ -227,15 +224,11 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	tree := filepath.Join(previousTree, daemon)
-	files, err := replayTestFiles(tree)
-	if err != nil {
-		return err
-	}
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
 	migrated, migratedErr := runReplayTests(out, tree, overlay, binary, migrationsDir, pending)
-	return errors.Join(baselineErr, migratedErr, compareReplayFiles(out, release, baseline, migrated, files))
+	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
 func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, pending int) (replaySuite, error) {
@@ -425,9 +418,10 @@ var replayPackages = []string{
 }
 
 type replayReport struct {
-	result string
-	name   string
-	line   string
+	result  string
+	name    string
+	elapsed string
+	line    string
 }
 
 type replayPiece struct {
@@ -436,16 +430,19 @@ type replayPiece struct {
 }
 
 type replayCase struct {
-	name    string
-	pkg     string
-	result  string
-	lines   []string
-	notices []string
-	reports []replayReport
-	clone   bool
-	partial string
-	pending bool
-	kind    string
+	name     string
+	pkg      string
+	result   string
+	elapsed  string
+	lines    []string
+	reports  []replayReport
+	logged   int
+	unplaced []string
+	crashed  bool
+	clone    bool
+	partial  string
+	pending  bool
+	kind     string
 }
 
 type replaySuite struct {
@@ -465,23 +462,40 @@ func (suite replaySuite) hasTestFailures() bool {
 
 var (
 	replayDatabaseLine = regexp.MustCompile(`^` + regexp.QuoteMeta(replayDatabase) + `([A-Za-z0-9_]+_[0-9a-f]{16})$`)
-	replayFrameReport  = regexp.MustCompile(`^(?:    )*--- (PASS|FAIL|SKIP): (\S+) \(\d+\.\d+s\)$`)
+	replayFrameReport  = regexp.MustCompile(`^(?:    )*--- (PASS|FAIL|SKIP): (\S+) \(([0-9]+\.[0-9]+s)\)$`)
 	replayApplied      = regexp.MustCompile(`^` + regexp.QuoteMeta(replayMarker) + `[1-9][0-9]*$`)
 	replayTemplate     = regexp.MustCompile(`^testdb: migrated template legion_(?:store|record)_test in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
-	replayNoticeInfo   = regexp.MustCompile(strings.ReplaceAll(replayNoticeTime+`INFO outbox notice queued row=-?[0-9]+ (?:kind=<value> issue=<value>|issue=<value> error=<value>)$`, "<value>", replayValue))
-	replayNoticeError  = regexp.MustCompile(strings.ReplaceAll(replayNoticeTime+`ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back callers=(<value>)$`, "<value>", replayValue))
-	replayCaller       = regexp.MustCompile(`^(\S+\.go):[0-9]+$`)
+	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)(?: |$)`)
 	replayIdentifier   = regexp.MustCompile(`[A-Za-z0-9_$]+`)
 	replayTraceSummary = regexp.MustCompile(`^sqlcheck: (?:no statement was sent under a tree scope, so this binary's tests checked none` +
 		`|[0-9]+ statements sent under a tree scope; [0-9]+ of them the daemon's reads of tree state across the project, or not classed)$`)
 	replayElapsed = regexp.MustCompile(`^[0-9]+\.[0-9]{3}s$`)
 )
 
-const (
-	replayNameDelimiters = " \t'(),.;:=/?[]"
-	replayNoticeTime     = `^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) `
-	replayValue          = `(?:"(?:[^"\\]|\\.)*"|[^\s"=]+)`
-)
+var replayStoreRecords = []string{
+	"INFO outbox notice queued",
+	"ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back",
+	"WARN store: a commit's reply was lost; the store says the transaction committed",
+	"WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can",
+	"WARN store: a transaction whose outcome was unknown committed; its commit hooks run now",
+	"INFO store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped",
+	"ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run",
+	"ERROR store: a commit hook the watcher ran panicked",
+	"WARN store: the server sets no idle bound on the project's hold, so a silent holder keeps the hold until TCP ends its session",
+	"ERROR legion: second pooled connection requested while one is held",
+	"WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool",
+	"WARN legion: a write transaction committed with no write statement; open it read-only",
+}
+
+func replayQuoted(texts []string) []string {
+	quoted := make([]string, len(texts))
+	for i, text := range texts {
+		quoted[i] = regexp.QuoteMeta(text)
+	}
+	return quoted
+}
+
+const replayNameDelimiters = " \t'(),.;:=/?[]"
 
 func (test *replayCase) read(output, kind string, databases map[string]bool) {
 	for {
@@ -522,7 +536,7 @@ func (test *replayCase) classify(line, kind string, databases map[string]bool) {
 		}
 	case kind == "frame":
 		if report := replayFrameReport.FindStringSubmatch(line); report != nil && report[2] == test.name {
-			test.reports = append(test.reports, replayReport{result: strings.ToLower(report[1]), name: report[2], line: line})
+			test.reports = append(test.reports, replayReport{result: strings.ToLower(report[1]), name: report[2], elapsed: report[3], line: line})
 			return
 		}
 		if line == "=== RUN   "+test.name || line == "=== PAUSE "+test.name || line == "=== CONT  "+test.name {
@@ -543,51 +557,30 @@ func (test *replayCase) classify(line, kind string, databases map[string]bool) {
 			test.clone = true
 			return
 		}
-		if test.name != "" && replayNoticeRecord(line) {
-			test.notices = append(test.notices, line)
+		if test.name != "" && replayStoreRecord(line) {
+			test.logged++
 			return
+		}
+	}
+	if test.name != "" && kind != "frame" {
+		switch {
+		case strings.HasPrefix(line, "panic: "), strings.HasPrefix(line, "fatal error: "):
+			test.crashed = true
+		case test.crashed, strings.HasPrefix(line, "    "):
+		default:
+			test.unplaced = append(test.unplaced, line)
 		}
 	}
 	test.lines = append(test.lines, line)
 }
 
-func replayNoticeRecord(line string) bool {
-	notice := replayNoticeInfo.FindStringSubmatch(line)
-	if notice == nil {
-		notice = replayNoticeError.FindStringSubmatch(line)
-	}
-	if notice == nil {
+func replayStoreRecord(line string) bool {
+	record := replayStoreLog.FindStringSubmatch(line)
+	if record == nil {
 		return false
 	}
-	_, err := time.Parse("2006/01/02 15:04:05", notice[1])
+	_, err := time.Parse("2006/01/02 15:04:05", record[1])
 	return err == nil
-}
-
-func replayCallerFiles(value string) ([]string, bool) {
-	if strings.HasPrefix(value, `"`) {
-		unquoted, err := strconv.Unquote(value)
-		if err != nil {
-			return nil, false
-		}
-		value = unquoted
-	}
-	list, opened := strings.CutPrefix(value, "[")
-	list, closed := strings.CutSuffix(list, "]")
-	if !opened || !closed {
-		return nil, false
-	}
-	var files []string
-	if list == "" {
-		return files, true
-	}
-	for _, caller := range strings.Split(list, " ") {
-		file := replayCaller.FindStringSubmatch(caller)
-		if file == nil {
-			return nil, false
-		}
-		files = append(files, file[1])
-	}
-	return files, true
 }
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
@@ -600,6 +593,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 			Action      string
 			Package     string
 			Test        string
+			Elapsed     *float64
 			Output      string
 			OutputType  string
 			FailedBuild string
@@ -624,6 +618,9 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		switch event.Action {
 		case "pass", "fail", "skip":
 			test.result = event.Action
+			if event.Elapsed != nil {
+				test.elapsed = strconv.FormatFloat(*event.Elapsed, 'f', 2, 64) + "s"
+			}
 			test.finish(suite.databases)
 		case "output":
 			test.read(event.Output, event.OutputType, suite.databases)
@@ -641,17 +638,12 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 	return suite, errors.Join(append(problems, scan.Err())...)
 }
 
-type replayDrops struct {
-	foreign int
-	info    int
-}
-
-func (suite replaySuite) diagnostic(name, file string) (string, []replayPiece, replayDrops, []string) {
+func (suite replaySuite) diagnostic(name string) (string, []replayPiece) {
 	var reports []string
 	for key, test := range suite.cases {
 		if key == name || strings.HasPrefix(key, name+"/") {
 			for _, report := range test.reports {
-				if report.result == test.result {
+				if report.result == test.result && report.elapsed == test.elapsed {
 					reports = append(reports, "--- "+strings.ToUpper(report.result)+": "+report.name+" (<duration>)")
 				} else {
 					reports = append(reports, report.line)
@@ -664,30 +656,7 @@ func (suite replaySuite) diagnostic(name, file string) (string, []replayPiece, r
 		_, b, _ = strings.Cut(b, ": ")
 		return strings.Compare(a, b)
 	})
-	var drops replayDrops
-	var records, unparsed []string
-	for _, notice := range suite.cases[name].notices {
-		if record := replayNoticeError.FindStringSubmatch(notice); record != nil {
-			callers, parsed := replayCallerFiles(record[2])
-			if !parsed {
-				unparsed = append(unparsed, notice)
-			} else if file != "" && replayNamesTestFile(callers) && !slices.ContainsFunc(callers, func(caller string) bool { return strings.HasSuffix(caller, "/"+file) }) {
-				drops.foreign++
-				continue
-			}
-		} else if file != "" {
-			drops.info++
-			continue
-		}
-		records = append(records, notice[len("2006/01/02 15:04:05 "):])
-	}
-	slices.Sort(records)
-	message, pieces := suite.render(slices.Concat(suite.cases[name].lines, reports, records))
-	return message, pieces, drops, unparsed
-}
-
-func replayNamesTestFile(callers []string) bool {
-	return slices.ContainsFunc(callers, func(caller string) bool { return strings.HasSuffix(caller, "_test.go") })
+	return suite.render(slices.Concat(suite.cases[name].lines, reports))
 }
 
 func (suite replaySuite) render(lines []string) (string, []replayPiece) {
@@ -764,45 +733,7 @@ func (suite replaySuite) validate(schema string) error {
 	return errors.Join(problems...)
 }
 
-func replayTestFiles(tree string) (map[string]string, error) {
-	files := map[string]string{}
-	for _, pkg := range replayPackages {
-		dir := strings.TrimPrefix(pkg, replayModule)
-		entries, err := os.ReadDir(filepath.Join(tree, dir))
-		if err != nil {
-			return nil, fmt.Errorf("list the previous daemon's tests in %s: %w", dir, err)
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
-				continue
-			}
-			path := filepath.Join(tree, dir, entry.Name())
-			source, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return nil, fmt.Errorf("read the previous daemon's tests in %s: %w", path, err)
-			}
-			for _, declaration := range source.Decls {
-				function, ok := declaration.(*ast.FuncDecl)
-				if !ok || function.Recv != nil || !strings.HasPrefix(function.Name.Name, "Test") {
-					continue
-				}
-				key := pkg + "/" + function.Name.Name
-				if _, seen := files[key]; seen {
-					files[key] = ""
-				} else {
-					files[key] = dir + "/" + entry.Name()
-				}
-			}
-		}
-	}
-	return files, nil
-}
-
 func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
-	return compareReplayFiles(out, release, baseline, migrated, nil)
-}
-
-func compareReplayFiles(out io.Writer, release string, baseline, migrated replaySuite, files map[string]string) error {
 	fmt.Fprintf(out, "%s not covered: asserts no newer migration exists\n", exactCatalogTest)
 	fmt.Fprintf(out, "%s not covered: exact catalog-equivalence assertion\nThe private database is upgraded only through the old catalog, so it lacks candidate columns and migration versions.\n", catalogEquivalenceTest)
 	var problems []error
@@ -834,28 +765,23 @@ func compareReplayFiles(out io.Writer, release string, baseline, migrated replay
 		case next.result == "skip" && old.result != "skip":
 			problems = append(problems, fmt.Errorf("%s skipped on the candidate-migrated schema", name))
 		case next.result == "fail":
-			top, _, _ := strings.Cut(next.name, "/")
-			file := files[next.pkg+"/"+top]
-			untouched, untouchedPieces, untouchedDrops, untouchedUnparsed := baseline.diagnostic(name, file)
-			candidate, candidatePieces, candidateDrops, candidateUnparsed := migrated.diagnostic(name, file)
+			untouched, untouchedPieces := baseline.diagnostic(name)
+			candidate, candidatePieces := migrated.diagnostic(name)
 			if old.result != "fail" {
 				problems = append(problems, fmt.Errorf("previous daemon test failed after the candidate migrations: %s\n%s", name, candidate))
 				break
 			}
-			if file == "" {
-				fmt.Fprintf(out, "%s notice records dropped: none, because no single _test.go file of the previous release declares %s\n", name, top)
-			} else {
-				fmt.Fprintf(out, "%s notice records dropped: untouched %d of other tests' ERROR records and %d exact INFO records; candidate-migrated %d and %d\n",
-					name, untouchedDrops.foreign, untouchedDrops.info, candidateDrops.foreign, candidateDrops.info)
+			fmt.Fprintf(out, "%s store logger records left out: %d on the untouched schema, %d on the candidate-migrated schema\n", name, old.logged, next.logged)
+			for _, line := range old.unplaced {
+				problems = append(problems, fmt.Errorf("%s has a line on the untouched schema that is neither its own output nor a store logger record: %q", name, line))
 			}
-			unparsed := slices.Concat(untouchedUnparsed, candidateUnparsed)
-			for _, record := range unparsed {
-				problems = append(problems, fmt.Errorf("%s has a notice record whose callers list cannot be parsed: %s", name, record))
+			for _, line := range next.unplaced {
+				problems = append(problems, fmt.Errorf("%s has a line on the candidate-migrated schema that is neither its own output nor a store logger record: %q", name, line))
 			}
 			switch {
 			case !slices.Equal(untouchedPieces, candidatePieces):
 				problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, untouched, candidate))
-			case len(unparsed) == 0:
+			case len(old.unplaced)+len(next.unplaced) == 0:
 				fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, candidate)
 			}
 		case old.result == "pass" && next.result == "pass" && next.clone:
