@@ -42,10 +42,19 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	return nil
 }
 
+func (w *TaskWorkflow) mergedWork(merger *TaskAttempt) *TaskAttempt {
+	if source := w.MergerSource(merger); source != nil || merger == nil || !ConvertedMerger(merger) {
+		return source
+	}
+	return w.MergeProducer(merger.Definition.Repository, merger.Definition.PullRequest)
+}
+
 // mergerHolds reports whether source's unmerged work is held from a separate CI fix. A launched
 // generated merger holds the work it merges: during merge a CI failure starts no separate fix,
-// and the merger reads it and returns the work itself (R7a, R13). Work that reaches main only
-// through a checker that attests it and merges it is held too (checkerDelivers).
+// and the merger reads it and returns the work itself (R7a, R13). A launched converted merger
+// holds the work of the producer whose result binds its pull request (MergeProducer) in the same
+// way. Work that reaches main only through a checker that attests it and merges it is held too
+// (checkerDelivers).
 func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 	if w.checkerDelivers(source) {
 		return true
@@ -55,7 +64,7 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 		if !merger.Current || merger.Report != nil {
 			continue
 		}
-		if served := w.MergerSource(merger); served == nil || served.ID != source.ID {
+		if served := w.mergedWork(merger); served == nil || served.ID != source.ID {
 			continue
 		}
 		if launch := merger.LatestLaunch(); launch != nil && !launch.Retired && launch.Session != "" {
@@ -218,11 +227,11 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	return nil
 }
 
-// ReleaseMergerCI settles the CI of the work a generated merger attempt merges once no launched
-// merger holds it, so a failure the merger held starts its fix (R7a). It returns the slug of the
-// task whose fix started, or "".
+// ReleaseMergerCI settles the CI of the work a generated or converted merger attempt merges once
+// no launched merger holds it, so a failure the merger held starts its fix (R7a). It returns the
+// slug of the task whose fix started, or "".
 func (w *TaskWorkflow) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, run string) (string, error) {
-	source := w.MergerSource(w.Attempt(run))
+	source := w.mergedWork(w.Attempt(run))
 	if source == nil {
 		return "", nil
 	}

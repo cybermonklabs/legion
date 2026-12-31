@@ -318,15 +318,21 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
-// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
-// the report of the producer whose result binds that pull request (MergeProducer): the head is the
-// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
-// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
-// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
-// no report, no head is approved.
-func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
+// ConvertedMergerMayLaunch reports whether a converted merger whose latest launch is latest may
+// confirm a launch at place. The producer whose result binds the pull request (MergeProducer)
+// must have a pass that stands, as MergeEvidence asks: a stale pass offers the producer's task
+// again, and two writers must not work on one branch. A launch at a head other than latest's must
+// also find that producer's report at the pull request's present head: the head is the reported
+// commit, or a merge of main that carries the report.
+func (w *TaskWorkflow) ConvertedMergerMayLaunch(latest *AttemptLaunch, place *report.Placement) bool {
 	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+	if producer != nil && !producer.PassStands {
+		return false
+	}
+	if latest == nil || latest.Placement != nil && latest.Placement.Revision == place.Revision {
+		return true
+	}
+	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
 }
 
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {

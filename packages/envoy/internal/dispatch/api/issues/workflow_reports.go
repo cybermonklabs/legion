@@ -559,10 +559,10 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 
 func (s *Server) releaseMergerCI(write *runReportWrite) error {
 	ctx := write.request.Context()
-	var key string
-	err := write.tx.QueryRow(ctx, `select task_key from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
-		write.Issue, write.Run).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) {
+	var key, role string
+	err := write.tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		write.Issue, write.Run).Scan(&key, &role)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && role != "merger" {
 		return nil
 	}
 	if err != nil {

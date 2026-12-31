@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A merger that the import converted from the older workflow now holds the work of the producer
+  whose result binds its pull request while its launch is live, as a generated merger does: a
+  required check that fails at the reported commit starts no new attempt of the producer's task
+  until the launch ends, so two workers no longer write to one branch. Each launch of a converted
+  merger, also at an unchanged head and when the daemon adds the session to a confirmed launch,
+  gets `409 RUN_REPORT_CONFLICT` while that producer's pass is stale. A converted merger's report
+  can name the merge commit of its pull request, as its role prompt says, where Dispatch refused
+  it with `400`.
+time: 2026-12-31T19:11:33Z
+custom:
+  Issue: INFRA-4843
