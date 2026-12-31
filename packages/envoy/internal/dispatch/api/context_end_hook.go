@@ -3,7 +3,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -21,7 +20,7 @@ func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc {
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		method, path, remote := r.Method, r.URL.Path, r.RemoteAddr
-		stop := context.AfterFunc(r.Context(), func() {
+		stop := core.OnContextEnd(r.Context(), func() {
 			s.Log().Info(contextEndLine, "method", method, "path", path, "remote", remote)
 		})
 		defer stop()
