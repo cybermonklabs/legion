@@ -304,7 +304,7 @@ func (c *Client) reserveAutomaticBatch(ctx context.Context, watch connWatch, rec
 	const operation = ControllerDeliveryBatchReserveOperation
 	attempted := false
 	watch.onPublish = func(error) { attempted = true }
-	answer, err := c.requestControllerDeliveryOn(ctx, watch, ControllerDeliveryServicePrefix+operation, ControllerDeliveryReplyPrefix, data)
+	answer, err := c.requestControllerDeliveryOn(ctx, watch, ControllerDeliveryServicePrefix+operation, ControllerDeliveryReplyPrefix, data, controllerDeliveryResend(operation))
 	mayHaveBound := attempted && !errors.Is(err, nats.ErrNoResponders)
 	admissions, err := decodeControllerDeliveryAnswer[[]ControllerDeliveryBatchAdmission](operation, answer, err)
 	if err != nil {
