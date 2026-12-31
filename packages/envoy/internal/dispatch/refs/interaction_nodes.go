@@ -32,8 +32,11 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 //
 // The words of a question are visible to the credential that asked it, where every personal token of
 // a person counts as one: a second token that sees the question's project reads them. The answer to
-// the question is held closer (interactionFrames). A command-bar run is visible
-// to credentials that prove its own person and hold the person scope. A gone node is absent.
+// the question is held closer (interactionFrames). The node of a command-bar run holds none of the
+// run's words, and is visible to credentials that prove the run's own person and hold the person
+// scope. Both also ask for the node's project, or, where it has none, for the rule of an unplaced
+// question (access.StoreNodeClause). Who reads the run itself is goingrun's to say (visibleRun). A
+// gone node is absent.
 //
 // The loader reads no frame of a run: an edge whose far end is a run - the authored_by of every
 // run a person asked, the changed_by_run of every node a run changed - carries the run's excerpt

@@ -72,7 +72,7 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 			apitest.SeedExec(t, w.rig.Database, "the question's row names no asker", `update going_requests set asked_by = null where id = $1::uuid`, asked.id)
 		}
 	}
-	walk := func(when string, readersOf func(at int) []goingCaller) {
+	walk := func(when string, anyPrivate bool, readersOf func(at int) []goingCaller) {
 		t.Helper()
 		for at, asked := range questions {
 			for _, caller := range callers {
@@ -95,21 +95,23 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 						w.requireAsMissing(t, caller, route.method+" "+route.path, "a question asked "+asked.name+" "+when, asked.id, "GOING_REQUEST_NOT_FOUND", ask)
 					}
 				}
+				// A question of every project can hold any project's words, so its node shows to no personal token then.
+				mayByNode := may && !(anyPrivate && asked.project == "" && slices.ContainsFunc(tokens, func(token goingCaller) bool { return token.name == caller.name }))
 				for _, version := range []string{"/api/v1", "/api/v2"} {
 					answer := caller.send(t, handler, http.MethodGet, version+"/references?from=dispatch://interaction/"+asked.id, nil)
-					if says := strings.Contains(answer.Body.String(), privateWords); says != may {
+					if says := strings.Contains(answer.Body.String(), privateWords); says != mayByNode {
 						t.Errorf("%s, %s reads the node of a question asked %s on %s: %d, with its answer %t, want %t: %s",
-							when, caller.name, asked.name, version, answer.Code, says, may, answer.Body)
+							when, caller.name, asked.name, version, answer.Code, says, mayByNode, answer.Body)
 					}
 				}
 			}
 		}
 	}
-	walk("while every project is public", func(at int) []goingCaller { return questions[at].before })
+	walk("while every project is public", false, func(at int) []goingCaller { return questions[at].before })
 	w.rig.MakePrivate(t)
-	walk("once a project is private", func(at int) []goingCaller { return questions[at].after })
+	walk("once a project is private", true, func(at int) []goingCaller { return questions[at].after })
 	w.takeTheMemberOff(t)
-	walk("once the member left the project", func(at int) []goingCaller { return questions[at].left })
+	walk("once the member left the project", true, func(at int) []goingCaller { return questions[at].left })
 }
 
 type pausingAnswerer struct{ goOn chan struct{} }

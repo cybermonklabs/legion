@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -308,6 +309,46 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 				w.stop(t, run)
 			}
 		})
+	}
+}
+
+func TestAKeyedRepeatGivesARunToNoOtherToken(t *testing.T) {
+	t.Parallel()
+	w := newGoingWorld(t, testserver.TestServerOptions{})
+	w.rig.MakePrivate(t)
+	keyed := func(caller goingCaller, method, path, key string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := caller.request(t, method, path, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		w.rig.Handler.ServeHTTP(response, request)
+		return response
+	}
+	startKey, stopKey := uuid.NewString(), uuid.NewString()
+	started := keyed(w.hidden, http.MethodPost, apitest.CommandBarRuns, startKey, runInput(nil, ""))
+	apitest.RequireTaken(t, "start a run", started, http.StatusCreated)
+	run := apitest.DecodeBody[struct{ ID string }](t, started).ID
+	w.answer(t, run)
+	stopped := keyed(w.hidden, http.MethodPut, runPath(run)+"/state", stopKey, stopRun)
+	requireSaying(t, "the token that asked stops the run", planWords, stopped)
+	for _, repeat := range []struct {
+		method, path, key string
+		body              any
+		first             *httptest.ResponseRecorder
+		refused           string
+	}{
+		{http.MethodPost, apitest.CommandBarRuns, startKey, runInput(nil, ""), started, "ANSWER_NOT_KEPT"},
+		{http.MethodPut, runPath(run) + "/state", stopKey, stopRun, stopped, "GOING_RUN_NOT_FOUND"},
+	} {
+		if again := keyed(w.hidden, repeat.method, repeat.path, repeat.key, repeat.body); again.Code != repeat.first.Code || !apitest.Replayed(again) {
+			t.Errorf("the token that asked repeats %s: %d (replayed %t) %s, want %d again", repeat.method, again.Code, apitest.Replayed(again), again.Body, repeat.first.Code)
+		}
+		for _, another := range []goingCaller{w.open, w.unlisted} {
+			again := keyed(another, repeat.method, repeat.path, repeat.key, repeat.body)
+			if body := again.Body.String(); !strings.Contains(body, repeat.refused) || strings.Contains(body, run) || strings.Contains(body, planWords) || strings.Contains(body, `"words"`) {
+				t.Errorf("%s repeats %s of another token: %d %s, want %s without the run", another.name, repeat.method, again.Code, again.Body, repeat.refused)
+			}
+		}
 	}
 }
 
