@@ -138,6 +138,8 @@ The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
 stack fields mean no stack. An older listener's payload without `stack_read`
 does not clear membership already recorded in Dispatch.
+An `edited` payload also has `edited_fields`: the names of what the edit changed, sorted and joined
+with commas, such as `body,title`. It never carries the former text, and an older listener omits it.
 A `dequeued` payload, of a pull request that left the merge queue, also has `reason`: why it
 left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends a `reason` with
 the auto-merge actions too. A payload of any other action has no `reason`, and neither does one

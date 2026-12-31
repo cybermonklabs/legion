@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  An edit of a pull request's title or description no longer empties the review decision and the
+  checks that the merge window has stored for it, and no longer costs a query to GitHub. Before, each
+  such edit made the pull request unready until GitHub had answered again. An edit that changes the
+  base branch is still read from GitHub, and so is one whose head or base is not the stored one. The
+  message of an edited pull request now names what the edit changed in `edited_fields`, for example
+  `body,title`, without the former text. Without that field, as from an older listener, Dispatch reads
+  the pull request as before.
+time: 2026-12-31T18:00:00Z
+custom:
+  Issue: INFRA-7179

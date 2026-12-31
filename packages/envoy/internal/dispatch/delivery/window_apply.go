@@ -147,6 +147,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return malformed(err)
 		}
 		p = windowPullRequestFields(event)
+		p[contracts.GithubPullRequestEditedField] = payload[contracts.GithubPullRequestEditedField]
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {

@@ -521,7 +521,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return err
 		}
 	}
-	changed := false
+	changed, kept := false, false
 	for _, h := range found {
 		invalidate := true
 		if kind == "review" {
@@ -581,8 +581,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if known && !s.requiredBy(rules, h.required, h.apps) {
 				continue
 			}
-			// Keep the delivery while rules are unread, but only a known
-			// required check can make a targeted readiness read due.
 			invalidate = known && !s.answeredBy(checks)
 			if !h.f.rememberStatus(s) {
 				continue
@@ -600,6 +598,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.NonCandidate = false
 			}
 		default:
+			if h.o != nil && windowTextEdit(p) && p["head_sha"] == h.o.Head && p["base_ref"] == h.o.BaseRef {
+				kept = true
+				continue
+			}
 			if h.o != nil {
 				if head := p["head_sha"]; head != "" && head != h.o.Head {
 					h.o.EndConflict()
@@ -619,11 +621,19 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		changed = changed || invalidate
 	}
-	if !changed {
-		return nil
+	switch {
+	case changed:
+		_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	case kept:
+		_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, source.repo)
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
 	return err
+}
+
+func windowTextEdit(p map[string]string) bool {
+	return p["action"] == "edited" && !slices.ContainsFunc(strings.Split(p[contracts.GithubPullRequestEditedField], ","), func(name string) bool {
+		return name != "title" && name != "body"
+	})
 }
 
 // OweGitHubReadiness makes a read of the pull request's GitHub readiness due, as an event of the pull

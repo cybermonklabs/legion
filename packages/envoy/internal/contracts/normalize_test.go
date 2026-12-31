@@ -2338,6 +2338,34 @@ func TestGithubPayloadFields(t *testing.T) {
 			omitted: []string{"forced"},
 		},
 		{
+			name:  "an edit names what it changed",
+			event: "pull_request",
+			body: map[string]any{"action": "edited", "changes": map[string]any{"title": map[string]any{"from": "the former text"}, "body": map[string]any{"from": "the former text"}}, "repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": float64(7)}},
+			want: map[string]string{"edited_fields": "body,title"},
+		},
+		{
+			name:  "an edit without named changes",
+			event: "pull_request",
+			body: map[string]any{"action": "edited", "changes": map[string]any{}, "repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": float64(7)}},
+			omitted: []string{"edited_fields"},
+		},
+		{
+			name:  "an edit without changes",
+			event: "pull_request",
+			body: map[string]any{"action": "edited", "repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": float64(7)}},
+			omitted: []string{"edited_fields"},
+		},
+		{
+			name:  "a push to a pull request names no edit",
+			event: "pull_request",
+			body: map[string]any{"action": "synchronize", "changes": map[string]any{"title": map[string]any{"from": "the former text"}}, "repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": float64(7)}},
+			omitted: []string{"edited_fields"},
+		},
+		{
 			name:  "push caps a head commit's first line at the envelope's text cap",
 			event: "push",
 			body: map[string]any{

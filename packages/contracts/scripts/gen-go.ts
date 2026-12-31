@@ -195,7 +195,11 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
+import {
+  GITHUB_PULL_REQUEST_EDITED_FIELD,
+  GITHUB_PUSH_FORCED_FIELD,
+  MINTED_DEDUPE_KEY_PATTERN,
+} from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
@@ -514,6 +518,11 @@ const MintedDedupeKeyPattern = ${JSON.stringify(MINTED_DEDUPE_KEY_PATTERN)}
 
 // GithubPushForcedField is the optional force flag in the GitHub push payload.
 const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
+
+// GithubPullRequestEditedField is the optional field of the GitHub pull request payload that names
+// what an edit changed: the sorted keys of GitHub's changes, joined with commas. It never holds the
+// old text. Without it a reader does not know what changed.
+const GithubPullRequestEditedField = ${JSON.stringify(GITHUB_PULL_REQUEST_EDITED_FIELD)}
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes

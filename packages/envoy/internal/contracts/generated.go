@@ -121,6 +121,11 @@ const MintedDedupeKeyPattern = "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\
 // GithubPushForcedField is the optional force flag in the GitHub push payload.
 const GithubPushForcedField = "forced"
 
+// GithubPullRequestEditedField is the optional field of the GitHub pull request payload that names
+// what an edit changed: the sorted keys of GitHub's changes, joined with commas. It never holds the
+// old text. Without it a reader does not know what changed.
+const GithubPullRequestEditedField = "edited_fields"
+
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
 // and the string the dashboard keys its retry wording on cannot drift apart.

@@ -14,6 +14,8 @@ export {
 
 export const GITHUB_PUSH_FORCED_FIELD = "forced";
 
+export const GITHUB_PULL_REQUEST_EDITED_FIELD = "edited_fields";
+
 export const MINTED_DEDUPE_KEY_PATTERN =
   "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$";
 

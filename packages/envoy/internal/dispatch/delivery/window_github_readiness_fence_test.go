@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -201,6 +203,162 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 				t.Fatalf("the witnessed App pin did not restore main's rules: %v", err)
 			}
 		})
+	}
+}
+
+func routeWindowEdit(t *testing.T, r *WindowReconcile, attached bool, updatedAt string, change func(body map[string]any)) {
+	t.Helper()
+	body := windowPullRequestBody("edited", 7, "head-7", updatedAt, 1, 1, 1)
+	change(body)
+	input := contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: "edited-" + updatedAt, EventID: "edited-" + updatedAt, Body: body}
+	if attached {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.BodyProjection = string(raw)
+	}
+	in := &Intake{pool: r.pool, github: r.github, events: events.NewBroker(), attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(t.Context(), nil, &contracts.GithubEnvelopes(input, "")[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func moveWindowLink(body map[string]any, issue string) {
+	pull := body["pull_request"].(map[string]any)
+	pull["body"], pull["id"] = "Dispatch: "+issue, testPullRequestID("acme/widgets", 7)
+	pull["base"].(map[string]any)["repo"].(map[string]any)["id"] = testRepositoryID("acme/widgets")
+}
+
+func readinessReadDue(t *testing.T, r *WindowReconcile) bool {
+	t.Helper()
+	var due bool
+	if err := r.pool.QueryRow(t.Context(), `select github_readiness_invalidated_at is not null from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	return due
+}
+
+func TestAnEditWithoutANewBaseOwesNoRead(t *testing.T) {
+	t.Parallel()
+	was := map[string]any{"from": "the former text"}
+	for _, tc := range []struct {
+		name       string
+		changes    map[string]any
+		head, base string
+		unread     bool
+		link       string
+		due        bool
+	}{
+		{name: "title", changes: map[string]any{"title": was}},
+		{name: "body", changes: map[string]any{"body": was}},
+		{name: "title_and_body", changes: map[string]any{"title": was, "body": was}},
+		{name: "base", changes: map[string]any{"base": was}, due: true},
+		{name: "base_and_title", changes: map[string]any{"base": was, "title": was}, due: true},
+		{name: "unknown_change", changes: map[string]any{"title": was, "visibility": was}, due: true},
+		{name: "no_named_change", due: true},
+		{name: "title_after_a_lost_push", changes: map[string]any{"title": was}, head: "head-8", due: true},
+		{name: "title_after_a_lost_base_change", changes: map[string]any{"title": was}, base: "release", due: true},
+		{name: "title_without_a_stored_answer", changes: map[string]any{"title": was}, unread: true, due: true},
+		{name: "link_to_a_running_review_without_a_stored_answer", changes: map[string]any{"body": was}, unread: true, link: "LINK-2", due: true},
+	} {
+		for _, attached := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/attached=%t", tc.name, attached), func(t *testing.T) {
+				t.Parallel()
+				r, fake := newReadinessTestReconcile(t)
+				fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+				seedLinkIssues(t, t.Context(), r.pool, 2)
+				primeReadiness(t, r)
+				if tc.link != "" {
+					stopReadinessReviews(t, r, 7)
+					startReadinessReviewsOf(t, r, tc.link, 7)
+				}
+				if tc.unread {
+					if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness = null`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if readinessReadDue(t, r) {
+					t.Fatal("a readiness read was due before the edit")
+				}
+				conn, err := r.pool.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Release()
+				if _, err := conn.Exec(t.Context(), "listen "+mergewindow.MergeWindowChannel); err != nil {
+					t.Fatal(err)
+				}
+				routeWindowEdit(t, r, attached, "2026-09-03T12:03:00Z", func(body map[string]any) {
+					if tc.changes != nil {
+						body["changes"] = tc.changes
+					}
+					if tc.link != "" {
+						moveWindowLink(body, tc.link)
+					}
+					pull := body["pull_request"].(map[string]any)
+					if tc.head != "" {
+						pull["head"].(map[string]any)["sha"] = tc.head
+					}
+					if tc.base != "" {
+						pull["base"].(map[string]any)["ref"] = tc.base
+					}
+				})
+				if due := readinessReadDue(t, r); due != tc.due {
+					t.Fatalf("the edit made a readiness read due: %t, want %t", due, tc.due)
+				}
+				if !tc.due && readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+					t.Fatal("the edit emptied the stored review decision")
+				}
+				if tc.link != "" {
+					if err := r.refreshGitHubReadiness(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+						t.Fatal("the review of the new issue has no answer after the next repair")
+					}
+				}
+				for woken := ""; woken != "acme/widgets"; {
+					notification, err := conn.Conn().WaitForNotification(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("the edit's window facts did not wake the merge window: %v", err)
+					}
+					woken = notification.Payload
+				}
+			})
+		}
+	}
+}
+
+func TestATextEditThatMovesTheLinkWakesTheNewIssueWithoutAReadinessRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedLinkIssues(t, ctx, r.pool, 2)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	link := func(updatedAt, issue string) {
+		routeWindowEdit(t, r, true, updatedAt, func(body map[string]any) {
+			body["changes"] = map[string]any{"body": map[string]any{"from": "the former text"}}
+			moveWindowLink(body, issue)
+		})
+	}
+	link("2026-09-03T12:03:00Z", "LINK-1")
+	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatal(err)
+	}
+	link("2026-09-03T12:04:00Z", "LINK-2")
+	moves := attributionEvents(t, ctx, r.pool, "LINK-2")
+	if len(moves) != 1 || moves[0].Payload.To == nil || *moves[0].Payload.To != "LINK-2" {
+		t.Fatalf("the new issue's attribution events are %+v, want one that names it", moves)
+	}
+	var owed bool
+	if err := r.pool.QueryRow(ctx, `select exists (select from check_states_owed where issue_key = 'LINK-2')`).Scan(&owed); err != nil || !owed {
+		t.Fatalf("the new issue's checks are owed: %t, %v", owed, err)
+	}
+	if readinessReadDue(t, r) {
+		t.Fatal("the edit made a readiness read due")
 	}
 }
 

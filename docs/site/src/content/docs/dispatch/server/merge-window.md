@@ -145,6 +145,7 @@ This does no harm: no admission reads the mark, and the next sweep reads the pul
 An incomplete observation is read again after 1, 2, 4, 8 and then each 15 minutes (`pull_request_window_facts.readiness_retry_at`), since GitHub computes its answer in its own time.
 An observation in which GitHub does not say whether the pull request conflicts is incomplete.
 An event of its pull request ends that wait, and so does a new base for a member of a staging that lands.
+An edit of the title or the body alone is no such event, while the stored observation is of the same head and base branch: GitHub's answer does not depend on the text.
 The repair reads what these waits end, and what no event announced, at most once a minute.
 It reads a pull request at its next wake after an event of it, after a launch, a report or a plan that makes a task or a merger wait for it, and, for a member of a staging that lands, after a new base.
 Before each query it takes the members of a landing staging first, then those with an event less than a minute old, the oldest event first (`event_at` in `pull_request_window_facts.github_readiness_fence`).
