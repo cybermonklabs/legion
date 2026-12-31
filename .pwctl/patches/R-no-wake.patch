@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index cde8439f750..542897a8d77 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3764,11 +3764,7 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+ 	if len(running) > 0 {
+ 		return wait.Errorf("start of %s in tree %s waits for %s to stop", issue.Key, issue.Tree, strings.Join(running, ", "))
+ 	}
+-	for _, tree := range left {
+-		if err := r.wakeTreeCloses(ctx, tree); err != nil {
+-			return err
+-		}
+-	}
++	_ = left
+ 	return nil
+ }
+ 

@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 6fd2addaf50..f5654b1dd0c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -488,9 +488,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 			return err
+ 		}
+ 	}
+-	if stopped, err := w.stopTaskIssueElsewhere(ctx, snapshot, issue, tree); err != nil || stopped {
+-		return err
+-	}
++	_ = w.stopTaskIssueElsewhere
+ 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
+ 	if err != nil {
+ 		return err

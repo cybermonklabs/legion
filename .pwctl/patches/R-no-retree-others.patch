@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 6fd2addaf50..d31f394018d 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -341,13 +341,6 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
+ 			return false, err
+ 		}
+ 	}
+-	for _, machine := range machines {
+-		if c := machine.View().Claim; c.Tree != tree && c.RunsNothing() && !c.Gone() {
+-			if err := machine.Retree(ctx, tree); err != nil {
+-				return false, err
+-			}
+-		}
+-	}
+ 	if len(left) == 0 {
+ 		return false, nil
+ 	}

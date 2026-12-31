@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 6fd2addaf50..ff17286381c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -357,6 +357,9 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
+ }
+ 
+ func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supervise.Claim) error {
++	if issue != "" {
++		return nil
++	}
+ 	placed, err := w.bootStore.IssueTree(ctx, issue)
+ 	if err != nil {
+ 		return err
