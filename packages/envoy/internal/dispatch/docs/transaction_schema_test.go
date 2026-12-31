@@ -189,6 +189,99 @@ func TestAnInstallDoesNotRepeatAnAttemptThatAnswersTheFencesRefusal(t *testing.T
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
+func TestADocumentWriteThatAnInstallRefusesAtItsCommitKeepsItsRoom(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n")
+	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, httpServer.Close)
+	browser := connectWriter(t, httpServer.URL, artifactID, "alice")
+	if err := browser.AwaitText(t, peerMarkdown, "First.\n"); err != nil {
+		t.Fatal(err)
+	}
+	var answers []error
+	_, err := UnderTransactionSchema(testwait.Context(t), func(ctx context.Context) (struct{}, error) {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		tx = FenceTransactionSchema(ctx, tx)
+		defer func() { _ = tx.Rollback(ctx) }()
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: "Agent's words.", After: "First."}},
+			model.Actor{Kind: "session", ID: "agent-session"}, nil)
+		if err == nil {
+			err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+				if len(answers) == 0 {
+					installRespellingSchema(t)
+				}
+				return nil
+			})
+		}
+		answers = append(answers, err)
+		if failed := service.roomFailure(artifactID); failed != nil {
+			t.Errorf("attempt %d answered %v and left the room failed: %v", len(answers), err, failed)
+		}
+		if _, open := tx.Exec(ctx, `select 1`); !errors.Is(open, pgx.ErrTxClosed) {
+			t.Errorf("attempt %d answered %v with its transaction still open (%v), and it holds the document's lock", len(answers), err, open)
+		}
+		return struct{}{}, err
+	})
+	if err != nil || len(answers) != 2 || !IsTransactionSchemaChanged(answers[0]) || !store.CommitStoredNothing(answers[0]) {
+		t.Fatalf("the write answered %v after the attempts %v, want one schema refusal that stored nothing, then a commit", err, answers)
+	}
+	const want = "First.\n\nAgent's words.\n"
+	if err := browser.AwaitText(t, peerMarkdown, want); err != nil {
+		t.Fatal(err)
+	}
+	requireRoomAnswers(t, browser, "the write that its second attempt committed")
+	if stored, err := renderTree(persistedProofTree(t, service.store, artifactID)); err != nil || stored != want {
+		t.Fatalf("the stored document reads %q (%v), want %q", stored, err, want)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestARebuildThatAnInstallRefusesAtItsCommitLeavesNoOwnership(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, room := unloadableDocument(t, false)
+	ctx := testwait.Context(t)
+	want, err := roomowner.Read(ctx, service.store.Pool, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = underTransactionSchema(ctx, 1, func(ctx context.Context) (struct{}, error) {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		tx = FenceTransactionSchema(ctx, tx)
+		defer func() { _ = tx.Rollback(ctx) }()
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+			t.Fatalf("rebuild before its commit: %v", err)
+		}
+		if !service.roomOwners.Owns(room) {
+			t.Fatal("the rebuild took no ownership, so its refusal has none to forget")
+		}
+		err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+			installRespellingSchema(t)
+			return nil
+		})
+		if !IsTransactionSchemaChanged(err) {
+			t.Fatalf("Commit answered %v, want the schema refusal", err)
+		}
+		return struct{}{}, err
+	})
+	if !errors.Is(err, ErrSchemaChangedDuringWrite) {
+		t.Fatalf("the rebuild answered %v, want the retryable schema refusal", err)
+	}
+	requireOwnership(t, service, want, false)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
 func TestTwoSchemaMovesLeaveNoTransactionRows(t *testing.T) {
 	database := serveCalloutKindUncreatable(t)
 	ctx := context.Background()
@@ -352,97 +445,4 @@ func TestAFencedWriteKeepsItsTurnUntilItsPublishIsOver(t *testing.T) {
 	if err := testwait.Receive(t, "the next writer once the publish is over", next); err != nil {
 		t.Errorf("the next writer ended with %v, want its turn", err)
 	}
-}
-
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestADocumentWriteThatAnInstallRefusesAtItsCommitKeepsItsRoom(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n")
-	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, httpServer.Close)
-	browser := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := browser.AwaitText(t, peerMarkdown, "First.\n"); err != nil {
-		t.Fatal(err)
-	}
-	var answers []error
-	_, err := UnderTransactionSchema(testwait.Context(t), func(ctx context.Context) (struct{}, error) {
-		tx, err := service.store.Pool.Begin(ctx)
-		if err != nil {
-			return struct{}{}, err
-		}
-		tx = FenceTransactionSchema(ctx, tx)
-		defer func() { _ = tx.Rollback(ctx) }()
-		joined, ledger := service.Join(ctx, tx)
-		defer ledger.Discard()
-		_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: "Agent's words.", After: "First."}},
-			model.Actor{Kind: "session", ID: "agent-session"}, nil)
-		if err == nil {
-			err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
-				if len(answers) == 0 {
-					installRespellingSchema(t)
-				}
-				return nil
-			})
-		}
-		answers = append(answers, err)
-		if failed := service.roomFailure(artifactID); failed != nil {
-			t.Errorf("attempt %d answered %v and left the room failed: %v", len(answers), err, failed)
-		}
-		if _, open := tx.Exec(ctx, `select 1`); !errors.Is(open, pgx.ErrTxClosed) {
-			t.Errorf("attempt %d answered %v with its transaction still open (%v), and it holds the document's lock", len(answers), err, open)
-		}
-		return struct{}{}, err
-	})
-	if err != nil || len(answers) != 2 || !IsTransactionSchemaChanged(answers[0]) || !store.CommitStoredNothing(answers[0]) {
-		t.Fatalf("the write answered %v after the attempts %v, want one schema refusal that stored nothing, then a commit", err, answers)
-	}
-	const want = "First.\n\nAgent's words.\n"
-	if err := browser.AwaitText(t, peerMarkdown, want); err != nil {
-		t.Fatal(err)
-	}
-	requireRoomAnswers(t, browser, "the write that its second attempt committed")
-	if stored, err := renderTree(persistedProofTree(t, service.store, artifactID)); err != nil || stored != want {
-		t.Fatalf("the stored document reads %q (%v), want %q", stored, err, want)
-	}
-}
-
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestARebuildThatAnInstallRefusesAtItsCommitLeavesNoOwnership(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, room := unloadableDocument(t, false)
-	ctx := testwait.Context(t)
-	want, err := roomowner.Read(ctx, service.store.Pool, room)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = underTransactionSchema(ctx, 1, func(ctx context.Context) (struct{}, error) {
-		tx, err := service.store.Pool.Begin(ctx)
-		if err != nil {
-			return struct{}{}, err
-		}
-		tx = FenceTransactionSchema(ctx, tx)
-		defer func() { _ = tx.Rollback(ctx) }()
-		joined, ledger := service.Join(ctx, tx)
-		defer ledger.Discard()
-		if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
-			t.Fatalf("rebuild before its commit: %v", err)
-		}
-		if !service.roomOwners.Owns(room) {
-			t.Fatal("the rebuild took no ownership, so its refusal has none to forget")
-		}
-		err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
-			installRespellingSchema(t)
-			return nil
-		})
-		if !IsTransactionSchemaChanged(err) {
-			t.Fatalf("Commit answered %v, want the schema refusal", err)
-		}
-		return struct{}{}, err
-	})
-	if !errors.Is(err, ErrSchemaChangedDuringWrite) {
-		t.Fatalf("the rebuild answered %v, want the retryable schema refusal", err)
-	}
-	requireOwnership(t, service, want, false)
 }

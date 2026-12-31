@@ -24,14 +24,10 @@ func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) er
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(s.Deps.Store.Pool)); err != nil || !open {
 		return FenceRefusal(ctx)
 	}
-	err := s.Deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey)
-	if refused := FenceRefusal(ctx); refused != nil {
-		return refused
-	}
-	if err != nil {
+	if err := s.Deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
-	return nil
+	return FenceRefusal(ctx)
 }
 
 func (s *Server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, issueKey string, actor model.Actor) (*asking.Withdrawal, error) {
