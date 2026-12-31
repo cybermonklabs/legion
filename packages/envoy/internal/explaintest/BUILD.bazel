@@ -19,6 +19,7 @@ go_test(
     name = "explaintest_test",
     size = "small",
     srcs = ["quote_test.go"],
+    data = glob(["testdata/**"]),
     embed = [":explaintest"],
     services = ["postgres"],
     deps = [
