@@ -958,9 +958,15 @@ run the same program again unchanged, but to bound its output or send heavy work
 deployment's instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
-When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
-never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
-own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
+When a worker's or the controller's budget runs out (launches that failed, deaths with work
+outstanding, prompts it never took a turn on) the supervisor stops relaunching it on its own and
+ends its claim `exhausted`. A provider error that cannot clear ends its claim `failed`. An
+architect, root or child, has no such budget: it keeps launching, spaced by the backoff and the
+hour hold below, until it starts or a stop ends it. Each time its failed launches in a row reach a
+multiple of `launch_failure_limit`, its issue gets one `worker-died` notice that names the
+failure. A child architect's notice goes to its current parent and is dropped if the child starts
+first. A root architect's notice waits on its own issue for the architect that starts next. No copy
+goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
@@ -975,12 +981,12 @@ Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
-to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
+to look for is the error whose `msg` is `supervise: claim exhausted`, whose `why` says which budget ran
 out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
 out`):
 
 ```text
-{"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
+{"level":"ERROR","msg":"supervise: claim exhausted","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
 ```
 
 The log is no longer the only place that cause lives. The daemon keeps it on the claim itself, as
@@ -1005,7 +1011,7 @@ deployment that names no check runs none: the daemon logs `daemon: the deploymen
 not configured` once at boot, and no launch is refused for the check and no claim carries this
 sentence.
 A start whose check could not be installed is not sent, and it is charged as a launch failure, so
-a claim that keeps meeting it fails with `launch failures ran out: <the refusal>` and the cause
+a worker's claim that keeps meeting it ends exhausted with `launch failures ran out: <the refusal>` and the cause
 word `launch_refused`, or `died` where the refused launches were the relaunch of a process that
 died. The sentence is the reason:
 
@@ -1066,14 +1072,14 @@ claim and the launch step that measured the frame, and its `lastStartFailure` ca
 sentence, both read with `read_state`. Cut the prompt: the deployment's instructions, the role's
 prompt, or an experiment arm's instructions.
 
-Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
+Once the cause is fixed, `legion claims retry --claim <token>` starts a failed or exhausted claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
 
 The controller's `stop`, `retry`, `compact` and `fresh_session` each take `claim`, the agent token from `read_state`.
 
 For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 
-Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
+Before the `supervise: claim exhausted` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the
 next launch`: the tries are spaced by
 a backoff (1–2 s, then 2–4 s), so a fault that lasts a moment cannot spend the whole budget. Under
@@ -1087,8 +1093,10 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, architect, workers}'
 ```
 
-A failed worker does not change its issue's phase. The claim's `state` is `failed to start` with its
-`failure` beside it until the workflow starts it again. If the same step run reaches its restart
+A failed or exhausted worker does not change its issue's phase. The claim's `state` is `exhausted`
+when its budget ran out and `failed to start` for any other failure, with its `failure` beside it
+until the workflow starts it again. A reader older than the `claims-exhausted` contract entry sees
+`failed to start` for both. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
 A root's architect that failed (`architect.state` is `failed to start` on the root) leaves nobody to act on the
@@ -1729,7 +1737,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 6 minutes at the
   defaults), often because the registration's answer never reached it. The daemon resumes the same
   session one generation later and counts a launch failure; after `launch_failure_limit` of them
-  the claim fails. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
+  the claim of a worker or the controller ends exhausted, and an architect keeps launching. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
   this retirement counts and the limit it counts toward. A daemon-launched controller whose Envoy
   role claim the listener keeps answering `503` at its start lands here, and its waits are in the
   Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused when it
@@ -1959,7 +1967,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.
   A start with no end means the turn is running, or that it ended another way: look for
-  `supervise: process died`, `supervise: claim failed`, `supervise: the agent reported its exit`,
+  `supervise: process died`, `supervise: claim failed`, `supervise: claim exhausted`,
+  `supervise: the agent reported its exit`,
   `supervise: the process
   speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
