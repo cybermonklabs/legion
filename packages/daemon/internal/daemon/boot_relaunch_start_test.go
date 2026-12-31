@@ -28,21 +28,28 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	planning := func(key string) record.Issue {
+	heldAtAcceptance := func(key string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-			Tree: key, Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: key}
+			Tree: key, Title: key, Phase: phase.Held, Hold: &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped},
+			Generation: 1, Status: "in_progress", HandedOver: true, Rank: key}
 	}
 	unfinished, stopped := "LEGION-1", "LEGION-2"
-	relaunched := mustClaimToken(t, unfinished, claim.RolePlanner)
-	seedWorkflowTreeIn(t, st, "legion", planning(unfinished), supervise.Claim{
-		Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RolePlanner, Generation: 1,
-		State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
+	relaunched := mustClaimToken(t, unfinished, claim.RoleArchitect)
+	seedWorkflowTreeIn(t, st, "legion", heldAtAcceptance(unfinished), supervise.Claim{
+		Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RoleArchitect, Generation: 1,
+		State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), ProjectReleaseStopped: true,
 		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
 	})
-	seedWorkflowTreeIn(t, st, "legion", planning(stopped), supervise.Claim{
-		Token: mustClaimToken(t, stopped, claim.RolePlanner), Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RolePlanner,
-		Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: "ses_stopped",
+	seedWorkflowTreeIn(t, st, "legion", heldAtAcceptance(stopped), supervise.Claim{
+		Token: mustClaimToken(t, stopped, claim.RoleArchitect), Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: "ses_stopped", ProjectReleaseStopped: true,
 	})
+	holdSlot(t, pool, unfinished, stopped)
+	for _, issue := range []string{unfinished, stopped} {
+		if starts := startRequestsOf(t, pool, issue); len(starts) != 0 {
+			t.Fatalf("before boot %s has starts %+v", issue, starts)
+		}
+	}
 
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
@@ -60,7 +67,7 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 	}
 	restored, err := sup.restore(ctx, stored)
 	if err != nil || len(restored) != 1 || restored[0] != relaunched {
-		t.Fatalf("restore = %v, %v; want the planner's launch of %s restored as unfinished", restored, err, unfinished)
+		t.Fatalf("restore = %v, %v; want the architect's launch of %s restored as unfinished", restored, err, unfinished)
 	}
 	machine, _ := sup.Machine(relaunched)
 	s := &supervision{log: quietLogger(), supervisor: sup}
@@ -79,11 +86,11 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
-	if got := deliverableStarts(t, pool, unfinished); got != 0 {
-		t.Errorf("the boot wrote %d start rows for the planner of %s, whose launch its own relaunch takes up; want none", got, unfinished)
+	if starts := startRequestsOf(t, pool, unfinished); len(starts) != 0 {
+		t.Errorf("boot wrote %+v for %s, whose architect is owed a relaunch by the supervisor", starts, unfinished)
 	}
-	if got := deliverableStarts(t, pool, stopped); got != 1 {
-		t.Errorf("the boot wrote %d start rows for the planner of %s, which a stop left queued; want the one start of its phase", got, stopped)
+	if starts := startRequestsOf(t, pool, stopped); len(starts) != 1 || !starts[0].RuleResume || starts[0].Role != claim.RoleArchitect {
+		t.Errorf("boot wrote %+v for %s, want one rule-resume start for the release-stopped architect", starts, stopped)
 	}
 }
 
