@@ -24,10 +24,27 @@ func TestTheBootStartsTheLookOfTheCheckASavedWaitBecame(t *testing.T) {
 	}
 	rig.boot(t)
 
-	if check := rig.check(t); check.CurrentLookID() == "" || check.Looks != 1 || !check.LookOpen || !check.Open() {
+	check := rig.check(t)
+	if check.CurrentLookID() == "" || check.Looks != 1 || !check.LookOpen || !check.Open() {
 		t.Fatalf("the check after the boot = look %d (open %v, check open %v) with look id %q, want look 1 open with a look id of its own: the boot left the look a saved wait became with no id and no task",
 			check.Looks, check.LookOpen, check.Open(), check.CurrentLookID())
 	}
+	var starts []queuedStart
+	for _, start := range queuedStarts(t, rig.pool, rig.root) {
+		if start.request.CheckLook > 0 {
+			starts = append(starts, start)
+		}
+	}
+	if len(starts) != 1 {
+		t.Fatalf("the look starts of %s after the boot = %+v, want exactly one: the start of look 1 that the repair queues with the look id it gave", rig.root, starts)
+	}
+	start := starts[0].request
+	if start.Role != check.Role || start.CheckLook != check.Looks || !start.CheckOpenedAt.Equal(check.OpenedAt) ||
+		start.LookID != check.CurrentLookID() || !start.LookReissue {
+		t.Fatalf("the queued look start = %s look %d of the check opened at %s with look id %q (reissue %v), want %s look %d of the check opened at %s with the check's look id %q (reissue true)",
+			start.Role, start.CheckLook, start.CheckOpenedAt, start.LookID, start.LookReissue, check.Role, check.Looks, check.OpenedAt, check.CurrentLookID())
+	}
+	t.Logf("the queued start of look %d: %d attempts, last error %q", start.CheckLook, starts[0].attempts, starts[0].lastError)
 	for _, line := range strings.Split(rig.logs.String(), "\n") {
 		if strings.Contains(line, `"msg":"`+openChecksRepairLine+`"`) {
 			if !strings.Contains(line, `"looks":1`) || !strings.Contains(line, `"generations":0`) {
