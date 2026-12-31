@@ -35,6 +35,18 @@ const (
 	functionControl  = "16 the same table through a function of the owner: must pass"
 )
 
+func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (indexReport, error) {
+	return checkStatementsWithProofs(ctx, conn, statements, rows, nil)
+}
+
+func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string, proofs map[string]OwnerFunctionProof) (indexReport, error) {
+	asked, err := askDatabase(ctx, conn, statements, rows)
+	if err != nil {
+		return indexReport{}, err
+	}
+	return asked.judge(statements, proofs), nil
+}
+
 func controlStatements(t *testing.T) map[string]string {
 	t.Helper()
 	read, err := indexControls()

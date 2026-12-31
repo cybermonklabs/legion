@@ -103,7 +103,7 @@ func TestThePeopleOfHiddenProjectsAreThoseTheRuleAdmits(t *testing.T) {
 	for visibility, want := range map[string][]string{"private": {"grouped", "named", "owner"}, "public": {"full", "grouped", "named", "owner"}} {
 		changeRow(t, database, `update projects set visibility = '`+visibility+`' where key = 'SEEDB'`)
 		for form, statement := range map[string]string{
-			"the set": `select person from (` + accessrule.PeopleSeeingProjectsSQLIn("public.", "asked") + `) seeing where person in (select email from people)`,
+			"the set": `select person from (` + peopleSeeingProjectsSQL("public.", "asked") + `) seeing where person in (select email from people)`,
 			"the rule": `select m.email from people m where m.email in ('owner', 'named', 'grouped', 'full', 'limited') and exists (select from asked p where ` +
 				accessrule.PersonSeesProjectSQL("m.email", "m.member_kind", "p") + `)`,
 		} {

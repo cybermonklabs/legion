@@ -1,6 +1,6 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+import "fmt"
 
 const agentStandingsHeader = `-- An agent is hidden from a reader where the project that Dispatch stores for it is. The policy of agent_sessions hides
 -- that row, so to dispatch_app a hidden agent and one without a row look the same. This function runs as the tables'
@@ -33,7 +33,7 @@ func RowSecurityAgentStandingsSQL() string {
       from unnest(asked, owners) as a(id, owner)
       left join public.agent_sessions t on t.id = a.id
   ), insiders as materialized (
-    `+accessrule.PeopleSeeingProjectsSQLIn("public.", "hidden")+`
+    `+peopleSeeingProjectsSQL("public.", "hidden")+`
 		union select '' from hidden
   )
   select n.id, n.owner,
@@ -51,4 +51,17 @@ func RowSecurityAgentStandingsSQL() string {
 // RowSecurityAgentStandingsDownSQL drops what RowSecurityAgentStandingsSQL creates.
 func RowSecurityAgentStandingsDownSQL() string {
 	return "drop function public.dispatch_agent_standings(text[], text[]);\ndrop function public.dispatch_hidden_projects(text[]);\n"
+}
+
+// peopleSeeingProjectsSQL selects each person who sees at least one row of projects, a relation with the columns key,
+// owner and visibility. It is accessrule.PersonSeesProjectSQLIn read from the projects' side, for a question about many people.
+func peopleSeeingProjectsSQL(schema, projects string) string {
+	return fmt.Sprintf(`/* project access: PeopleSeeingProjectsSQLIn */ select p.owner as person from %[2]s p where p.owner is not null
+		union select listed.principal from %[2]s p
+			join %[1]sproject_access listed on listed.project_key = p.key and listed.principal_kind = 'person'
+		union select member.person from %[2]s p
+			join %[1]sproject_access listed on listed.project_key = p.key and listed.principal_kind = 'group'
+			join %[1]saccess_group_members member on member.group_name = listed.principal
+		union select everyone.email from %[1]speople everyone
+			where everyone.member_kind = 'full' and exists (select from %[2]s p where p.visibility = 'public')`, schema, projects)
 }

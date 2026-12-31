@@ -429,18 +429,6 @@ func askClone(ctx context.Context, template string, statements []requestStatemen
 	return askDatabase(ctx, conn, statements, rows)
 }
 
-func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (indexReport, error) {
-	return checkStatementsWithProofs(ctx, conn, statements, rows, nil)
-}
-
-func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string, proofs map[string]OwnerFunctionProof) (indexReport, error) {
-	asked, err := askDatabase(ctx, conn, statements, rows)
-	if err != nil {
-		return indexReport{}, err
-	}
-	return asked.judge(statements, proofs), nil
-}
-
 // askedStatements is what one database of the check answered, with an answer for each statement it was asked about.
 type askedStatements struct {
 	server                string
