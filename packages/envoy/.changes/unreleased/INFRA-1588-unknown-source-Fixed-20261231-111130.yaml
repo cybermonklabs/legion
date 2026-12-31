@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar run may not read an answer when Dispatch cannot say what the answer is made from. The server refuses that one read with `CALL_REFUSED` and saves no source of it, so a later step cannot be withheld or shown from a source nobody can check. The run goes on: the agent takes the refused read as nothing there and makes its other reads.
+time: 2026-12-31T11:11:30Z
+custom:
+  Issue: INFRA-1588

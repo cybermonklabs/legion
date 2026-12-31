@@ -15,6 +15,7 @@ type pageList[T any] struct {
 	path   string
 	values url.Values
 	key    func(T) string
+	after  string
 	limit  int
 	pages  int
 	enough func([]T) bool
@@ -48,20 +49,29 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 	}
 	out.moved = false
 	for ; out.pages < l.pages && !out.whole; out.pages++ {
-		offset := max(len(out.rows)-1, 0)
 		label := l.label
 		if reading > 1 {
 			label += " again"
-		}
-		if offset > 0 {
-			label += fmt.Sprintf(", from row %d", offset+1)
 		}
 		values := maps.Clone(l.values)
 		if values == nil {
 			values = url.Values{}
 		}
 		values.Set("limit", strconv.Itoa(l.limit))
-		values.Set("offset", strconv.Itoa(offset))
+		last := ""
+		if len(out.rows) > 0 {
+			last = l.key(out.rows[len(out.rows)-1])
+		}
+		switch offset := max(len(out.rows)-1, 0); {
+		case l.after == "":
+			values.Set("offset", strconv.Itoa(offset))
+			if offset > 0 {
+				label += fmt.Sprintf(", from row %d", offset+1)
+			}
+		case last != "":
+			values.Set(l.after, last)
+			label += ", after " + last
+		}
 		var page list[T]
 		read, found, err := a.get(ctx, label, l.path+"?"+values.Encode(), &page)
 		if err != nil {
@@ -73,12 +83,14 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 		}
 		out.steps = append(out.steps, read.Step)
 		added := page.Items
-		if len(out.rows) == 0 {
+		switch {
+		case len(out.rows) == 0:
 			out.total = page.Total
-		} else if len(added) == 0 || l.key(added[0]) != l.key(out.rows[len(out.rows)-1]) {
+		case l.after != "":
+		case len(added) == 0 || l.key(added[0]) != last:
 			out.moved = true
 			return out, nil
-		} else {
+		default:
 			added = added[1:]
 		}
 		for _, row := range added {

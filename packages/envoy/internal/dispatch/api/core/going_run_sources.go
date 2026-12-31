@@ -563,6 +563,9 @@ func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
+	if refusal := unnamedRefusal(read, path); refusal != nil {
+		return refusal
+	}
 	return a.S.GoingWorkerError(agentwire.CallCall, request.Run, a.keepReadRecord(ctx, request.Run, request.LeaseToken, read, mentioned))
 }
 
