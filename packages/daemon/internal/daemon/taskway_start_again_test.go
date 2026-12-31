@@ -40,6 +40,7 @@ type startAgainRig struct {
 	up         *taskwayRuns
 	dead       bool
 	loses      bool
+	unanswered bool
 	silent     chan struct{}
 	said       agentrun.State
 	ended      string
@@ -151,6 +152,11 @@ func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 }
 
 func (r *startAgainRig) SendReport(context.Context, json.RawMessage) (int, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unanswered {
+		return 0, "", errors.New("Dispatch does not answer")
+	}
 	return http.StatusConflict, `{"code":"RUN_REPORT_CONFLICT"}`, nil
 }
 
@@ -467,5 +473,27 @@ func TestAnAgentIsToldOfNoTaskWhileDispatchHoldsItsLaunch(t *testing.T) {
 				t.Errorf("Dispatch was asked %d times in 10 minutes, want once every 30 seconds", got)
 			}
 		})
+	}
+}
+
+func TestAnAgentWhoseReportHasNoAnswerYetIsNotAskedForIt(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.unanswered = true
+	r.works(r.starts)
+	before := r.turn(func() {
+		r.running.save(savedReportFile(t, func(saved *launcherwire.SavedReport) {
+			saved.Issue, saved.Attempt, saved.Launch = startTaskIssue, startTaskAttempt, 1
+		}))
+	})
+	testwait.Eventually(t, "the daemon hears that the turn is over", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.said.Turn == "" && r.said.Ended != before
+	})
+	r.passes(10 * time.Minute)
+	r.wantHeard(t, "ten minutes after a turn whose report has no answer", 0, 0)
+	if ends := r.ends.ends(); len(ends) != 1 {
+		t.Fatalf("the daemon has the ends of %d turns, want only the one before the report", len(ends))
 	}
 }
