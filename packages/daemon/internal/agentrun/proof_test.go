@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -254,6 +255,48 @@ func TestAMessageHasItsWriterAfterARestartWhenTheNextRowNamesIt(t *testing.T) {
 		v.prompt("m-81", "Use main.")
 		pass(time.Minute)
 		v.wantStates("m-81", "saved")
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+	})
+}
+
+type namesRowsAfter struct {
+	agentrun.Program
+	looks *atomic.Int32
+}
+
+func (p namesRowsAfter) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	places, err := p.Program.Shows(conversation, sought)
+	if sought.ID != "" && !sought.Seen && p.looks.Add(-1) >= 0 {
+		for i := range places {
+			places[i].Message = ""
+		}
+	}
+	return places, err
+}
+
+func TestAMessageHasItsWriterWhenItsRowIsNamedLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var looks atomic.Int32
+		looks.Store(2)
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return namesRowsLater{namesRowsAfter{namesNoPrompt{program}, &looks}}
+		}
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		at := time.Now().UnixMilli()
+		v.prompt("m-81", "Use main.")
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+		if looks.Load() >= 0 {
+			t.Fatal("no look came after the program named the row")
+		}
 		r.dies()
 		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
 	})
