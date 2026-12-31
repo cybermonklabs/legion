@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -506,12 +507,18 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
-	referenceReads := url.Values{"read": {
+	referenceReads := []string{
 		"/api/v1/issues/" + owned.issue + "/summary",
 		"/api/v1/asks/" + owned.ask,
 		"/api/v1/comments/" + owned.comment,
 		"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-	}}.Encode()
+	}
+	referenceReadsV2 := append(slices.Clone(referenceReads),
+		"/api/v2/issues/"+owned.issue,
+		"/api/v2/asks/"+owned.ask,
+		"/api/v2/comments/"+owned.comment,
+		"/api/v2/asks?"+url.Values{"source": {"comment:" + owned.comment}}.Encode(),
+	)
 	now := time.Now().UTC()
 	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	stampQuery := url.Values{
@@ -528,10 +535,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/search/results":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":                   url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/reference-reads":              referenceReads,
+		"GET /api/v1/reference-reads":              url.Values{"read": referenceReads}.Encode(),
 		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/reference-rows":               referencedBy,
-		"GET /api/v1/reference-row-count":          referencedBy,
 		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
@@ -548,7 +553,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-reads":       referenceReads,
+		"GET /api/v2/reference-reads":       url.Values{"read": referenceReadsV2}.Encode(),
 		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-rows":        referencedBy,
 		"GET /api/v2/reference-row-count":   referencedBy,
@@ -684,7 +689,7 @@ type crossProjectWait struct {
 	otherArchitect  testserver.TourCaller
 	id              string
 	declaration     workflowstore.WorkflowWaitDeclaration
-	acknowledgement api.WorkflowWaitAcknowledgementForTest
+	acknowledgement apiMoveLegion.WorkflowWaitAcknowledgementForTest
 }
 
 func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned crossProject) crossProjectWait {
@@ -721,7 +726,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
 		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
-		acknowledgement: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
+		acknowledgement: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)
 	path := f.Path + "/workflow/waits/" + wait.id

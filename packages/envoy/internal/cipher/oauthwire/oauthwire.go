@@ -68,9 +68,6 @@ const (
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
-	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
-	// member who signs in themselves and names no project. No other answer has it.
-	ExtraProjectsRequired = "projects_required"
 )
 
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
@@ -82,6 +79,9 @@ const (
 	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
 	// one space.
 	FormReplaces = "envoy_replaces"
+	// FormMember is "true" in the request of a program that knows the word member of its rights
+	// (native.TokenAnswer.Member). Without it the answer's rights have no such word.
+	FormMember = "envoy_member"
 	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
 	// FormPaths are answered it and ExtraPathProblem.
 	ExtraPath = "envoy_path"
@@ -595,10 +595,6 @@ type Introspection struct {
 	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
 	// which no exchange decided, and in every answer of a broker built before the member.
 	Authority json.RawMessage `json:"authority,omitempty"`
-	// SessionUse is what the token stores of the use of Session that it was issued for. A reader
-	// matches it by these facts to the row of the broker's record (NumberedUse), and it proves no row. It gives no authority, which the members above alone do. It is absent for a token
-	// that names no session, and in every answer of a broker built before the member.
-	SessionUse *SessionUse `json:"session_use,omitempty"`
 }
 
 // SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the

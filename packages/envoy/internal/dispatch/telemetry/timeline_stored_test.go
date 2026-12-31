@@ -956,7 +956,7 @@ FROM numbers(%d, %d) WHERE number != 7007`, first, count))
 SETTINGS log_comment = '%s'
 SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC'), '{"state":"open"}', '', '', now64(3)`,
 			comment, comment, comment, number%50, number))
-		exec("SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = '"+comment+"'")
 		if rows <= 0 {
 			t.Fatalf("the delivery of pull request %d recorded no positive read count for its insert", number)
@@ -1428,7 +1428,7 @@ const timelineVersion = 20261222030000
 
 func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", timelineVersion, err)
 	}
 	admin := store.Client(telemetrytest.Admin)
@@ -1436,7 +1436,7 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 		"('VP', 'private', 10, 1, []), ('PB', 'public', 20, 1, [])"); err != nil {
 		t.Fatalf("store the earlier release's snapshot rows: %v", err)
 	}
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", treeFactsVersion, err)
 	}
 	store.GrantReaders(t)

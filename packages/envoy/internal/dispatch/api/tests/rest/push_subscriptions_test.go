@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
@@ -255,7 +255,7 @@ func TestStalePushRegistrationDoesNotReplaceNewerSession(t *testing.T) {
 	requireGeneration("alice", 8)
 	if err := pushstore.Put(t.Context(), database.Pool, pushstore.Subscription{
 		Endpoint: apitest.PushTestEndpoint, Login: "alice", SessionGeneration: 7, Origin: apitest.TestServerURL,
-	}, apitest.TestServerURL, nil, api.PushWaitingIDsForTest); err != nil {
+	}, apitest.TestServerURL, nil, platform.PushWaitingIDsForTest); err != nil {
 		t.Fatal(err)
 	}
 	requireGeneration("alice", 8)
@@ -277,7 +277,7 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		Endpoint: "https://fcm.googleapis.com/push/error-test", Login: "alice",
 		P256dh: "test-public-key", Auth: "test-auth-secret", Origin: apitest.TestServerURL,
 	}
-	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, api.PushWaitingIDsForTest)
+	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, platform.PushWaitingIDsForTest)
 	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("expected the test trigger's error with SQLSTATE %s", pgerrcode.RaiseException)
 	}
@@ -343,13 +343,12 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 				if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
 					t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
 				}
-				path := "/api/" + version + "/me/push-subscriptions"
-				good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-				if publicKey == "" {
-					apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
-					continue
-				}
-				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", "", good), 403, "ORIGIN_REFUSED")
+			}
+			good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+			if publicKey == "" {
+				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
+			} else {
+				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", "", good), 403, "ORIGIN_REFUSED")
 				shortPublicKey := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
 				shortPublicKey["keys"].(map[string]string)["p256dh"] = "AA"
 				shortAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
@@ -371,8 +370,8 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 					{"missing endpoint", missingEndpoint},
 					{"missing keys", missingKeys},
 				} {
-					t.Run(version+" "+row.name, func(t *testing.T) {
-						apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
+					t.Run(row.name, func(t *testing.T) {
+						apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
 					})
 				}
 			}
