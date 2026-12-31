@@ -340,6 +340,42 @@ function observeSignOutChannel(): void {
       });
     }
   }).observe({ type: "longtask", buffered: true });
+  if (PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")) {
+    interface ScriptWork extends PerformanceEntry {
+      readonly sourceURL: string;
+      readonly sourceFunctionName: string;
+      readonly forcedStyleAndLayoutDuration: number;
+    }
+    interface FrameWork extends PerformanceEntry {
+      readonly blockingDuration: number;
+      readonly scripts: readonly ScriptWork[];
+    }
+    new PerformanceObserver((list) => {
+      for (const frame of list.getEntries() as FrameWork[]) {
+        report("slow-frame", {
+          start: performance.timeOrigin + frame.startTime,
+          duration: frame.duration,
+          blocking: frame.blockingDuration,
+          scripts: frame.scripts.map((script) => ({
+            path: script.sourceURL === "" ? "" : new URL(script.sourceURL, location.href).pathname,
+            name: script.sourceFunctionName,
+            duration: script.duration,
+            layout: script.forcedStyleAndLayoutDuration,
+          })),
+        });
+      }
+    }).observe({ type: "long-animation-frame", buffered: true });
+  }
+  const paint = new MutationObserver(() => {
+    if (document.querySelector('[data-testid="inbox-pane"] [data-ask-card]') === null) return;
+    paint.disconnect();
+    requestAnimationFrame(() => report("first-item-card-frame"));
+  });
+  paint.observe(document, {
+    attributeFilter: ["data-ask-card", "data-testid"],
+    childList: true,
+    subtree: true,
+  });
 }
 
 function reportSignOutChannel(page: Page, tab: string): void {
