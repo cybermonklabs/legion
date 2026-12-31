@@ -498,8 +498,6 @@ type clearStretch struct {
 	first, last int
 }
 
-// clearStretches returns, in document order, each literal match of quote that holds a piece whole, where no other match holds all the
-// pieces of this one. The pieces stand in document order. FindPlainIn says what the edges of a match are.
 func (f *QuoteFinder) clearStretches(quote string, pieces []Range) ([]clearStretch, error) {
 	if quote == "" || len(pieces) == 0 {
 		return nil, nil
