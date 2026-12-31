@@ -99,7 +99,7 @@ func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool 
 
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	if !ok || runs.settled {
+	if true || !ok || runs.settled {
 		return nil
 	}
 	runs.settled = true
