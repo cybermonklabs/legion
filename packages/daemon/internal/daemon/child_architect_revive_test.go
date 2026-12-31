@@ -174,89 +174,64 @@ func (p childTaskPlanner) wantStillRunning(after string) {
 	}
 }
 
-func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
+// Dispatch refuses a person's close of the root over the open child (R41), so the tree stops through
+// the root's backlog instead (R36). Once that stop holds the child, nothing starts its failed
+// architect, also after the root's own todo; the child's own todo starts it again on its session.
+func TestAStopThroughTheParentHoldsAFailedChildArchitectUntilTheChildsOwnTodo(t *testing.T) {
 	t.Parallel()
-	rig, clock := newChildArchitectRetryRig(t)
-	machine := admitChildForArchitectRetry(rig)
-	before, calls := failChildArchitect(rig, machine, clock.Now())
-	due := clock.Now().Add(time.Hour)
-	starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
-	if len(starts) != 1 {
-		t.Fatalf("the child's failure left %d architect starts, want one queued retry", len(starts))
-	}
-	retry := starts[0].row.ID
-	generation := readIssue(t, rig.pool, doorChild).Generation
+	for _, tc := range []struct {
+		name string
+		// failsAsTheStopLands fails the architect after Dispatch commits the root's stop and before
+		// the daemon applies it, so the failure meets a tree that still runs.
+		failsAsTheStopLands bool
+	}{
+		{name: "a failure before the stop"},
+		{name: "a failure as the stop lands", failsAsTheStopLands: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, clock := newChildArchitectRetryRig(t)
+			machine := admitChildForArchitectRetry(rig)
+			generation := readIssue(t, rig.pool, doorChild).Generation
+			var before supervise.Claim
+			var calls int
+			if !tc.failsAsTheStopLands {
+				before, calls = failChildArchitect(rig, machine, clock.Now())
+			}
+			closeRefusedOverTheOpenChild(rig)
+			stop := rootMoved(rig, doorRoot, "root", "U", "backlog")
+			committed := rig.commitMove(stop)
+			if tc.failsAsTheStopLands {
+				before, calls = failChildArchitect(rig, machine, clock.Now())
+			}
+			failed := machine.Claim()
+			due := clock.Now().Add(time.Hour)
+			rig.deliver(stop, committed)
+			rig.settle()
+			if root := readIssue(t, rig.pool, doorRoot); root == nil || !root.Lingers() || root.Status != "backlog" {
+				t.Fatalf("the root after a person's backlog = %+v, want its tree lingering in the backlog", root)
+			}
+			wantChildHeldByTheRootsStop(rig)
+			drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+			wantNoChildArchitectLaunch(rig, before.Token, calls)
+			if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation || got.Session != before.Session {
+				t.Fatalf("the child's architect while the root's stop holds it = %+v, want its failed launch %d on its session", got, failed.Generation)
+			}
 
-	closeRefusedOverTheOpenChild(rig)
-	stopTheTreeThroughTheRoot(rig)
-	if err := childArchitectRetryHolds(rig.ctx, rig.sup.store, machine.Claim(), generation); !wait.OnlyRoutine(err) {
-		t.Errorf("the final launch check during the root's linger answered %v, want a retryable wait", err)
-	}
-	drainChildArchitectRetry(rig, clock, due.Add(-time.Minute))
-	wantNoChildArchitectLaunch(rig, before.Token, calls)
-	if got := machine.Claim(); got.State != supervise.StateFailed {
-		t.Fatalf("the child's architect during the root's linger is %s, want its saved failure", got.State)
-	}
-	starts = roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
-	if len(starts) != 1 || starts[0].row.ID != retry {
-		t.Errorf("the linger left architect starts %+v, want the original retry row %d still queued", starts, retry)
-	}
+			reopenTheRoot(rig, before.Token)
+			if got := readIssue(t, rig.pool, doorChild).Generation; got != generation {
+				t.Fatalf("reopening the root changed the child's generation to %d, want it kept at %d", got, generation)
+			}
+			drainChildArchitectRetry(rig, clock, due.Add(2*time.Minute))
+			wantNoChildArchitectLaunch(rig, before.Token, calls)
 
-	reopenTheRoot(rig, before.Token)
-	if got := readIssue(t, rig.pool, doorChild).Generation; got != generation {
-		t.Fatalf("reopening the root changed the child's generation to %d, want it kept at %d", got, generation)
+			resumeTheChild(rig)
+			wantAdmittedChild(rig)
+			wantSlot(rig, doorChild, true)
+			drainChildArchitectRetry(rig, clock, due.Add(3*time.Minute))
+			wantChildArchitectResume(rig, before, calls)
+		})
 	}
-	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
-	wantNoChildArchitectLaunch(rig, before.Token, calls)
-	if got := machine.Claim(); got.State != supervise.StateFailed {
-		t.Fatalf("the child's architect after its retry fell due under the root's stop is %s, want its saved failure", got.State)
-	}
-
-	resumeTheChild(rig)
-	wantAdmittedChild(rig)
-	wantSlot(rig, doorChild, true)
-	drainChildArchitectRetry(rig, clock, due.Add(2*time.Minute))
-	wantChildArchitectResume(rig, before, calls)
-}
-
-// The child's architect fails after Dispatch commits the root's stop and before the daemon applies
-// it: the failure meets a tree that still runs, and the stop then holds the child.
-func TestAChildArchitectThatFailsAsItsTreeBeginsToLingerIsRetriedWhenTheTreeRunsAgain(t *testing.T) {
-	t.Parallel()
-	rig, clock := newChildArchitectRetryRig(t)
-	machine := admitChildForArchitectRetry(rig)
-	generation := readIssue(t, rig.pool, doorChild).Generation
-
-	closeRefusedOverTheOpenChild(rig)
-	stop := rootMoved(rig, doorRoot, "root", "U", "backlog")
-	committed := rig.commitMove(stop)
-	before, calls := failChildArchitect(rig, machine, clock.Now())
-	failed := machine.Claim()
-	due := clock.Now().Add(time.Hour)
-	rig.deliver(stop, committed)
-	rig.settle()
-	if root := readIssue(t, rig.pool, doorRoot); root == nil || !root.Lingers() || root.Status != "backlog" {
-		t.Fatalf("the root after a person's backlog = %+v, want its tree lingering in the backlog", root)
-	}
-	wantChildHeldByTheRootsStop(rig)
-	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
-	wantNoChildArchitectLaunch(rig, before.Token, calls)
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation {
-		t.Fatalf("the child's architect while the root's stop holds it = %+v, want its failed launch %d", got, failed.Generation)
-	}
-
-	reopenTheRoot(rig, before.Token)
-	if got := readIssue(t, rig.pool, doorChild).Generation; got != generation {
-		t.Fatalf("reopening the root changed the child's generation to %d, want it kept at %d", got, generation)
-	}
-	drainChildArchitectRetry(rig, clock, due.Add(2*time.Minute))
-	wantNoChildArchitectLaunch(rig, before.Token, calls)
-
-	resumeTheChild(rig)
-	wantAdmittedChild(rig)
-	wantSlot(rig, doorChild, true)
-	drainChildArchitectRetry(rig, clock, due.Add(3*time.Minute))
-	wantChildArchitectResume(rig, before, calls)
 }
 
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {

@@ -278,6 +278,7 @@ func resumeTheChild(rig *childArchitectRig) {
 	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
 		Type: "issue.updated", Status: "todo", StatusChanged: true, HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V",
 		PersonActor: "a-person"})
+	rig.drain()
 	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != "" || got.Generation <= stopped.Generation {
 		rig.t.Fatalf("the child after a person's todo = %+v, want the root's stop ended at a generation past %d", got, stopped.Generation)
 	}
@@ -287,7 +288,14 @@ func wantAdmittedChild(rig *childArchitectRig) {
 	rig.t.Helper()
 	if got := readIssue(rig.t, rig.pool, doorChild); got == nil || got.Phase != phase.Admitted || got.Status != "in_progress" ||
 		got.Tree != doorRoot || got.StoppedBy != "" {
-		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop", got, doorRoot)
+		root := readIssue(rig.t, rig.pool, doorRoot)
+		var slots []string
+		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(issue order by issue), '{}') from slots`).Scan(&slots); err != nil {
+			rig.t.Fatalf("read the slots: %v", err)
+		}
+		view, err := rig.board.WorkflowSnapshot(rig.ctx, doorChild)
+		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop (the root stands %s/%s at generation %d; slots %v; Dispatch's workflow of the child %+v, %v)",
+			got, doorRoot, root.Phase, root.Status, root.Generation, slots, view.Admission, err)
 	}
 }
 
