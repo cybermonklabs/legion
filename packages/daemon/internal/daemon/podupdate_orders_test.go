@@ -93,7 +93,7 @@ func (k memberKind) String() string {
 		"after a restart over a stored claim whose registered agent runs in the pod, read as unknown",
 		"after a restart over a stored claim that shows an abandoned session",
 		"after a restart over a stored claim that shows no session",
-		"it was refused for the pod with no session, stopped by a pause, and refused again after a resume",
+		"it was refused for the pod with no session, held by a pause, and refused again after a resume",
 		"an idle release suspended it in an earlier pod, and the pod is not of a kept volume",
 		"an idle release suspended it in an earlier pod, and it stayed suspended through a second release",
 		"an idle release suspended it in an earlier pod of the kept volume the pod mounts",
@@ -331,16 +331,19 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		refusals.refuse(implementer, podUpdatePod)
 		rig.refusedFirstLaunch(implementer)
 		pause.id.Store(7)
+		tried := len(rig.rt.CallsOf("Spawn"))
 		rig.retryLaunch()
-		testwait.Eventually(t, "the pause's gate to stop the implementer", func() bool {
-			rig.clock.fire(0)
-			c := rig.claimOf(implementer)
-			return c.State == supervise.StateQueued
-		})
-		pause.id.Store(0)
-		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestSpawn{Claim: rig.tokens[implementer]}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
-			t.Fatalf("the implementer's resume after the pause answered %v, want its launch refused for the pod's round", err)
+		rig.clock.fire(0)
+		if c := rig.claimOf(implementer); c.State != supervise.StateLaunching || len(rig.rt.CallsOf("Spawn")) != tried {
+			t.Fatalf("under the pause the implementer is %s after %d launches, want it launching with its launch held at %d",
+				c.State, len(rig.rt.CallsOf("Spawn")), tried)
 		}
+		pause.id.Store(0)
+		testwait.Eventually(t, "the launch that the pause held to be tried and refused again", func() bool {
+			rig.clock.fire(time.Second)
+			rig.clock.fire(0)
+			return len(rig.rt.CallsOf("Spawn")) > tried && rig.claimOf(implementer).AwaitsPod != nil
+		})
 		if c := rig.claimOf(implementer); c.Session != "" || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
 			t.Fatalf("the resumed implementer has session %q and process %+v, waiting on %+v; want no session, no process and the wait on pod %s",
 				c.Session, c.Locator, c.AwaitsPod, podUpdatePod)
