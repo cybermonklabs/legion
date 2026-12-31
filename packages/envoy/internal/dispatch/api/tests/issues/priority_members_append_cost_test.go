@@ -74,6 +74,7 @@ func TestTheStoredPairTriggerKeepsEachConcurrentAppend(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	seedSmallPriorityWriteFixture(t, handler, database)
+	setPairTrigger(t, database, false)
 	appends := &appendCostClients{handler: handler, keys: appendTargets(t, database)}
 	var writers sync.WaitGroup
 	for writer := range appendCostWriters {
