@@ -747,9 +747,11 @@ on a private network.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
-at `delivery_reconcile`, which checks the same App's access and replays the merges, reopens and
-deploy runs that the intake saved for it.
+The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
+at `delivery_reconcile`, which checks the same App's access and does the work of the events that
+[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
+failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1053,7 +1055,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
-  intakes), `results` (results reads, including check-run listings only in legacy serving),
+  intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
@@ -1395,7 +1397,7 @@ out.
 
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is three.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
 Four kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
 Two of them can last for minutes or hours, and are four connections at most across the deployment.
@@ -1564,10 +1566,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 142 | 52 |
-| `api,worker` or `all` | 144 | 52 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 141 | 49 |
 
-Every lease caller is of `worker`: among them are the key fill's, the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, six for the holds of the three take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
+Every lease caller is of `worker`: among them are the key fill's, the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
 
 ### Delivery-rank cutover
 
@@ -2279,10 +2281,11 @@ The next announcer pass then makes the cutover.
 Take these steps for each deploy and each rollback that crosses `legion-envoy-v66.0.0`.
 
 - Before the deploy, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of `roles`, out of every process, and leave it out for a rollback.
-  The new release refuses to start with it above 0 in a process without `worker`, and below 52 in a process with it.
+  The new release refuses to start with it above 0 in a process without `worker`, and below the number of its lease callers, which is 52 in `legion-envoy-v66.0.0`, in a process with it.
 
 - Where you set a [connection budget](/legion/dispatch/server/database-limits/#connection-budget), count for each process the larger number of connections that the two releases open, both before the deploy and before a rollback.
-  At the default pool sizes that is 81 for a process with `api` and without `worker`, 142 for one with `worker` and without `api`, and at most 145 for one with both.
+  At the default pool sizes that is at most 81 for a process with `api` and without `worker`, at most 142 for one with `worker` and without `api`, and at most 145 for one with both.
+  Those are the numbers of `legion-envoy-v66.0.0` and the release before it; a later release can need fewer.
 
 - Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`.
   Keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.
