@@ -1,0 +1,19 @@
+# nats-account-gate-compares-a-login-level-alone: a hub whose file has a login level and no accounts is compared.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareAsksNothingOfAHubWithoutAccounts
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -53,13 +53,6 @@
+ // AccountsOf is Request.Accounts for a hub whose file is authConf. A file with a login level alone declares
+ // no accounts.
+ func AccountsOf(authConf []byte) (string, error) {
+-	graph, err := natslayout.DeclaredGraphOf(authConf)
+-	if err != nil {
+-		return "", err
+-	}
+-	if len(graph.Accounts) == 0 {
+-		return NoAccounts, nil
+-	}
+ 	return natslayout.DeclaredGraphDigestOf(authConf)
+ }
+ 

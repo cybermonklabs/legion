@@ -803,27 +803,31 @@ func (p *mpPublisher) awaitPublishedThrough(t *testing.T, end time.Time) {
 
 func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
 	t.Helper()
+	return p.pause(t, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func(sent []mpMessage) bool {
+		return serving.tookAll(sent) && p.ackPending() == 0 && p.sessionsSettled(sent)
+	}, fault)
+}
+
+func (p *mpPublisher) betweenMessages(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
+	t.Helper()
+	return p.pause(t, "every message published so far delivered, and acknowledged by each session's own consumer", func(sent []mpMessage) bool {
+		return serving.tookAll(sent) && p.sessionsSettled(sent)
+	}, fault)
+}
+
+func (p *mpPublisher) pause(t *testing.T, what string, settled func(sent []mpMessage) bool, fault func()) time.Time {
+	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	sent := slices.Clone(p.sent)
-	sessions := mpSessionsOf(sent)
-	mpEventually(t, 30*time.Second, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func() bool {
-		if !serving.tookAll(sent) {
-			return false
-		}
-		if p.ackPending() != 0 {
-			return false
-		}
-		for _, sessionID := range sessions {
-			if p.sessionAckPending(sessionID) != 0 {
-				return false
-			}
-		}
-		return true
-	})
+	mpEventually(t, 30*time.Second, what, func() bool { return settled(sent) })
 	at := time.Now()
 	fault()
 	return at
+}
+
+func (p *mpPublisher) sessionsSettled(sent []mpMessage) bool {
+	return !slices.ContainsFunc(mpSessionsOf(sent), func(sessionID string) bool { return p.sessionAckPending(sessionID) != 0 })
 }
 
 func mpSessionsOf(messages []mpMessage) []string {

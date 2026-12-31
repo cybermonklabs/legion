@@ -346,18 +346,6 @@ func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int
 	return 0, nil, nil
 }
 func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *fleetHandoffs) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *fleetHandoffs) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
 func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }

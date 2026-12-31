@@ -230,7 +230,9 @@ func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relaye
 
 func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
-	standIn := &sessionStandIn{t: t, conn: conn, flushes: testnats.Context(t), frames: make(chan relayedFrame, 256)}
+	flushes, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	standIn := &sessionStandIn{t: t, conn: conn, flushes: flushes, frames: make(chan relayedFrame, 256)}
 	t.Cleanup(standIn.close)
 	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
@@ -273,6 +275,13 @@ func (s *sessionStandIn) close() {
 	s.conn.Close()
 }
 
+func (s *sessionStandIn) closeOnceSent(t *testing.T, seq uint64) {
+	t.Helper()
+	for s.receive(t, 1)[0].seq != seq {
+	}
+	s.close()
+}
+
 func (s *sessionStandIn) closedUnder(err error) bool {
 	return s.closed.Load() && (errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.Canceled))
 }
@@ -281,7 +290,7 @@ func (s *sessionStandIn) reply(frame relayedFrame, word string) {
 	if err := s.conn.Publish(frame.msg.Reply, []byte(word)); err != nil && !s.closedUnder(err) {
 		s.t.Errorf("reply %s to a frame: %v", word, err)
 	}
-	if err := s.conn.FlushWithContext(s.flushes); err != nil && !s.closedUnder(err) {
+	if err := s.conn.FlushWithContext(s.flushes); err != nil && !s.closedUnder(err) && !testwait.PastGiveUp(s.flushes) {
 		s.t.Errorf("flush the reply %s: %v", word, err)
 	}
 }
@@ -438,11 +447,15 @@ func TestSessionConsumerAwaySessionReceivesEachMessageOnceOnReturn(t *testing.T)
 	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
 
 	first.close()
+	unanswered := startSessionStandIn(t, rig.url, sessionID, nil)
 	var away []contracts.Envelope
+	var lastSeq uint64
 	for range 3 {
-		item, _ := rig.storeEvent(t, agent)
+		var item contracts.Envelope
+		item, lastSeq = rig.storeEvent(t, agent)
 		away = append(away, item)
 	}
+	unanswered.closeOnceSent(t, lastSeq)
 	awaitAckState(t, rig.consumers, sessionID, len(away), beforeSeq)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 
@@ -624,11 +637,15 @@ func awaitAcked(t *testing.T, consumers *bus.SessionConsumers, sessionID string,
 func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID string, pending int, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold %d pending ack with everything through %d acked", sessionID, pending, floor), func() (string, bool) {
-		info, err := consumers.Info(testwait.Context(t), sessionID)
+		ctx := testwait.Context(t)
+		info, err := consumers.Info(ctx, sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return "no consumer yet", false
 		}
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return "the read of the consumer had no answer by the give-up: " + err.Error(), false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
 		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == pending && info.AckFloor.Stream >= floor
@@ -637,12 +654,16 @@ func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID stri
 
 func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
-		info, err := consumers.Info(testwait.Context(t), sessionID)
+		info, err := consumers.Info(ctx, sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return nil, false
 		}
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return nil, false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
 		return info, info.NumAckPending <= 1
@@ -656,12 +677,16 @@ func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, session
 
 func requireUnsettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
-		info, err := consumers.Info(testwait.Context(t), sessionID)
+		info, err := consumers.Info(ctx, sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return nil, false
 		}
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return nil, false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
 		return info, info.NumAckPending <= 1
@@ -1038,7 +1063,9 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 	ctx := testwait.Context(t)
 	go func() {
 		_, pull, outcome := rig.relays.restart(ctx, run)
-		done <- restarted{pull: pull, outcome: outcome}
+		if pull != nil || !testwait.PastGiveUp(ctx) {
+			done <- restarted{pull: pull, outcome: outcome}
+		}
 	}()
 	settle := testwait.Receive(t, "the restart's consumer read of "+sessionID, withheld)
 	defer settle.Release()
@@ -2053,12 +2080,18 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 	original := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, first)
 	testwait.Receive(t, "the relay to stop before publishing the role frame", reached)
-	testwait.Until(t, "the server to prefetch the message the relay has not read", func() (uint64, bool) {
-		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	prefetch := testwait.Context(t)
+	prefetched := "no read of the consumer answered"
+	testwait.Until(t, "the server to prefetch the message the relay has not read", func() (string, bool) {
+		info, err := rig.consumers.Info(prefetch, sessionID)
 		if err != nil {
+			if testwait.PastGiveUp(prefetch) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", prefetched, err), false
+			}
 			t.Fatal(err)
 		}
-		return info.Delivered.Stream, info.Delivered.Stream >= hiddenSeq
+		prefetched = fmt.Sprintf("delivered through stream sequence %d", info.Delivered.Stream)
+		return prefetched, info.Delivered.Stream >= hiddenSeq
 	})
 	expired := fake.Now().Add(relayReceiptWait)
 	backoff, pause := expired.Add(relayPauseFirst), relayPauseFirst
@@ -3260,12 +3293,17 @@ func openNextOwnerPull(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
+	last := fmt.Sprintf("NumWaiting %d before the pull", before.NumWaiting)
 	testwait.Until(t, fmt.Sprintf("the server to report the next owner's pull request on the consumer of %s waiting beside the %d waiting before it", sessionID, before.NumWaiting), func() (string, bool) {
 		info, err := consumers.Info(ctx, sessionID)
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
-		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == before.NumWaiting+1
+		last = fmt.Sprintf("NumWaiting %d", info.NumWaiting)
+		return last, info.NumWaiting == before.NumWaiting+1
 	})
 	return pull
 }
@@ -3430,12 +3468,17 @@ func keepTheDurableReading(t *testing.T, rig *relayRig, topic string) string {
 func awaitFanoutFinished(t *testing.T, rig *relayRig, durable string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	last := "no read of the durable answered"
 	testwait.Until(t, fmt.Sprintf("the durable %s to have acked through %d with no pending acks", durable, seq), func() (string, bool) {
 		info, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s; the next read of the durable had no answer by the give-up: %v", last, err), false
+			}
 			t.Fatalf("read the durable %s: %v", durable, err)
 		}
-		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
+		last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
+		return last, info.NumAckPending == 0 && info.AckFloor.Stream >= seq
 	})
 }
 
@@ -4017,13 +4060,20 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	if !roleRefusal {
 		standIn.reply(frame, bus.RelayReplyNak)
 	}
-	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() ([]time.Time, bool) {
-		after := readConsumer()
+	rewind := testwait.Context(t)
+	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() (string, bool) {
+		after, err := rig.consumers.Info(rewind, sessionID)
+		if err != nil {
+			if testwait.PastGiveUp(rewind) {
+				return fmt.Sprintf("armed %v; the next read of the consumer had no answer by the give-up: %v", fake.Armed(), err), false
+			}
+			t.Fatal(err)
+		}
 		if after.Name != before.Name || !after.Created.Equal(before.Created) {
 			t.Fatalf("%s: a paused probe's NAK recreated the consumer before its %s delay", phase, thirdDelay)
 		}
 		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, until.Equal)
+		return fmt.Sprintf("armed %v", armed), slices.ContainsFunc(armed, until.Equal)
 	})
 	select {
 	case got := <-naks:
