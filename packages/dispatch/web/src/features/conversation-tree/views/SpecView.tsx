@@ -121,8 +121,8 @@ export function SpecView(): ReactNode {
           key={sourceKeys[index]}
           style={
             {
-              "--source-lines": requirements.length + 1,
-              gridRowEnd: foot + 1,
+              "--source-lines": requirements.length,
+              gridRowEnd: foot,
             } as CSSProperties
           }
         >
