@@ -3,7 +3,7 @@ body: |-
   The daemon can now also run a Codex implementer through its pod's launcher, as it runs Claude Code: set `acp_roles: [implementer]` beside `worker_backends.implementer: codex`.
   The implementer then reads its task from Dispatch with a command, and gets messages and reports the end of a turn through the launcher.
   Its conversation is saved in the session database and goes on in a new pod, so this way needs no kept volume and no microVM.
-  An implementer that already has a conversation needs its kept volume until its first start in this way: change `keep_volume` or the volume's class and size only after that start, because until then the start of another role of the issue can replace the volume and delete the conversation.
+  An implementer that already has a conversation needs its kept volume until its first start in this way: change `keep_volume`, the microVM or the volume's class and size only after that start, because until then the start of another role of the issue can replace the volume and delete the conversation.
   Codex gets its gateway, model, effort and token from the settings of today, and the skills of the role are installed in its home.
   In place of the projected token, `model_key_command` can give Codex its model credential, as it does for Claude Code.
   `legion version --contracts` in a pod shows whether its launcher knows that command for a role in `acp_roles`: look for entry `20261231070550` (`acp-model-key-command`).
