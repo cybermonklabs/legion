@@ -159,6 +159,7 @@ func TestOnlyARewriteToAnUnreachedHostIsARoute(t *testing.T) {
 		{"a rewrite to a host whose name starts with the host's", rewriteEntry("file:/other", "https://"+frontHost+".example/"), nil},
 		{"the rewrite among others", rewriteEntry("file:/other", "https://"+mirrorHost+"/") + rewriteEntry("file:/r", front) + rewriteEntry("file:/r", front), []string{"/r"}},
 		{"a rewrite set on git's command line", rewriteEntry("command line:", front), nil},
+		{"a remote whose URL names the host", "file:/c\x00remote.origin.url\nhttps://" + frontHost + "/acme/widgets\x00", nil},
 		{"no rewrite", "", nil},
 	} {
 		if got := rewritesTo(tc.out, []string{frontHost}); !slices.Equal(got, tc.want) {
@@ -170,7 +171,8 @@ func TestOnlyARewriteToAnUnreachedHostIsARoute(t *testing.T) {
 func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 	t.Parallel()
 	env := appendGitConfig([]string{"PATH=/usr/bin"}, 0, [][2]string{{"include.path", "/r"}, {"include.path", "/m"}})
-	rewrites := rewriteEntry("file:/r", "https://"+frontHost+"/") + rewriteEntry("file:/m", "https://"+mirrorHost+"/")
+	rewrites := rewriteEntry("file:/r", "https://"+frontHost+"/") + rewriteEntry("file:/m", "https://"+mirrorHost+"/") +
+		"file:/c\x00remote.cache.url\nhttps://" + frontHost + "/acme/widgets\x00" + "file:/c\x00remote.upstream.url\nhttps://github.com/acme/widgets\x00"
 	ask := func(args ...string) (string, error) {
 		if !slices.Equal(args, rewriteProbe) {
 			return "", errors.New("not the rewrite probe")
@@ -222,6 +224,12 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 		{"a line the remote sent after progress", fetch, Result{ExitCode: 1, Stderr: "Receiving objects:  10%\rremote: Failed to connect to " +
 			frontHost + " port 443 after 1 ms: x\n"}, "", "", ""},
 		{"a server's remote error", fetch, failed("fatal: remote error: Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
+		{"a server's message with a carriage return", fetch, failed("remote: Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: x\n" +
+			"fatal: unable to access 'https://" + frontHost + "/acme/widgets/': The requested URL returned error: 403\n"), "", "", ""},
+		{"a fetch from a remote whose URL GitHub's rewrite changes", []string{"git", "fetch", "upstream"}, refused, "git fetch", "/r", frontHost},
+		{"a fetch from a remote whose URL names the routed host itself", []string{"git", "fetch", "cache"}, refused, "", "", ""},
+		{"a fetch from a URL that names the routed host itself", []string{"git", "fetch", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
+		{"a jj fetch from a remote whose URL names the routed host itself", []string{"jj", "git", "fetch", "--remote=cache"}, refused, "", "", ""},
 		{"words that are not curl's report", fetch, failed("fatal: Failed to connect to " + frontHost + " port 443\n"), "", "", ""},
 		{"a command its bound stopped", fetch, Result{TimedOut: true, ExitCode: -1, Stderr: refused.Stderr}, "", "", ""},
 		{"a success", fetch, Result{Stderr: refused.Stderr}, "", "", ""},
@@ -272,14 +280,17 @@ exit "${FAKE_DIRECT_EXIT:-0}"
 `
 
 type fakeGitConfig struct {
-	pairs  []string
-	global string
+	pairs    []string
+	global   string
+	fromHome bool
 }
 
 var fakeGitConfigFiles = map[string]string{
-	"routes":    "[url \"https://" + frontHost + "/\"]\n\tinsteadOf = https://github.com/\n",
-	"elsewhere": "[url \"https://" + mirrorHost + "/\"]\n\tinsteadOf = https://github.com/\n",
-	"other":     "[user]\n\tname = other\n",
+	"routes":       "[url \"https://" + frontHost + "/\"]\n\tinsteadOf = https://github.com/\n",
+	"elsewhere":    "[url \"https://" + mirrorHost + "/\"]\n\tinsteadOf = https://github.com/\n",
+	"other":        "[user]\n\tname = other\n",
+	"frontorigin":  "[remote \"origin\"]\n\turl = https://" + frontHost + "/acme/widgets\n",
+	"githuborigin": "[remote \"origin\"]\n\turl = https://github.com/acme/widgets\n",
 }
 
 type fakeTransport struct {
@@ -311,7 +322,11 @@ func newFakeTransport(t *testing.T, newRunner func(procgroup.Starter, []string, 
 		"FAKE_RUNS=" + f.runsFile, "FAKE_REAL_GIT=" + fixturegit.CompiledGit(t)}
 	var pairs [][2]string
 	for _, name := range config.pairs {
-		pairs = append(pairs, [2]string{"include.path", filepath.Join(dir, name+".gitconfig")})
+		path := filepath.Join(dir, name+".gitconfig")
+		if config.fromHome {
+			path = "~/" + name + ".gitconfig"
+		}
+		pairs = append(pairs, [2]string{"include.path", path})
 	}
 	f.runner = newRunner(procgroup.NoReaper, appendGitConfig(merge(base, env), 0, pairs), time.Minute, map[string]string{"git": git}).(execRunner)
 	f.runner.log = func(line string) {
@@ -356,6 +371,8 @@ func TestAPodRunnerRunsAGitTransferAgainPastAnUnreachedRoute(t *testing.T) {
 		{name: "a direct attempt that cannot reach the routed host either", config: routedPod, env: []string{"FAKE_DIRECT_EXIT=128", "FAKE_DIRECT_STDERR=" + frontRefused}, exit: gitFatalExit, directStderr: frontRefused},
 		{name: "a pod that includes another file as well", config: fakeGitConfig{pairs: []string{"other", "routes"}}, runs: []string{"routed+other", "direct+other"}},
 		{name: "a route to another host", config: fakeGitConfig{pairs: []string{"elsewhere"}}, host: mirrorHost},
+		{name: "a route included from HOME", config: fakeGitConfig{pairs: []string{"routes"}, fromHome: true}},
+		{name: "a remote whose URL GitHub's include rewrites", config: fakeGitConfig{pairs: []string{"routes", "githuborigin"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -401,6 +418,8 @@ func TestAPodRunnerRunsOnceWhatItCannotTakePastAnUnreachedRoute(t *testing.T) {
 		{"a route git reads from a file no pair includes", NewPodRunner, fakeGitConfig{global: "routes"}, nil, fetch},
 		{"a pair whose file sends GitHub to a host curl did not name", NewPodRunner, fakeGitConfig{pairs: []string{"elsewhere"}, global: "routes"}, nil, fetch},
 		{"an include for a host curl did not name", NewPodRunner, routedPod, []string{"FAKE_UNREACHED=127.0.0.1"}, fetch},
+		{"a URL that names the routed host itself", NewPodRunner, routedPod, nil, []string{"git", "fetch", "https://" + frontHost + "/acme/widgets"}},
+		{"a remote whose URL names the routed host itself", NewPodRunner, fakeGitConfig{pairs: []string{"routes", "frontorigin"}}, nil, fetch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -500,7 +519,7 @@ type refusedDirect struct {
 	past []string
 }
 
-func refuseTheDirectAttemptAt(t *testing.T, path ...string) *refusedDirect {
+func refuseTheDirectAttemptAt(t *testing.T, route string, path ...string) *refusedDirect {
 	t.Helper()
 	_, port, err := net.SplitHostPort(testport.Refused(t))
 	if err != nil {
@@ -510,7 +529,6 @@ func refuseTheDirectAttemptAt(t *testing.T, path ...string) *refusedDirect {
 	if err := os.WriteFile(github, []byte("[url \"https://127.0.0.1:"+port+"/"+strings.Join(path, "/")+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	route := refusingRoute(t, frontHost)
 	env := merge(merge(os.Environ(), testIdentity), []string{"no_proxy=127.0.0.1," + frontHost, "NO_PROXY=127.0.0.1," + frontHost,
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route,
 		"GIT_CONFIG_KEY_1=include.path", "GIT_CONFIG_VALUE_1=" + github})
@@ -551,7 +569,7 @@ func (r *refusedDirect) requireScrubbed(t *testing.T, err error, forms, logged [
 func TestAClonesFormatReadScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
 	t.Parallel()
 	forms := []string{testInstallationToken, basicCredential(testInstallationToken)}
-	r := refuseTheDirectAttemptAt(t, forms...)
+	r := refuseTheDirectAttemptAt(t, refusingRoute(t, frontHost), forms...)
 	source, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
 	if err != nil {
 		t.Fatal(err)
@@ -567,11 +585,39 @@ func TestAClonesFormatReadScrubsTheTokenFromTheDirectAttemptsError(t *testing.T)
 func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
 	t.Parallel()
 	forms := []string{testInstallationToken, basicCredential(testInstallationToken)}
-	r := refuseTheDirectAttemptAt(t, forms...)
+	r := refuseTheDirectAttemptAt(t, refusingRoute(t, frontHost), forms...)
 	var logged []string
 	clock := newTestClock()
 	_, err := fillIssueClone(t, r.run, clock, issuePodRemote(t, staticToken(testInstallationToken), "", clock, r.keep(&logged)))
 	r.requireScrubbed(t, err, forms, logged)
+}
+
+func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) {
+	t.Parallel()
+	said := "Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, said, http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := filepath.Join(t.TempDir(), "routes.gitconfig")
+	if err := os.WriteFile(route, []byte("[url \"http://"+frontHost+":"+port+"/\"]\n\tinsteadOf = https://github.com/\n"+
+		"[http]\n\tcurloptResolve = "+frontHost+":"+port+":127.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := refuseTheDirectAttemptAt(t, route, "direct")
+	result, err := r.run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", "https://github.com/acme/widgets"}, Dir: t.TempDir(), Timeout: time.Minute})
+	if err != nil || result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
+		t.Fatalf("Run = exit %d, stderr %q, %v; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.past) != 0 {
+		t.Fatalf("the pod runner logged %q, want no second run past a host that answered", r.past)
+	}
 }
 
 type routedIssueClone struct {
@@ -842,6 +888,11 @@ func TestAReviewFetchWithANegotiationTipThatFailsInItsTransportRunsNoTiplessFetc
 			env := withPodRoute(t, merge(f.fixture.Env, append(routedTransport(t), "LC_ALL=C")), writeGitRoute(t, github), os.DevNull)
 			return newFrontFetches(env, f.git), originWithHelper(GitHubURL(f.ws.Repo), GitHubCredentialHelper)
 		}, failure: "Authentication failed"},
+		{name: "a certificate the fetch does not trust", origin: func(t *testing.T, f *reviewFixture, _ string) (*frontFetches, ReviewOrigin) {
+			url, _ := forbiddingOrigin(t)
+			return newFrontFetches(merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1", "LC_ALL=C"}), f.git),
+				originWithHelper(url+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
+		}, failure: "certificate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

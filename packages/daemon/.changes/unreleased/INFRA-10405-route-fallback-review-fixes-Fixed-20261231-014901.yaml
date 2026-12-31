@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A routed git transfer runs again past an unreached host only on curl's own report: a server's message that git prints after `remote:` no longer counts, even after a carriage return. An include written as `~/file` is now found by the path git reports for it. A transfer whose own URL or remote already names the unreached host no longer runs a second time to the same host.
+  A review fetch that names a negotiation tip and fails on a TLS certificate no longer starts a second fetch without the tip.
+time: 2026-12-31T01:49:01Z
+custom:
+    Issue: INFRA-10405

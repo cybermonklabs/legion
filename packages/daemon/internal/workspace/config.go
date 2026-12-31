@@ -588,8 +588,9 @@ func withoutIncludes(env, files []string) (direct, leftOut []string, err error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	home := environValue(env, "HOME")
 	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
-		if !strings.EqualFold(pair[0], "include.path") || !slices.Contains(files, pair[1]) {
+		if !strings.EqualFold(pair[0], "include.path") || !slices.ContainsFunc(files, func(file string) bool { return sameConfigFile(pair[1], file, home) }) {
 			return false
 		}
 		if !slices.Contains(leftOut, pair[1]) {
@@ -601,7 +602,31 @@ func withoutIncludes(env, files []string) (direct, leftOut []string, err error) 
 	return appendGitConfig(base, 0, kept), leftOut, nil
 }
 
-var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^url\..*\.insteadof$`}
+func sameConfigFile(include, file, home string) bool {
+	if rest, ok := strings.CutPrefix(include, "~/"); ok && home != "" {
+		include = filepath.Join(home, rest)
+	}
+	if include == file {
+		return true
+	}
+	included, err := os.Stat(include)
+	if err != nil {
+		return false
+	}
+	named, err := os.Stat(file)
+	return err == nil && os.SameFile(included, named)
+}
+
+func environValue(env []string, key string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(env[i], key+"="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^(url\..*\.insteadof|remote\..*\.url)$`}
 
 func rewritesTo(out string, hosts []string) []string {
 	var files []string
@@ -622,17 +647,56 @@ func rewritesTo(out string, hosts []string) []string {
 	return files
 }
 
+func namedHosts(args []string, out string) []string {
+	remotes := map[string]string{}
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		key, value, _ := strings.Cut(fields[i+1], "\n")
+		name, isRemote := strings.CutPrefix(key, "remote.")
+		if name, isURL := strings.CutSuffix(name, ".url"); isRemote && isURL {
+			remotes[name] = value
+		}
+	}
+	var urls []string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			_, value, ok := strings.Cut(arg, "=")
+			if !ok {
+				continue
+			}
+			arg = value
+		}
+		if remote, ok := remotes[arg]; ok {
+			urls = append(urls, remote)
+		} else if strings.Contains(arg, "://") {
+			urls = append(urls, arg)
+		}
+	}
+	if remote, ok := remotes["origin"]; ok && len(urls) == 0 {
+		urls = append(urls, remote)
+	}
+	var hosts []string
+	for _, raw := range urls {
+		if to, err := url.Parse(raw); err == nil && to.Hostname() != "" {
+			hosts = append(hosts, to.Hostname())
+		}
+	}
+	return hosts
+}
+
 var unreachedHost = regexp.MustCompile(`Failed to connect to (\S+) port \d+ after \d+ ms: |Could not resolve host: (\S+)`)
 
 func unreachedHosts(stderr string) []string {
 	var hosts []string
-	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if strings.HasPrefix(line, "remote:") || strings.Contains(line, "remote error:") {
-			continue
-		}
-		for _, match := range unreachedHost.FindAllStringSubmatch(line, -1) {
-			if host := match[1] + match[2]; !slices.Contains(hosts, host) {
-				hosts = append(hosts, host)
+	for _, line := range strings.Split(stderr, "\n") {
+		for _, part := range strings.Split(line, "\r") {
+			if strings.HasPrefix(part, "remote:") || strings.Contains(part, "remote error:") {
+				break
+			}
+			for _, match := range unreachedHost.FindAllStringSubmatch(part, -1) {
+				if host := match[1] + match[2]; !slices.Contains(hosts, host) {
+					hosts = append(hosts, host)
+				}
 			}
 		}
 	}
@@ -640,7 +704,7 @@ func unreachedHosts(stderr string) []string {
 }
 
 func pastUnreachedRoute(argv []string, result Result, env []string, ask func(args ...string) (string, error)) (line string, direct []string, ok bool) {
-	transfer, isTransfer := gitTransfer(argv)
+	transfer, args, isTransfer := gitTransfer(argv)
 	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
 		return "", nil, false
 	}
@@ -650,6 +714,11 @@ func pastUnreachedRoute(argv []string, result Result, env []string, ask func(arg
 	}
 	rewrites, err := ask(rewriteProbe...)
 	if err != nil {
+		return "", nil, false
+	}
+	if slices.ContainsFunc(namedHosts(args, rewrites), func(named string) bool {
+		return slices.ContainsFunc(hosts, func(host string) bool { return strings.EqualFold(host, named) })
+	}) {
 		return "", nil, false
 	}
 	direct, routes, err := withoutIncludes(env, rewritesTo(rewrites, hosts))
@@ -685,25 +754,25 @@ func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn fu
 	}
 }
 
-func gitTransfer(argv []string) (string, bool) {
+func gitTransfer(argv []string) (transfer string, rest []string, ok bool) {
 	if len(argv) == 0 {
-		return "", false
+		return "", nil, false
 	}
 	args := argv[1:]
 	switch filepath.Base(argv[0]) {
 	case "git":
 		if at := GitSubcommand(args); at >= 0 && slices.Contains([]string{"fetch", "clone", "ls-remote"}, args[at]) {
-			return "git " + args[at], true
+			return "git " + args[at], args[at+1:], true
 		}
 	case "jj":
 		if at := JJCommandWord(args); at >= 0 && args[at] == "git" {
-			rest := args[at+1:]
-			if sub := JJCommandWord(rest); sub >= 0 && slices.Contains([]string{"fetch", "clone"}, rest[sub]) {
-				return "jj git " + rest[sub], true
+			words := args[at+1:]
+			if sub := JJCommandWord(words); sub >= 0 && slices.Contains([]string{"fetch", "clone"}, words[sub]) {
+				return "jj git " + words[sub], words[sub+1:], true
 			}
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
 // GitSubcommand is the index in args, git's arguments, of its subcommand, past git's own options
