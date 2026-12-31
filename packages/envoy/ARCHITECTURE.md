@@ -708,6 +708,7 @@ The three share one module, which pins their dependency versions, and one image;
   A fold, a reasoned cancellation and a verified `POST /close` that its first read of the blockers refuses take no second decision.
   The second decision reaches no server, database or request, and a fact its view lacks is a miss, so no close rests on an answer that Dispatch failed to store.
   It takes from the live read only what cannot change, whether one commit holds another, and what a close never reads from the database: whether an exact branch carries a commit, the default branch and the check runs GitHub lists.
+  A refusal is also confirmed with the answers that the request holds and storage lacks; a pass never rests on them.
   The verified POST asks for each exact branch again right before its transaction.
 
 - A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
@@ -718,8 +719,9 @@ The three share one module, which pins their dependency versions, and one image;
   A close that is refused after it keeps what it stored.
   A status change of a group confirms every member before its first commit.
 
-- A close answers 503 `ISSUE_CHECKS_CHANGED` when each of its attempts found a changed input, or a fact that Dispatch could not look up or store.
+- A close answers 503 `ISSUE_CHECKS_CHANGED` when, in each of its attempts, an input changed or the answers could not be confirmed against what is stored.
   It leaves the issue open, and a retry reads everything again.
+  A status change that its checks refuse answers that refusal instead.
   A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.

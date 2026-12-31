@@ -78,7 +78,7 @@ The listed assertion must fail; a setup failure or a failure only in another row
 
 - `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `discoverIssueChecks` from `ReadProjectedCloseChecks` instead of `NoCommitNamed`.
   With no open pull request, keep the normal comparison.
-  The close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the stored decision compares every head and does not confirm the refusal.
+  The refusal wrongly lists `k6` from the open head, instead of only `k1`.
 
 - `no-state` / `no-state-unreadable-refusal`: In `closeChecksRefusal` alone, count a job-named check whose effective reason is `read_failed` as passing.
   Leave the public results read unchanged.

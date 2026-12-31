@@ -4,8 +4,8 @@ body: |-
   also pass every check, where a live answer of GitHub that Dispatch had not stored could
   close it before. A PATCH, a status change, an issue-state PUT and the verified
   POST /close store what they learned first, and answer 503 ISSUE_CHECKS_CHANGED when
-  a fact cannot be looked up or stored. The close can be sent again, a verified
-  POST /close at the revision that the issue has then.
+  Dispatch cannot confirm the checks against what it has stored. The close can be sent
+  again, a verified POST /close at the revision that the issue has then.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661
