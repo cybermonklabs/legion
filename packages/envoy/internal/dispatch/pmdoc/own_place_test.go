@@ -277,8 +277,12 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "a closing bracket before the first word", text: "own:A (red)blue [sky] here.", quote: "blue sky", block: "own", want: "own:A (red)blue [sky] here.", reads: "sky"},
 		{name: "a mark that begins and ends inside a word", text: "own:sky[blue s]k[y]line", quote: "blue sky", block: "own",
 			want: "own:sky[blue sky]line", reads: "blue sky"},
-		{name: "the named quote holds the place in one of its paragraphs", text: "red:[blue]|x:x|own>a:the [blue]|own>b:the", quote: "blue", block: "own",
-			want: "red:blue|x:x|own>a:the [blue]|own>b:the", reads: "blue"},
+		{name: "the named quote holds the place in one of its paragraphs, and a paragraph outside it is the quote", text: "red:[blue]|x:x|own>a:the [blue]|own>b:the", quote: "blue", block: "own",
+			want: "red:[blue]|x:x|own>a:the blue|own>b:the", reads: "blue", beside: []string{"blue"}, stays: true},
+		{name: "a paragraph of the named quote contains the words that left it", text: "red:[blue]|x:x|own>a:[blue sky]|own>b:the", quote: "blue", block: "own",
+			want: "red:[blue]|x:x|own>a:blue sky|own>b:the", reads: "blue", beside: []string{"blue sky"}, stays: true},
+		{name: "a paragraph of the named quote is the words, and one outside contains them", text: "red:[blue sky]|x:x|own>a:[blue]|own>b:the", quote: "blue", block: "own",
+			want: "red:blue sky|x:x|own>a:[blue]|own>b:the", reads: "blue", beside: []string{"blue sky"}, stays: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

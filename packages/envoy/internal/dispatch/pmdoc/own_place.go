@@ -321,7 +321,12 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 			return together(slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return part.run < first || last < part.run }))
 		}
 		if len(own) > 0 {
-			quoted = own
+			holder := marked[0]
+			moved := !isTextblock(holder.Node.Type) && holder.Node.Type != "table" &&
+				slices.ContainsFunc(quoted, func(place quotedPlace) bool { return place.exact && !overlap(place.Range, holder.Content) })
+			if !moved {
+				quoted = own
+			}
 		} else {
 			known := map[string]int32{}
 			if alike, _ := ShareMoreThanHalf(WordsOf(joinedParts(inside), known), WordsOf(row.Quote, known)); alike {
