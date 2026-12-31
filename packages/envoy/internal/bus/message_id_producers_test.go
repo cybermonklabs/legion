@@ -338,7 +338,7 @@ func TestCanonicalSessionAliasesShareOneStoredSequenceInBothModes(t *testing.T) 
 				t.Fatalf("aliases split one logical publication: first %+v, again %+v, %v", first, again, err)
 			}
 			stored, err := client.NextStoredMessage(ctx, old, first.Sequence)
-			if err != nil || (!keyed && stored.MsgID != logical) || canonicalStorageID(stored.MsgID) != keyed {
+			if err != nil || (!keyed && stored.MsgID != logical) || KeyedMessageID(stored.MsgID) != keyed {
 				t.Fatalf("stored identity changed mode: %q, %v", stored.MsgID, err)
 			}
 		})
@@ -373,7 +373,7 @@ func TestOnlyAnEnvoyLaneStoresItsWritersMessageIDUnderAKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		if stored := header.Get(nats.MsgIdHdr); (stored == row.logical) != row.plain || canonicalStorageID(stored) == row.plain {
+		if stored := header.Get(nats.MsgIdHdr); (stored == row.logical) != row.plain || KeyedMessageID(stored) == row.plain {
 			t.Errorf("%s, on %s: the id %q is stored as %q, want it as it is: %t", row.name, row.subject, row.logical, stored, row.plain)
 		}
 	}

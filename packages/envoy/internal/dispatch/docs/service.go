@@ -103,6 +103,7 @@ type Deps struct {
 	RoomQueryDeadline      clock.Deadline
 	Clock                  clock.Clock
 	BuildCommit            string
+	ProcessID              string
 	RoomIdleTimeout        time.Duration
 	CloseMargin            time.Duration
 	IssueSettleBudget      time.Duration
@@ -170,6 +171,7 @@ type Service struct {
 	eventHorizon        *events.Horizon
 	objectPassFinished  atomic.Int64
 	maxPendingItems     int
+	historySizeLimit    time.Duration
 	roomItemLimit       int
 	rooms               sync.Map
 	shutdownRooms       sync.Map
@@ -565,7 +567,7 @@ func New(deps Deps) *Service {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
 	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	processID := uuid.NewString()
+	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)
@@ -609,6 +611,7 @@ func New(deps Deps) *Service {
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 		taskProgressTest:  &taskProgressTest{},
+		historySizeLimit:  historySizeLimit,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)

@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -135,6 +136,7 @@ func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room str
 		a.service.logLoadFailure(room, "load_doc", &err)
 		return nil, err
 	}
+	defer accesslog.EditOf(ctx).Load()()
 	return a.LoadDoc(room)
 }
 
@@ -397,6 +399,7 @@ type loadRendering struct {
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
+	defer accesslog.EditOf(ctx).Load()()
 	defer func() {
 		err = clientEndedLoad(ctx, err)
 		s.logLoadFailure(room, "on_load_document", &err)
