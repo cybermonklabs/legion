@@ -74,11 +74,12 @@ type listedProofRig struct {
 	w     *workflowRuntime
 	queue *taskIssueQueue
 	snaps *listedProofSnapshots
+	logs  *syncBuffer
 }
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, logs := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	w.dispatch = listedProofLog{client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
@@ -96,7 +97,7 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
-	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps}
+	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps, logs: logs}
 }
 
 func lingeringProofRoot() record.Issue {
