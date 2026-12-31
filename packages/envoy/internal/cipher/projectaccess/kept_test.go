@@ -455,7 +455,7 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 	answered.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
 	answered.kindOf(t, keptBob, projectaccess.MemberRestricted, "while Dispatch answers")
 	stalled, stalledCalls := stalledDispatch(t)
-	nothingCounted := func(r *keptRig, when string) {
+	nothingCounted := func(t *testing.T, r *keptRig, when string) {
 		t.Helper()
 		for _, kept := range []string{"full", "restricted", "none", "unreadable"} {
 			if got := r.unchecked(t, kept); got != 0 {
@@ -501,7 +501,7 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("MemberKind(%s) whose caller hung up = %v; want context.Canceled", keptAda, err)
 		}
-		nothingCounted(r, "after a read whose caller hung up")
+		nothingCounted(t, r, "after a read whose caller hung up")
 	})
 
 	t.Run("caller-canceled-the-direct-read", func(t *testing.T) {
@@ -522,7 +522,7 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || !errors.Is(err, dispatchread.ErrNoAnswer) {
 			t.Errorf("the canceled direct read returned %v; want cancellation wrapped in Dispatch's no-answer error", err)
 		}
-		nothingCounted(r, "after canceling a direct read")
+		nothingCounted(t, r, "after canceling a direct read")
 	})
 
 	t.Run("Dispatch refusing the broker's own account is refused, and nothing is counted", func(t *testing.T) {
@@ -530,7 +530,7 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 		if kind, err := r.client.MemberKind(t.Context(), keptAda); !errors.Is(err, dispatchread.ErrBrokerRefused) {
 			t.Fatalf("MemberKind(%s) with Dispatch refusing the broker's account = %q, %v; want ErrBrokerRefused", keptAda, kind, err)
 		}
-		nothingCounted(r, "with Dispatch refusing the broker's account")
+		nothingCounted(t, r, "with Dispatch refusing the broker's account")
 	})
 
 	t.Run("a kind this broker does not know is an answer, kept and refused", func(t *testing.T) {
@@ -539,7 +539,7 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 		if kind, err := r.client.MemberKind(t.Context(), keptAda); !errors.Is(err, projectaccess.ErrUnknownMemberKind) {
 			t.Fatalf("MemberKind(%s) answered an unknown kind = %q, %v; want ErrUnknownMemberKind", keptAda, kind, err)
 		}
-		nothingCounted(r, "after Dispatch answered a kind this broker does not know")
+		nothingCounted(t, r, "after Dispatch answered a kind this broker does not know")
 		keptKind(t, st, keptAda, "guest-of-honour", "an answer naming a kind this broker does not know")
 		dispatch.SetDown(true)
 		r.clock.advance(projectaccess.CacheTTL)
