@@ -2775,12 +2775,22 @@ func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 		nothing = "nothing changes meanwhile"
 		fails   = "a run fails meanwhile"
 		listed  = "a full listing completes the run list meanwhile"
+		passes  = "the merge window passes meanwhile"
+		app     = "5341305"
 	)
-	for _, meanwhile := range []string{nothing, fails, listed} {
+	for _, meanwhile := range []string{nothing, fails, listed, passes} {
 		t.Run(meanwhile, func(t *testing.T) {
-			r, h := newMissedRig(t), missedHead(94)
+			r, h := newMissedRig(t, WithMergeWindowApp(app)), missedHead(94)
+			window := func(id uint64, conclusion, ended string) contracts.CIObservation {
+				run := appRun(h, "merge-window", id, conclusion)
+				run.AppID, run.CompletedAt, run.ObservedAt = app, ended, ended
+				return run
+			}
 			changes := meanwhile != nothing
 			r.record(passedAppRun(h))
+			if meanwhile == passes {
+				r.record(window(300, "failure", "2026-11-19T15:35:00Z"))
+			}
 			if meanwhile == listed {
 				rewriteHeadAsEarlierBuild(t, r.store, h, func(*State) {})
 				r.record(passedAppRun(h))
@@ -2790,6 +2800,13 @@ func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 				switch meanwhile {
 				case fails:
 					r.record(appRun(h, "test", 103, "failure"))
+				case passes:
+					before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+					r.record(window(301, "success", "2026-11-19T15:50:00Z"))
+					if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Hash() != before.Hash() || after.Generation != before.Generation {
+						t.Fatalf("the window's pass took the hash from %s to %s and the generation from %d to %d; want both as they were",
+							before.Hash(), after.Hash(), before.Generation, after.Generation)
+					}
 				case listed:
 					before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 					if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), before.head(), HeadListing{Runs: []contracts.CIObservation{passedAppRun(h)}}); err != nil {

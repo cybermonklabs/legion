@@ -655,7 +655,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		if refused {
 			logger.Error("checks settlement refused",
 				slog.String("error", err.Error()), slog.String("topic", env.Topic), slog.String("sha", state.SHA))
-			if err := store.refuseSettlement(key, state.Claim); err != nil {
+			if err := store.refuseSettlement(key, state); err != nil {
 				logger.Warn("checks refusal not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded

@@ -3271,12 +3271,13 @@ type windowResult struct {
 	status, conclusion string
 }
 
-func (s *Store) refuseSettlement(key string, claim *SettlementClaim) error {
+func (s *Store) refuseSettlement(key string, published State) error {
+	claim, window := published.Claim, s.mergeWindowHash(published)
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt) {
 			return false, nil
 		}
-		if state.Generation == claim.Generation {
+		if state.Generation == claim.Generation && s.mergeWindowHash(*state) == window {
 			state.RefusedHash = claim.Hash
 		}
 		state.Claim = nil

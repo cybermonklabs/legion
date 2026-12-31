@@ -62,8 +62,10 @@ body: |-
   `check_runs`, and where a webhook has written the record the listener keeps asking
   for a read of its result.
   An event past its size limit is refused whole and leaves the head's record open. The
-  record keeps each later result, and the event is tried again once its content changes,
-  so a workflow start that comes after its jobs costs a head with thousands of runs no
-  event. Where a start is missing, the listener asks for a read of GitHub that brings it.
+  record keeps each later result, and the event is tried again once the head's current
+  runs, suites or statuses change, its list of runs becomes whole, or the merge window's
+  result changes, so a workflow start that comes after its jobs costs a head with
+  thousands of runs no event. Where a start is missing, the listener asks for a read of
+  GitHub that brings it.
   The line `checks held a head` names such a head with `event_refused`.
   Workflow-event folding preserves the workflow name for every listed pull request.
