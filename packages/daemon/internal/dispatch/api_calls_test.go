@@ -361,6 +361,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
+	"SealReportLaunch": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.SealReportLaunch(ctx, callIssue, callUUID, 1))
+		},
+		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+	},
 	"CancelReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.CancelReportLaunch(ctx, callIssue, callUUID, 1)

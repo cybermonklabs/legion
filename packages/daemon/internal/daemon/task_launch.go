@@ -637,7 +637,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		retirement, err := w.retireSelectedTaskLaunch(ctx, launch)
-		if err != nil && (launch.ProcessGeneration == 0 || !dispatch.Missing(err)) {
+		if err != nil && !dispatch.Missing(err) {
 			return err
 		}
 		if retirement.Receipt != nil {
@@ -904,7 +904,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
-	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
+	passed, err := w.sealPassedTaskLaunches(ctx, attempt, launch)
+	if passed.Receipt != nil {
+		if w.life != nil {
+			go w.wakeTaskObservation(w.life, snapshot.Issue)
+		}
+		return nil
+	}
+	var confirmed report.Confirmation
+	if err == nil {
+		confirmed, err = confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
+	}
 	var refusal taskLaunchRefusal
 	if errors.As(err, &refusal) {
 		w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
