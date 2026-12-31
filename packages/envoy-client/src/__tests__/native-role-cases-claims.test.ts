@@ -535,9 +535,11 @@ describe("claims", () => {
       expect(isFree(bench)).toBe(false);
       if (isUnavailable) bench.service.plan("read", { answer: { raw: UNAVAILABLE } });
       bench.forgetAsked().program.comeBack();
-      await bench.run(HOUR);
+      await bench.run(5 * MINUTE);
       expect(isFree(bench)).toBe(true);
       expect(bench.asked("read").length).toBeLessThan(isUnavailable ? 4 : 3);
+      await bench.forgetAsked().run(HOUR);
+      expect(Math.min(...waits(bench.askedAt("read")))).toBeGreaterThanOrEqual(5 * MINUTE);
     }
   });
 

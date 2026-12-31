@@ -616,6 +616,44 @@ describe("answers that cross", () => {
     expect(holdOf(bench)?.session).toBe(SESSION);
   });
 
+  for (const by of ["handed back", "in the name of another process of this session"] as const) {
+    for (const isAskedAgain of [false, true]) {
+      test(`section 2: a refusal ${by} keeps the wish open, and an older look at another session ends it no more${isAskedAgain ? ", also with a second claim before its answer" : ""}`, async () => {
+        const isHandedBack = by === "handed back";
+        const bench = await idle();
+        bench.random = 0.99;
+        bench.service.plan("claim", { request: "lost" });
+        bench.program.mail.want(REVIEWER);
+        await bench.run(0.2);
+        bench.service.give("reviewer", OTHER_SESSION);
+        bench.service.plan("read", { answer: { lateBy: 5_050 } });
+        void bench.program.mail.holder(REVIEWER);
+        await bench.run(5);
+        expect(bench.asked("read")).toHaveLength(1);
+        free(bench);
+        if (isHandedBack) {
+          bench.service.give("reviewer", THIRD_SESSION);
+          bench.service.handBack("reviewer");
+        } else bench.service.give("reviewer", SESSION, "process-0");
+        await bench.run(4.85);
+        const pending = isHandedBack ? `${PENDING} with ${THIRD_SESSION}` : PENDING;
+        expect(bench.hears()).toEqual([pending]);
+        if (isAskedAgain) {
+          bench.service.plan("claim", told(1));
+          bench.program.mail.want(REVIEWER);
+        }
+        const isAnswered = bench.asked("read").length;
+        await bench.run(0.1);
+        expect([isAnswered, bench.asked("read").length]).toEqual([1, 1]);
+        expect(losses(bench.hears())).toEqual([]);
+        free(bench);
+        await bench.run(6 * MINUTE);
+        expect(bench.hears().at(-1)).toBe(HELD);
+        expect(holdOf(bench)).toMatchObject({ session: SESSION, process: "process-1" });
+      });
+    }
+  }
+
   test("K13, 24: the hold ends with claim_again, the first try is refused without a name, the second wins, and the host hears nothing", async () => {
     const bench = await heldWithOpen("m1");
     const epoch = epochOf(bench);

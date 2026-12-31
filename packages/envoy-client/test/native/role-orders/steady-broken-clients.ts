@@ -15,7 +15,8 @@ interface BrokenSteadyClient {
 
 const WAKES_EACH_MS = 500;
 const SHORT_MS = 5_000;
-const NO_ROW = { length: 0, at: Number.NEGATIVE_INFINITY };
+const NEVER = Number.NEGATIVE_INFINITY;
+const NO_ROW = { length: 0, at: NEVER };
 
 const keeps =
   (change: Change): Breaks =>
@@ -75,7 +76,31 @@ const USUAL = {
   word: "handled",
 } as const;
 
+const LET_GO = { ...USUAL, start: "the host has let the role go" } as const;
+
 export const BROKEN_STEADY_CLIENTS: Readonly<Record<string, BrokenSteadyClient>> = {
+  "looks with each heartbeat at a role that the host has given up": {
+    breaks: keeps((after) => ({ ...after, lookedAt: NEVER })),
+    steady: { ...LET_GO, answers: { release: ["done"], read: ["nobody, newest"] } },
+    fault: "a slow look goes before its time",
+  },
+  "looks no more after the 12 minutes at a role that the host has given up": {
+    breaks: keeps((after) => ({ ...after, slowLookAt: NEVER })),
+    steady: { ...LET_GO, answers: { release: ["done"], read: ["nobody, newest", "nothing"] } },
+    fault: "not one slow look goes with a heartbeat that owes it",
+  },
+  "tells the host each holder of a role that it has given up": {
+    breaks: handsOver(({ name, host, send }) => ({
+      send: (request, answer) =>
+        send(request, (given) => {
+          answer(given);
+          if (given.result !== "lease" || given.holder === null) return;
+          host.tell(name, { kind: "lost", holder: given.holder.session });
+        }),
+    })),
+    steady: { ...LET_GO, answers: { release: ["done"], read: ["another session, higher"] } },
+    fault: "the host hears something of a role that it has given up",
+  },
   "takes a minute in which it repeated a claim for a quiet one": {
     breaks: keeps((after, before) => {
       const isSameRow = after.streak.length === before.streak.length;
