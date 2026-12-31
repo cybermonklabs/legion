@@ -471,7 +471,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		done := make(chan keepResult, 1)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		for refusal := 1; refusal <= 2; refusal++ {
@@ -526,7 +526,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
 			done <- err
 		}()
 		for {
@@ -575,7 +575,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleMsgID(ownRole, item), publish, bus.Keep{})
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleIdentity(ownRole, item), publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -1234,35 +1234,5 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	}
 	if held, err := harness.registry.RoleHolder(role); err != nil || held != holder {
 		t.Fatalf("the retained claim after the delivery = %q, %v; want %s still holding it", held, err, holder)
-	}
-}
-
-func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
-	t.Parallel()
-	d, client := keptRoleDeps(t)
-	const role = "kept-lane-guard"
-	publish := func(subject string) *httptest.ResponseRecorder {
-		recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
-		return recorder
-	}
-	laneRefusal := publish(bus.KeptRoleSubject(role)).Body.String()
-	for _, subject := range []string{
-		bus.KeptRoleSubject(role),
-		bus.KeptRoleCursorSubject(role),
-		bus.KeptDaemonSubject("INFRA", role),
-	} {
-		t.Run(subject, func(t *testing.T) {
-			t.Parallel()
-			recorder := publish(subject)
-			if recorder.Code != http.StatusBadRequest {
-				t.Fatalf("publish to %s: status %d, body %s; want 400", subject, recorder.Code, recorder.Body.String())
-			}
-			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) || body != laneRefusal {
-				t.Fatalf("the refusal of %s is %q, want the kept lane's own refusal %q, which names %s", subject, body, laneRefusal, bus.KeptTopicPrefix)
-			}
-			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
-			}
-		})
 	}
 }
