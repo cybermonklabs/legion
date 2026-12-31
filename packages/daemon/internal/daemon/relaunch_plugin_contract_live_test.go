@@ -183,7 +183,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 		// no unfinished task makes the daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80), which
 		// would stop the claim the row relaunches. So its task merges its own work, as Dispatch takes an implementer's
 		// task that no other task needs (envoy dispatch/workflowstore/task_dependency_graph.go:89-102): such a task
-		// stays unfinished from its report until Dispatch shows its merge delivered (task_reconcile.go:2813-2817).
+		// stays unfinished from its report until Dispatch shows its merge delivered (internal/daemon/task_reconcile.go:2813-2817).
 		MergingRole: claim.RoleImplementer,
 		BeforeBoot:  l.beforeBoot,
 	}, nil,
