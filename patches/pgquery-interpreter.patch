@@ -1,0 +1,5 @@
+--- a/parser/parser_wazero.go
++++ b/parser/parser_wazero.go
+@@ -39,1 +39,1 @@
+-	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
++	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter().
