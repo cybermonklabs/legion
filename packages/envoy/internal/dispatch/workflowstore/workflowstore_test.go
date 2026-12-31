@@ -1075,6 +1075,13 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
 				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
 		}
+		if pair.workflow == "workflow_tuples" {
+			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })
+			if at < 0 {
+				t.Fatalf("workflow_tuples carries no index of its block owners: %v", workflow.indexes)
+			}
+			workflow.indexes = slices.Delete(workflow.indexes, at, at+1)
+		}
 		if !slices.Equal(workflow.indexes, wantIndexes) {
 			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair.workflow, workflow.indexes, wantIndexes)
 		}

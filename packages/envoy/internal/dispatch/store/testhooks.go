@@ -216,7 +216,7 @@ func observeRequestViewer(ctx context.Context, tx pgx.Tx, sql string) (pgx.Tx, e
 	}
 	state, err := scanRequestViewerState(tx.QueryRow(ctx, requestViewerStateSQL), sql)
 	if err != nil {
-		rollbackBounded(ctx, tx)
+		RollbackDetached(ctx, tx)
 		return nil, err
 	}
 	observe(ctx, state)
@@ -407,8 +407,8 @@ func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 // are not on search_items valid, ready and live, which is when a search of the present can read
 // them: none where every one is built (the zero set), and every one where search_items is not
 // there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
-// leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
-// one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
+// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
+// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
