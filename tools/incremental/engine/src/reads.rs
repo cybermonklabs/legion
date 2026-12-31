@@ -31,6 +31,9 @@ type Above = Option<Rc<[MakerNo]>>;
 /// A unit, and those from which it reads.
 pub type ReadsFrom = (String, BTreeSet<String>);
 
+/// The units from which each unit reads, each with whether the plug-in says that it writes there ([`Unit::writes`]).
+pub type WhoReads = BTreeMap<String, BTreeMap<String, bool>>;
+
 /// What was worked out of a question.
 #[derive(Default)]
 struct Compared {
@@ -337,7 +340,7 @@ impl Reads {
         makers: impl Iterator<Item = &'u str>,
         touched: &BTreeMap<String, Vec<PathBuf>>,
         rests: &Rests<impl Fn(&str) -> Option<AskerNo>>,
-    ) -> BTreeMap<String, BTreeMap<String, bool>> {
+    ) -> WhoReads {
         self.take_all(store, world, makers);
         touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
         units.iter().for_each(|unit| self.take_writes(world, unit));

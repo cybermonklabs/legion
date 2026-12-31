@@ -355,6 +355,8 @@ A run of a unit takes nothing away, so what an older result left stays too where
 While such a file is there and is as that result left it, no result is kept of a unit that opened it, looked for it or listed a directory above it.
 That unit runs each time, its reason names the file and the unit that left it, and that ends once somebody deletes the file.
 So it is also where the unit still writes the file and does not name it as an output any more: name it.
+A unit that uses what such a unit makes is kept all the same, since that comes out the same each time, and what comes from the file is in its result too.
+No line names that unit, so the reason of the one that runs says `what is built from it rests on that file too`; once somebody deletes the file, both are as from nothing.
 Once an older result of that unit is put back, the engine takes such a file away, since a result named it, and whoever reads it finds nothing there.
 Where such a file lies in a directory that another unit has as a whole, it stays, since that unit did not empty its directory, and it counts all the same.
 So does a link that another unit left, in such a directory or at the path of an output, where a unit writes through it: no result with that link is kept until somebody deletes it.

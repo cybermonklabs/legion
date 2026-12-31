@@ -19,7 +19,7 @@ use crate::place::{Below, Search};
 use crate::plugin::{Event, OutOfDate, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
-use crate::reads::{Places, Reads, ReadsFrom, Rests};
+use crate::reads::{Places, Reads, ReadsFrom, Rests, WhoReads};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::say;
 use crate::store::{ENGINE, LOOKED_AT, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
@@ -242,6 +242,10 @@ pub struct Engine<'a> {
     made_in_run: HashMap<String, BTreeSet<String>>,
     /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
     listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
+    /// From which units each of these turned out to read, by who lists them, as [`Engine::reads`] gave it.
+    read_from: BTreeMap<Option<String>, WhoReads>,
+    /// What [`Engine::is_used`] found of a unit since a list came last.
+    used: RefCell<BTreeMap<String, bool>>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
     load: Option<load::State>,
     /// What units see and use in part.
@@ -774,6 +778,8 @@ impl<'a> Engine<'a> {
             made_now: HashMap::new(),
             made_in_run: HashMap::new(),
             listed: BTreeMap::new(),
+            read_from: BTreeMap::new(),
+            used: RefCell::default(),
             load: None,
             lists: Lists::default(),
             loaded: Vec::new(),
@@ -1908,14 +1914,30 @@ impl<'a> Engine<'a> {
         self.store.meet(units);
     }
 
+    /// Keeps this for the units that this one lists, or the project ([`Engine::is_used`]).
+    pub(crate) fn note_reads(&mut self, maker: Option<&str>, reads: WhoReads) {
+        self.read_from.insert(maker.map(str::to_owned), reads);
+        self.used.take();
+    }
+
+    /// Whether another unit uses what this one makes: it needs it, or turned out to read it. This goes through all units, so it is
+    /// asked only of one that runs for what was left ([`Engine::rests_on_left`]).
+    fn is_used(&self, unit: &str) -> bool {
+        if let Some(known) = self.used.borrow().get(unit) {
+            return *known;
+        }
+        let mut units = self.listed.values().flat_map(|(_, units)| units.iter());
+        let mut read = self.read_from.values().flatten().filter(|(by, _)| *by != unit);
+        let is =
+            units.any(|one| one.needs.iter().any(|need| need == unit)) || read.any(|(_, of)| of.contains_key(unit));
+        self.used.borrow_mut().insert(unit.to_owned(), is);
+        is
+    }
+
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
     /// all these units say what each makes, and the plug-in where each writes. Every result counts that a decision can use,
     /// since an older one can come back. Each with whether the plug-in says that it writes there ([`Reads::of`]).
-    pub fn reads<'u>(
-        &mut self,
-        units: &[Unit],
-        makers: impl Iterator<Item = &'u str>,
-    ) -> Result<BTreeMap<String, BTreeMap<String, bool>>> {
+    pub fn reads<'u>(&mut self, units: &[Unit], makers: impl Iterator<Item = &'u str>) -> Result<WhoReads> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
@@ -5112,9 +5134,15 @@ impl<'a> Engine<'a> {
         let (unit, what) = file.or_else(|| self.doubted_dirs.get(at).map(|unit| (unit, "directory")))?;
         let (unit, path) = (unit.clone(), self.shown(at));
         let or = if self.missing.contains(&unit) { " or declares it as an input" } else { "" };
+        // It makes the same again while that is there. So a unit that uses what it makes is kept, and has no line of its own.
+        let too = if self.is_used(&record.unit) {
+            format!("; what is built from it rests on that {what} too")
+        } else {
+            String::new()
+        };
         let why = format!(
             "it looked where {path} is, which a result of {unit} left and which may not be there from nothing; it runs each \
-             time until somebody deletes that {what}{or}"
+             time until somebody deletes that {what}{or}{too}"
         );
         Some(Excluded::new(NotUsed::LeftBehind { path, unit }, why))
     }

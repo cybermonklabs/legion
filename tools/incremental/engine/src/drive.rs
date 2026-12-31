@@ -394,6 +394,7 @@ fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[Str
     }
     let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     plan.add(maker, &units, &reads, is_wanted)?;
+    engine.note_reads(maker, reads);
     Ok(units)
 }
 

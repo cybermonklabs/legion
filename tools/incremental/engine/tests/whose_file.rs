@@ -1610,6 +1610,48 @@ fn nothing_is_kept_that_rests_on_what_a_unit_left_that_was_not_put_back() {
     }
 }
 
+/// `read` opens what `make` left. It runs each time and makes the same again, so `last`, which is built from that, is kept with what comes
+/// from the file, and has no line. The reason of `read` says that, in a run and in a status, where somebody uses what it makes: who needs
+/// it, or who only turned out to read it. Where nobody does, it says nothing of it. Once somebody deletes the file, both are right.
+#[test]
+fn a_unit_that_reads_what_was_left_says_that_what_is_built_from_it_rests_on_that_too() {
+    for (last, needed, is_used) in
+        [("reads found", true, true), ("reads found", false, true), ("reads far/x", false, false)]
+    {
+        let scratch = Scratch::new();
+        scratch.write("far/x", "somebody's");
+        let needs = [("read", "make")].into_iter().chain(needed.then_some(("last", "read"))).collect();
+        let says = Says { needs, ..Says::new(&scratch) };
+        let last = format!("last 1 {last}");
+        let units = |make: &'static str| [("make", make), ("read", "read 1 reads out/b"), ("last", &*last)];
+        says.drive(&units("out/b"), &[]);
+        says.drive(&units("out/a"), &[]);
+        let line = "it runs each time until somebody deletes that file";
+        let too = "; what is built from it rests on that file too";
+        for _ in 0..2 {
+            let ends = says.drive(&units("out/a"), &[]);
+            assert_eq!(words(&ends), "last kept, make kept, read ran", "{last}, needs it: {needed}");
+            let status = says.status(&units("out/a"));
+            for why in [format!("{:?}", ends["read"]), format!("{:?}", status["read"])] {
+                assert!(why.contains(line), "{last}, needs it: {needed}: {why}");
+                assert_eq!(why.contains(&format!("{line}{too}")), is_used, "{last}, needs it: {needed}: {why}");
+            }
+        }
+        fs::remove_file(scratch.path("out/b")).unwrap();
+        let does = if is_used { "ran" } else { "kept" };
+        assert_eq!(
+            words(&says.drive(&units("out/a"), &[])),
+            format!("last {does}, make kept, read ran"),
+            "{last}, deleted"
+        );
+        assert_eq!(
+            words(&says.drive(&units("out/a"), &[])),
+            "last kept, make kept, read kept",
+            "{last}, deleted, once more"
+        );
+    }
+}
+
 /// `read` has two results with the same output. By the older one it would be kept, but for the file that `make` left. The newer one saw
 /// another file there. The run says the file that was left, which ends that it runs, and not what changed since the newer one.
 #[test]
