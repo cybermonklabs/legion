@@ -262,6 +262,7 @@ type RequestEnd struct {
 	TurnStart      *time.Time
 	StartRow       int64
 	StartAttempt   string
+	Starts         *uint64
 }
 
 type RequestFreshSession struct {

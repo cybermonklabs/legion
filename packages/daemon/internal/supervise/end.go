@@ -13,6 +13,9 @@ import (
 
 var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end cuts off no turn")
 
+// ErrStartedSince is the refusal of an end that names a start of the claim older than its newest one.
+var ErrStartedSince = wait.New("the claim has begun another start since this end was decided")
+
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
 var errTreeLeft = errors.New("the claim starts in another tree than the one this end was decided in")
@@ -26,6 +29,10 @@ func endFenced(c Claim, request RequestEnd) bool {
 	}
 	at := request.TurnStart
 	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
+}
+
+func startedSince(request RequestEnd, now uint64) bool {
+	return request.Starts != nil && *request.Starts != now
 }
 
 func (m *Machine) leftTree(request RequestEnd, now string) bool {

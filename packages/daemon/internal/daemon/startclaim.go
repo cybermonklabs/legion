@@ -77,7 +77,7 @@ func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issu
 func endClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestEnd) (supervise.Claim, error) {
 	err := machine.Handle(ctx, request)
 	var refused *supervise.RefusedError
-	if err != nil && !errors.Is(err, supervise.ErrInTurn) && !errors.As(err, &refused) {
+	if err != nil && !errors.Is(err, supervise.ErrInTurn) && !errors.Is(err, supervise.ErrStartedSince) && !errors.As(err, &refused) {
 		return supervise.Claim{}, fmt.Errorf("end the session of claim %s (%s): %w", request.Claim, request.Reason, err)
 	}
 	return machine.Claim(), nil

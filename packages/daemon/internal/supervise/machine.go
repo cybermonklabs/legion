@@ -475,6 +475,7 @@ type Deps struct {
 	Worker                   func(context.Context) context.Context
 	BoundWrite               func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 	BeforeStartCut           func(ctx context.Context, request RequestEnd)
+	AfterStartCut            func(ctx context.Context, request RequestEnd)
 	BeforeProcessStart       func(ctx context.Context, c Claim)
 	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
 	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
@@ -652,6 +653,7 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	cancelRow             int64
+	starts                uint64
 	startTree             string
 	startStopped          bool
 	startGeneration       uint64
@@ -932,6 +934,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		cut, err := m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt,
 			func() error {
+				if startedSince(request, m.starts) {
+					return ErrStartedSince
+				}
 				if m.leftTree(request, m.startTree) {
 					return errTreeLeft
 				}
@@ -945,6 +950,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		if cut {
 			startCancelled(ctx)
+			if m.deps.AfterStartCut != nil {
+				m.deps.AfterStartCut(ctx, request)
+			}
 		}
 	}
 	if request, stopping := ev.(RequestStop); stopping && request.Asked && askedByHolder(ev) {
@@ -1015,6 +1023,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
+	}
+	if request, ending := ev.(RequestEnd); ending && startedSince(request, m.Starts()) {
+		return ErrStartedSince
 	}
 	m.repair(ctx)
 	if m.refusal != nil {
@@ -2913,9 +2924,20 @@ func (m *Machine) launchFailureCause(err error) FailureCause {
 	return cause
 }
 
+var startNumber atomic.Uint64
+
+// Starts numbers the newest start of the claim's process, and is 0 where this machine has begun none. No two starts
+// of one daemon share a number, so a machine made again for the claim never shows one of its predecessor's.
+func (m *Machine) Starts() uint64 {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	return m.starts
+}
+
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
+	m.starts = startNumber.Add(1)
 	m.cancelStart, m.cancelRow, m.startTree, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, m.claim.Tree, false, 0
 	m.startMu.Unlock()
 	return starting, func() {

@@ -3166,6 +3166,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
+	starts, err := r.startsSeen(row, payload)
+	if err != nil {
+		return err
+	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
@@ -3199,7 +3203,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.PodUID != "" || payload.TurnStart != nil {
 			return nil
 		}
-		return r.stopInLeftTree(ctx, row, payload, issue, token)
+		return r.stopInLeftTree(ctx, row, payload, issue, token, starts)
 	}
 	if payload.Op == "retire_look" {
 		return r.retireLookTask(ctx, row, payload, issue, token)
@@ -3714,9 +3718,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release, Starts: starts}
 		if err := machine.Handle(ctx, end); err != nil {
-			if errors.Is(err, supervise.ErrInTurn) {
+			if errors.Is(err, supervise.ErrInTurn) || errors.Is(err, supervise.ErrStartedSince) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
 			}
 			return fmt.Errorf("end claim %s: %w", token, err)
@@ -3948,7 +3952,22 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	return "", true, nil
 }
 
-func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
+func (r *outbox) startsSeen(row record.OutboxRow, payload record.SuperviseRequest) (*uint64, error) {
+	if payload.Op != "end_session" && payload.Op != "step_stop" {
+		return nil, nil
+	}
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
+	if err != nil {
+		return nil, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	var seen uint64
+	if machine, found := r.supervisor.Machine(token); found {
+		seen = machine.Starts()
+	}
+	return &seen, nil
+}
+
+func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, starts *uint64) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
 		may, err := r.trees.StoredClaimMayRunIn(ctx, token, payload.Tree)
@@ -3965,7 +3984,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 		return nil
 	}
 	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
-		CutsTurn: payload.CutsTurn, Release: payload.Release})
+		CutsTurn: payload.CutsTurn, Release: payload.Release, Starts: starts})
 	if err != nil {
 		return err
 	}

@@ -121,6 +121,9 @@ So the move itself, a hand-over, an orphan carry or an adoption, queues a stop o
 Every row of the old tree serves an earlier generation, but such a stop or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come: a claim stored with no machine of this daemon's, which a stopped daemon, or a daemon of an earlier release during an upgrade, left in the store.
 The cleanup waits on every claim still running in its tree, so a claim that no stop reached would hold it, and the old root's next run with it, until the new tree started the issue, which a carried child held on a blocker or behind the admission cap does not do.
 When the stop completes as the row runs, it makes the old tree's close rows due at once (`stopInLeftTree`, `internal/daemon/outbox.go`); a stop that waits for a turn's end is instead picked up at the close row's next retry, at most 64 seconds on.
+A stop's row reads the claim's newest start before it reads the issue (`startsSeen`), and its end is refused once the claim has begun another start.
+A start in the new tree begins only after the move has committed, so a row that has seen that start reads the moved issue, and a row that has not seen it does not end the worker's run in the new tree.
+A refused row waits for its next run, which reads both anew.
 Such a row releases nothing of the old tree itself: the deletes of the old tree's Sandboxes run on the close rows of the issues still in that tree, so the carried issue's lane, and its new tree's start on it, do not wait behind them.
 Nor does a start of the new tree launch anything while a claim of the issue still runs a process in another tree:
 the start stops that claim itself and waits on its backoff, charging nothing, until the claim has stopped (`stopElsewhere`).
