@@ -257,6 +257,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_check_steps_memory_test": [
         "TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum",
     ],
+    "telemetry_containers_visit_lists_test": [
+        "TestTheVisitListsGiveTheFormerViewsRows",
+    ],
     "telemetry_containers_1_test": [
         "TestStoreFixtureResetsTheDatabaseAndStreams",
     ],
@@ -499,6 +502,7 @@ _PART_BUDGETS = {
     "telemetry_containers_check_steps_memory_test": ("small", 60),
     "telemetry_containers_check_steps_next_test": ("small", 60),
     "telemetry_containers_check_steps_public_test": ("small", 60),
+    "telemetry_containers_visit_lists_test": ("small", 60),
     "telemetry_containers_ci_stale_open_test": ("small", 60),
     "telemetry_containers_ci_unknown_attempt_test": ("small", 60),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
@@ -634,6 +638,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_check_steps_memory_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_steps_next_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_steps_public_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_visit_lists_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_marker_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_receipts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_stale_open_test": _MIGRATED_CLICKHOUSE,
@@ -773,6 +778,7 @@ go_test(
         "repository_ci_test.go",
         "review_rounds_test.go",
         "snapshot_update_test.go",
+        "stage_visit_lists_test.go",
         "stage_visits_next_check_test.go",
         "store_schema_test.go",
         "store_test.go",

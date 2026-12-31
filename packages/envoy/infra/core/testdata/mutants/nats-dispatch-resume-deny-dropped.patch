@@ -6,10 +6,7 @@
 # must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/containment/resume/callout-dispatch
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -642,7 +642,7 @@
- 	return built(Permissions{
- 		Publish:     publish,
- 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+@@ -692,4 +692,4 @@
 -		PublishDeny: append(listener.PublishDeny, resumeLane),
 +		PublishDeny: listener.PublishDeny,
  	})

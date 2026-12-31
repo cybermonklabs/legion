@@ -49,6 +49,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
 	"KV_envoy_privacy_answer":     "STORE",
+	"KV_envoy_waiting_items":      "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -861,6 +862,18 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	require.ElementsMatch(t, contained, moves)
 	for _, m := range moves {
 		require.NotEqual(t, SourceGlobal, m.From)
+	}
+}
+
+func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
+	t.Parallel()
+	for stream, account := range containmentHolders {
+		require.Equal(t, "$G", HolderAt(StepNone, stream), "%s with no layout", stream)
+		require.Equal(t, "JETSTREAM", HolderAt(StepFirstHold, stream), "%s at the first hold", stream)
+		require.Equal(t, account, HolderAt(StepContainment, stream), "%s at the containment cut", stream)
+	}
+	for _, step := range []Step{StepNone, StepFirstHold, StepContainment} {
+		require.Empty(t, HolderAt(step, "KV_undeclared"), "an undeclared stream at step %q", step)
 	}
 }
 

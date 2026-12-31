@@ -154,16 +154,23 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
+var waitingItemsPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+	"$KV.envoy_waiting_items.>",
+	"$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
+}
+
 var presencePublish = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_presence",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
 	"$KV.envoy_presence.*.*",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, []string{"dispatch.session-access.v1"}, consumerRepairsPublish, presencePublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, []string{"dispatch.session-access.v1"}, consumerRepairsPublish, waitingItemsPublish, []string{"_INBOX_envoy._waiting_edge.*.>"}, presencePublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*", "envoy.roles.v1.successors.listener.example-host-a")
 
-var listenerSubscribe = append([]string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>"}, accountReplies("example-host-a")...)
+var listenerSubscribe = append([]string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>", "_INBOX_envoy._waiting_items.>", "envoy.waiting.edge.*.v1 envoy-waiting-edge"}, accountReplies("example-host-a")...)
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 

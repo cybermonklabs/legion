@@ -733,7 +733,7 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 		waits   bool
 	}{
 		{"the last one, which the holder has already", bustest.LastRead, bus.KeptRoleSubject(passRole), false},
-		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">", true},
+		{"the next one, where the last one can be read", bustest.SequenceRead, "", true},
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -772,7 +772,7 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 		subject string
 	}{
 		{"the last one", bustest.LastRead, bus.KeptRoleSubject(passRole)},
-		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">"},
+		{"the next one, where the last one can be read", bustest.SequenceRead, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -826,7 +826,7 @@ func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *te
 		drained bool
 	}{
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), true},
-		{"the next kept message", bustest.NextRead, bus.KeptTopicPrefix + ">", false},
+		{"the next kept message", bustest.SequenceRead, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

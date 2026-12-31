@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -408,6 +410,26 @@ func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testin
 	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the lane holds %d messages, want none", len(copies))
+	}
+}
+
+func TestASendHandedOverPastTheFinishedBodyLimitIsRefusedAndCountedOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	met := metrics.New()
+	rig.deps.finishedBodyLimit, rig.deps.finishedBodyRefused = true, newFinishedBodyRefusedCounter(met)
+	item := passEnvelope(passRole, "agent", passSender, "finished-"+id.New(), "past the limit")
+	item.Payload = strings.Repeat("p", copyrules.MaxFinishedBody)
+	request := passOf(t, passSession(passSender, "INFRA"), item)
+	if size, limit := len(encodedPass(t, request)), int(rig.service.MaxPayload()); size > limit {
+		t.Fatalf("the hand-over has %d bytes, over the server's limit of %d", size, limit)
+	}
+	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
+	if count := counterValue(t, string(met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); count != 1 {
+		t.Errorf("%s reads %d, want 1", finishedBodyRefusedMetric, count)
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %d messages, want none", len(copies))
 	}
 }
 
@@ -1229,7 +1251,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
 		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
 		rig.logsRead = rig.harness.logs.Len()
-		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		reads.Fail(bustest.SequenceRead, "", -1)
 		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
 		reads.Heal()
 		rig.one(t, bus.KeptRoleSubject(passRole))
