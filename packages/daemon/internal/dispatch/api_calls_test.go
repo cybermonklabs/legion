@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -324,8 +325,10 @@ var documentedCalls = map[string]documentedCall{
 }
 
 var rawValues = map[string]reflect.Type{
+	"CommentReadV2.deleted_at":         reflect.TypeFor[*time.Time](),
 	"IssueCloseState.close_request_id": reflect.TypeFor[*string](),
 	"IssueReadV2.created_at":           timeType,
+	"IssueReadV2.parent":               reflect.TypeFor[*string](),
 	"IssueReadV2.resolved_priority":    reflect.TypeFor[*int](),
 	"TaskImportContinuation":           reflect.TypeFor[dispatch.TaskImportContinuation](),
 	"TaskWorkflowImport":               reflect.TypeFor[dispatch.TaskWorkflowImport](),
@@ -384,8 +387,10 @@ var fieldExceptions = map[exception]map[string][]string{
 		"one of the two answers of the route has it": {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
 	},
 	nullReadsAsZero: {
-		"no close is refused with an empty code": {"IssueCloseRecord code"},
-		"no disposition is empty":                {"IssueCloseState disposition"},
+		"no close is refused with an empty code":                             {"IssueCloseRecord code"},
+		"no disposition is empty":                                            {"IssueCloseState disposition"},
+		"legion tree-waits refuses a comment of no issue as another issue's": {"CommentReadV2 issue_key"},
+		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
 		"the daemon makes the list before it fills it":         {"TaskOpenInput ended"},
@@ -403,9 +408,26 @@ const (
 	untilExported  = "Dispatch does not export its type yet"
 )
 
+var documentedCommandReads = map[string]documentedCall{
+	"tree-waits issue": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(dispatch.ReadPath[dispatch.TreeIssue](ctx, c, dispatch.TreeIssuePath(callIssue)))
+		},
+		routes: []string{"GET /api/v2/issues/{key}"},
+	},
+	"tree-waits comment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(dispatch.ReadPath[dispatch.TreeNote](ctx, c, dispatch.TreeNotePath(callUUID)))
+		},
+		routes: []string{"GET /api/v2/comments/{id}"},
+	},
+}
+
 var ownStructs = map[string][]string{
 	holdsActor: {
 		"dispatch.Actor",
+		"dispatch.TreeIssue",
+		"dispatch.TreeNote",
 		"dispatch.WorkflowAsk",
 		"dispatch.WorkflowAskResolution",
 		"dispatch.WorkflowPeople",
@@ -573,8 +595,10 @@ func (n *namedExceptions) check(t *testing.T) {
 func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	document, named := readAPIDocument(t), nameExceptions(t)
 	document.named = named
-	for _, name := range slices.Sorted(maps.Keys(documentedCalls)) {
-		t.Run(name, func(t *testing.T) { checkCall(t, document, named, documentedCalls[name]) })
+	for _, calls := range []map[string]documentedCall{documentedCalls, documentedCommandReads} {
+		for _, name := range slices.Sorted(maps.Keys(calls)) {
+			t.Run(name, func(t *testing.T) { checkCall(t, document, named, calls[name]) })
+		}
 	}
 	named.check(t)
 }

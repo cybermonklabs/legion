@@ -192,10 +192,10 @@ func TestParseTreePullManagedUser(t *testing.T) {
 
 func TestTreeWaitsMembershipLimit(t *testing.T) {
 	t.Parallel()
-	q := treeWaitQuery{issues: make(map[string]*treeIssue)}
+	q := treeWaitQuery{issues: make(map[string]*dispatch.TreeIssue)}
 	for n := 1; n <= 13; n++ {
 		key := fmt.Sprintf("EX-%d", n)
-		q.issues[key] = &treeIssue{Key: key, Parent: json.RawMessage(fmt.Sprintf(`"EX-%d"`, n+1))}
+		q.issues[key] = &dispatch.TreeIssue{Key: key, Parent: json.RawMessage(fmt.Sprintf(`"EX-%d"`, n+1))}
 	}
 	report := q.report("EX-13", "EX-1", "", "", "", "", nil)
 	if report.Membership != "unknown" || report.Wait.State != "unknown" || !strings.Contains(report.Wait.Reason, "12") {
