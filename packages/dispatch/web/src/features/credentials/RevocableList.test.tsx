@@ -572,15 +572,17 @@ for (const section of sections) {
   });
 }
 
-for (const [when, says] of [
-  ["first", "Couldn't load grants."],
-  ["later", "Could not refresh the grants. Showing what was last loaded."],
+for (const [when, answer, says] of [
+  ["first", null, "Couldn't load grants."],
+  ["later", null, "Could not refresh the grants. Showing what was last loaded."],
+  ["first", {}, "Couldn't load grants."],
+  ["later", { grants: "none" }, "Could not refresh the grants. Showing what was last loaded."],
 ] as const) {
-  test(`Live grants: a ${when} answer that is broken counts as no answer`, async () => {
+  test(`Live grants: a ${when} answer that is broken counts as no answer: ${JSON.stringify(answer)}`, async () => {
     const grants = sections.find(({ heading }) => heading === "Live grants");
     if (grants === undefined) throw new Error("no section of the live grants");
     const stubs = grants.stub(async () => undefined);
-    const broken = () => stubs.readList(Promise.resolve(null as never));
+    const broken = () => stubs.readList(Promise.resolve(answer as never));
     if (when === "first") broken();
     const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
