@@ -31,6 +31,14 @@ EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 # keep
 ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
 
+# keep
+ROLE_ORDERS = [
+    "TestNoOrderOfEventsLosesOrRepeatsARolesMentionBeforeItsCopiesGo",
+    "TestNoOrderOfEventsLosesOrRepeatsARolesMentionThatEndedBeforeItsCopiesGo",
+    "TestNoOrderOfEventsLosesOrRepeatsARolesMentionWhileItsCopiesGo",
+    "TestNoOrderOfEventsLosesOrRepeatsARolesMessage",
+]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -245,7 +253,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY + ROLE_ONCE),
+        anchored(ALONE + EXPECTS_REPLY + ROLE_ONCE + ROLE_ORDERS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
@@ -426,4 +434,18 @@ go_test_part(
             "envoy-role-service": "//packages/envoy/cmd/role-service",
         }.items()
     ])},
+)
+
+# keep
+go_test_part(
+    name = "outbox_role_orders_test",
+    size = "medium",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(ROLE_ORDERS),
+    ],
+    deadline = 280,
+    services = ["postgres"],
+    tags = ["cpu:4"],
 )

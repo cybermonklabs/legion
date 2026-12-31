@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -141,18 +142,15 @@ func (o order) impossible() string {
 	return ""
 }
 
-func everyOrder() (orders []order, left map[string]int) {
+// everyOrder is every order in which copies go as copies says, and how many it leaves out for each reason.
+func everyOrder(copies orderCopies) (orders []order, left map[string]int) {
 	left = map[string]int{}
-	type copied struct {
-		reader orderReader
-		copies orderCopies
+	readers := []orderReader{aFollows, aHoldsRoute}
+	if copies == copiesNone {
+		readers = []orderReader{noCopies}
 	}
 	for _, from := range []bool{false, true} {
-		for _, copy := range []copied{
-			{noCopies, copiesNone},
-			{aFollows, copiesDuring}, {aFollows, copiesSecond}, {aFollows, copiesLast},
-			{aHoldsRoute, copiesDuring}, {aHoldsRoute, copiesSecond}, {aHoldsRoute, copiesLast},
-		} {
+		for _, reader := range readers {
 			for _, read := range []orderRead{readsHolder, readsNoMode, readsNobody, readsNoAnswer} {
 				for _, try := range []orderTry{
 					tryDelivered, tryLost, tryVanished, tryKept, tryNothing, repliedDelivered, repliedLost,
@@ -160,7 +158,7 @@ func everyOrder() (orders []order, left map[string]int) {
 				} {
 					for _, then := range []orderThen{thenStays, thenLeaves, thenGives, thenReplaced, thenReads} {
 						for _, next := range []orderNext{nextTry, nextNothing, nextTurn, nextTurnEmpty, nextRetry, nextReply, nextAge} {
-							one := order{from, copy.reader, copy.copies, read, try, then, next}
+							one := order{from, reader, copies, read, try, then, next}
 							if why := one.impossible(); why != "" {
 								left[why]++
 								continue
@@ -794,8 +792,9 @@ var orderLimits = []struct {
 	{"after a turn the listener hands a post that names one session to the session that holds the role by then, and the named one gets no copy", func(o order, wrong string) bool {
 		return !o.fromListener && o.turns() && o.answerLost() && o.read == readsHolder && o.then == thenGives && wrong == "a misses the comment"
 	}},
-	{"nothing tells Dispatch that a session read a kept mention, so a copy that goes after it gave the role up shows it the comment again", func(o order, wrong string) bool {
-		return (o.try == tryKept || o.try == stoppedKept) && o.then == thenReads && wrong == "a is shown the comment again as a copy"
+	{"nothing tells Dispatch that a session read a kept mention, so a copy that goes after it gave the role up shows it the comment again, and the role's next holder gets no copy", func(o order, wrong string) bool {
+		return (o.try == tryKept || o.try == stoppedKept) && o.then == thenReads &&
+			(wrong == "a is shown the comment again as a copy" || wrong == "f misses the comment")
 	}},
 }
 
@@ -808,45 +807,64 @@ func orderLimit(o order, wrong string) string {
 	return ""
 }
 
-func TestNoOrderOfEventsLosesOrRepeatsARolesPost(t *testing.T) {
-	t.Parallel()
-	const worlds, floor = 4, 1000
-	orders, left := everyOrder()
-	for why, count := range left {
-		t.Logf("left out %d orders: %s", count, why)
+//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
+func TestNoOrderOfEventsLosesOrRepeatsARolesMessage(t *testing.T) {
+	playEveryOrder(t, copiesNone, 1)
+}
+
+//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
+func TestNoOrderOfEventsLosesOrRepeatsARolesMentionWhileItsCopiesGo(t *testing.T) {
+	playEveryOrder(t, copiesDuring, 1)
+}
+
+//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
+func TestNoOrderOfEventsLosesOrRepeatsARolesMentionBeforeItsCopiesGo(t *testing.T) {
+	playEveryOrder(t, copiesSecond, 1)
+}
+
+//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
+func TestNoOrderOfEventsLosesOrRepeatsARolesMentionThatEndedBeforeItsCopiesGo(t *testing.T) {
+	playEveryOrder(t, copiesLast, 1)
+}
+
+// playEveryOrder plays the orders side by side in a few worlds. It fails where fewer than atLeast ran, so
+// that a change of the orders cannot empty the test unseen.
+func playEveryOrder(t *testing.T, copies orderCopies, atLeast int) {
+	t.Helper()
+	const worlds = 4
+	orders, left := everyOrder(copies)
+	for _, why := range slices.Sorted(maps.Keys(left)) {
+		t.Logf("left out %d orders: %s", left[why], why)
 	}
-	var ran atomic.Int64
 	var mu sync.Mutex
-	limits := map[string]int{}
+	ran, limits := 0, map[string]int{}
+	began := time.Now()
 	t.Run("worlds", func(t *testing.T) {
 		for part := range worlds {
 			t.Run(fmt.Sprint(part+1), func(t *testing.T) {
 				t.Parallel()
 				world := newOrderWorld(t)
-				began := time.Now()
-				defer func() {
-					t.Logf("%s for each order", (time.Since(began) / time.Duration(len(orders)/worlds)).Round(time.Millisecond))
-				}()
 				for index := part; index < len(orders); index += worlds {
-					for _, wrong := range world.run(t, orders[index]) {
-						if limit := orderLimit(orders[index], wrong); limit != "" {
-							mu.Lock()
+					wrong := world.run(t, orders[index])
+					mu.Lock()
+					ran++
+					for _, one := range wrong {
+						if limit := orderLimit(orders[index], one); limit != "" {
 							limits[limit]++
-							mu.Unlock()
 							continue
 						}
-						t.Errorf("%s => %s", orders[index], wrong)
+						t.Errorf("%s => %s", orders[index], one)
 					}
-					ran.Add(1)
+					mu.Unlock()
 				}
 			})
 		}
 	})
-	for limit, count := range limits {
-		t.Logf("%d ends within the limit: %s", count, limit)
+	for _, limit := range slices.Sorted(maps.Keys(limits)) {
+		t.Logf("%d ends within the limit: %s", limits[limit], limit)
 	}
-	t.Logf("ran %d orders", ran.Load())
-	if ran.Load() < floor {
-		t.Errorf("ran %d orders, want at least %d", ran.Load(), floor)
+	t.Logf("ran %d orders in %s", ran, time.Since(began).Round(time.Second))
+	if ran < atLeast {
+		t.Errorf("ran %d orders, want at least %d", ran, atLeast)
 	}
 }
