@@ -120,7 +120,6 @@ func (s *SessionConsumers) DeleteHandedOver(ctx context.Context, sessionID strin
 		return deleted, err
 	}
 	s.forgetStart(name)
-	s.forgetEnd(endOf{sessionID: sessionID})
 	return deleted, nil
 }
 
