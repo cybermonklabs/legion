@@ -22,7 +22,7 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	subjects := map[string][]string{
-		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1"},
+		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.a.b", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1"},
 		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":                         {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
@@ -33,7 +33,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.deadletter.r.*.*":                 {"notifications.envoy.deadletter.r.INFRA.r"},
 		"notifications.envoy.catchup.witness":                  {"notifications.envoy.catchup.witness"},
 		"notifications.envoy.catchup.visibility":               {"notifications.envoy.catchup.visibility"},
-		"notifications.envoy.control.>":                        {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
+		"notifications.envoy.control.>":                        {"notifications.envoy.control.a.b", "notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
 		"notifications.envoy.control.catchup.>":                {"notifications.envoy.control.catchup.visibility"},
 		"notifications.envoy.control.fanout.>":                 {"notifications.envoy.control.fanout.fence.0"},
 		"notifications.envoy.hold.barrier":                     {"notifications.envoy.hold.barrier"},
@@ -45,7 +45,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.daemon.>":                    {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
 		"notifications.envoy.kept.role.>":                      {"notifications.envoy.kept.role.example"},
 		"notifications.envoy.kept.expired.>":                   {"notifications.envoy.kept.expired.example"},
-		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.5.role.example"},
+		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.a.b", "notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.kept.for.*.role.>":                {"notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},
 		"notifications.envoy.takeover.>":                       {"notifications.envoy.takeover.example"},
@@ -75,7 +75,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.hold.barrier"},
 		"$KV.envoy_waiting_items.>":                            {"$KV.envoy_waiting_items.example"},
 		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
-		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.readiness", "$KV.envoy_fanout.sign.example"},
+		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.example", "$KV.envoy_fanout.readiness", "$KV.envoy_fanout.sign.example"},
 		"$KV.envoy_fanout.newest.>":                            {"$KV.envoy_fanout.newest.example"},
 		"$KV.envoy_fanout.behind.>":                            {"$KV.envoy_fanout.behind.example"},
 		"$KV.envoy_fanout.place.>":                             {"$KV.envoy_fanout.place.example"},
@@ -193,6 +193,11 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, row := range earlyFamilyRows() {
 		require.NotEmpty(t, subjects[row.deny], "no subject of %s", row.deny)
 		require.True(t, natsserver.SubjectMatchesFilter(subjects[row.deny][0], row.deny), "%s is outside %s", subjects[row.deny][0], row.deny)
+		for _, other := range earlyFamilyRows() {
+			if natsserver.SubjectMatchesFilter(subjects[row.deny][0], other.deny) {
+				require.True(t, natsserver.SubjectMatchesFilter(row.deny, other.deny), "%s, the sample of %s, is in %s too", subjects[row.deny][0], row.deny, other.deny)
+			}
+		}
 	}
 	const notice, fence = "notifications.envoy.notice._.s", "notifications.envoy.kept.fence.r"
 
