@@ -187,7 +187,7 @@ func TestEachBuildReadsAPartialBuildAgainRightBeforeItsStatement(t *testing.T) {
 			}
 			return names, err
 		}},
-		{"the meaning vector build", "meaning_vectors_p_labl_hnsw", func(t *testing.T) *Store {
+		{"the meaning vector build", "meaning_vectors_p_labl_issue_hnsw", func(t *testing.T) *Store {
 			database := openLabelTestStore(t)
 			if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
 				t.Fatal(err)
@@ -196,7 +196,9 @@ func TestEachBuildReadsAPartialBuildAgainRightBeforeItsStatement(t *testing.T) {
 				t.Fatal(err)
 			}
 			return database
-		}, func(ctx context.Context, store *Store) ([]string, error) { return store.BuildMeaningVectorIndexes(ctx) }},
+		}, func(ctx context.Context, store *Store) ([]string, error) {
+			return store.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

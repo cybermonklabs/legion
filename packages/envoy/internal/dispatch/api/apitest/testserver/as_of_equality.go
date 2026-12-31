@@ -425,7 +425,11 @@ func NewAsOfRig(t *testing.T) *AsOfRig {
 func NewTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
 	t.Helper()
 	statements := &MarkedStatements{}
-	rig := NewAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
+	database := serving.Store
+	if database == nil {
+		database = storetest.Open(t)
+	}
+	rig := NewAsOfRigOn(t, storetest.TracedStore(t, database, statements), serving)
 	rig.Statements = statements
 	return rig
 }

@@ -774,6 +774,31 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
+	if s.meaningGraphBuildMemory != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", *s.meaningGraphBuildMemory))
+	}
+	if s.meaningGraphBuildCPUs != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_CPUS", strconv.Itoa(*s.meaningGraphBuildCPUs)))
+	}
+	if s.meaningGraphBuildWorkers != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
+	}
+	if s.meaningVectorArms != nil {
+		arms := "off"
+		if *s.meaningVectorArms {
+			arms = "on"
+		}
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_VECTOR_ARMS", arms))
+	}
+	if s.meaningSlots != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_SLOTS", strconv.Itoa(*s.meaningSlots)))
+	}
+	if s.meaningPrewarmScope != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SCOPE", *s.meaningPrewarmScope))
+	}
+	if s.meaningPrewarmSessions != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SESSIONS", strconv.Itoa(*s.meaningPrewarmSessions)))
+	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	if s.ownReplyInbox {

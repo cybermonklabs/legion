@@ -7,11 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const LoadSignalStatement = `
+var LoadSignalStatement = `
 select count(*)::int, clock_timestamp()
   from pg_catalog.pg_stat_activity a
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and ` + store.ClientBackend + `
+   and ` + store.WritingClientBackend + `
    and exists (select from pg_catalog.pg_locks l where l.locktype = 'virtualxid' and l.granted and l.pid = a.pid)`
 
 func ReadLoadSignal(ctx context.Context, q store.Queryer) (backends int, at time.Time, err error) {

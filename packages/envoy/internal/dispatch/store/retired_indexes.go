@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ type retiredIndex struct {
 	definition            string
 	build                 string
 	droppedBy             string
+	meaningGraph          bool
 }
 
 var retiredIndexes = []retiredIndex{{
@@ -76,6 +78,48 @@ var retiredIndexes = []retiredIndex{{
 	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
 }}
 
+type retiredPartitionIndex struct {
+	schema, parent, suffix string
+	partitions             *regexp.Regexp
+	definition             string
+}
+
+var retiredPartitionIndexes = []retiredPartitionIndex{{
+	schema:     "public",
+	parent:     "meaning_vectors",
+	suffix:     MeaningVectorGraphSuffix,
+	partitions: regexp.MustCompile(`^meaning_vectors_p_[a-z][a-z0-9]{1,9}$`),
+	definition: "CREATE INDEX %I ON public.%s USING hnsw (embedding_prefix halfvec_cosine_ops) WITH (m='48', ef_construction='400')",
+}}
+
+func (r retiredPartitionIndex) on(partition string) retiredIndex {
+	return retiredIndex{schema: r.schema, table: partition, name: partition + r.suffix, definition: strings.Replace(r.definition, "%s", partition, 1), meaningGraph: true}
+}
+
+const retiredPartitionIndexOwedSQL = `select c.relname::text from pg_inherits h
+	join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
+	where h.inhparent = to_regclass($1) and n.nspname = $2
+	  and exists (select from pg_index i join pg_class x on x.oid = i.indexrelid where i.indrelid = c.oid
+		and (x.relname = c.relname || $3
+		  or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($4, x.relname, c.relname))))
+	order by c.relname`
+
+func (r retiredPartitionIndex) owed(ctx context.Context, query func(context.Context, string, ...any) (pgx.Rows, error)) ([]retiredIndex, error) {
+	rows, err := query(ctx, retiredPartitionIndexOwedSQL, pgx.Identifier{r.schema, r.parent}.Sanitize(), r.schema, r.suffix, r.definition)
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions of %s.%s whose retired index stands: %w", r.schema, r.parent, err)
+	}
+	partitions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions of %s.%s whose retired index stands: %w", r.schema, r.parent, err)
+	}
+	owed := make([]retiredIndex, len(partitions))
+	for i, partition := range partitions {
+		owed[i] = r.on(partition)
+	}
+	return owed, nil
+}
+
 func (r retiredIndex) qualified(name string) string {
 	return r.schema + "." + name
 }
@@ -93,8 +137,15 @@ func RetiredIndexes() []string {
 }
 
 func IndexRetired(qualifiedName string) bool {
-	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
+	if slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
 		return index.qualified(index.name) == qualifiedName
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(retiredPartitionIndexes, func(index retiredPartitionIndex) bool {
+		partition, inSchema := strings.CutPrefix(qualifiedName, index.schema+".")
+		partition, suffixed := strings.CutSuffix(partition, index.suffix)
+		return inSchema && suffixed && index.partitions.MatchString(partition)
 	})
 }
 
@@ -103,7 +154,7 @@ func (s *Store) retiredIndexes() []retiredIndex {
 }
 
 func (s *Store) retires(index IndexName) bool {
-	return slices.ContainsFunc(s.retiredIndexes(), func(retired retiredIndex) bool {
+	return IndexRetired(index.String()) || slices.ContainsFunc(s.retired, func(retired retiredIndex) bool {
 		return retired.schema == index.Schema && retired.name == index.Index
 	})
 }
@@ -115,6 +166,11 @@ const indexRetirementKeyName = "the index retirement's advisory lock"
 var ErrIndexRetirementHeld = errors.New("another session holds the index retirement's advisory lock (store.IndexRetirementLockKey), so this process drops nothing now")
 
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
+
+// ErrIndexRetirementBehindBuild is the ErrIndexRetirementDeferred of a retirement that waits for a
+// session holding another index build's key. That wait ends with the build, which can take hours, so
+// it needs no one's attention; the other deferrals can.
+var ErrIndexRetirementBehindBuild = fmt.Errorf("%w, after another index build", ErrIndexRetirementDeferred)
 
 // RetireIndexesOn retires indexes on a copy with the supplied clock and timeout bounds.
 func (s *Store) RetireIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
@@ -153,7 +209,15 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	conn := pooled.Conn()
 	locking := s.locking
 	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
-	for _, index := range s.retiredIndexes() {
+	retiring := s.retiredIndexes()
+	for _, index := range retiredPartitionIndexes {
+		owed, err := index.owed(ctx, conn.Query)
+		if err != nil {
+			return nil, err
+		}
+		retiring = append(retiring, owed...)
+	}
+	for _, index := range retiring {
 		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
 		dropped = append(dropped, gone...)
 		if err != nil {
@@ -179,6 +243,12 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 	}
+	for _, index := range retiredPartitionIndexes {
+		owed, err := index.owed(ctx, s.Pool.Query)
+		if err != nil || len(owed) != 0 {
+			return len(owed) != 0, err
+		}
+	}
 	return false, nil
 }
 
@@ -200,13 +270,17 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
 				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), index.qualifiedTable(), strings.Join(state.builds, "; "))
 		}
-		searching, err := heldIndexBuildKeys(ctx, conn, searchIndexBuildKey)
+		keys := []indexBuildKey{searchIndexBuildKey, meaningGraphBuildsKey}
+		if index.meaningGraph {
+			keys = append(keys, meaningVectorsIndexBuildKey)
+		}
+		building, err := heldIndexBuildKeys(ctx, conn, keys...)
 		if err != nil {
 			return dropped, err
 		}
-		if len(searching) != 0 {
+		if len(building) != 0 {
 			return dropped, fmt.Errorf("%w: %s wait while a session holds %s, since that build's last wait would wait for the snapshot of a drop",
-				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), searchIndexBuildKey.name)
+				ErrIndexRetirementBehindBuild, strings.Join(qualifiedNames(index, owed), ", "), building[0].name)
 		}
 		next := owed[0]
 		if done[next.name] {

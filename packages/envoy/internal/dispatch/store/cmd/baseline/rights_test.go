@@ -295,6 +295,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"alter table t add constraint c_not_null not null c not valid",
 		"create function g() returns integer language sql begin atomic select 1; end",
 		"alter function g() rename to h",
+		"truncate public.t",
 		"grant select (c) on t to reader",
 		"grant usage on schema public to reader",
 		"grant execute on function f() to reader",

@@ -28,6 +28,13 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 }
 
+func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	if !ranksFirst {
+		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
+	}
+	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
+}
+
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
 	columns := "v.kind, v.id, "
 	if ranksFirst {
