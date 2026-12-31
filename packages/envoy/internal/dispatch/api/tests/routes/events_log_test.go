@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -324,20 +325,30 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 		apitest.RequireTaken(t, "rename "+issue, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue,
 			map[string]any{"title": "An issue renamed after its feed"}), http.StatusOK)
 		at.renamed = apitest.CountRows(t, rig.Database, `select coalesce(max(id), 0) from events where issue_key = $1 and type = 'issue.updated'`, issue)
-		if between := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and id < $2`, at.created, at.renamed); between != 1 {
-			t.Fatalf("%d events stand between the create %d of %s and its rename %d, want its feed %d alone", between, at.created, issue, at.renamed, at.feed)
+		rows, err := rig.Database.Pool.Query(t.Context(), `select id::text || ' ' || type from events where id > $1 and id < $2 order by id`, at.created, at.renamed)
+		if err != nil {
+			t.Fatalf("read the events between the create %d of %s and its rename %d: %v", at.created, issue, at.renamed, err)
+		}
+		between, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("collect the events between the create %d of %s and its rename %d: %v", at.created, issue, at.renamed, err)
+		}
+		if want := fmt.Sprintf("%d %s", at.feed, model.ControllerFeedEventType); !slices.Equal(between, []string{want}) {
+			t.Fatalf("the events %q stand between the create %d of %s and its rename %d, want its feed %q alone", between, at.created, issue, at.renamed, want)
 		}
 	}
-	written := map[string]stored{}
-	issue, at := file(public)
-	testserver.SettleServed(t, rig.Served)
-	cut := apitest.DatabaseCut(t, rig.Database)
-	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	rename(issue, &at)
-	written[public] = at
-	issue, at = file(private)
-	rename(issue, &at)
-	written[private] = at
+	written, cuts := map[string]stored{}, map[string]asof.Cut{}
+	for _, project := range []string{public, private} {
+		issue, at := file(project)
+		testserver.SettleServed(t, rig.Served)
+		cut := apitest.DatabaseCut(t, rig.Database)
+		apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+		rename(issue, &at)
+		if made, renamed := eventMoment(t, rig.Database, at.created), eventMoment(t, rig.Database, at.renamed); made.After(cut.Time()) || !renamed.After(cut.Time()) {
+			t.Fatalf("the create %d of %s was written at %s and its rename %d at %s, want the cut %s between them", at.created, issue, made, at.renamed, renamed, cut)
+		}
+		written[project], cuts[project] = at, cut
+	}
 	var system []int64
 	for _, actor := range []model.Actor{{Kind: "system", ID: "github-events"}, model.ControllerFeedActor} {
 		apitest.AccessWrite(t, rig.Database, "append a repository's invalidation as "+actor.ID, func(tx pgx.Tx) error {
@@ -381,6 +392,7 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 	type route struct {
 		target       string
 		v2, exact    bool
+		cut          string
 		want, absent []int64
 	}
 	for _, reader := range readers {
@@ -406,24 +418,23 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 			{target: fmt.Sprintf("/api/v2/events?after=%d", since), v2: true, want: want},
 		}
 		for _, project := range seen {
-			at := written[project]
+			at, cut := written[project], cuts[project]
 			routes = append(routes,
 				route{target: fmt.Sprintf("/api/v1/events/log?limit=1&after=%d", at.created), exact: true, want: []int64{at.renamed}},
 				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d", at.created), v2: true, exact: true, want: []int64{at.renamed}},
 				route{target: fmt.Sprintf("/api/v2/events?limit=1&before=%d", at.renamed), v2: true, exact: true, want: []int64{at.created}},
 				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d&before=%d", at.created, at.renamed), v2: true, exact: true},
-			)
-		}
-		if slices.Contains(seen, public) {
-			at := written[public]
-			routes = append(routes,
-				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", since), cut), want: []int64{at.created}, absent: []int64{at.renamed}},
-				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", at.created), cut), exact: true},
+				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", since), cut), cut: cut.String(),
+					want: []int64{at.created}, absent: []int64{at.renamed}},
+				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", at.created), cut), cut: cut.String(), exact: true},
 			)
 		}
 		for _, route := range routes {
 			response := rig.Serve(reader.request(route.target))
 			apitest.RequireTaken(t, reader.name+" reads "+route.target, response, http.StatusOK)
+			if named := response.Header().Get(contracts.DispatchAsOfHeader); route.cut != "" && named != route.cut {
+				t.Errorf("%s reading %s answered %s %q, want the cut %s", reader.name, route.target, contracts.DispatchAsOfHeader, named, route.cut)
+			}
 			var page []apitest.FeedEvent
 			if route.v2 {
 				page = apitest.DecodeBody[core.LogPage[apitest.FeedEvent]](t, response).Items

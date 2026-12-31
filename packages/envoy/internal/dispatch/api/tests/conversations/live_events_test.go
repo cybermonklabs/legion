@@ -214,7 +214,7 @@ func eventCreatedAt(t *testing.T, database *store.Store, id int64) time.Time {
 // events a private VAULT makes Dispatch judge one by one; not to a person, the shared token, a service
 // account, or a token that lists one project. Each reader is sent, of each project it sees, the
 // issue's create and the renames after its feed, and every github_repository.invalidated event, the
-// one whose actor is the feed's own among them.
+// one whose actor is the feed's own among them, up to one written after every other event.
 func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T) {
 	t.Parallel()
 	for _, layout := range []struct {
@@ -282,17 +282,15 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 				apitest.RenameIssue(t, rig.Handler, written[project].issue, "Renamed after every feed")
 				written[project].tail = lastUpdate(t, rig.Database, written[project].issue)
 			}
+			last := appendRepositoryInvalidation(t, rig.Database, rig.broker(), model.Actor{Kind: "system", ID: "github-events"})
 			requireSent := func(what string, client *testserver.SocketClient, sub string, sees []string) {
 				t.Helper()
-				want := slices.Clone(system)
+				want := append(slices.Clone(system), last)
 				for _, project := range sees {
 					want = append(want, written[project].created, written[project].renamed, written[project].tail)
 				}
-				owesTail := func(ids []int64) bool {
-					return slices.ContainsFunc(sees, func(project string) bool { return !slices.Contains(ids, written[project].tail) })
-				}
 				var ids []int64
-				for len(ids) < access.MaxLiveReplayForTest && owesTail(ids) {
+				for len(ids) < access.MaxLiveReplayForTest && !slices.Contains(ids, last) {
 					_, event := testserver.NextEvent(t, client, sub)
 					if slices.Contains(feeds, event.ID) || event.Type == model.ControllerFeedEventType {
 						t.Errorf("%s sent a controller feed: %+v", what, event)
@@ -315,22 +313,25 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 	}
 }
 
-// A resume exactly maxLiveReplay events behind, past a controller.feed event that it leaves out, is
-// replayed every one of them, in order, says so with replay_complete, and goes on to the live events:
-// the feed counts toward no replay bound.
+// A resume exactly maxLiveReplay events behind, whose head is a controller.feed event that it leaves
+// out, is replayed every one of them, in order, says so with replay_complete, and goes on to the live
+// events: the feed counts toward no replay bound, and the read that proves the head still has room
+// for it.
 func TestTheEventFeedReplaysAResumeAtTheBoundPastAControllerFeedInFull(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "FEED")
 	publishController(t, rig.Database, "FEED")
+	before := apitest.EventHead(t, rig.Database)
+	_, _, first := fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+	perCreate := len(ordinaryIDs(t, rig.Database, before, first))
 	since := apitest.EventHead(t, rig.Database)
-	fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
-	if feeds := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type = $2`, since, model.ControllerFeedEventType); feeds != 1 {
-		t.Fatalf("the create stored %d %s events, want 1", feeds, model.ControllerFeedEventType)
+	apitest.SeedEvents(t, rig.Database, issue, access.MaxLiveReplayForTest-perCreate, 0)
+	_, _, feed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+	if head := apitest.EventHead(t, rig.Database); head != feed {
+		t.Fatalf("the log's head is %d, want the controller feed %d", head, feed)
 	}
-	others := len(ordinaryIDs(t, rig.Database, since, apitest.EventHead(t, rig.Database)))
-	backlog := apitest.SeedEvents(t, rig.Database, issue, access.MaxLiveReplayForTest-others, 0)
-	owed := ordinaryIDs(t, rig.Database, since, backlog)
+	owed := ordinaryIDs(t, rig.Database, since, feed)
 	if len(owed) != access.MaxLiveReplayForTest {
 		t.Fatalf("the replay owes %d events, want %d", len(owed), access.MaxLiveReplayForTest)
 	}
@@ -376,13 +377,17 @@ func TestTheEventFeedReplaysItsByteBoundPastAControllerFeed(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
-				ids, total := make([]int64, len(backlog)), 0
-				for index, event := range backlog {
+				var ids []int64
+				total := 0
+				for _, event := range backlog {
+					if event.Type == model.ControllerFeedEventType {
+						continue
+					}
 					encoding, err := core.EncodeLiveEventForTest(event)
 					if err != nil {
 						t.Fatalf("encode event %d: %v", event.ID, err)
 					}
-					ids[index], total = event.ID, total+len(encoding)
+					ids, total = append(ids, event.ID), total+len(encoding)
 				}
 				if !slices.Equal(ids, owed) {
 					t.Fatalf("the backlog read is the events %v, want every event but the feed %d: %v", ids, feed, owed)
@@ -456,10 +461,11 @@ func TestTheEventFeedResumesPastAControllerFeedAtTheHead(t *testing.T) {
 	}
 }
 
-// A replay can owe nothing but a controller.feed event, which its count leaves out; its read still
-// proves that the event it replays through is the head the relay published. Once that head is not
-// the event the relay published, as after a restore that replaced it since the count, the replay
-// refuses with errSocketEventLogChanged rather than answer complete with nothing.
+// A replay can owe nothing but a controller.feed event, which its count leaves out, and a resume
+// from the head itself owes nothing at all; either read still proves that the event it replays
+// through is the head the relay published. Once that head is not the event the relay published, as
+// after a restore that replaced it since the count, the replay refuses with errSocketEventLogChanged
+// rather than answer complete with nothing.
 func TestAReplayOfAControllerFeedAloneRefusesAReplacedHead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
@@ -470,14 +476,16 @@ func TestAReplayOfAControllerFeedAloneRefusesAReplacedHead(t *testing.T) {
 		t.Fatalf("%d events stand after the create %d through its feed %d, want the feed alone", owed, created, feed)
 	}
 	at := eventCreatedAt(t, rig.Database, feed)
-	ids, start, complete, err := api.ServerReplayThroughForTest(rig.Served, t.Context(), created, feed, at, true, 0)
-	if err != nil || len(ids) != 0 || start != created || !complete {
-		t.Fatalf("the replay through the feed %d answered %v from %d, complete %t, %v; want nothing from %d, complete", feed, ids, start, complete, err, created)
-	}
-	ids, start, complete, err = api.ServerReplayThroughForTest(rig.Served, t.Context(), created, feed, at.Add(time.Millisecond), true, 0)
-	if !errors.Is(err, access.ErrSocketEventLogChangedForTest) {
-		t.Fatalf("the replay through a head %d that the relay published at another time answered %v from %d, complete %t, %v; want %v",
-			feed, ids, start, complete, err, access.ErrSocketEventLogChangedForTest)
+	for _, from := range []int64{created, feed} {
+		ids, start, complete, err := api.ServerReplayThroughForTest(rig.Served, t.Context(), from, feed, at, true, 0)
+		if err != nil || len(ids) != 0 || start != from || !complete {
+			t.Fatalf("the replay from %d through the feed %d answered %v from %d, complete %t, %v; want nothing from %d, complete", from, feed, ids, start, complete, err, from)
+		}
+		ids, start, complete, err = api.ServerReplayThroughForTest(rig.Served, t.Context(), from, feed, at.Add(time.Millisecond), true, 0)
+		if !errors.Is(err, access.ErrSocketEventLogChangedForTest) {
+			t.Fatalf("the replay from %d through a head %d that the relay published at another time answered %v from %d, complete %t, %v; want %v",
+				from, feed, ids, start, complete, err, access.ErrSocketEventLogChangedForTest)
+		}
 	}
 }
 
@@ -498,6 +506,64 @@ func TestTheColdReplayAfterAResetCountsNoControllerFeed(t *testing.T) {
 	ids, start, complete, err := api.ServerReplayThroughForTest(rig.Served, t.Context(), from, head, eventCreatedAt(t, rig.Database, head), false, -1)
 	if err != nil || !slices.Equal(ids, owed) || start != from || complete {
 		t.Fatalf("the cold replay from %d through %d answered %v from %d, complete %t, %v; want %v from %d, incomplete", from, head, ids, start, complete, err, owed, from)
+	}
+}
+
+// A cold subscription made while the relay still reads a log that a reset replaced is replayed the
+// new log from the last id it holds unbroken, and a controller.feed event in that replay counts
+// toward nothing and is not sent: the subscription starts at or below that id, is sent every other
+// event after it, in id order, and goes on to the live events.
+func TestAColdSubscriptionAfterAResetIsReplayedPastAControllerFeed(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
+	relay := (*api.ServerEventRelayForTest(rig.Served))
+	reads := holdRelayReads(t, relay)
+	issue := testserver.CreatePlainIssue(t, rig.Handler, "FEED")
+	apitest.SeedEvents(t, rig.Database, issue, 20, 0)
+	first := rig.Dial(t, apitest.WithBearer("agent-token"))
+	testserver.SubscribeEvents(t, first, "events", nil)
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed before the reset")
+	old := apitest.EventHead(t, rig.Database)
+	expectEventsInOrder(t, first, "events", old)
+	reads.Hold(t)
+
+	if _, err := rig.Database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+		t.Fatalf("reset the event log: %v", err)
+	}
+	publishController(t, rig.Database, "FEED")
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the reset")
+	unbroken := apitest.EventHead(t, rig.Database)
+	apitest.HoldEventWrite(t, rig.Database)()
+	_, _, feed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the feed")
+	head := lastUpdate(t, rig.Database, issue)
+	if head != apitest.EventHead(t, rig.Database) || head >= old || feed <= unbroken+1 {
+		t.Fatalf("the new log holds %d unbroken, the feed %d and the head %d, want the head a rename below the old log's %d and the feed past a gap after %d",
+			unbroken, feed, apitest.EventHead(t, rig.Database), old, unbroken)
+	}
+
+	second := rig.Dial(t, apitest.WithBearer("agent-token"))
+	testserver.SendEventsSubscribe(t, second, "events", nil)
+	testwait.Until(t, "the cold subscription to join the relay still on the replaced log", func() (int, bool) {
+		subscribers := testserver.RelaySubscribers(relay)
+		return subscribers, subscribers == 2
+	})
+	reads.Release()
+	start := testserver.EventsStartID(t, second, "events")
+	if start > unbroken {
+		t.Fatalf("the cold subscription starts after event %d, above the %d the new log holds unbroken", start, unbroken)
+	}
+	owed := ordinaryIDs(t, rig.Database, start, head)
+	sent := make([]int64, 0, len(owed))
+	for len(sent) < len(owed) {
+		sent = append(sent, testserver.NextEventID(t, second, "events"))
+	}
+	if !slices.Equal(sent, owed) {
+		t.Fatalf("the cold replay from %d sent the events %v, want every event but the feed %d: %v", start, sent, feed, owed)
+	}
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed live after the reset")
+	if id, renamed := testserver.NextEventID(t, second, "events"), lastUpdate(t, rig.Database, issue); id != renamed {
+		t.Fatalf("event %d followed the cold replay, want the live rename %d", id, renamed)
 	}
 }
 
@@ -900,6 +966,62 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	frame, ok := stream.FeedNext(t, database, "the rename").(core.LiveEventFrame)
 	if !ok || !strings.Contains(string(frame.Event), "Renamed after the drop") {
 		t.Fatalf("the caught-up subscription was sent %+v, want the rename committed after the drop", frame)
+	}
+}
+
+// A subscription the relay drops is caught up from the event log past a controller.feed event that
+// commits after the drop: the catch-up counts the feed toward no bound and does not send it, so the
+// subscription is sent every other event once, in id order, and goes on live.
+func TestARelayDropCatchesTheSubscriptionUpPastAControllerFeed(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreatePlainIssue(t, handler, "TEST")
+	publishController(t, database, "TEST")
+	since := apitest.EventHead(t, database)
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	if err != nil {
+		t.Fatalf("mark the subscription's context for the pool: %v", err)
+	}
+	stream := testserver.NewGatedStream()
+	running := api.ServerStartEventsSubscriptionForTest(served, ctx, stream, "feed", new(since))
+	stopOnCleanup(t, "events", running)
+	relay := (*api.ServerEventRelayForTest(served))
+	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool { return testserver.RelaySubscribers(relay) == 1 })
+
+	apitest.SeedEvents(t, database, issue, access.LiveEventsBufferForTest+10, 0)
+	horizontest.PollInProcess(t, "the relay drops the subscription that fell behind", database, func() bool {
+		return testserver.RelaySubscribers(relay) == 0
+	})
+	_, _, feed := fileIssueItsControllerHears(t, handler, database, "TEST", "alice")
+	head := apitest.SeedEvents(t, database, issue, 1, 0)
+	owed := ordinaryIDs(t, database, since, head)
+	if len(owed) > access.MaxLiveReplayForTest {
+		t.Fatalf("the backlog of %d events is past the replay's bound of %d", len(owed), access.MaxLiveReplayForTest)
+	}
+	horizontest.PollInProcess(t, "the relay publishes through the head, past the feed", database, func() bool {
+		return relay.StateForTest().Published >= head
+	})
+
+	close(stream.Gate)
+	if start, ok := stream.FeedNext(t, database, "feed's events_start").(access.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != strconv.FormatInt(since, 10) {
+		t.Fatalf("first frame = %+v, want feed's events_start from %d", start, since)
+	}
+	sent := make([]int64, 0, len(owed))
+	for len(sent) < len(owed) {
+		frame, ok := stream.FeedNext(t, database, "feed's events").(core.LiveEventFrame)
+		if !ok {
+			t.Fatalf("frame = %+v after the events %v, want feed's next event rather than its end: what it missed is within the replay's bounds", frame, sent)
+		}
+		sent = append(sent, mustEventFrameID(t, frame))
+	}
+	if !slices.Equal(sent, owed) {
+		t.Fatalf("the caught-up subscription sent the events %v, want every event but the feed %d: %v", sent, feed, owed)
+	}
+
+	apitest.RenameIssue(t, handler, issue, "Renamed after the catch-up")
+	frame, ok := stream.FeedNext(t, database, "the rename").(core.LiveEventFrame)
+	if renamed := lastUpdate(t, database, issue); !ok || mustEventFrameID(t, frame) != renamed {
+		t.Fatalf("the caught-up subscription was sent %+v, want the rename %d committed after the catch-up", frame, renamed)
 	}
 }
 
