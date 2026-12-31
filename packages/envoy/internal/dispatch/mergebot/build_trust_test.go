@@ -331,8 +331,10 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 // TestBuildCoverageRefusesEachPlantedGap plants each gap of the full run's coverage (plan task
 // t-build-coverage: a target left out, Arm and larger tests too) in a run that is otherwise whole
 // and has an Arm part. The plan and its parts leave out a test that the inventory holds; the plan
-// lists the Arm-only test but gives it to no part; a part's Bazel leaves out the larger tests by
-// their size. Each run gets no result, and the same run with no gap passes.
+// lists the Arm-only test but gives it to no part; a part's Bazel reports a size filter
+// (--test_size_filters) in its canonical command line while every planned result is present, so
+// the filter alone refuses it (planned_test_without_summary covers a filter that also drops a
+// result). Each run gets no result, and the same run with no gap passes.
 func TestBuildCoverageRefusesEachPlantedGap(t *testing.T) {
 	t.Parallel()
 	planned := func(r *buildRig, gap func(*buildPlan)) BuildRead {
@@ -379,8 +381,10 @@ func TestBuildCoverageRefusesEachPlantedGap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
-			if arm := r.armPart(); arm != r.tester.Settings.Parts+1 {
-				t.Fatalf("the Arm part is part %d, want %d", arm, r.tester.Settings.Parts+1)
+			r.armPart()
+			if p := r.plan(); len(p.Parts) != r.tester.Settings.Parts+1 || p.Parts[len(p.Parts)-1].Arch != BuildArchArm ||
+				!slices.Equal(p.Parts[len(p.Parts)-1].Targets, []string{"//r:arm_only_test"}) {
+				t.Fatalf("the whole run's parts %+v, want the native parts and an Arm part with //r:arm_only_test alone", p.Parts)
 			}
 			read := r.atReadAgain(tc.plant(r))
 			if tc.want == "" {
