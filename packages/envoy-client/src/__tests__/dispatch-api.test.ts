@@ -905,13 +905,9 @@ describe("each kind of answer", () => {
 
     const whoami = await dispatch(["api", "--path", "/api/v2/me"], env, "", cwd);
     expect(whoami.code, whoami.stdout).toBe(0);
-<<<<<<< f726bd6a04ea13f59734f7a01ec5f142742c0228
     // `api` writes one machine-readable answer, so the warning goes to standard error and
     // standard output holds the answer alone.
-    expect(whoami.stdout).toBe(`${JSON.stringify(WHOAMI, null, 2)}\n`);
-=======
     expect(whoami.stdout).toBe(`${JSON.stringify(ME, null, 2)}\n`);
->>>>>>> 77ac4dfcb2f45e8aa12469f1d1458f998238300a
     expect(whoami.stderr).toBe(picture.stderr);
   });
 });
@@ -1276,17 +1272,12 @@ describe("each write method", () => {
   );
 
   test.each([
-<<<<<<< f726bd6a04ea13f59734f7a01ec5f142742c0228
     ["PUT", "/api/v1/projects/ACME/proven-sessions"],
     ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
-    ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
-    ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
-    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
-    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
-=======
     ["PUT", "/api/v2/projects/ACME/spec-sources/acme/repo"],
     ["DELETE", "/api/v2/projects/ACME/spec-sources/acme/repo"],
->>>>>>> 77ac4dfcb2f45e8aa12469f1d1458f998238300a
+    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
   ])("sends the settings write %s %s as written", async (method, path) => {
     const broker = stubBroker(300);
     const server = stubDispatch();
