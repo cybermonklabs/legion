@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -24,10 +25,11 @@ const (
 
 type detachedRig struct {
 	*delivererRig
-	private *privateProjects
-	item    contracts.Envelope
-	receipt string
-	seq     uint64
+	private   *privateProjects
+	commentOf string
+	item      contracts.Envelope
+	receipt   string
+	seq       uint64
 }
 
 func detachedGate(t *testing.T) (reached chan struct{}, wait, release func()) {
@@ -40,6 +42,13 @@ func detachedGate(t *testing.T) (reached chan struct{}, wait, release func()) {
 func (r *detachedRig) storeRoleMessage(t *testing.T, role string) {
 	t.Helper()
 	item, header, receipt := owedFrame(role, receiptDaemon, detachedHolder, detachedKey, true)
+	if r.commentOf != "" {
+		var comment contracts.Envelope
+		if err := json.Unmarshal(dispatchComment(t, r.commentOf, "a comment", item.Topic, item.DedupeKey), &comment); err != nil {
+			t.Fatal(err)
+		}
+		item.Source, item.Payload = comment.Source, comment.Payload
+	}
 	r.item, r.receipt, r.seq = item, receipt, storeOwed(t, r.relayRig, detachedHolder, item, header)
 }
 
@@ -73,6 +82,7 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 	t.Parallel()
 	for _, row := range []struct {
 		name, role    string
+		commentOf     string
 		removedBefore bool
 		between       func(*detachedRig, *testing.T)
 		holdClaimRead bool
@@ -87,12 +97,12 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 			between: func(r *detachedRig, t *testing.T) { r.claim(t, detachedTaker, "detached-taking", "") }, holdKeptCopy: true, held: (*detachedRig).remove},
 		{name: "a takeover after the removal", role: "detached-taken", removedBefore: true,
 			between: func(r *detachedRig, t *testing.T) { r.claim(t, detachedTaker, "detached-taken", "") }},
-		{name: "a copy the listener withholds after the removal", role: "PRIV.detached", removedBefore: true,
+		{name: "a copy the listener withholds after the removal", role: "INFRA.detached", commentOf: "PRIV", removedBefore: true,
 			holdClaimRead: true, held: (*detachedRig).withholdFromHolder},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := &detachedRig{delivererRig: newDelivererRig(t), private: listedCopy()}
+			rig := &detachedRig{delivererRig: newDelivererRig(t), private: listedCopy(), commentOf: row.commentOf}
 			rig.relays.private = rig.private
 			judging, holdJudging, releaseJudging := detachedGate(t)
 			sending, holdSending, releaseSending := detachedGate(t)
