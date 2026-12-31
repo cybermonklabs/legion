@@ -247,7 +247,7 @@ func farmEventScope(t *testing.T, m *farmMeasurement, before int64) (sessions, r
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	retitled, err = retitledSessions(t.Context(), m.run.database.Pool, before, carried)
+	retitled, err = retitledSessions(t.Context(), m.run.database.Pool, before, nil, carried)
 	if err != nil {
 		t.Fatal(err)
 	}

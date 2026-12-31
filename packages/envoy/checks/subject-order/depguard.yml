@@ -41,10 +41,22 @@ linters:
   settings:
     depguard:
       rules:
+        mailrules:
+          list-mode: strict
+          files:
+            - "**/internal/catchup/mailrules/**"
+            - "!$test"
+          allow:
+            - "cmp$"
+            - "errors$"
+            - "slices$"
+            - "strings$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
         platform:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/indexretirement/**"
+            - "**/internal/dispatch/duty/*.go"
             - "**/internal/dispatch/store/cmd/classcorpus/**"
             - "**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "**/internal/dispatch/store/internal/functionlist/**"
@@ -1026,6 +1038,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "asks/rows stands below issues"}
@@ -1869,6 +1883,7 @@ linters:
             - "**/internal/dispatch/**"
             - "!$test"
             - "!**/internal/dispatch/api/indexretirement/**"
+            - "!**/internal/dispatch/duty/*.go"
             - "!**/internal/dispatch/store/cmd/classcorpus/**"
             - "!**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "!**/internal/dispatch/store/internal/functionlist/**"
@@ -2128,6 +2143,7 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
+            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"
@@ -2169,6 +2185,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
@@ -2263,6 +2280,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
