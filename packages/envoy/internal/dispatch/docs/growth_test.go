@@ -353,7 +353,7 @@ func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
 			if held := titlesOf(liveTree(t, service, artifactID)); len(held) != 20 || held[0] != "a\nb" || held[19] != "a\n\nb" {
 				t.Errorf("the document holds the titles %q, want 20 with their line feeds", held)
 			}
-			if _, err := pmdoc.ParseForWrite(path.want, nil); err != nil {
+			if _, _, _, err := pmdoc.ParseWritten(path.want, nil); err != nil {
 				t.Errorf("an upload of the stored text is refused: %v", err)
 			}
 		})
