@@ -393,9 +393,9 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Issue{}, false
 	}
-	current, path, err := dispatch.ReadIssueRowWithPath(r.Context(), s.dispatch, issue)
+	current, err := s.dispatch.IssueRow(r.Context(), issue)
 	if err == nil {
-		err = registrationIssueReadError(current, path)
+		err = registrationIssueReadError(current, dispatch.IssueRowPath(issue))
 	}
 	if err != nil {
 		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
@@ -464,14 +464,8 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 		if issue, read := seen[key]; read {
 			return issue, true
 		}
-		var issue dispatch.Issue
-		var path string
-		var err error
-		if registration {
-			issue, path, err = dispatch.ReadIssueRowWithPath(r.Context(), s.dispatch, key)
-		} else {
-			issue, err = s.dispatch.IssueRow(r.Context(), key)
-		}
+		issue, err := s.dispatch.IssueRow(r.Context(), key)
+		path := dispatch.IssueRowPath(key)
 		switch {
 		case dispatch.Missing(err):
 			s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", fmt.Sprintf("%s is not a Dispatch issue", key))
