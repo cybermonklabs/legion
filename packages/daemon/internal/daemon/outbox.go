@@ -3389,10 +3389,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		if releaseStart == nil {
-			if err := machine.StartedBy(ctx, row.ID, task); err != nil {
-				return fmt.Errorf("record the start of claim %s: %w", token, err)
-			}
+		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
 			mark, err := store.MarkClaimMessage(ctx, r.pool, token, row.CreatedAt.UTC())
