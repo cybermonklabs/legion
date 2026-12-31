@@ -49,7 +49,7 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // Dispatch does not know fail alike.
 //
 // A personal token is told of a hidden session whether or not it is refused, since a read that lists
-// nothing for that reason is no use of the session (writeSessionAnswers).
+// nothing for that reason is no use of the session (recordAnswersRead).
 func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
 	var refusal error
 	if !caller.Credential.Holds(model.ScopePerson) {
@@ -71,16 +71,18 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	return false, refusal
 }
 
-// writeSessionAnswers answers a read of session's answers. It records the use of the session first,
-// so a request that is refused for its query leaves no record.
-func (s *Server) writeSessionAnswers(w http.ResponseWriter, r *http.Request, session string, hidden bool, answer any) {
-	if !hidden {
-		if err := s.ReadThroughSession(r, session); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+// recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
+// query and have not read the list: a refused query is no use, and a list read before the record is
+// judged without it, while its cursor passes over what it left out.
+func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
+	if hidden {
+		return true
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	if err := s.ReadThroughSession(r, session); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +125,9 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	if !s.recordAnswersRead(w, r, session, hidden) {
+		return
+	}
 	var cursor string
 	if !atCut && !limited {
 		horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
@@ -147,7 +152,7 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				asof.LeaveOut(r.Context(), "/items", "/total")
-				s.writeSessionAnswers(w, r, session, hidden, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
+				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
 			s.WriteHandlerError(w, r, err)
@@ -169,7 +174,7 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	shapeSessionAnswers(reader, response.Items)
 	reader.Resolve()
-	s.writeSessionAnswers(w, r, session, hidden, response)
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
 func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionAnswerWithTrees) {
@@ -209,11 +214,14 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	if !s.recordAnswersRead(w, r, session, hidden) {
+		return
+	}
 	answer := displaymodel.SessionAnswersChanges{
 		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		s.writeSessionAnswers(w, r, session, hidden, answer)
+		core.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
@@ -244,7 +252,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
-	s.writeSessionAnswers(w, r, session, hidden, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {

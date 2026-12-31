@@ -264,3 +264,70 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		check(t, "the heir", ofPublic, ofPrivate)
 	})
 }
+
+func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) {
+	t.Parallel()
+	const agent, recordedFirst = apitest.AnswersSession, "The use was on record before the list was read."
+	for name, read := range map[string]struct {
+		path  func(cursor string) string
+		items func(*testing.T, *httptest.ResponseRecorder) []displaymodel.SessionAnswerWithTrees
+	}{
+		"the list": {
+			func(string) string { return "/api/v1/agents/" + agent + "/answers" },
+			func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.SessionAnswerWithTrees {
+				return apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response).Items
+			},
+		},
+		"the changes after a cursor before the message": {
+			func(cursor string) string {
+				return "/api/v1/agents/" + agent + "/answers?after=" + url.QueryEscape(cursor)
+			},
+			func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.SessionAnswerWithTrees {
+				return apitest.DecodeBody[displaymodel.SessionAnswersChanges](t, response).Changed
+			},
+		},
+		"the list in v2": {
+			func(string) string { return "/api/v2/agents/" + agent + "/answers" },
+			func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.SessionAnswerWithTrees {
+				return apitest.DecodeBody[core.PageForTest[displaymodel.SessionAnswerWithTrees]](t, response).Items
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewAnswersFixture(t)
+			token := apitest.MintPersonalToken(t, f.Handler, "alice", "an agent's token", []string{}).Token
+			apitest.AccessWrite(t, f.Database, "make the project private", func(tx pgx.Tx) error {
+				if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
+					return err
+				}
+				_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
+				return err
+			})
+			apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+			cursor := f.List(t, agent, "").Cursor
+			message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
+			f.PublishOutbox(t)
+			testserver.SafeHorizon(t, f.Served)
+			var recorded bool
+			if err := f.Database.Pool.QueryRow(t.Context(), `select exists (select from agent_sessions where id = $1)
+				or exists (select from session_owners where session_id = $1)
+				or exists (select from session_projects where session_id = $1)`, agent).Scan(&recorded); err != nil || recorded {
+				t.Fatalf("the agent is on record before its first read: %t, %v", recorded, err)
+			}
+			apitest.SeedExec(t, f.Database, "rewrite the agent's messages when its use is recorded", `
+				create function test_use_recorded() returns trigger language plpgsql as $$ begin
+					update public.messages set body = '`+recordedFirst+`' where target = 'session:' || new.id;
+					return null;
+				end $$`)
+			apitest.SeedExec(t, f.Database, "on each record of a use", `create trigger test_use_recorded after insert on agent_sessions
+				for each row execute function test_use_recorded()`)
+
+			response := apitest.WantStatus(t, "the agent's first read", apitest.AgentRequest(t, f.Handler, http.MethodGet, read.path(cursor), nil, token), http.StatusOK)
+			items := read.items(t, response)
+			if len(items) != 1 || items[0].ID != message || items[0].Text != recordedFirst {
+				t.Errorf("the first read answers %s, want the message %s as it stood once the use was on record", response.Body, message)
+			}
+		})
+	}
+}

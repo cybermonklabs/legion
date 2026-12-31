@@ -560,6 +560,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A person's look at a colleague's agent is no use of it, and the token's projects would hide the agent from everybody who does not see them.
   A browser records nothing, because its person looks at agents and does not go on as one.
   The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
+  The answers record the use before they read the list, so that the list is judged with the record and its cursor passes over nothing that waited for one.
+  Only the read itself finds out that a cursor is stale, so that refusal leaves the record.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.

@@ -57,6 +57,9 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
+	if !s.recordAnswersRead(w, r, session, hidden) {
+		return
+	}
 	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -82,5 +85,5 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Items)
 	reader.Resolve()
-	s.writeSessionAnswers(w, r, session, hidden, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
