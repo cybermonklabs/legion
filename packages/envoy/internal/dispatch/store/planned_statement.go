@@ -86,10 +86,11 @@ func (p *PlannedStatement) plan(ctx context.Context, text string) error {
 }
 
 // Query runs the statement with its open arguments, in the order in which open named them, under a
-// statement timeout of bound. The pool's tracer gets the text and every argument, as for a statement
-// that pgx sends.
+// statement timeout of bound. A named statement sets that timeout whatever the connection's query mode
+// is, because in every other mode it would end the planned statement. The pool's tracer gets the text
+// and every argument, as for a statement that pgx sends.
 func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, values ...any) (pgx.Rows, error) {
-	if _, err := p.conn.Exec(ctx, "select "+boundedBy, milliseconds(bound)); err != nil {
+	if _, err := p.conn.Exec(ctx, "select "+boundedBy, pgx.QueryExecModeCacheStatement, milliseconds(bound)); err != nil {
 		return nil, err
 	}
 	for at, number := range p.open {
@@ -103,7 +104,9 @@ func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, value
 		p.trace(ctx, pgx.TraceQueryEndData{Err: err})
 		return nil, err
 	}
-	return &plannedRows{Rows: rows, ctx: ctx, statement: p}, nil
+	return &tracedRows{Rows: rows, conn: p.conn, end: func(tag pgconn.CommandTag, err error) {
+		p.trace(ctx, pgx.TraceQueryEndData{CommandTag: tag, Err: err})
+	}}, nil
 }
 
 func milliseconds(bound time.Duration) string {
@@ -123,45 +126,6 @@ func (p *PlannedStatement) trace(ctx context.Context, data pgx.TraceQueryEndData
 	if p.tracer != nil {
 		p.tracer.TraceQueryEnd(ctx, p.conn, data)
 	}
-}
-
-type plannedRows struct {
-	pgx.Rows
-	ctx       context.Context
-	statement *PlannedStatement
-	closed    bool
-}
-
-func (r *plannedRows) Close() {
-	r.Rows.Close()
-	if !r.closed {
-		r.closed = true
-		r.statement.trace(r.ctx, pgx.TraceQueryEndData{CommandTag: r.CommandTag(), Err: r.Err()})
-	}
-}
-
-func (r *plannedRows) Next() bool {
-	if r.Rows.Next() {
-		return true
-	}
-	r.Close()
-	return false
-}
-
-func (r *plannedRows) Scan(dest ...any) error {
-	err := r.Rows.Scan(dest...)
-	if err != nil {
-		r.Close()
-	}
-	return err
-}
-
-func (r *plannedRows) Values() ([]any, error) {
-	values, err := r.Rows.Values()
-	if err != nil {
-		r.Close()
-	}
-	return values, err
 }
 
 var argumentNumbers = regexp.MustCompile(`\$([0-9]+)`)
@@ -201,9 +165,9 @@ func constantOf(arg any) (string, error) {
 	case string:
 		return QuoteLiteral(value), nil
 	case []byte:
-		return QuoteLiteral(string(value)), nil
+		return constantOfBytes(value), nil
 	case json.RawMessage:
-		return QuoteLiteral(string(value)), nil
+		return constantOfBytes(value), nil
 	case bool:
 		return strconv.FormatBool(value), nil
 	case int:
@@ -216,7 +180,17 @@ func constantOf(arg any) (string, error) {
 		}
 		return QuoteLiteral(value.UTC().Format(time.RFC3339Nano)), nil
 	case []string:
+		if value == nil {
+			return "null", nil
+		}
 		return "array[" + QuoteLiterals(value) + "]::text[]", nil
 	}
 	return "", fmt.Errorf("a %T has no constant", arg)
+}
+
+func constantOfBytes(value []byte) string {
+	if value == nil {
+		return "null"
+	}
+	return QuoteLiteral(string(value))
 }

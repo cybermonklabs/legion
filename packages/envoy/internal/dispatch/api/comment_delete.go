@@ -36,18 +36,13 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "delete")
+	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "delete")
-	if !ok {
-		return
-	}
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -198,10 +193,8 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	payload.RenamedVersion = renamedVersion
-	event, err := s.QueueLoggedEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(
-		"comment.deleted",
-		actor,
-		payload,
+	event, err := s.QueueLoggedEvent(ledger, model.CommentDeleted.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

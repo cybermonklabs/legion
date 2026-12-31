@@ -34,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
+			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
+			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
 			"mark of the page it found: embedder_unavailable, meaning_timeout or indexes_building, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
@@ -59,7 +60,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"overlap, and its embed_wait step is how long it then waited for the embedding; words_read ranks the " +
 			"texts by the query's words, and a search at a past time has it where it runs by meaning, names no " +
 			"status, author or start time, and holds a word to rank by; second_connection is how long such a " +
-			"search took to get a second connection to share its reads with, timed_out where none was free at once), " +
+			"search took to get a second connection to share its reads with, timed_out where none was free at once " +
+			"and failed where its transaction did not open, and the search then reads on one; where it got one, " +
+			"words_read ranks every text but the documents: one of the two connections ranks those beside the " +
+			"other steps, and the statement step holds the rest of that time and a failure of that ranking), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +
@@ -73,7 +77,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"member; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
+			") only to a caller who may see a project the key can name and " +
+			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
+			"beside the projects the search named, each project the key can name that projects does not list; " +
+			"these are not projects the record leaves out. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +

@@ -26,28 +26,28 @@ import (
 
 func snippetClock() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
 
-func (rig *snippetRig) publicProjectNaming(t *testing.T, key, repository string) {
+func publicProjectNaming(t *testing.T, rig *testserver.SnippetRig, key, repository string) {
 	t.Helper()
-	if created := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
+	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: %d %s", key, created.Code, created.Body.String())
 	}
-	apitest.SeedExec(t, rig.database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)
+	apitest.SeedExec(t, rig.Database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)
 }
 
-func (rig *snippetRig) closeSnippetTablesToRequests(t *testing.T) {
+func closeSnippetTablesToRequests(t *testing.T, rig *testserver.SnippetRig) {
 	t.Helper()
 	for _, table := range []string{
 		"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
 		"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 	} {
-		apitest.SeedExec(t, rig.database, "close "+table+" to requests", `alter table `+table+` enable row level security`)
+		apitest.SeedExec(t, rig.Database, "close "+table+" to requests", `alter table `+table+` enable row level security`)
 	}
 }
 
-func (rig *snippetRig) processUnderRowSecurity(t *testing.T) (http.Handler, *api.ServerForTest) {
+func processUnderRowSecurity(t *testing.T, rig *testserver.SnippetRig) (http.Handler, *api.ServerForTest) {
 	t.Helper()
-	deps := rig.deps
-	deps.Store = storetest.Request(t, rig.database)
+	deps := rig.Deps
+	deps.Store = storetest.Request(t, rig.Database)
 	served := testserver.DirectServer(deps)
 	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(served))) = snippetClock
 	mux := http.NewServeMux()
@@ -57,7 +57,7 @@ func (rig *snippetRig) processUnderRowSecurity(t *testing.T) (http.Handler, *api
 		}
 		handler := api.ServerRouteHandlerForTest(served, route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
-			viewer, err := access.Resolve(r.Context(), rig.database.Pool, model.BrowserActor(r.Header.Get("X-Dispatch-User")))
+			viewer, err := access.Resolve(r.Context(), rig.Database.Pool, model.BrowserActor(r.Header.Get("X-Dispatch-User")))
 			if err != nil {
 				t.Errorf("resolve the reader of %s: %v", r.URL.Path, err)
 			}
@@ -69,16 +69,16 @@ func (rig *snippetRig) processUnderRowSecurity(t *testing.T) (http.Handler, *api
 
 func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecurity(t *testing.T) {
 	t.Parallel()
-	for name, nameRepository := range map[string]func(*testing.T, *snippetRig){
-		"named by the project": func(t *testing.T, rig *snippetRig) {
-			rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	for name, nameRepository := range map[string]func(*testing.T, *testserver.SnippetRig){
+		"named by the project": func(t *testing.T, rig *testserver.SnippetRig) {
+			rig.PrivateProjectNaming(t, "VAULT", apitest.SnippetRepository)
 		},
-		"named by an issue": func(t *testing.T, rig *snippetRig) {
-			rig.privateProjectNaming(t, "VAULT", "acme/unread")
-			if created := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": "VAULT", "title": "Widgets", "repo": snippetRepository, "force": true,
+		"named by an issue": func(t *testing.T, rig *testserver.SnippetRig) {
+			rig.PrivateProjectNaming(t, "VAULT", "acme/unread")
+			if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "VAULT", "title": "Widgets", "repo": apitest.SnippetRepository, "force": true,
 			}, "alice"); created.Code != http.StatusCreated {
-				t.Fatalf("create an issue naming %s: %d %s", snippetRepository, created.Code, created.Body.String())
+				t.Fatalf("create an issue naming %s: %d %s", apitest.SnippetRepository, created.Code, created.Body.String())
 			}
 		},
 	} {
@@ -87,26 +87,26 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 			const openRepository = "acme/open"
 			rig := newSnippetRig(t)
 			nameRepository(t, rig)
-			rig.publicProjectNaming(t, "OPEN", openRepository)
-			rig.github.files[openRepository+"@"+snippetCommit+":main.go"] = snippetLines(30)
-			apitest.SeedExec(t, rig.database, "two restricted members", `insert into people (email, member_kind) values ('carol', 'restricted'), ('dave', 'restricted')`)
-			apitest.SeedExec(t, rig.database, "carol on VAULT's access list", `insert into project_access (project_key, principal_kind, principal, added_by)
+			publicProjectNaming(t, rig, "OPEN", openRepository)
+			rig.Github.Files[openRepository+"@"+apitest.SnippetCommit+":main.go"] = apitest.SnippetLines(30)
+			apitest.SeedExec(t, rig.Database, "two restricted members", `insert into people (email, member_kind) values ('carol', 'restricted'), ('dave', 'restricted')`)
+			apitest.SeedExec(t, rig.Database, "carol on VAULT's access list", `insert into project_access (project_key, principal_kind, principal, added_by)
 				values ('VAULT', 'person', 'carol', jsonb_build_object('kind', 'user', 'id', 'alice'))`)
-			rig.closeSnippetTablesToRequests(t)
-			first, _ := rig.processUnderRowSecurity(t)
-			second, _ := rig.processUnderRowSecurity(t)
+			closeSnippetTablesToRequests(t, rig)
+			first, _ := processUnderRowSecurity(t, rig)
+			second, _ := processUnderRowSecurity(t, rig)
 
 			read := func(process http.Handler, login, repository, ref string, shown bool) {
 				t.Helper()
 				for _, version := range []string{"/api/v2", "/api/v1"} {
-					target := strings.Replace(snippetTarget(repository, ref, "main.go", 10, 12), "/api/v2", version, 1)
+					target := strings.Replace(apitest.SnippetTarget(repository, ref, "main.go", 10, 12), "/api/v2", version, 1)
 					request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 					request.Header.Set("If-None-Match", "*")
 					response := httptest.NewRecorder()
 					process.ServeHTTP(response, request)
-					answer, body := snippetAnswer(t, response)
+					answer, body := testserver.SnippetAnswer(t, response)
 					if shown {
-						requireLines(t, answer, rig.github.commitOf(repository, ref), 10, 12)
+						requireLines(t, answer, rig.Github.CommitOf(repository, ref), 10, 12)
 					} else {
 						requireNoSnippet(t, login+"'s read of "+target, answer, body)
 					}
@@ -120,24 +120,24 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 					}
 				}
 			}
-			for _, ref := range []string{snippetCommit, "main"} {
-				sent := rig.github.Sent()
-				read(first, "bob", snippetRepository, ref, false)
-				read(first, "dave", snippetRepository, ref, false)
-				requireQueries(t, rig.github, sent, 0, "the reads of those who do not see VAULT at "+ref)
+			for _, ref := range []string{apitest.SnippetCommit, "main"} {
+				sent := rig.Github.Sent()
+				read(first, "bob", apitest.SnippetRepository, ref, false)
+				read(first, "dave", apitest.SnippetRepository, ref, false)
+				requireQueries(t, rig.Github, sent, 0, "the reads of those who do not see VAULT at "+ref)
 				for _, process := range []http.Handler{first, second} {
-					read(process, "alice", snippetRepository, ref, true)
-					read(process, "carol", snippetRepository, ref, true)
-					read(process, "bob", snippetRepository, ref, false)
-					read(process, "dave", snippetRepository, ref, false)
+					read(process, "alice", apitest.SnippetRepository, ref, true)
+					read(process, "carol", apitest.SnippetRepository, ref, true)
+					read(process, "bob", apitest.SnippetRepository, ref, false)
+					read(process, "dave", apitest.SnippetRepository, ref, false)
 				}
-				if queries := rig.github.queries(sent); queries != 1 {
-					t.Errorf("every read at %s asked GitHub %q, want one GraphQL request", ref, rig.github.Since(sent))
+				if queries := rig.Github.Queries(sent); queries != 1 {
+					t.Errorf("every read at %s asked GitHub %q, want one GraphQL request", ref, rig.Github.Since(sent))
 				}
 			}
-			read(first, "bob", openRepository, snippetCommit, true)
-			read(first, "carol", openRepository, snippetCommit, false)
-			read(first, "dave", openRepository, snippetCommit, false)
+			read(first, "bob", openRepository, apitest.SnippetCommit, true)
+			read(first, "carol", openRepository, apitest.SnippetCommit, false)
+			read(first, "dave", openRepository, apitest.SnippetCommit, false)
 		})
 	}
 }
@@ -145,10 +145,10 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	rig.closeSnippetTablesToRequests(t)
-	first, _ := rig.processUnderRowSecurity(t)
-	second, waits := rig.processUnderRowSecurity(t)
+	rig.PrivateProjectNaming(t, "VAULT", apitest.SnippetRepository)
+	closeSnippetTablesToRequests(t, rig)
+	first, _ := processUnderRowSecurity(t, rig)
+	second, waits := processUnderRowSecurity(t, rig)
 	waiting := make(chan string, 1)
 	(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(waits))) = func(key string) {
 		select {
@@ -159,37 +159,37 @@ func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	requireNoClaim := func(when string) {
 		t.Helper()
 		var claims int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&claims); err != nil || claims != 0 {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&claims); err != nil || claims != 0 {
 			t.Errorf("%s %d claims stand, %v, want none", when, claims, err)
 		}
 	}
 	setFailing := func(failing bool) {
-		rig.github.mu.Lock()
-		defer rig.github.mu.Unlock()
-		rig.github.failing = failing
+		rig.Github.Mu.Lock()
+		defer rig.Github.Mu.Unlock()
+		rig.Github.Failing = failing
 	}
 
 	setFailing(true)
-	atCommit := snippetTarget(snippetRepository, snippetCommit, "main.go", 1, 2)
-	answer, body := snippetAnswer(t, apitest.DispatchRequest(t, first, http.MethodGet, atCommit, nil, "alice"))
+	atCommit := apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 1, 2)
+	answer, body := testserver.SnippetAnswer(t, apitest.DispatchRequest(t, first, http.MethodGet, atCommit, nil, "alice"))
 	requireNoSnippet(t, "a read that GitHub failed", answer, body)
 	requireNoClaim("after the failed read")
 	setFailing(false)
-	sent := rig.github.Sent()
-	answer, _ = snippetAnswer(t, apitest.DispatchRequest(t, second, http.MethodGet, atCommit, nil, "alice"))
-	requireLines(t, answer, snippetCommit, 1, 2)
-	requireQueries(t, rig.github, sent, 1, "the read after GitHub answered again")
+	sent := rig.Github.Sent()
+	answer, _ = testserver.SnippetAnswer(t, apitest.DispatchRequest(t, second, http.MethodGet, atCommit, nil, "alice"))
+	requireLines(t, answer, apitest.SnippetCommit, 1, 2)
+	requireQueries(t, rig.Github, sent, 1, "the read after GitHub answered again")
 
 	hold := make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
 	defer release()
-	rig.github.mu.Lock()
-	rig.github.hold = hold
-	rig.github.mu.Unlock()
-	sent = rig.github.Sent()
+	rig.Github.Mu.Lock()
+	rig.Github.Hold = hold
+	rig.Github.Mu.Unlock()
+	sent = rig.Github.Sent()
 	serve := func(ctx context.Context, process http.Handler) <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, "feature/snippets", "main.go", 1, 2), nil, "alice").WithContext(ctx)
+		request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, "feature/snippets", "main.go", 1, 2), nil, "alice").WithContext(ctx)
 		go func() {
 			response := httptest.NewRecorder()
 			process.ServeHTTP(response, request)
@@ -200,16 +200,16 @@ func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	ctx, giveUp := context.WithCancel(t.Context())
 	defer giveUp()
 	abandoned := serve(ctx, first)
-	testwait.Eventually(t, "the first process to ask GitHub", func() bool { return rig.github.queries(sent) == 1 })
+	testwait.Eventually(t, "the first process to ask GitHub", func() bool { return rig.Github.Queries(sent) == 1 })
 	waited := serve(t.Context(), second)
 	testwait.Receive(t, "the second process to wait on the first one's claim", waiting)
 	giveUp()
-	answer, body = snippetAnswer(t, testwait.Receive(t, "the answer of the reader that gave up", abandoned))
+	answer, body = testserver.SnippetAnswer(t, testwait.Receive(t, "the answer of the reader that gave up", abandoned))
 	requireNoSnippet(t, "a read whose reader gave up", answer, body)
 	release()
-	answer, _ = snippetAnswer(t, testwait.Receive(t, "the answer that waited", waited))
-	requireLines(t, answer, snippetSlashHead, 1, 2)
-	requireQueries(t, rig.github, sent, 1, "two processes that read one branch")
+	answer, _ = testserver.SnippetAnswer(t, testwait.Receive(t, "the answer that waited", waited))
+	requireLines(t, answer, apitest.SnippetSlashHead, 1, 2)
+	requireQueries(t, rig.Github, sent, 1, "two processes that read one branch")
 	requireNoClaim("after the held read")
 }
 
@@ -223,26 +223,26 @@ func TestSnippetsAnswerTheSameUnderRowSecurityWhereEveryProjectIsPublic(t *testi
 	}
 	answers := func(underRowSecurity bool) []served {
 		rig := newSnippetRig(t)
-		rig.publicProjectNaming(t, "OPEN", snippetRepository)
-		rig.github.oversize[snippetRepository+"@"+snippetCommit+":huge.go"] = true
-		(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(rig.served))) = snippetClock
-		handler := rig.handler
+		publicProjectNaming(t, rig, "OPEN", apitest.SnippetRepository)
+		rig.Github.Oversize[apitest.SnippetRepository+"@"+apitest.SnippetCommit+":huge.go"] = true
+		(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(rig.Served))) = snippetClock
+		handler := rig.Handler
 		if underRowSecurity {
-			rig.closeSnippetTablesToRequests(t)
-			handler, _ = rig.processUnderRowSecurity(t)
+			closeSnippetTablesToRequests(t, rig)
+			handler, _ = processUnderRowSecurity(t, rig)
 		}
 		var answers []served
 		for _, target := range []string{
-			snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12),
-			snippetTarget(snippetRepository, snippetCommit, "main.go", 25, 31),
-			snippetTarget(snippetRepository, snippetCommit, "missing.go", 1, 2),
-			snippetTarget(snippetRepository, snippetCommit, "huge.go", 1, 2),
-			snippetTarget(snippetRepository, "main", "main.go", 10, 12),
-			snippetTarget(snippetRepository, snippetBranchHead, "main.go", 10, 12),
-			snippetTarget(snippetRepository, "feature/snippets", "main.go", 10, 12),
-			snippetTarget(snippetRepository, "no-such-branch", "main.go", 10, 12),
-			snippetTarget("acme/unnamed", snippetCommit, "main.go", 10, 12),
-			snippetTarget(snippetRepository, snippetCommit, "../main.go", 10, 12),
+			apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
+			apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 25, 31),
+			apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "missing.go", 1, 2),
+			apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "huge.go", 1, 2),
+			apitest.SnippetTarget(apitest.SnippetRepository, "main", "main.go", 10, 12),
+			apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetBranchHead, "main.go", 10, 12),
+			apitest.SnippetTarget(apitest.SnippetRepository, "feature/snippets", "main.go", 10, 12),
+			apitest.SnippetTarget(apitest.SnippetRepository, "no-such-branch", "main.go", 10, 12),
+			apitest.SnippetTarget("acme/unnamed", apitest.SnippetCommit, "main.go", 10, 12),
+			apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "../main.go", 10, 12),
 		} {
 			for _, login := range []string{"alice", "bob"} {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
@@ -250,7 +250,7 @@ func TestSnippetsAnswerTheSameUnderRowSecurityWhereEveryProjectIsPublic(t *testi
 					code: response.Code, body: response.Body.String(), cache: response.Header().Get("Cache-Control"), tag: response.Header().Get("ETag"),
 					repository: response.Header().Get(contracts.GitHubSnippetRepositoryIDHeader),
 					timed:      response.Header().Get(contracts.GitHubSnippetValidityMSHeader) != "",
-					asked:      rig.github.queries(0),
+					asked:      rig.Github.Queries(0),
 				})
 			}
 		}

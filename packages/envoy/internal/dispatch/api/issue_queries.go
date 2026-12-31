@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -883,7 +884,7 @@ type issueReadParts struct {
 
 	progress bool
 
-	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+	blocks, openAsks, children, commentCount, conversationNodes, designGates, referencedByCount, pullRequest, approvalGate bool
 
 	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
 	planNeeds bool
@@ -900,7 +901,7 @@ const (
 
 var everyIssueReadPart = issueReadParts{
 	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, planNeeds: true, openAsks: true, children: true,
-	commentCount: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
+	commentCount: true, conversationNodes: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
 type issueRead struct {
@@ -916,6 +917,7 @@ type issueRead struct {
 	asks              *asks.Answer
 	children          []model.IssueChild
 	commentCount      int
+	conversationNodes *bool
 	designGates       []core.IssueDesignGate
 	gatedSteps        []string
 	referencedByCount int
@@ -930,7 +932,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read := core.IssueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, PlanNeeds: parts.planNeeds, PlanNeededBy: parts.planNeededBy,
 		Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
+		CommentCount: parts.commentCount, ConversationNodes: parts.conversationNodes, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	if requested.referencedByCount {
@@ -1052,7 +1054,21 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	if parts.commentCount {
+	switch {
+	case parts.conversationNodes && !atCut:
+		viewer, held := core.ViewerFrom(ctx)
+		if !held {
+			viewer = *model.ServerViewer
+		}
+		first.Queue(issueCommentCountAndConversationNodesStatement, key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).QueryRow(func(row pgx.Row) error {
+			var held bool
+			if err := row.Scan(&read.commentCount, &held); err != nil {
+				return err
+			}
+			read.conversationNodes = &held
+			return nil
+		})
+	case parts.commentCount:
 		first.Queue(issueCommentCountStatement, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.commentCount)
 		})
@@ -1131,7 +1147,7 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []core.IssueOpenAsk {
 	openAsks := make([]core.IssueOpenAsk, len(listed))
 	for index, read := range listed {
-		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Ask, read.LastReply
+		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&openAsks[index].ShapedAsk)
 	}
 	return openAsks
@@ -1172,6 +1188,8 @@ func issueBlocksSelect(from string) string {
 }
 
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
+
+var issueCommentCountAndConversationNodesStatement = `select (` + issueCommentCountStatement + `), ` + issuetree.ConversationHoldsNodeSQL
 
 const issuePullRequestStatement = `
 		select repo, number, state, url from pull_request_heads

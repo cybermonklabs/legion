@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package agentstream
 
 import (
@@ -106,8 +105,10 @@ type NATS struct {
 	conn *nats.Conn
 }
 
+// NewNATS returns before it follows conn's life: nats.go holds a connection's lock while it dials, so a
+// server that answers nothing would hold the caller for the whole connect timeout.
 func NewNATS(conn *nats.Conn) *NATS {
-	bus.CurrentLife(conn)
+	go bus.CurrentLife(conn)
 	return &NATS{conn: conn}
 }
 

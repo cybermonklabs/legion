@@ -52,9 +52,10 @@ type sharedReads struct {
 	page      *store.PlannedStatement
 	pageTx    pgx.Tx
 
-	beside pgx.Tx
-	second errgroup.Group
-	stop   context.CancelFunc
+	beside   pgx.Tx
+	second   errgroup.Group
+	panicked any
+	stop     context.CancelFunc
 }
 
 type (
@@ -67,15 +68,21 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 	if err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return nil, err
 	}
+	shared := &sharedReads{server: s, parameters: parameters, left: left, stop: func() {}}
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			shared.end(ctx)
+		}
+	}()
 	trace := SearchTraceOf(ctx)
 	step := trace.startRead(searchStepSecondConn)
-	beside, outcome, err := s.beginSearchBeside(apart, snapshot, parameters, left())
+	outcome, err := shared.begin(apart, cmp.Or(s.SearchBesideWait, searchBesideWait), snapshot)
 	trace.outsideStatement(step.end(outcome))
-	if beside == nil || err != nil {
+	if outcome != SearchOutcomeOK {
 		return nil, err
 	}
-	shared := &sharedReads{server: s, parameters: parameters, left: left, beside: beside,
-		arguments: searchMeaningQueryArguments(ctx, parameters, nil, identity)}
+	shared.arguments = searchMeaningQueryArguments(ctx, parameters, nil, identity)
 	if parameters.Kinds&(1<<searchDocumentKind) == 0 {
 		shared.reads = append(shared.reads, shared.readDocuments)
 	}
@@ -85,7 +92,8 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 	shared.reads = append(shared.reads, shared.planPage)
 	apart, shared.stop = context.WithCancel(apart)
 	shared.second.Go(func() error {
-		return shared.readOn(apart, beside, func(ctx context.Context) ([]float32, error) {
+		defer func() { shared.panicked = recover() }()
+		return shared.readOn(apart, shared.beside, func(ctx context.Context) ([]float32, error) {
 			select {
 			case <-embedding.done:
 			case <-ctx.Done():
@@ -97,26 +105,26 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 			return embedding.vector, nil
 		})
 	})
+	handedOver = true
 	return shared, nil
 }
 
-func (s *Server) beginSearchBeside(ctx context.Context, snapshot string, parameters SearchParameters, bound time.Duration) (tx pgx.Tx, outcome string, err error) {
-	wait, cancel := context.WithTimeout(ctx, cmp.Or(s.SearchBesideWait, searchBesideWait))
+func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot string) (outcome string, err error) {
+	acquire, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	tx, err = s.Deps.Store.Pool.BeginReadBeside(ctx, wait, snapshot)
+	if r.beside, err = r.server.Deps.Store.Pool.BeginReadBeside(ctx, acquire, snapshot); err == nil {
+		err = r.server.setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
+	}
 	switch {
 	case err == nil:
-		if err := s.setSearchScan(ctx, tx, searchScanSettings(parameters.readScan(searchMeaningScan), bound)); err != nil {
-			return nil, searchOutcome(ctx, err), err
-		}
-		return tx, SearchOutcomeOK, nil
+		return SearchOutcomeOK, nil
 	case ctx.Err() != nil:
-		return nil, SearchOutcomeCanceled, ctx.Err()
-	case errors.Is(err, store.ErrAcquireWait), wait.Err() != nil:
-		return nil, SearchOutcomeTimedOut, nil
+		return SearchOutcomeCanceled, ctx.Err()
+	case errors.Is(err, store.ErrAcquireWait), errors.Is(err, context.DeadlineExceeded):
+		return SearchOutcomeTimedOut, nil
 	default:
 		slog.WarnContext(ctx, "dispatch search: a search at a past time got no second connection and reads on one", "error", err)
-		return nil, SearchOutcomeFailed, nil
+		return SearchOutcomeFailed, nil
 	}
 }
 
@@ -196,15 +204,22 @@ func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ searchVector) e
 	return err
 }
 
+func (r *sharedReads) awaitSecond() error {
+	err := r.second.Wait()
+	if r.panicked != nil {
+		panic(r.panicked)
+	}
+	return err
+}
+
 func (r *sharedReads) readPage(ctx context.Context, own pgx.Tx, words rankedWords) (pgx.Rows, pgx.Tx, error) {
-	if err := r.second.Wait(); err != nil {
+	if err := r.awaitSecond(); err != nil {
 		return nil, own, err
 	}
 	unused, page := r.beside, r.pageTx
 	if page == r.beside {
 		unused = own
 	}
-	r.beside = nil
 	if err := unused.Rollback(context.WithoutCancel(ctx)); err != nil {
 		return nil, page, err
 	}
@@ -213,13 +228,16 @@ func (r *sharedReads) readPage(ctx context.Context, own pgx.Tx, words rankedWord
 }
 
 func (r *sharedReads) end(ctx context.Context) {
-	r.stop()
-	if err := r.second.Wait(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
-		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
+	if r.beside == nil {
+		return
 	}
-	if r.beside != nil {
+	defer func() {
 		_ = r.beside.Rollback(context.WithoutCancel(ctx))
 		r.beside = nil
+	}()
+	r.stop()
+	if err := r.awaitSecond(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
+		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
 	}
 }
 
