@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,6 +113,14 @@ func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at
 	return row
 }
 
+// keyedRoleMessage is a message to the implementer of issue. An outbox with no supervisor
+// publishes it straight to the role's topic under its row's key, which is what the key tests
+// below read. A controller notice served here before the controller stopped getting automatic
+// notices; it now publishes to no role.
+func keyedRoleMessage(issue string) record.RoleMessage {
+	return record.RoleMessage{Role: "legion-" + issue + "-implementer", Body: "CI settled at head"}
+}
+
 func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -124,7 +131,7 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	var keys []string
 	for _, name := range []string{"the replaced store", "the store made afresh"} {
 		runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", keyedRoleMessage("LEGION-2"), clock))
 		id := noticeRowID(t, runner.pool)
 		ids, keys = append(ids, id), append(keys, rowKey(t, runner.pool, id))
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -159,7 +166,7 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", keyedRoleMessage("LEGION-2"), clock))
 	id := noticeRowID(t, runner.pool)
 	key := rowKey(t, runner.pool, id)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -193,7 +200,7 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
 	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []string{"LEGION-2", "LEGION-3"} {
-			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)); err != nil {
+			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, keyedRoleMessage(issue), clock)); err != nil {
 				return err
 			}
 		}
@@ -203,7 +210,7 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	}
 	var ids []int64
 	var keys []string
-	rows, err := runner.pool.Query(context.Background(), `select id from outbox where kind = 'controller_notice' order by id`)
+	rows, err := runner.pool.Query(context.Background(), `select id from outbox where kind = 'role_message' order by id`)
 	if err != nil {
 		t.Fatalf("read the rows: %v", err)
 	}
@@ -245,7 +252,7 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	old := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", keyedRoleMessage("LEGION-2"), clock))
 	id := noticeRowID(t, old.pool)
 	key := rowKey(t, old.pool, id)
 	var kind, issue, payload string
@@ -327,54 +334,6 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	}
 	if delivered[0].key != key {
 		t.Fatalf("the notice went out under %q, want %q, its row's id and created_at", delivered[0].key, key)
-	}
-}
-
-func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
-	t.Parallel()
-	clock := time.Now().UTC()
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice, Reason: "Review the next admission batch"}, clock))
-	id := noticeRowID(t, runner.pool)
-	at := rowCreatedAt(t, runner.pool, id).UnixMicro()
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if published := listener.publishes(); len(published) != 1 {
-		t.Fatalf("published %+v, want the notice once", published)
-	}
-	grants := credential.New(nil)
-	grant, err := grants.MintController("ses_controller", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
-		Grants: grants, Now: func() time.Time { return clock }}).Handler
-	for _, tc := range []struct {
-		name, key string
-		want      int
-	}{
-		{"the row's id and created_at", fmt.Sprintf("legion-outbox:%d:%d", id, at), http.StatusOK},
-		{"the row's id alone, a release before", fmt.Sprintf("legion-outbox:%d", id), http.StatusOK},
-		{"the row's id with another time", fmt.Sprintf("legion-outbox:%d:%d", id, at+1), http.StatusNotFound},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: tc.key})
-			if err != nil {
-				t.Fatal(err)
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/legion/v1/controller/notice", bytes.NewReader(body)))
-			if response.Code != tc.want {
-				t.Fatalf("read the notice under %s: got %d %s, want %d", tc.key, response.Code, response.Body, tc.want)
-			}
-			if tc.want == http.StatusNotFound {
-				var failure api.Failure
-				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || failure.Code != "NOTICE_NOT_FOUND" {
-					t.Fatalf("read the notice under %s: got %s (%v), want NOTICE_NOT_FOUND", tc.key, response.Body, err)
-				}
-			}
-		})
 	}
 }
 
