@@ -97,33 +97,40 @@ func RestoreV2(t *testing.T, handler http.Handler, login string, marked ...Marke
 	for index, mark := range marked {
 		items[index] = map[string]any{"kind": mark.Kind, "id": mark.ID, "dismissed": false}
 	}
-	response := PatchMarksV2(t, handler, login, map[string]any{"items": items})
-	if response.Code != http.StatusOK {
-		t.Fatalf("restore %v: status=%d body=%s", marked, response.Code, response.Body.String())
-	}
-	return MarksUpdatedV2(t, response)
+	return updateMarksV2(t, handler, login, map[string]any{"items": items})
 }
 
 // SetThroughV2 is the body that sets member, read_through or dismissed_through, to at on each thread
 // that filter keeps.
 func SetThroughV2(member string, at time.Time, filter map[string]any) map[string]any {
+	return filteredMarksV2(filter, map[string]any{member: at.UTC().Format(time.RFC3339Nano)})
+}
+
+func filteredMarksV2(filter, set map[string]any) map[string]any {
 	if filter == nil {
 		filter = map[string]any{}
 	}
-	return map[string]any{"filter": filter, "set": map[string]any{member: at.UTC().Format(time.RFC3339Nano)}}
+	return map[string]any{"filter": filter, "set": set}
 }
 
 func ReadThroughV2(t *testing.T, handler http.Handler, login string, at time.Time, filter map[string]any) int {
 	t.Helper()
-	return setThroughV2(t, handler, login, SetThroughV2("read_through", at, filter))
+	return updateMarksV2(t, handler, login, SetThroughV2("read_through", at, filter))
 }
 
 func DismissThroughV2(t *testing.T, handler http.Handler, login string, at time.Time, filter map[string]any) int {
 	t.Helper()
-	return setThroughV2(t, handler, login, SetThroughV2("dismissed_through", at, filter))
+	return updateMarksV2(t, handler, login, SetThroughV2("dismissed_through", at, filter))
 }
 
-func setThroughV2(t *testing.T, handler http.Handler, login string, body map[string]any) int {
+func RestoreThroughV2(t *testing.T, handler http.Handler, login string, at time.Time, filter map[string]any) int {
+	t.Helper()
+	return updateMarksV2(t, handler, login, filteredMarksV2(filter, map[string]any{
+		"dismissed_through": at.UTC().Format(time.RFC3339Nano), "dismissed": false,
+	}))
+}
+
+func updateMarksV2(t *testing.T, handler http.Handler, login string, body map[string]any) int {
 	t.Helper()
 	response := PatchMarksV2(t, handler, login, body)
 	if response.Code != http.StatusOK {

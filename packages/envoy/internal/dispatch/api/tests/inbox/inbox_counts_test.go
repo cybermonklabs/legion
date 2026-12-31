@@ -525,6 +525,17 @@ func readUnifiedInboxAs(t *testing.T, handler http.Handler, login, query string)
 	return apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response)
 }
 
+func readInboxAsks(t *testing.T, handler http.Handler, login, query string) []core.InboxAskForTest {
+	t.Helper()
+	asks := []core.InboxAskForTest{}
+	for _, item := range readUnifiedInboxAs(t, handler, login, query).Items {
+		if item.Ask != nil {
+			asks = append(asks, item.Ask.InboxAsk)
+		}
+	}
+	return asks
+}
+
 func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -593,13 +604,12 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 
 	dismiss := func(restore bool) {
 		t.Helper()
-		body := apitest.SetThroughV2("dismissed_through", testserver.DatabaseNow(t, database.Pool), nil)
+		write := apitest.DismissThroughV2
 		if restore {
-			body = restoreThrough(testserver.DatabaseNow(t, database.Pool), nil)
+			write = apitest.RestoreThroughV2
 		}
-		response := apitest.PatchMarksV2(t, handler, "bob", body)
-		if response.Code != http.StatusOK || apitest.MarksUpdatedV2(t, response) != 1 {
-			t.Fatalf("filtered dismissal (restore=%t): status=%d body=%s, want one changed thread", restore, response.Code, response.Body.String())
+		if changed := write(t, handler, "bob", testserver.DatabaseNow(t, database.Pool), nil); changed != 1 {
+			t.Fatalf("filtered dismissal (restore=%t) changed %d threads, want one", restore, changed)
 		}
 	}
 	checkDismissed := func(thread string, want bool) {
@@ -669,8 +679,24 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 
 func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 	t.Parallel()
-	const inboxPath = "/api/v2/me/inbox?waiting_on=anyone"
-	for _, path := range []string{inboxPath, "/api/v2/asks?include=thread"} {
+	for path, read := range map[string]func(t *testing.T, handler http.Handler, login, ask string) displaymodel.AskThread{
+		"/api/v2/me/inbox": func(t *testing.T, handler http.Handler, login, ask string) displaymodel.AskThread {
+			t.Helper()
+			asks := readInboxAsks(t, handler, login, "?waiting_on=anyone")
+			if len(asks) != 1 || asks[0].ID != ask {
+				t.Fatalf("read as %s did not return the seeded ask", login)
+			}
+			return asks[0].Thread
+		},
+		"/api/v2/asks": func(t *testing.T, handler http.Handler, login, ask string) displaymodel.AskThread {
+			t.Helper()
+			asks := readAsksV2(t, handler, login, "?include=thread").Items
+			if len(asks) != 1 || asks[0].ID != ask || asks[0].Thread == nil {
+				t.Fatalf("read as %s did not return the seeded ask and thread", login)
+			}
+			return *asks[0].Thread
+		},
+	} {
 		t.Run(path, func(t *testing.T) {
 			database := storetest.Open(t)
 			commits := storetest.NewCommitBetweenReads("a.last_reply_author")
@@ -690,29 +716,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 			})
 			replyIDs := func(login string) []string {
 				t.Helper()
-				response := apitest.DispatchRequest(t, reader, http.MethodGet, path, nil, login)
-				if response.Code != http.StatusOK {
-					t.Fatalf("read %s as %s: status=%d body=%s", path, login, response.Code, response.Body.String())
-				}
-				var thread displaymodel.AskThread
-				if path == inboxPath {
-					var asks []core.InboxAskForTest
-					for _, item := range apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response).Items {
-						if item.Ask != nil {
-							asks = append(asks, item.Ask.InboxAsk)
-						}
-					}
-					if len(asks) != 1 || asks[0].ID != ask {
-						t.Fatalf("read as %s did not return the seeded ask", login)
-					}
-					thread = asks[0].Thread
-				} else {
-					page := apitest.DecodeBody[askroutes.AskListV2](t, response)
-					if len(page.Items) != 1 || page.Items[0].ID != ask || page.Items[0].Thread == nil {
-						t.Fatalf("read as %s did not return the seeded ask and thread", login)
-					}
-					thread = *page.Items[0].Thread
-				}
+				thread := read(t, reader, login, ask)
 				ids := make([]string, 0, len(thread.Replies))
 				for _, reply := range thread.Replies {
 					ids = append(ids, reply.ID)

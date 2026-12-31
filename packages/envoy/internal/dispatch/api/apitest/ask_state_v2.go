@@ -15,7 +15,11 @@ func AnswerAskV2(t testing.TB, handler http.Handler, askID, login string, body m
 	t.Helper()
 	answer := map[string]any{"state": "answered", "expected_edited_at": nil}
 	maps.Copy(answer, body)
-	return setAskStateV2(t, handler, askID, login, answer, "answered")
+	ask := setAskStateV2(t, handler, askID, login, answer, "answered")
+	if ask.Answer == nil {
+		t.Fatalf("ask %s is answered and carries no answer", askID)
+	}
+	return ask
 }
 
 func DeclineAskV2(t testing.TB, handler http.Handler, askID, login string) model.Ask {

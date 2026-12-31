@@ -53,9 +53,8 @@ func GateRows(t *testing.T, response *httptest.ResponseRecorder, target string) 
 			Items []GateReadRow `json:"items"`
 		}](t, response).Items
 	default:
-		return DecodeBody[struct {
-			Rows []GateReadRow `json:"rows"`
-		}](t, response).Rows
+		t.Fatalf("GateRows does not know where %s holds its rows", target)
+		return nil
 	}
 }
 

@@ -129,11 +129,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 		t.Fatalf("state=inbox = %#v, want nothing left in it", inbox)
 	}
 
-	response := apitest.PatchMarksV2(t, handler, "alice", restoreThrough(testserver.DatabaseNow(t, database.Pool), map[string]any{"project": []string{"TEST"}}))
-	if response.Code != http.StatusOK {
-		t.Fatalf("restore TEST: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if restored := apitest.MarksUpdatedV2(t, response); restored != 4 {
+	if restored := apitest.RestoreThroughV2(t, handler, "alice", testserver.DatabaseNow(t, database.Pool), map[string]any{"project": []string{"TEST"}}); restored != 4 {
 		t.Fatalf("restored = %d, want TEST's four threads", restored)
 	}
 	back := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest)
@@ -150,11 +146,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 		t.Fatalf("state=dismissed = %#v, want the threads TEST's filter never named", away)
 	}
 
-	unfiltered := apitest.PatchMarksV2(t, handler, "alice", restoreThrough(testserver.DatabaseNow(t, database.Pool), nil))
-	if unfiltered.Code != http.StatusOK {
-		t.Fatalf("restore everything: status=%d body=%s", unfiltered.Code, unfiltered.Body.String())
-	}
-	if restored := apitest.MarksUpdatedV2(t, unfiltered); restored != 2 {
+	if restored := apitest.RestoreThroughV2(t, handler, "alice", testserver.DatabaseNow(t, database.Pool), nil); restored != 2 {
 		t.Fatalf("restored = %d, want the other project's thread and the Agent thread", restored)
 	}
 	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); len(away) != 0 {
@@ -163,12 +155,6 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); len(inbox) != 6 {
 		t.Fatalf("state=inbox = %#v, want every thread of the seed back", inbox)
 	}
-}
-
-func restoreThrough(at time.Time, filter map[string]any) map[string]any {
-	body := apitest.SetThroughV2("dismissed_through", at, filter)
-	body["set"].(map[string]any)["dismissed"] = false
-	return body
 }
 
 // A later write by somebody else brings a dismissed thread back, unread, and the person's own reply
@@ -241,9 +227,6 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	}
 	ask := apitest.DecodeBody[model.Ask](t, created)
 	first := apitest.AnswerAskV2(t, handler, ask.ID, "bob", map[string]any{"selected": []string{"Ship"}})
-	if first.Answer == nil {
-		t.Fatal("bob's answer is missing")
-	}
 	row := apitest.ThreadV2(ask.ID)
 	body := testserver.DismissBodyV2(t, database, "alice", row)
 	drawn := apitest.ThreadRowWrites(t, database, "alice", ask.ID)
@@ -367,8 +350,8 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		code string
 	}{
 		"an ask row":            {items(item("ask", ask, nil)), "SNOOZE_INPUT"},
-		"no prefix":             {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
-		"another prefix":        {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
+		"a row with no kind":    {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
+		"a row of another kind": {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
 		"not a uuid":            {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
 		"threads with a mark":   {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_QUERY"},
 		"threads with a filter": {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_QUERY"},
@@ -380,7 +363,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"unknown kind":          {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_QUERY"},
 		"unknown priority":      {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
 		"unreadable owner":      {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
-		"a named row left out": {items(item("message", seed.Agent, map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}),
+		"a row with no version beside a whole one": {items(item("message", seed.Agent, map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}),
 			item("thread", seed.First, nil)), "INVALID_STATE"},
 		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_JSON"},
 		"a reply entry with no version":     {items(item("thread", seed.First, nil)), "INVALID_STATE"},
@@ -544,8 +527,9 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 // tabs, two devices, or a bulk dismiss racing the button. All three move the same user_threads rows
 // and all three append under the same project, so the rows and the project are all that can order
 // them - which is the lock order markInboxReadThreads writes down, taken by this route too. The two
-// dismisses take the filter's form, since a person's named dismisses run one after the other. The
-// crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
+// dismisses take the filter's form, and so does the one that races the Mark all read: a dismiss that
+// names its threads takes the person's marks lock alone, so no other press of theirs runs beside
+// it. The crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
 // the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
 // caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
 // If this test fails because it is brittle, delete it.
@@ -600,10 +584,9 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 		}
 		apitest.RestoreV2(t, handler, "alice", threadMarks(threads)...)
 		unreadAgain(t, database, threads)
-		everything := testserver.DismissBodyV2(t, database, "alice", threadMarks(threads)...)
 		dismiss, all := apitest.Race(t, round,
 			func() *httptest.ResponseRecorder {
-				return apitest.PatchMarksV2(t, byThreadID, "alice", everything)
+				return apitest.PatchMarksV2(t, byThreadID, "alice", dismissing)
 			},
 			func() *httptest.ResponseRecorder {
 				return apitest.PatchMarksV2(t, byHeap, "alice", apitest.SetThroughV2("read_through", mark, nil))

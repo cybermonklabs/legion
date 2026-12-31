@@ -493,9 +493,6 @@ func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {
 	changed := apitest.AnswerAskV2(t, h, answered.id, "alice", map[string]any{
 		"text": "The answerer changed the answer.", "expected_answer_at": firstAnswer.Format(time.RFC3339Nano),
 	})
-	if changed.Answer == nil {
-		t.Fatalf("answered ask %s carries no answer", answered.id)
-	}
 	changedAt := changed.Answer.At
 	if !changedAt.After(firstAnswer) {
 		t.Fatalf("changed answer at %v, want after %v", changedAt, firstAnswer)

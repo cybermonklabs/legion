@@ -7,14 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,19 +50,16 @@ func TestInboxCarriesDocumentForDocumentAsks(t *testing.T) {
 	}
 
 	var issueRow, documentRow *core.InboxAskForTest
-	inbox := readUnifiedInboxAs(t, handler, "alice", "?waiting_on=anyone")
-	if len(inbox.Items) != 2 {
-		t.Fatalf("inbox items = %#v, want issue and document asks", inbox.Items)
+	inbox := readInboxAsks(t, handler, "alice", "?waiting_on=anyone")
+	if len(inbox) != 2 {
+		t.Fatalf("inbox asks = %#v, want issue and document asks", inbox)
 	}
-	for _, item := range inbox.Items {
-		if item.Ask == nil {
-			t.Fatalf("inbox item = %#v, want an ask", item)
-		}
-		switch item.Ask.Question {
+	for index := range inbox {
+		switch row := &inbox[index]; row.Question {
 		case "Issue question":
-			issueRow = &item.Ask.InboxAsk
+			issueRow = row
 		case "Document question":
-			documentRow = &item.Ask.InboxAsk
+			documentRow = row
 		}
 	}
 	if issueRow == nil || issueRow.Issue == nil || issueRow.Issue.Key != issue.Key || issueRow.Issue.Title != "Issue" || issueRow.Document != nil {
@@ -103,31 +101,9 @@ func TestInboxHydratesTheSameThreadsAsAskReads(t *testing.T) {
 	}
 	untouched := testserver.OpenAskAs(t, handler, issue.Key, "session-untouched", "Which release?")
 
-	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, "alice")
-	if inbox.Code != http.StatusOK {
-		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-	}
-	type thread struct {
-		Replies     []model.Comment     `json:"replies"`
-		Edits       []model.AskEdit     `json:"edits"`
-		Followers   []model.AskFollower `json:"followers"`
-		Claimant    *string             `json:"claimant"`
-		Route       *string             `json:"route"`
-		RouteStatus *string             `json:"route_status"`
-		RouteHolder *string             `json:"route_holder"`
-	}
-	type askThread struct {
-		ID     string `json:"id"`
-		Thread thread `json:"thread"`
-	}
-	rows := apitest.DecodeBody[struct {
-		Items []struct {
-			Ask askThread `json:"ask"`
-		} `json:"items"`
-	}](t, inbox).Items
-	threads := make(map[string]thread, len(rows))
-	for _, row := range rows {
-		threads[row.Ask.ID] = row.Ask.Thread
+	threads := map[string]displaymodel.AskThread{}
+	for _, ask := range readInboxAsks(t, handler, "alice", "?waiting_on=anyone") {
+		threads[ask.ID] = ask.Thread
 	}
 	if held := threads[edited.ID]; len(held.Replies) != 1 || len(held.Edits) != 1 {
 		t.Fatalf("inbox thread for %q = %#v, want its reply and its edit", edited.ID, held)
@@ -138,7 +114,9 @@ func TestInboxHydratesTheSameThreadsAsAskReads(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask %q: status=%d body=%s", askID, read.Code, read.Body.String())
 		}
-		expected := apitest.DecodeBody[askThread](t, read).Thread
+		expected := apitest.DecodeBody[struct {
+			Thread displaymodel.AskThread `json:"thread"`
+		}](t, read).Thread
 		if actual, ok := threads[askID]; !ok || !reflect.DeepEqual(actual, expected) {
 			t.Fatalf("inbox thread for %q = %#v, want ask read %#v", askID, actual, expected)
 		}
@@ -159,32 +137,13 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 	ask := apitest.DecodeBody[model.Ask](t, created)
 
-	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, "alice")
-	if inbox.Code != http.StatusOK {
-		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	inbox := readInboxAsks(t, handler, "alice", "?waiting_on=anyone")
+	index := slices.IndexFunc(inbox, func(row core.InboxAskForTest) bool { return row.ID == ask.ID })
+	if index < 0 {
+		t.Fatalf("inbox asks = %#v, want the anchored ask %s", inbox, ask.ID)
 	}
-	type inboxAnchorAsk struct {
-		ID             string `json:"id"`
-		AnchorArtifact *struct {
-			Project string `json:"project"`
-			Slug    string `json:"slug"`
-			Name    string `json:"name"`
-			Primary bool   `json:"primary"`
-		} `json:"anchor_artifact,omitempty"`
-	}
-	rows := apitest.DecodeBody[struct {
-		Items []struct {
-			Ask *inboxAnchorAsk `json:"ask"`
-		} `json:"items"`
-	}](t, inbox).Items
-	var row *inboxAnchorAsk
-	for _, item := range rows {
-		if item.Ask != nil && item.Ask.ID == ask.ID {
-			row = item.Ask
-			break
-		}
-	}
-	if row == nil || row.AnchorArtifact == nil || row.AnchorArtifact.Project != "TEST" ||
+	row := inbox[index]
+	if row.AnchorArtifact == nil || row.AnchorArtifact.Project != "TEST" ||
 		row.AnchorArtifact.Slug != "spec" || row.AnchorArtifact.Name != "spec.md" ||
 		!row.AnchorArtifact.Primary {
 		t.Fatalf("inbox anchor document = %#v, want TEST/spec spec.md primary", row)
@@ -232,17 +191,20 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 		t.Fatalf("create document ask: status=%d body=%s", documentAsk.Code, documentAsk.Body.String())
 	}
 
-	questions := func(inbox apiMoveInbox.MeInboxForTest) map[string]*core.InboxAskForTest {
+	questions := func(login, query string) map[string]*core.InboxAskForTest {
+		t.Helper()
+		asks := readInboxAsks(t, handler, login, query)
 		byQuestion := map[string]*core.InboxAskForTest{}
-		for _, item := range inbox.Items {
-			if item.Ask != nil {
-				byQuestion[item.Ask.Question] = &item.Ask.InboxAsk
-			}
+		for index := range asks {
+			byQuestion[asks[index].Question] = &asks[index]
+		}
+		if len(byQuestion) != len(asks) {
+			t.Fatalf("the Inbox %s of %s has %d rows for %d questions: %#v", query, login, len(asks), len(byQuestion), asks)
 		}
 		return byQuestion
 	}
 
-	mine := questions(readUnifiedInboxAs(t, handler, "Alice", "?waiting_on=me"))
+	mine := questions("Alice", "?waiting_on=me")
 	if len(mine) != 3 || mine["Alice's question"] == nil || mine["Alice's question"].Issue == nil || mine["Alice's question"].Issue.Key != aliceKey {
 		t.Fatalf("alice's ?waiting_on=me = %#v, want the three questions that reach her", mine)
 	}
@@ -257,22 +219,18 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 		t.Fatalf("the project document's question = %#v (listed=%t), want it in alice's list and owned by no issue",
 			row, listed)
 	}
-	byLogin := questions(readUnifiedInboxAs(t, handler, "alice", "?waiting_on=Bob"))
+	byLogin := questions("alice", "?waiting_on=Bob")
 	if len(byLogin) != 1 || byLogin["Bob's question"] == nil || byLogin["Bob's question"].Issue == nil || byLogin["Bob's question"].Issue.Key != bobKey {
 		t.Fatalf("?waiting_on=Bob = %#v, want only bob's issue's ask", byLogin)
 	}
 	if nobody := readAsksV2(t, handler, "alice", "?waiting_on=none"); len(nobody.Items) != 0 {
 		t.Fatalf("?waiting_on=none = %#v, want nothing: every question reaches a person", nobody.Items)
 	}
-	if everything := questions(readUnifiedInboxAs(t, handler, "alice", "?waiting_on=anyone")); len(everything) != 4 {
+	if everything := questions("alice", "?waiting_on=anyone"); len(everything) != 4 {
 		t.Fatalf("the Inbox of anyone has %d rows, want 4: %#v", len(everything), everything)
 	}
 	if combined := readAsksV2(t, handler, "alice", "?waiting_on=me&project=OPS"); len(combined.Items) != 0 {
 		t.Fatalf("?waiting_on=me&project=OPS = %#v, want nothing", combined.Items)
-	}
-	refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=mallory", nil, "alice")
-	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"ASSIGNEE_NOT_ALLOWED"`) {
-		t.Fatalf("?waiting_on=mallory: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 }
 

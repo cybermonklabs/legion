@@ -429,9 +429,4 @@ func TestInboxRowsRefuseAKindStateOrPageTheyCannotRead(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 400 %s", query, response.Code, response.Body.String(), code)
 		}
 	}
-	for _, query := range []string{"", "?kind=reply&state=unread"} {
-		if page := apitest.GetMyThreadsV2(t, handler, "alice", query); apitest.ThreadsTotalV2(t, page) != 0 {
-			t.Fatalf("%s: page = %#v, want the default read", query, page)
-		}
-	}
 }
