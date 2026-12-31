@@ -398,6 +398,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			}
 		}
 	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if match != nil {
 		var written commentBodyV2
 		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
@@ -419,13 +426,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	comment = hydrated[0]
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
