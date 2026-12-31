@@ -88,6 +88,8 @@ import { errorControlOf, focusAt, openWholePage, pressFromKeys } from "./whole-p
 
 pressEachControlAtItsOwnPlace();
 
+pressEachControlAtItsOwnPlace();
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
