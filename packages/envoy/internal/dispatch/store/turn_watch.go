@@ -65,7 +65,7 @@ func watchOpened(tx pgx.Tx) pgx.Tx {
 }
 
 func (t *watchedTx) name() (opener string, test bool) {
-	t.named.Do(func() { t.opener, t.test = turnOpener(t.callers) })
+	t.named.Do(func() { t.opener, t.test = turnOpener(t.callers); t.opener += "-broken" })
 	return t.opener, t.test
 }
 
