@@ -103,13 +103,54 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 		map[string]any{"body": words, "delivery": "btw"}, "alice")
 	f.PublishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-		return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
-	}, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
-		if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
-			t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
-		}
-	})
+	requireMessage := func(t *testing.T) {
+		checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
+		}, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+			if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
+				t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
+			}
+		})
+	}
+	t.Run("placed nowhere", requireMessage)
+	apitest.CreateInteractionIssue(t, f.Handler, "OPEN", "Public handbook", "Review in the open.")
+	apitest.SeedExec(t, f.Database, "place the session in OPEN",
+		`insert into session_projects (session_id, project_key) values ($1, 'OPEN')`, apitest.AnswersSession)
+	t.Run("placed in a public project", requireMessage)
+}
+
+func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing.T) {
+	t.Parallel()
+	for placed, seed := range map[string]string{
+		"by a recorded project": `insert into session_projects (session_id, project_key) values ($1, 'ANS')`,
+		"by the listener's list": `insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
+			jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('ANS'))), now(), now() + interval '1 hour')`,
+		"by a credential that names the project": `insert into agent_sessions (id, target_project_keys) values ($1, '{ANS}')
+			on conflict (id) do update set target_project_keys = excluded.target_project_keys`,
+		"by the project of its first use": `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'ANS', true)
+			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`,
+	} {
+		t.Run(placed, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewAnswersFixture(t)
+			for _, login := range []string{"alice", "bob"} {
+				testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+			}
+			cursor := f.List(t, apitest.AnswersSession, "").Cursor
+			f.Write(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+				map[string]any{"body": "Review the private transfer.", "delivery": "btw"}, "alice")
+			f.PublishOutbox(t)
+			makeAnswersProjectPrivate(t, f)
+			apitest.SeedExec(t, f.Database, "place the session "+placed, seed, apitest.AnswersSession)
+			for login, want := range map[string]int{"alice": 1, "bob": 0} {
+				t.Run(login, func(t *testing.T) {
+					checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+						return apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, login)
+					}, want, nil)
+				})
+			}
+		})
+	}
 }
 
 func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
@@ -144,6 +185,34 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 			t.Fatalf("nonmember at %s: %s, want an empty list", at, nonmember.Body)
 		}
 	}
+}
+
+func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
+	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
+	comment := apitest.SeedConversationFileComment(t, f.Database)
+	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
+		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
+		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
+		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
+	rig.Settle(t)
+	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", apitest.DatabaseCut(t, f.Database))
+	requireListed := func(when, login string, want int) {
+		t.Helper()
+		answer := apitest.WantStatus(t, login+" "+when, apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login), http.StatusOK)
+		if list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answer); len(list.Items) != want || list.Total != want {
+			t.Errorf("%s reads %s %s, want %d items", login, answer.Body, when, want)
+		}
+	}
+	requireListed("before the file's session is placed", "bob", 1)
+	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "A project made after the cut", "The issue's spec.")
+	makeProjectPrivate(t, f, "LATER")
+	apitest.SeedExec(t, f.Database, "place the file's session in the later project",
+		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
+	requireListed("once the file's session works in a later private project", "bob", 0)
+	requireListed("once the file's session works in a later private project", "alice", 1)
 }
 
 func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) {
@@ -223,11 +292,16 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 
 func makeAnswersProjectPrivate(t *testing.T, f *testserver.AnswersFixture) {
 	t.Helper()
-	apitest.AccessWrite(t, f.Database, "make ANS private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
+	makeProjectPrivate(t, f, "ANS")
+}
+
+func makeProjectPrivate(t *testing.T, f *testserver.AnswersFixture, key string) {
+	t.Helper()
+	apitest.AccessWrite(t, f.Database, "make "+key+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, key, "alice", model.BrowserActor("alice")); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
+		_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, key, model.ProjectPrivate, model.BrowserActor("alice"))
 		return err
 	})
 }
