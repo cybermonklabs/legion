@@ -142,7 +142,11 @@ export interface Facts {
   /** @internal The highest number of each mailbox from the times when it was the present one. It may count once more there. */
   readonly heardBefore: ReadonlyMap<string, bigint>;
   readonly settled: ReadonlySet<string>;
-  readonly refusing: ReadonlyMap<string, { readonly store: string; readonly seq: bigint }>;
+  /** @internal The refusals without an answer that counts. A page may no longer show the message under the number that one names. */
+  readonly refusing: ReadonlyMap<
+    string,
+    { readonly store: string; readonly seq: bigint; readonly id: string | undefined }
+  >;
   readonly storedList:
     | { readonly call: number; readonly rights: number; readonly list: SessionList }
     | undefined;
@@ -177,7 +181,7 @@ export interface Facts {
   readonly forgottenThrough: number;
   /** @internal The gaps that the host has saved, and whether a receipt of each has been confirmed since a page last named it. */
   readonly gaps: ReadonlyMap<string, boolean>;
-  /** @internal The gaps that a page of a full record has brought and that no answered receipt has named. */
+  /** @internal The gaps that a page of a full record has brought and that no answered receipt has named, while its mailbox stands. */
   readonly fullGaps: ReadonlySet<string>;
   /** @internal The connection of the newest page, where that came from a full record. Until a normal one comes, a read is owed. */
   readonly fullOn: number | undefined;

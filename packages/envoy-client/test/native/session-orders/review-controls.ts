@@ -7,17 +7,15 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "isOther && start && !whole && state.listWasAsked;",
-        "isOther && start && !whole && state.listWasAsked && base !== null;",
+        "isByMark = start && !whole && state.listWasAsked && !isLower;",
+        "isByMark = start && !whole && state.listWasAsked && !isLower && base !== null;",
       ],
     ],
     expects: /^follows: a restored topic's notice is not saved before the sign-in/,
   },
   {
     name: "25 a sign-in does not wait for the save of a restored topic",
-    edits: [
-      ["list-answer.ts", '    holds: isAddedBack ? "list" : "host",\n', '    holds: "host",\n'],
-    ],
+    edits: [["list-answer.ts", 'holds: isAddedBack ? "list" : "host" });', 'holds: "host" });']],
     expects: /^follows: a restored topic's notice is not saved before the sign-in/,
   },
   {
