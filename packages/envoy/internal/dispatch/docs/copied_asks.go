@@ -65,7 +65,6 @@ func readCopiedAskSources(
 	}
 	defer found.Close()
 	candidates := map[string][]copiedSource{}
-	seen := map[string]struct{}{}
 	for found.Next() {
 		var issueKey *string
 		var project, slug, kind string
@@ -84,7 +83,6 @@ func readCopiedAskSources(
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
 		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: document})
-		seen[ask.ID] = struct{}{}
 	}
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
@@ -96,8 +94,7 @@ func readCopiedAskSources(
 			}
 			var eligible []asks.Ask
 			for _, ask := range pending {
-				if _, stored := seen[ask.ID]; stored || ask.BlockID == nil ||
-					!slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
+				if !slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
 					continue
 				}
 				eligible = append(eligible, ask)
@@ -129,7 +126,6 @@ func readCopiedAskSources(
 			ref := refs.ArtifactRef(source.IssueKey, source.Project, session, source.Slug, kind, source.Primary)
 			for _, ask := range eligible {
 				candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: ref})
-				seen[ask.ID] = struct{}{}
 			}
 		}
 	}
