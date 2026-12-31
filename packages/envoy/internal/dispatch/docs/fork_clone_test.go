@@ -138,9 +138,9 @@ func compareSpeculativeReads(t *testing.T, at corpusRoom) int {
 	if rendering := write.pointRendering; rendering != nil && rendering.madeUnder(pmdoc.ServedSchema()) {
 		held = &rendering.markdown
 	}
-	if describeMarkdown(held) != describeMarkdown(read.markdown) {
+	if describeMarkdown(held) != describeMarkdown(markdownOf(read)) {
 		t.Fatalf("%s: the write's read point keeps %s, want the read point's %s",
-			at.stage, describeMarkdown(held), describeMarkdown(read.markdown))
+			at.stage, describeMarkdown(held), describeMarkdown(markdownOf(read)))
 	}
 	first := readInSpeculation(t, at.service, write, at.live)
 	wantMark := read.mark
