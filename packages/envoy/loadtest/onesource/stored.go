@@ -39,9 +39,9 @@ func copies() []copied {
 			since, session, _ := strings.Cut(text, " ")
 			return []value{{factFollower, timeText(since) + " " + session}}
 		}},
-		{aShortAnswer, "going_requests", "words", `select id::text, words from public.going_requests`, plain(factWords)},
-		{aShortAnswer, "going_requests", "created_at", `select id::text, ` + utc("created_at") + ` from public.going_requests`, moment(factMade)},
-		{aShortAnswer, "going_requests", "ends_at", `select id::text, ` + utc("ends_at") + ` from public.going_requests`, moment(factEnds)},
+		{aShortAnswer, "going_requests", "words", `select id::text, words from public.going_requests where words is not null`, plain(factWords)},
+		{aShortAnswer, "going_requests", "created_at", `select id::text, ` + utc("created_at") + ` from public.going_requests where created_at is not null`, moment(factMade)},
+		{aShortAnswer, "going_requests", "ends_at", `select id::text, ` + utc("ends_at") + ` from public.going_requests where ends_at is not null`, moment(factEnds)},
 		{aShortAnswer, "going_requests", "card_person", `select id::text, card_person from public.going_requests where card_person is not null`, plain(factCard)},
 		{aShortAnswer, "going_events", "", `select request_id::text, sequence || ' ' || name || ' ' || data from public.going_events`, func(text string) []value {
 			parts := strings.SplitN(text, " ", 3)
@@ -182,15 +182,12 @@ func (k *Keep) deleted(ctx context.Context, stored []kept) (all []Difference, er
 			if err != nil {
 				return Fail("the columns that repeat a fact", err)
 			}
-			if there {
-				continue
-			}
 			lost, err := k.lost(ctx, db, one)
 			if err != nil {
 				return err
 			}
-			k.Log.Say("a deleted column", Name("column", one.name()), Count("rows", len(one.rows)), Count("values", one.n))
-			k.differences("deleted values against the graph", one.kind, k.Builds[len(k.Builds)-1], len(one.rows), lost)
+			k.Log.Say("the values of a column from before the migration", Name("column", one.name()), Yes("deleted", !there), Count("rows", len(one.rows)), Count("values", one.n))
+			k.differences("values from before the migration against the graph", one.kind, k.Builds[len(k.Builds)-1], len(one.rows), lost)
 			all = append(all, lost...)
 		}
 		return nil
@@ -217,7 +214,7 @@ func (k *Keep) lost(ctx context.Context, db *pgx.Conn, one kept) (lost []Differe
 			}
 			var fields []string
 			for _, want := range one.rows[id] {
-				if name := k.Saver.Marks.nameOf(want); !slices.Contains(has, want) && !slices.Contains(fields, name) {
+				if name := k.Saver.Marks.nameOf(want); !slices.Contains(has, want) && !slices.Contains(slices.Concat(fields, k.Saver.Later), name) {
 					fields = append(fields, name)
 				}
 			}

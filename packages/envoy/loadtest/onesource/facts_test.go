@@ -33,12 +33,14 @@ const (
 		set session_replication_role = replica;
 		insert into artifacts (id, name, slug, kind, created_by, ref_key, project_key) values
 			('00000000-0000-4000-8000-0000000000d1', 'a', 'a', 'doc', '{}', 'ONE/a.md', 'ONE'), ('00000000-0000-4000-8000-0000000000d2', 'b', 'b', 'doc', '{}', 'ONE/b.md', 'ONE'), ('00000000-0000-4000-8000-0000000000d3', 'c', 'c', 'doc', '{}', 'ONE/c.md', 'ONE');
-		insert into comments (id, author, body, issue_key) values ('00000000-0000-4000-8000-0000000000c1', '{}', '', 'ONE-1'), ('00000000-0000-4000-8000-0000000000c2', '{}', '', 'ONE-1');
-		insert into asks (id, author, question, issue_key, state, answer, resolution) values
-			('00000000-0000-4000-8000-0000000000a1', '{}', '', 'ONE-1', 'answered', '{"user": " Answers@One.example", "at": "2026-01-02T03:04:05.12Z", "text": "a-planted-word", "selected": ["b", "a"], "act": {"session": "s", "scopes": ["person"]}}', null),
-			('00000000-0000-4000-8000-0000000000a2', '{}', '', 'ONE-1', 'resolved', null, '{"kind": "declined", "reason": "a-planted-word", "at": "2026-01-02T03:04:05Z", "actor": {"kind": "user", "id": "u"}}');
+		insert into comments (id, author, body, issue_key, created_at, artifact_id, anchor) values
+			('00000000-0000-4000-8000-0000000000c1', '{"kind": "user", "id": "a-planted-word"}', 'a-planted-word', null, '2026-01-01 00:00:00.12+00', '00000000-0000-4000-8000-0000000000d1', '{"artifact_id": "00000000-0000-4000-8000-0000000000d2"}'),
+			('00000000-0000-4000-8000-0000000000c2', '{"kind": "session", "id": "s", "owner": null}', '', 'ONE-1', '2026-01-01', null, null);
+		insert into asks (id, author, question, issue_key, created_at, artifact_id, block_artifact_id, state, answer, resolution) values
+			('00000000-0000-4000-8000-0000000000a1', '{"kind": "session", "id": "s"}', '', null, '2026-01-01', '00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000d3', 'answered', '{"user": " Answers@One.example", "at": "2026-01-02T03:04:05.12Z", "text": "a-planted-word", "selected": ["b", "a"], "act": {"session": "s", "scopes": ["person"]}}', null),
+			('00000000-0000-4000-8000-0000000000a2', '{"kind": "session", "id": "s"}', '', 'ONE-1', '2026-01-01', null, null, 'resolved', null, '{"kind": "declined", "reason": "a-planted-word", "at": "2026-01-02T03:04:05Z", "actor": {"kind": "user", "id": "u"}}');
 		insert into ask_followers (ask_id, session_id, since) values ('00000000-0000-4000-8000-0000000000a1', 'a session', '2026-01-02 03:04:05.000001+00');
-		insert into going_runs (id, author_login, words, created_at, state) values ('00000000-0000-4000-8000-0000000000e1', 'u', 'a-planted-word', '2026-01-01', 'stopped');
+		insert into going_runs (id, author_login, words, created_at, state, conversation_id) values ('00000000-0000-4000-8000-0000000000e1', 'u', 'a-planted-word', '2026-01-01', 'stopped', '00000000-0000-4000-8000-0000000000e0');
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
 			('comment', '00000000-0000-4000-8000-0000000000c1', 'comment', 'project', 'live', '{}', '2026-01-01 00:00:00.120000+00', '{"kind": "user", "id": "a-planted-word"}', 0),
 			('comment', '00000000-0000-4000-8000-0000000000c2', 'comment', 'project', 'live', '{}', '2026-01-01', '{"kind": "session", "id": "s", "owner": null}', 0),
@@ -128,6 +130,20 @@ func (s *shownRows) save(t *testing.T, kind onesource.Word, keep onesource.Rows)
 	return saving
 }
 
+func (s *shownRows) byColumns(t *testing.T) []onesource.Difference {
+	t.Helper()
+	k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: s.Log}, Saver: *s.Saver}
+	var all []onesource.Difference
+	for _, kind := range []onesource.Word{"comment", "question", "queued run"} {
+		differ, err := onesource.AgainstGraph(context.Background(), k, s.conn, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, differ...)
+	}
+	return all
+}
+
 func (s *shownRows) differ(t *testing.T) []onesource.Difference {
 	t.Helper()
 	return slices.Concat(s.save(t, "comment", nil).Differ, s.save(t, "question", nil).Differ, s.save(t, "queued run", nil).Differ)
@@ -138,6 +154,9 @@ func TestTheFactsOfTheGraphAreThoseThatTheServerShows(t *testing.T) {
 	s := withRows(t)
 	if differ := s.differ(t); len(differ) != 0 {
 		t.Fatalf("rows that are the same differ: %+v", differ)
+	}
+	if differ := s.byColumns(t); len(differ) != 0 {
+		t.Fatalf("columns that are the same differ: %+v", differ)
 	}
 	const of, fact = `update graph_tuples set %s where from_id = '%s' and kind = '%s' and asserted`, `delete from graph_tuples where from_id = '%s' and kind = '%s'`
 	set := func(id, kind, what string) string { return fmt.Sprintf(of, what, id, kind) }
@@ -175,6 +194,9 @@ func TestTheFactsOfTheGraphAreThoseThatTheServerShows(t *testing.T) {
 		mustExec(t, s.conn, c.change)
 		if differ := s.differ(t); len(differ) != 1 || differ[0].ID != c.id || !slices.Equal(differ[0].Fields, []string{c.field}) {
 			t.Errorf("%s: %+v; want the %s of %s", c.change, differ, c.field, c.id)
+		}
+		if differ := s.byColumns(t); len(differ) != 1 || differ[0].ID != c.id || !slices.Equal(differ[0].Fields, []string{c.field}) {
+			t.Errorf("%s: by the columns %+v; want the %s of %s", c.change, differ, c.field, c.id)
 		}
 		mustExec(t, s.conn, noRows+keptRows)
 	}
@@ -216,18 +238,21 @@ func TestEachDeletedValueIsLookedForInTheGraph(t *testing.T) {
 	for _, c := range []struct {
 		change, deletes, id string
 		fields              []string
+		later               []string
 	}{
-		{"select 1", both, "", nil},
-		{`delete from graph_tuples where kind = 'answer_act'`, "", "", nil},
-		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) select from_kind, from_id, kind, to_kind, to_id, at, who, 0, false from graph_tuples where asserted`, both, "", nil},
-		{`delete from graph_tuples where kind = 'answer_act'`, answer, keptAsk, []string{"answer.act"}},
-		{`delete from graph_tuples where to_id = 'a-planted-word'`, answer, keptAsk, []string{"answer.text"}},
-		{`update graph_tuples set to_id = '2026-01-02T03:04:05.1Z' where kind = 'answered_at'`, answer, keptAsk, []string{"answer.at"}},
-		{`delete from graph_tuples where kind in ('answered_by', 'selected')`, answer, keptAsk, []string{"answer.user", "answer.selected"}},
-		{`delete from graph_tuples where kind = 'resolution'`, both, openAsk, []string{"resolution"}},
-		{`update graph_tuples set at = at + interval '1 microsecond' where kind = 'followed_by'`, both, keptAsk, []string{"follower"}},
-		{`delete from graph_nodes where id = '` + openAsk + `'`, both, openAsk, []string{"resolution"}},
+		{"select 1", both, "", nil, nil},
+		{`delete from graph_tuples where kind = 'answer_act'`, "", keptAsk, []string{"answer.act"}, nil},
+		{`delete from graph_tuples where kind = 'answer_act'`, "", "", nil, []string{"answer.act"}},
+		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) select from_kind, from_id, kind, to_kind, to_id, at, who, 0, false from graph_tuples where asserted`, both, "", nil, nil},
+		{`delete from graph_tuples where kind = 'answer_act'`, answer, keptAsk, []string{"answer.act"}, nil},
+		{`delete from graph_tuples where to_id = 'a-planted-word'`, answer, keptAsk, []string{"answer.text"}, nil},
+		{`update graph_tuples set to_id = '2026-01-02T03:04:05.1Z' where kind = 'answered_at'`, answer, keptAsk, []string{"answer.at"}, nil},
+		{`delete from graph_tuples where kind in ('answered_by', 'selected')`, answer, keptAsk, []string{"answer.user", "answer.selected"}, nil},
+		{`delete from graph_tuples where kind = 'resolution'`, both, openAsk, []string{"resolution"}, nil},
+		{`update graph_tuples set at = at + interval '1 microsecond' where kind = 'followed_by'`, both, keptAsk, []string{"follower"}, nil},
+		{`delete from graph_nodes where id = '` + openAsk + `'`, both, openAsk, []string{"resolution"}, nil},
 	} {
+		k.Saver.Later = c.later
 		lost, err := onesource.Lost(context.Background(), k, func() { mustExec(t, s.conn, c.change+";"+c.deletes) })
 		if err != nil {
 			t.Fatal(err)

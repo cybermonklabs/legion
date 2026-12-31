@@ -955,6 +955,7 @@ With `-cluster-file` the servers and the load are those of a run of `cluster.sh`
 `onesource/stored.sh` runs it on two copies of a stored dump of made-up rows.
 It is started by the runner of tests outside the pod: `FROM` names the stored dump, and `BUILDS` each build as `<build>=<commit>`, in the order in which the copy meets them.
 `MIX` names a file of *testdata/mix* with the mix of a day: then the program measures beside the load of that mix, at `RATE` and `SESSIONS` times the day, and each hour is judged.
+Without a load nothing measures the times of the routes, so part 2 does not pass.
 `MINUTES` makes up the processors of the two databases, as `clone-1=<share> clone-2=<share>`; without it the original build takes the longer course, since nobody knows its processors.
 A `/<n>` behind a share leaves out each `<n>`th minute.
 `RECORD` is a `jq` expression for the stored record from which the program goes on, such as `{first: {started: (now | todate)}}` for a first half whose pod was lost.
@@ -969,6 +970,7 @@ An hour that lacks a minute gives no value, unless a limit is missed even if the
 The median then comes from the other hours of its group: at least two of three or four of six, and of two middle ones the one that is worse for the later build.
 With fewer hours the call ends with `no result for the CPU`, which is not a pass.
 A minute that was read later comes in with one more `-clone-minutes` for the same half.
+`loadgen cloudsql-cpu` writes such a file from Google's monitoring.
 During the run, `-minutes-dir` may name a directory where each clone's file gains its minutes, or `early_minutes` in the file of `-cluster-file` a ConfigMap whose keys do.
 The program then cuts out the original build's hour on the first clone, and the head's first hour, and waits up to `-minutes-within` for each that lacks a minute.
 A limit that is missed there, or a minute that is missing, only makes a build run more hours; it never fails part 2.
@@ -976,6 +978,11 @@ A limit that is missed there, or a minute that is missing, only makes a build ru
 `loadgen values-kept` shows that the migrations of a build lose no value of a comment, a question or a request of the command bar.
 It takes the servers of two or more builds and one copy: the last build but one serves, people and agents write through it while the last build migrates, and every row is saved through the API before and after.
 It compares the two sets, and the facts of each row with those that it reads from `graph_nodes` and `graph_tuples` by itself.
+The server does not show each row and each column to everybody, so the program also keeps a copy of the tables in the database, in the schema `values_kept`, until the migration is over.
+It compares each column that a table has before and after, and each column that repeats a fact with the graph.
+One changed row of that copy has to be named, or the run fails.
+An answer that somebody gives during the migration has to be in the row and in the graph.
+While it runs, it holds the lease under which a server deletes the runs of the command bar that are older than a week.
 A saved row is a fingerprint of each field, so its output holds no value either.
 A copy can be migrated only once, so each run needs a fresh one; `PROGRAM=values-kept onesource/stored.sh` makes one from a stored dump of made-up rows.
 `onesource/on_clone.sh` runs it in a Job of its own on a masked copy on another server, and then prints no line of a log, since one can hold a text of a row.

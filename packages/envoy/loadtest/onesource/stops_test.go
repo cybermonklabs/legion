@@ -26,6 +26,12 @@ func TestEachFaultOnWhichAMigrationStopsSpoilsItsRow(t *testing.T) {
 		if err != nil || changed.RowsAffected() == 0 {
 			t.Errorf("%s changes %d rows: %v", stop.Name, changed.RowsAffected(), err)
 		}
+		if stop.Name == "a document address of 513 bytes" {
+			var left, moved int
+			if err := tx.QueryRow(ctx, `select count(*) filter (where to_id = 'ONE/a.md'), count(*) filter (where octet_length(to_id) = 513) from graph_tuples`).Scan(&left, &moved); err != nil || left != 0 || moved != 2 {
+				t.Errorf("%s leaves %d facts at the old address and brings %d to the new one: %v", stop.Name, left, moved, err)
+			}
+		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}

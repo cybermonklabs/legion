@@ -62,6 +62,9 @@ const (
 	lookForClone  = 30 * time.Second
 	carryTries    = 3
 	mounted       = "/var/run/"
+	troubleFor    = 5 * time.Minute
+	troubleEvery  = 5 * time.Second
+	looksAtOnce   = 100
 )
 
 var neverCarried = []string{"DATABASE_URL", "DISPATCH_PPROF_PORT", "KUBERNETES_"}
@@ -88,6 +91,7 @@ type There struct {
 	serving bool
 	build   Build
 	carried map[Build]bool
+	dropped []string
 	verbs   int
 	run     string
 }
@@ -118,25 +122,59 @@ func (c Cluster) complete(needed []Build) error {
 	return nil
 }
 
-var refusedBy = regexp.MustCompile(`Error from server \((NotFound|Forbidden|AlreadyExists|Conflict)\)`)
+var (
+	refusedBy = regexp.MustCompile(`Error from server \((NotFound|Forbidden|AlreadyExists|Conflict)\)`)
+	noAnswer  = regexp.MustCompile(`Unable to connect to the server|TLS handshake timeout|connection refused|connection reset|connection lost|i/o timeout|unexpected EOF|error dialing backend|etcdserver|` +
+		`Error from server \((ServiceUnavailable|InternalError|TooManyRequests|Timeout|ServerTimeout)\)|Error from server: `)
+	itsOwnEnd = regexp.MustCompile(`command terminated with exit code`)
+)
+
+type putOut struct {
+	io.Writer
+	n int
+}
+
+func (p *putOut) Write(b []byte) (int, error) {
+	n, err := p.Writer.Write(b)
+	p.n += n
+	return n, err
+}
 
 type noKube string
 
 func (n noKube) Error() string { return "the cluster answers " + string(n) }
 
-func (t *There) kubectl(ctx context.Context, input io.Reader, output io.Writer, args ...string) error {
+// kubectl asks the cluster, and asks again for some minutes where nobody answers.
+func (t *There) kubectl(ctx context.Context, input io.ReadSeeker, output io.Writer, args ...string) error {
 	args = slices.Concat(t.Kubectl[1:], []string{"-n", t.Namespace}, args)
-	cmd := exec.CommandContext(ctx, t.Kubectl[0], args...)
-	var complaint bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &complaint
-	err := cmd.Run()
-	if err == nil {
-		return nil
+	for end, told := time.Now().Add(troubleFor), false; ; told = true {
+		cmd := exec.CommandContext(ctx, t.Kubectl[0], args...)
+		var complaint bytes.Buffer
+		out := &putOut{Writer: output}
+		cmd.Stdout, cmd.Stderr = out, &complaint
+		if input != nil {
+			if _, err := input.Seek(0, io.SeekStart); err != nil {
+				return Fail("kubectl", err)
+			}
+			cmd.Stdin = input
+		}
+		err := cmd.Run()
+		if err == nil {
+			return nil
+		}
+		if found := refusedBy.FindStringSubmatch(complaint.String()); found != nil {
+			return failure{said: noKube(found[1]).Error(), cause: noKube(found[1])}
+		}
+		if out.n > 0 || itsOwnEnd.Match(complaint.Bytes()) || !noAnswer.Match(complaint.Bytes()) || !time.Now().Before(end) {
+			return Fail("kubectl", err)
+		}
+		if !told {
+			t.Log.Say("the cluster does not answer, so the program asks again")
+		}
+		if err := pause(ctx, min(t.lookEvery(), troubleEvery)); err != nil {
+			return Fail("kubectl", err)
+		}
 	}
-	if found := refusedBy.FindStringSubmatch(complaint.String()); found != nil {
-		return failure{said: noKube(found[1]).Error(), cause: noKube(found[1])}
-	}
-	return Fail("kubectl", err)
 }
 
 func (t *There) got(ctx context.Context, args ...string) ([]byte, error) {
@@ -159,7 +197,7 @@ func (t *There) Rights(ctx context.Context) error {
 	if _, err := t.got(ctx, "get", "configmap", name, "-o", "json"); err != nil {
 		return Fail("reading a ConfigMap", err)
 	}
-	if _, err := t.got(ctx, "delete", "configmap", name); err != nil {
+	if _, err := t.got(ctx, "delete", "configmap", name, "--ignore-not-found"); err != nil {
 		return Fail("deleting a ConfigMap", err)
 	}
 	for _, secret := range t.Secrets {
@@ -442,7 +480,7 @@ func (t *There) deferred(ctx context.Context, since time.Time) error {
 	return nil
 }
 
-func (t *There) inRunner(ctx context.Context, input io.Reader, script string, args ...string) ([]byte, error) {
+func (t *There) inRunner(ctx context.Context, input io.ReadSeeker, script string, args ...string) ([]byte, error) {
 	runner, err := t.pods(ctx, runnerPods)
 	if err != nil {
 		return nil, err
@@ -463,10 +501,10 @@ func (t *There) attend(ctx context.Context) error {
 		return err
 	}
 	args := t.filled(t.Attend, "", "{work}", work)
-	if _, err := t.inRunner(ctx, nil, `w=$1; shift; setsid "$@" >"$w/logs/attendant.log" 2>&1 </dev/null & echo $! >"$w/attendant.pid"`, append([]string{work}, args...)...); err != nil {
+	if _, err := t.inRunner(ctx, nil, `w=$1; shift; `+alive+`; alive "$w/attendant.pid" || { setsid "$@" >"$w/logs/attendant.log" 2>&1 </dev/null & echo $! >"$w/attendant.pid"; }`, append([]string{work}, args...)...); err != nil {
 		return Fail("starting the measuring", err)
 	}
-	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks")}, Out: t.Out}
+	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks"), path.Join(work, "attendant.pid")}, Out: t.Out}
 	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString()}, nil)
 	return err
 }
@@ -581,7 +619,11 @@ func (t *There) carryFile(ctx context.Context, pod, from, to string) error {
 type inPod struct {
 	*There
 	dir string
+	by  string
 }
+
+// A process that nobody has waited for keeps its number, and loses its command line.
+const alive = `alive() { p=$(cat "$1" 2>/dev/null) && [ -n "$p" ] && [ -n "$(tr -d '\0' 2>/dev/null <"/proc/$p/cmdline")" ]; }`
 
 func (p inPod) Put(ctx context.Context, name string, content []byte) error {
 	var err error
@@ -593,18 +635,37 @@ func (p inPod) Put(ctx context.Context, name string, content []byte) error {
 	return Fail("writing a file between the two pods", err)
 }
 
+const (
+	noFile  = "none"
+	nobody  = "nobody"
+	getFile = alive + `; n=$3
+		while [ ! -e "$1" ]; do
+			[ -z "$2" ] || alive "$2" || [ -e "$1" ] || { echo ` + nobody + `; exit 0; }
+			[ -e "$1" ] || { n=$((n - 1)); [ "$n" -gt 0 ] || { echo ` + noFile + `; exit 0; }; sleep 0.1; }
+		done; wc -c <"$1" && cat "$1"`
+)
+
 // Get reads a file with its length in front, since a connection that drops ends like one that is done.
+// Where by names the process that writes it, Get waits some seconds for the file in the pod itself, so
+// that the cluster is not asked all the time, and says where that process is no more.
 func (p inPod) Get(ctx context.Context, name string) ([]byte, bool, error) {
 	var err error
+	looks := 1
+	if p.by != "" {
+		looks = looksAtOnce
+	}
 	for range carryTries {
 		var raw []byte
-		raw, err = p.inRunner(ctx, nil, `[ -e "$1" ] || { echo none; exit 0; }; wc -c <"$1" && cat "$1"`, path.Join(p.dir, name))
+		raw, err = p.inRunner(ctx, nil, getFile, path.Join(p.dir, name), p.by, fmt.Sprint(looks))
 		if err != nil {
 			continue
 		}
 		head, content, _ := bytes.Cut(raw, []byte("\n"))
-		if string(head) == "none" {
+		switch string(head) {
+		case noFile:
 			return nil, false, nil
+		case nobody:
+			return nil, false, Refuse("the measuring in the other pod ended, whose own log says why")
 		}
 		if strings.TrimSpace(string(head)) == fmt.Sprint(len(content)) {
 			return content, true, nil
@@ -619,7 +680,7 @@ func (t *There) Faults(ctx context.Context) (int64, error) { return Faults(ctx, 
 
 // Alone measures without any server of the run, so that no worker adds its pages.
 func (t *There) Alone(ctx context.Context, build Build) ([]Item, error) {
-	if err := t.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db) }); err != nil {
+	if err := t.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db, t.dropped...) }); err != nil {
 		return nil, err
 	}
 	if t.distant == nil || !t.carried[build] {
@@ -668,7 +729,7 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	if err := t.public(ctx, t.LoadWithin+t.Warm+t.Hourly); err != nil {
 		return Hour{}, err
 	}
-	of := []string{"{name}", name, "{warm}", t.Warm.String(), "{hour}", t.Hourly.String()}
+	of := []string{"{name}", name, "{warm}", t.Warm.String(), "{hour}", longFor(name, t.Hourly).String()}
 	in := func(text string) string { return t.filled([]string{text}, build, of...)[0] }
 	answer, err := t.distant.Ask(ctx, Asking{Do: DoHour, Build: build, Name: name, Server: t.Server, Window: in(t.Window)}, func(ctx context.Context) error {
 		if err := t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...)); err != nil && ctx.Err() == nil {
@@ -696,7 +757,7 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 }
 
 func (t *There) judged(ctx context.Context, judge []string, report string) (Judged, error) {
-	files := inPod{t, path.Dir(report)}
+	files := inPod{t, path.Dir(report), ""}
 	for range carryTries {
 		if _, err := t.inRunner(ctx, nil, `exec "$@"`, judge...); err != nil {
 			t.Log.Say("the judge ended with an error, which can stand for a missed limit", Failure("why", err))
@@ -777,13 +838,22 @@ func (t *There) Indexes(ctx context.Context) (all []string, err error) {
 
 // Drop drops these indexes.
 func (t *There) Drop(ctx context.Context, indexes []string) error {
+	t.dropped = indexes
 	return t.on(ctx, func(db *pgx.Conn) error { return drop(ctx, db, indexes) })
 }
 
-// Down removes the run's pods.
+// Down removes the run's pods, and those that an earlier process of the program left, which only the
+// lock still names.
 func (t *There) Down(ctx context.Context) error {
 	if !t.started {
-		return nil
+		if t.run != "" {
+			return nil
+		}
+		lost, err := t.locked(ctx)
+		if err != nil || lost == "" {
+			return err
+		}
+		return t.call(context.WithoutCancel(ctx), "lost", t.filled(t.Lost, "", "{run}", lost))
 	}
 	t.started, t.serving = false, false
 	return t.call(context.WithoutCancel(ctx), "down", t.filled(t.Cluster.Down, ""))

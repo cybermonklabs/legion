@@ -20,9 +20,10 @@ type Marks struct {
 
 	seed maphash.Seed
 
-	mu    sync.Mutex
-	names map[string]mark
-	all   []string
+	mu      sync.Mutex
+	names   map[string]mark
+	all     []string
+	columns map[string]bool
 }
 
 type mark uint64
@@ -36,7 +37,17 @@ const (
 var ErrTooManyFields = Refuse("the rows have too many fields to be told apart")
 
 // NewMarks makes an empty set of names.
-func NewMarks() *Marks { return &Marks{seed: maphash.MakeSeed(), names: map[string]mark{}} }
+func NewMarks() *Marks {
+	return &Marks{seed: maphash.MakeSeed(), names: map[string]mark{}, columns: map[string]bool{}}
+}
+
+func (m *Marks) know(columns ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, one := range columns {
+		m.columns[one] = true
+	}
+}
 
 func (m *Marks) name(name string) (mark, error) {
 	m.mu.Lock()
@@ -197,7 +208,9 @@ func (m *Marks) apart(before, after []mark) []string {
 const unknownKey = "(a key that this program does not know)"
 
 func (m *Marks) printed(path string) Word {
-	if slices.Contains([]string{onlyBefore, onlyAfter, refusedField}, path) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.columns[path] || slices.Contains([]string{onlyBefore, onlyAfter, refusedField}, path) {
 		return Word(path)
 	}
 	keys := strings.Split(path, ".")

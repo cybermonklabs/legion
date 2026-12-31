@@ -66,6 +66,12 @@ func TestAFamilyCarriesTheStatementsOfItsLists(t *testing.T) {
 	}
 	var log bytes.Buffer
 	hour.With(onesource.NewLog(&log, time.Now), judged)
+	if !slices.Equal(hour.Unread, judged.Unread) || len(hour.Unread) != 1 {
+		t.Errorf("the hour forgets the families without a number: %q", hour.Unread)
+	}
+	if nobody, err := (onesource.Nobody{}).Finish(context.Background()); err != nil || len(nobody.Unread) != 1 {
+		t.Errorf("a load that nobody sends says %+v, %v; want that no family was measured", nobody, err)
+	}
 	if len(hour.Numbers) != 3 || hour.Statements[reads]["1"].Use.Calls != 3 || hour.Statements[writes]["1"].Use.Calls != 5 || len(hour.Statements) != 6 {
 		t.Errorf("the hour has %d numbers and the statements %+v", len(hour.Numbers), hour.Statements)
 	}

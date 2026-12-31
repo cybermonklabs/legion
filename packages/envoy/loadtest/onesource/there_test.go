@@ -2,6 +2,7 @@ package onesource_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,9 @@ const (
 F=${0%/*}
 [ "$1 $2" = "-n somewhere" ] || { echo "no namespace" >&2; exit 1; }
 shift 2
+if [ -s "$F/trouble" ]; then
+  echo "$*" >>"$F/troubled"; head -n 1 "$F/trouble" >&2; sed -i 1d "$F/trouble"; exit 1
+fi
 [ ! -e "$F/forbidden" ] || { echo "Error from server (Forbidden): a-planted-word" >&2; exit 1; }
 up() { [ -e "$F/up" ]; }
 case $1 in
@@ -38,7 +42,7 @@ get)
   elif [ -e "$F/$2/$3" ]; then cat "$F/$2/$3"
   else echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; fi ;;
 apply) object=$(cat); printf %s "$object" >"$F/configmap/$(jq -r .metadata.name <<<"$object")" ;;
-delete) rm "$F/$2/$3" ;;
+delete) rm -f "$F/$2/$3" ;;
 scale) echo "scale ${*:4}" >>"$F/verbs"; rm -f "$F/up" ;;
 wait) ;;
 exec)
@@ -74,8 +78,10 @@ esac
 
 type cluster struct {
 	*onesource.There
-	dir string
-	out *bytes.Buffer
+	dir, password string
+	out           *bytes.Buffer
+
+	silence func()
 
 	mu    sync.Mutex
 	asked []onesource.Asking
@@ -98,11 +104,13 @@ func (c *cluster) read(t *testing.T, name string) string {
 	return string(raw)
 }
 
+func passwordOf(config *pgx.ConnConfig) string { return cmp.Or(config.Password, "a-planted-word") }
+
 func secretOf(t *testing.T, config *pgx.ConnConfig, without string) string {
 	t.Helper()
 	data := map[string][]byte{
 		"name": []byte("a-clone"), "address": fmt.Appendf(nil, "%s:%d", config.Host, config.Port),
-		"user": []byte(config.User), "password": []byte("a-planted-word"), "copy_id": []byte("copy-one"), "tier": []byte("machine-a"),
+		"user": []byte(config.User), "password": []byte(passwordOf(config)), "copy_id": []byte("copy-one"), "tier": []byte("machine-a"),
 	}
 	delete(data, without)
 	raw, err := json.Marshal(map[string]any{"data": data})
@@ -116,7 +124,7 @@ func inCluster(t *testing.T) *cluster {
 	t.Helper()
 	config := storetest.Open(t).Pool.Config().ConnConfig.Copy()
 	dir := t.TempDir()
-	c := &cluster{dir: dir, out: &bytes.Buffer{}}
+	c := &cluster{dir: dir, password: passwordOf(config), out: &bytes.Buffer{}}
 	log := onesource.NewLog(c.out, time.Now)
 	c.There = &onesource.There{
 		Log: log, Out: c.out, Dir: filepath.Join(dir, "logs"), Deferred: 50 * time.Millisecond, Expected: onesource.Expected{Bare: true}, LookEvery: time.Millisecond,
@@ -129,7 +137,7 @@ func inCluster(t *testing.T) *cluster {
 			Images: map[onesource.Build]struct{ Commit, Image string }{onesource.Original: {"aaa", "image-a"}, onesource.Fill: {"fff", "image-f"}},
 			API:    "dispatch", Worker: "dispatch-worker", Server: "http://servers", Window: "/steps/{name}/meta.json",
 			Judge: []string{"cp", filepath.Join(dir, "report"), filepath.Join(dir, "judged-{name}")}, Report: filepath.Join(dir, "judged-{name}"),
-			Attend: []string{"touch", "{work}/attending"}, Work: filepath.Join(dir, "work"),
+			Attend: []string{"sh", "-c", `echo >>"$1/started"; touch "$1/attending"; while [ -e "$1/attending" ]; do sleep 0.05; done`, "sh", "{work}"}, Work: filepath.Join(dir, "work"),
 			Without: []string{"EMBEDDER_"}, With: []string{"MADE=here"},
 		},
 	}
@@ -150,7 +158,8 @@ func (c *cluster) attended(t *testing.T) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	var waiting sync.WaitGroup
-	t.Cleanup(func() { stop(); waiting.Wait() })
+	c.silence = func() { stop(); waiting.Wait() }
+	t.Cleanup(c.silence)
 	asks := filepath.Join(c.dir, "work", "first-clone", "asks")
 	waiting.Go(func() {
 		for n := 1; ctx.Err() == nil; {
@@ -238,6 +247,9 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if started := c.read(t, "work/first-clone/started"); started != "\n" {
+		t.Errorf("the measuring started %d times", len(started))
+	}
 	var deeds []string
 	for _, one := range c.asked {
 		deeds = append(deeds, strings.TrimSpace(string(one.Do)+" "+string(one.Build)))
@@ -245,7 +257,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	if want := []string{"clone", "alone original", "learn original", "hour original", "beside"}; !slices.Equal(deeds, want) {
 		t.Errorf("asked for %q; want %q", deeds, want)
 	}
-	if at := c.asked[3]; at.Window != "/steps/one/meta.json" || at.Server != "http://servers" || !strings.Contains(c.asked[0].Database, "a-planted-word@") {
+	if at := c.asked[3]; at.Window != "/steps/one/meta.json" || at.Server != "http://servers" || !strings.Contains(c.asked[0].Database, c.password+"@") {
 		t.Errorf("the hour asks with %+v, and the clone has the address %q", at, c.asked[0].Database)
 	}
 	work := filepath.Join(c.dir, "work", "first-clone")
@@ -264,6 +276,80 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	}
 	if out := c.out.String(); strings.Contains(out, "planted") || !strings.Contains(out, "measured 5") {
 		t.Errorf("the log lacks the measuring's lines or holds a secret: %s", out)
+	}
+}
+
+func served(t *testing.T) (*cluster, context.Context) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(stop)
+	c := inCluster(t)
+	if _, err := c.Clone(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Serve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return c, ctx
+}
+
+func TestARunEndsWhereTheMeasuringInTheOtherPodHasEnded(t *testing.T) {
+	t.Parallel()
+	c, ctx := served(t)
+	c.silence()
+	time.AfterFunc(300*time.Millisecond, func() { _ = os.Remove(filepath.Join(c.dir, "work/first-clone/attending")) })
+	began := time.Now()
+	if _, err := c.Alone(ctx, onesource.Original); err == nil || !strings.Contains(err.Error(), "the measuring in the other pod ended") {
+		t.Errorf("without the measuring the run goes on: %v", err)
+	}
+	if took := time.Since(began); took > time.Minute {
+		t.Errorf("the end was seen after %v", took)
+	}
+}
+
+func TestAClusterThatDoesNotAnswerIsAskedAgainAndAnAnswerThatRefusesIsNot(t *testing.T) {
+	t.Parallel()
+	c, ctx := served(t)
+	keeper := onesource.InConfigMap{There: c.There}
+	c.write(t, "trouble", "Unable to connect to the server: a-planted-word\nError from server (ServiceUnavailable): a-planted-word\nerror: error dialing backend: a-planted-word\n")
+	if err := keeper.Write(ctx, onesource.Record{First: &onesource.FirstHalf{Copy: "copy-one"}}); err != nil {
+		t.Fatalf("after three times without an answer: %v", err)
+	}
+	if got, err := keeper.Read(ctx); err != nil || got.First == nil || got.First.Copy != "copy-one" {
+		t.Errorf("the record that was sent again comes back as %+v, %v", got.First, err)
+	}
+	if asked := strings.Count(c.read(t, "troubled"), "apply"); asked != 3 {
+		t.Errorf("asked %d times without an answer", asked)
+	}
+	if told := strings.Count(c.out.String(), "the cluster does not answer"); told != 1 || strings.Contains(c.out.String(), "planted") {
+		t.Errorf("the trouble is told %d times: %s", told, c.out.String())
+	}
+	for _, refusal := range []string{"Error from server (Forbidden): connection refused", "connection refused\ncommand terminated with exit code 7", "a-planted-word"} {
+		c.write(t, "troubled", "")
+		c.write(t, "trouble", strings.ReplaceAll(refusal, "\n", " ")+"\nUnable to connect to the server\n")
+		if err := keeper.Write(ctx, onesource.Record{}); err == nil || strings.Contains(err.Error(), "planted") {
+			t.Errorf("%s: %v; want the end", refusal, err)
+		}
+		if asked := strings.Count(c.read(t, "troubled"), "apply"); asked != 1 {
+			t.Errorf("%s: asked %d times", refusal, asked)
+		}
+		c.write(t, "trouble", "")
+	}
+}
+
+func TestTheServersOfALostPodAreTakenDownBeforeTheNextCloneIsThere(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer stop()
+	c := inCluster(t)
+	if err := c.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if verbs := c.read(t, "verbs"); verbs != "down --run a-lost-run\n" {
+		t.Errorf("a program that started anew ran %q; want the end of the run that the lock names", verbs)
+	}
+	if err := c.Down(ctx); err != nil || strings.Count(c.read(t, "verbs"), "\n") != 1 {
+		t.Errorf("without a lock there is nothing to end: %v, %q", err, c.read(t, "verbs"))
 	}
 }
 

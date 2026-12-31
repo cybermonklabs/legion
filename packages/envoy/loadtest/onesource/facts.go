@@ -117,7 +117,12 @@ const (
 
 var factNames = []string{
 	factAuthor, factMade, factDocument, factAnchor, factBlock, factState, factResolution, factFollowers, "answer", "selected", "text", "at", "user", "act",
-	factConversation, factParts, factNode, factFollower, factWords, factEnds, factCard, factPart,
+	factConversation, factParts, factNode, factProject, factFollower, factWords, factEnds, factCard, factPart,
+}
+
+var comparedFacts = []string{
+	factAuthor, factMade, factDocument, factAnchor, factBlock, factState, factResolution, factFollowers, factSelected, factText, factAnswered, factAnswerer, factAct,
+	factConversation, factParts, factProject, factFollower, factWords, factEnds, factCard, factPart,
 }
 
 const nothing = "null"

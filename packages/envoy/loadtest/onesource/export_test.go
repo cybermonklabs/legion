@@ -3,6 +3,8 @@ package onesource
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Pattern lets a test see which item each request of a list asks for.
@@ -17,6 +19,51 @@ func Lost(ctx context.Context, k *Keep, change func()) ([]Difference, error) {
 	change()
 	return k.deleted(ctx, stored)
 }
+
+// AgainstGraph gives the rows of a kind whose columns say something else than the graph.
+func AgainstGraph(ctx context.Context, k *Keep, db *pgx.Conn, kind Word) ([]Difference, error) {
+	differ, _, err := k.againstGraph(ctx, db, kind)
+	return differ, err
+}
+
+// TablesOf gives what the check has to say about the tables after a change.
+func TablesOf(ctx context.Context, k *Keep, changed []string, change func()) ([]Word, error) {
+	if err := k.copyTables(ctx); err != nil {
+		return nil, err
+	}
+	change()
+	v := &verdict{log: k.Log}
+	err := k.tables(ctx, v, changed)
+	return v.wrong, err
+}
+
+// WentEarly gives what the check has to say about the rows of the start after a change.
+func WentEarly(ctx context.Context, k *Keep, change func()) ([]Word, error) {
+	if err := k.noted(ctx); err != nil {
+		return nil, err
+	}
+	change()
+	v := &verdict{log: k.Log}
+	err := k.still(ctx, v)
+	return v.wrong, err
+}
+
+// WrongActs gives what the check has to say about the acts beside a migration.
+func WrongActs(k *Keep, acts []Act, began, ended time.Time) []Word {
+	v := &verdict{log: k.Log}
+	k.beside(v, acts, began, ended)
+	return v.wrong
+}
+
+// WrongAnswers gives what the check has to say about the answers that were given beside a migration.
+func WrongAnswers(ctx context.Context, k *Keep, given map[string]Given) ([]Word, error) {
+	v := &verdict{log: k.Log}
+	err := k.answered(ctx, v, k.Saver.Client, "a person", given)
+	return v.wrong, err
+}
+
+// HoldTheCleaning gives the function that ends the hold.
+func HoldTheCleaning(ctx context.Context, k *Keep) (func(), error) { return k.holdTheCleaning(ctx) }
 
 // Printed is the name of a field in the log.
 func Printed(m *Marks, path string) string { return string(m.printed(path)) }

@@ -63,6 +63,7 @@ type Hour struct {
 	Shares     map[string]float64              `json:"pass_shares,omitempty"`
 	Fives      map[string][]float64            `json:"fives,omitempty"`
 	Families   map[string]string               `json:"families,omitempty"`
+	Unread     []string                        `json:"unread,omitempty"`
 	Indexes    []string                        `json:"indexes,omitempty"`
 	Broken     string                          `json:"broken,omitempty"`
 
@@ -114,6 +115,7 @@ const (
 	byLastThree    Word = "a plan changed between the hours, so the median of the last three alone"
 	byOriginal     Word = "the original build misses this limit, so the medians of the first and the last three hours against the original build's"
 	byNothing      Word = "an hour gives no value for it"
+	byNobody       Word = "no hour measured it"
 	firstCold      Word = "the first hour was too long and only the reads from disk and the waits for locks differ"
 	firstPlan      Word = "the first hour was too long and ran another plan than a later one"
 	firstPages     Word = "the first hour was too long and read over a tenth more pages for each call"
@@ -149,6 +151,18 @@ func JudgeShort(original []Number, hours []Hour) []Verdict {
 		}
 		out = append(out, v)
 	}
+	return append(out, unmeasured(hours, original)...)
+}
+
+func unmeasured(hours []Hour, others []Number) (out []Verdict) {
+	measured := everyNumber(hours, others)
+	for _, hour := range hours {
+		for _, name := range hour.Unread {
+			if !slices.ContainsFunc(measured, func(n Number) bool { return n.Name == name }) && !slices.ContainsFunc(out, func(v Verdict) bool { return v.Number == name }) {
+				out = append(out, Verdict{Number: name, By: byNobody})
+			}
+		}
+	}
 	return out
 }
 
@@ -156,9 +170,10 @@ func JudgeShort(original []Number, hours []Hour) []Verdict {
 // build on the same clone with originalFirst, the hour before them, and head are the head's hours,
 // the first of which does not count.
 func JudgeLonger(originalFirst Hour, original, head []Hour) []Verdict {
-	var out []Verdict
 	first, counted := head[0], head[1:]
-	for _, n := range everyNumber(slices.Concat(head, original, []Hour{originalFirst}), nil) {
+	all := slices.Concat(head, original, []Hour{originalFirst})
+	out := unmeasured(all, nil)
+	for _, n := range everyNumber(all, nil) {
 		before, wholeBefore := medianOf(original, n.Name, true)
 		all, whole := medianOf(counted, n.Name, false)
 		v := Verdict{Number: n.Name, Limit: n.Limit, Head: all, Original: before, Spread: spreadOf(original, n.Name)}
@@ -450,17 +465,19 @@ func compare(before, after []Item, pages bool) (losses, left []Loss, compared in
 }
 
 // Fewer are the lists that return over a tenth fewer rows on the second clone than in the first
-// half, summed over the same items. With no first half each list is one of them.
+// half, summed over the same items. A list without such an item is one of them, so with no first half
+// each list is.
 func Fewer(first, second []Item) []string {
-	then, now := map[string]int64{}, map[string]int64{}
+	then, now, both := map[string]int64{}, map[string]int64{}, map[string]bool{}
 	items := map[[2]string]bool{}
 	for _, item := range first {
 		items[[2]string{item.Subject, item.Item}] = true
 	}
 	subjects := map[string]bool{}
 	for _, item := range second {
-		if len(first) == 0 || items[[2]string{item.Subject, item.Item}] {
-			subjects[item.Subject] = true
+		subjects[item.Subject] = true
+		if items[[2]string{item.Subject, item.Item}] {
+			both[item.Subject] = true
 			now[item.Subject] += item.Rows
 		}
 	}
@@ -469,7 +486,7 @@ func Fewer(first, second []Item) []string {
 	}
 	var out []string
 	for _, subject := range slices.SortedFunc(maps.Keys(subjects), cmp.Compare) {
-		if len(first) == 0 || float64(now[subject]) < (1-tenth)*float64(then[subject]) {
+		if !both[subject] || float64(now[subject]) < (1-tenth)*float64(then[subject]) {
 			out = append(out, subject)
 		}
 	}

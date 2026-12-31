@@ -118,6 +118,7 @@ type Result struct {
 	PartTwo         []Verdict       `json:"part_two"`
 	Fewer           []string        `json:"fewer_rows,omitempty"`
 	AgeLosses       []Loss          `json:"age_losses,omitempty"`
+	AgeLeftOut      []Loss          `json:"age_left_out,omitempty"`
 	Broke           []string        `json:"broke,omitempty"`
 	PartTwoPassed   bool            `json:"part_two_passed"`
 	PartThree       string          `json:"part_three"`
@@ -127,6 +128,7 @@ type Result struct {
 	GoneInPlans     []string        `json:"gone_in_plans,omitempty"`
 	PartThreePassed bool            `json:"part_three_passed"`
 	Control         string          `json:"control"`
+	ControlPassed   bool            `json:"control_passed"`
 	Waits           map[Build]Waits `json:"waits,omitempty"`
 	Hours           float64         `json:"hours"`
 	Narrow          []Number        `json:"narrow,omitempty"`
@@ -177,6 +179,18 @@ const (
 
 // ControlIndexes are the two indexes whose loss the control has to show.
 var ControlIndexes = []string{"graph_tuples_current_in", "graph_tuples_as_of_in"}
+
+const (
+	controlHour = "control"
+	controlLoad = 10 * time.Minute
+)
+
+func longFor(name string, hour time.Duration) time.Duration {
+	if name == controlHour {
+		return min(hour, controlLoad)
+	}
+	return hour
+}
 
 // ControlSubject is the list that needs them.
 const ControlSubject = "the questions that a session follows"
@@ -313,7 +327,7 @@ func (r *run) second(ctx context.Context) error {
 	if before := r.record.Second; before != nil {
 		if before.Migrating != nil {
 			r.log.Step(line, Failed, 0)
-			return Refuse("the migrations of the second clone had begun when its pod ended, and the original build cannot start after them")
+			return errors.Join(Refuse("the migrations of the second clone had begun when its pod ended, and the original build cannot start after them"), r.rig.Down(ctx))
 		}
 		started = before.Started
 	}
@@ -321,6 +335,9 @@ func (r *run) second(ctx context.Context) error {
 	if err != nil {
 		r.log.Step(line, Failed, 0)
 		return Fail("the second clone", err)
+	}
+	if first := r.record.First; first.counts() {
+		r.log.Say("the copies that the two clones name", ID("first", first.Copy), ID("second", id), Yes("the_same", first.Copy == id))
 	}
 	if r.record.Second == nil {
 		started = r.now()
@@ -539,8 +556,8 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 			}
 			return out
 		}
-		result.AgeLosses, _, _ = CompareTimes(of(atOneAge), of(before))
-		result.PartTwoPassed = result.PartTwoPassed && len(result.AgeLosses) == 0
+		result.AgeLosses, result.AgeLeftOut, _ = CompareTimes(of(atOneAge), of(before))
+		result.PartTwoPassed = result.PartTwoPassed && len(result.AgeLosses) == 0 && len(result.AgeLeftOut) == 0
 		r.sayPartTwo(result)
 		return r.save(ctx)
 	}); err != nil {
@@ -564,7 +581,7 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 	}
 	result.Hours, result.StepHours = r.used(), r.steps
 	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
-		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Count("hours", result.Hours))
+		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours))
 	return nil
 }
 
@@ -641,9 +658,12 @@ func (r *run) partThree(ctx context.Context, head Build, hours []Hour, before []
 		}
 	}
 	result.GoneInPlans = usedIndexes(result.GoneIndexes, hours, before)
-	result.Losses, result.LeftOut, _ = Compare(before, after)
+	var compared int
+	result.Losses, result.LeftOut, compared = Compare(before, after)
 	result.PartThree, *reference = "measured", after
-	result.PartThreePassed = len(result.Losses) == 0 && len(result.GoneInPlans) == 0
+	result.PartThreePassed = compared > 0 && len(result.Losses) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
+	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", compared), Count("losses", len(result.Losses)),
+		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
 	for _, loss := range result.Losses {
 		r.sayLoss("part 3 names an item", loss)
 	}
@@ -678,7 +698,7 @@ func (r *run) control(ctx context.Context, serving Build, reference []Item, resu
 		missed = missed || item.Request > item.Limit
 	}
 	if !missed {
-		hour, err := r.tryHour(ctx, serving, "control")
+		hour, err := r.tryHour(ctx, serving, controlHour)
 		if err != nil {
 			return err
 		}
@@ -694,9 +714,9 @@ func (r *run) control(ctx context.Context, serving Build, reference []Item, resu
 	case !missed:
 		result.Control = "the list kept its limit without its indexes"
 	default:
-		result.Control = "the list failed without its indexes"
+		result.Control, result.ControlPassed = "the list failed without its indexes", true
 	}
-	r.log.Say("the control", Name("said", Word(result.Control)), Count("items", compared), Count("losses", len(losses)), Yes("over_its_limit", missed))
+	r.log.Say("the control", Yes("pass", result.ControlPassed), Name("said", Word(result.Control)), Count("items", compared), Count("losses", len(losses)), Yes("over_its_limit", missed))
 	return nil
 }
 
@@ -770,7 +790,7 @@ func (r *run) sayPartTwo(result *Result) {
 			r.log.Say("a background pass's share of the database's processors", Name("pass", Word(pass)), Name("build", build), Count("share", result.Shares[build][pass]))
 		}
 	}
-	for _, loss := range result.AgeLosses {
+	for _, loss := range slices.Concat(result.AgeLosses, result.AgeLeftOut) {
 		r.sayLoss("part 2 names a list with fewer rows", loss)
 	}
 	r.log.Say("part 2 is judged by the numbers of this program", Name("processors", "not judged yet: each clone's file comes when the clone is gone"), Yes("pass", result.PartTwoPassed), Count("broken_hours", len(result.Broke)), Count("hours_left", r.allowed()-r.used()))

@@ -84,6 +84,7 @@ const inFrames = "frames"
 const (
 	knownSessions Word = "the known sessions"
 	ofUnseen           = `select distinct f.session_id from ask_followers f where f.session_id !~ '[[:space:]]' and f.session_id not like '` + ownSession + `%'
+		and not exists (select 1 from route_roster r, jsonb_array_elements(r.sessions) entry where entry->>'session_id' = f.session_id)
 		and not exists (select 1 from events e where e.actor->>'kind' = 'session' and e.actor->>'id' = f.session_id)
 		and not exists (select 1 from messages m where m.in_reply_to is null and m.target = 'session:' || f.session_id)
 		and not exists (select 1 from message_deliveries d where d.session_id = f.session_id)

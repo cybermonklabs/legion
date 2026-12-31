@@ -273,8 +273,12 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 	verdicts := JudgeShort(limits, head)
 	for i := range verdicts {
 		v := &verdicts[i]
-		v.Original, _ = original[0].value(v.Number)
-		if !v.Pass && v.By != byNothing && v.Original > v.Limit {
+		var known bool
+		v.Original, known = original[0].value(v.Number)
+		switch {
+		case !known && v.Pass:
+			v.Pass, v.By = false, byNothing
+		case !v.Pass && v.By != byNothing && v.Original > v.Limit:
 			v.By = byRepeats
 		}
 	}

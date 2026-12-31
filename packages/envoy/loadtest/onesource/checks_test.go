@@ -69,6 +69,9 @@ func TestADatabaseWithAMissingIndexIsNotMeasured(t *testing.T) {
 	if err := onesource.Whole(ctx, conn); err == nil || !strings.Contains(err.Error(), "is not built") {
 		t.Errorf("a declared index that is missing: %v", err)
 	}
+	if err := onesource.Whole(ctx, conn, "another", "not_there"); err != nil {
+		t.Errorf("a declared index that the control dropped: %v", err)
+	}
 }
 
 func TestNothingIsMeasuredBeforeEachTextFileHasItsRowOfTheSearch(t *testing.T) {
@@ -272,6 +275,10 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"a load without a judge", append(append(whole, servers...), "-skip-deletion", "-load-file", file("load", `{"load": ["a-planted-word"], "window": "w"}`)), "-load-file names no"},
 		{"no address in the file", append(append([]string{"-clone-file", token, "-skip-deletion"}, whole[2:]...), servers...), "holds no address"},
 		{"a cluster without a script", append(whole, "-cluster-file", file("cluster", `{"namespace": "a-planted-word"}`)), "-cluster-file lacks script"},
+		{"masked clones in the cluster whose size nobody checks", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("sized", `{}`)), "masked clones need"},
+		{"masked clones of unknown size", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("keyed", `{"machine_key": "tier"}`)), "masked clones need"},
+		{"masked clones of known size", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("all", `{"machine_key": "tier"}`)), "-cluster-file lacks script"},
+		{"too few runs of each item on masked clones", append(whole, "-masked", "-runs", "29"), "-runs is at least 30"},
 		{"a cluster with a word that nobody knows", append(whole, "-cluster-file", file("other", `{"a-planted-word": 1}`)), "the file of -cluster-file"},
 		{"an attendant without a token", []string{"-dir", dir, "-attend", dir, "-environment-file", environment}, "holds no token of the agents"},
 		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "A=b\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "the first clone: connecting to the clone"},

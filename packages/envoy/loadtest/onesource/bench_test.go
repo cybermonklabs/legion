@@ -269,6 +269,15 @@ func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
 	if item.Rows != 9999 || item.Pages == 0 || item.Median == 0 || len(item.Plans) != 1 {
 		t.Errorf("the item is %+v", item)
 	}
+	all, few := direct.Sent(`select id from notes`), direct.Sent(`select id from notes where holder = $1 limit 2`, "many")
+	for _, turn := range []struct {
+		sent onesource.Sent
+		most int64
+	}{{few, 2}, {all, 1 << 40}, {few, 2}, {few, 2}, {all, 1 << 40}} {
+		if rows, _, err := direct.Ask(ctx, turn.sent); err != nil || rows == 0 || rows > turn.most || turn.most > 2 && rows < 9999 {
+			t.Errorf("two statements in turn on one connection: %d rows, %v; want at most %d", rows, err, turn.most)
+		}
+	}
 }
 
 func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {

@@ -18,8 +18,10 @@ const (
 of the command bar, by the check c-values-kept. The builds before it migrate first. The last of those
 serves: every row is saved through it, people and agents write through it while the last build
 migrates, and every row is saved again through the last build. The two sets are compared, and the
-facts of each row with the graph, which is read by itself. A saved row is a fingerprint of each
-field. The program prints one JSON object on each line. A line holds names of the program, of the
+facts of each row with the graph, which is read by itself. Because the server does not show each row, and each column of a row, to
+everybody, the program also keeps a copy of the tables in the database until the migration is there.
+It compares every column that both have, and the columns that repeat a fact with the graph. A saved
+row is a fingerprint of each field. While it runs, no server deletes old runs of the command bar. The program prints one JSON object on each line. A line holds names of the program, of the
 server's own fields and of the database's tables, ids, keys of issues, counts and times, and never a
 text, a login or a path of the database.`
 )
@@ -77,6 +79,9 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	}
 	if station.Database, err = pgx.ParseConfig(address); err != nil {
 		return nil, Refuse("-database-file holds no address of a database")
+	}
+	for name, value := range map[string]string{"row_security": "off", "timezone": "UTC"} {
+		station.Database.RuntimeParams[name] = value
 	}
 	marks := NewMarks()
 	marks.Names = names

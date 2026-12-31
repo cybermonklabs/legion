@@ -114,17 +114,20 @@ and (coalesce(s.last_analyze, '-infinity') < $1 or $2 and c.relkind <> 'p' and c
 	return nil
 }
 
-// Whole refuses a database in which an index is missing or invalid.
-func Whole(ctx context.Context, db *pgx.Conn) error {
+// Whole refuses a database in which an index is missing or invalid. dropped are those that the control
+// has dropped itself.
+func Whole(ctx context.Context, db *pgx.Conn, dropped ...string) error {
 	for _, check := range []struct {
 		what Word
 		sql  string
+		args []any
 	}{
-		{"an index that a migration declares is not built", `select count(*) from public.index_build_declarations d where to_regclass(quote_ident(d.schema) || '.' || quote_ident(d.index_name)) is null`},
-		{"an index is invalid", `select count(*) from pg_index where not indisvalid`},
+		{"an index that a migration declares is not built", `select count(*) from public.index_build_declarations d where d.index_name <> all($1::text[]) and to_regclass(quote_ident(d.schema) || '.' || quote_ident(d.index_name)) is null`,
+			[]any{append([]string{""}, dropped...)}},
+		{"an index is invalid", `select count(*) from pg_index where not indisvalid`, nil},
 	} {
 		var wrong int64
-		if err := db.QueryRow(ctx, check.sql).Scan(&wrong); err != nil {
+		if err := db.QueryRow(ctx, check.sql, check.args...).Scan(&wrong); err != nil {
 			return Fail(check.what, err)
 		}
 		if wrong > 0 {

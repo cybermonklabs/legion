@@ -130,6 +130,9 @@ func (in *listsInputs) checked() error {
 	}
 	if in.masked {
 		in.expected.Logs = SilentLogs
+		if in.runs < runsLeast {
+			return Refuse("-runs is at least 30 on masked clones")
+		}
 	}
 	return nil
 }
@@ -163,6 +166,8 @@ func (in *listsInputs) needed() []Build {
 	}
 	return needed
 }
+
+const runsLeast = 30
 
 const agentToken = "DISPATCH_AGENT_TOKEN="
 
@@ -284,6 +289,9 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 	from.DisallowUnknownFields()
 	if err := from.Decode(&there.Cluster); err != nil {
 		return nil, Fail("the file of -cluster-file", err)
+	}
+	if in.masked && (there.MachineKey == "" || in.expected.Machine == "" || in.expected.SharedBuffers == 0 || in.expected.CacheSize == 0) {
+		return nil, Refuse("masked clones need -expect-machine, -expect-shared-buffers, -expect-effective-cache-size and machine_key in -cluster-file")
 	}
 	return there, there.complete(in.needed())
 }

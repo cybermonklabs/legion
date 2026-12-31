@@ -604,6 +604,38 @@ func TestAListWithFewerRowsAlsoHasToKeepTheTimeOfTheOriginalBuild(t *testing.T) 
 	}
 }
 
+func TestAListWhoseRowsTheHeadChangesIsNoPassAtOneAge(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.kept.First = resultOf(w.now, 200)
+	w.rows[onesource.Original], w.rows[onesource.Graph], w.rows[onesource.Deletes] = 80, 79, 79
+	options := usual()
+	options.Half = 2
+	out, err, _ := w.run(t, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := w.kept.Second.Result; result.PartTwoPassed || len(result.AgeLosses) != 0 || len(result.AgeLeftOut) != 1 || !strings.Contains(out, `"part 2 names a list with fewer rows"`) {
+		t.Errorf("part 2 passed %v, left out %+v; want a failure by the list that could not be compared", result.PartTwoPassed, result.AgeLeftOut)
+	}
+}
+
+func TestPartThreeIsNoPassWhereNothingWasCompared(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.rows[onesource.Deletes] = 99
+	out, err, _ := w.run(t, usual())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := w.kept.Second.Result; !result.PartTwoPassed || result.PartThreePassed || len(result.Losses) != 0 || len(result.LeftOut) != 1 {
+		t.Errorf("part 3 passed %v, left out %+v; want no pass where the rows of the only item changed", result.PartThreePassed, result.LeftOut)
+	}
+	if !strings.Contains(out, `"what":"part 3 counts only where part 2 passed, by the processors too","part_two_passed":true,"compared":0`) {
+		t.Errorf("the log does not say on what part 3 rests: %s", out)
+	}
+}
+
 func TestPartThreeFailsByItsPagesWithoutChangingPartTwo(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
@@ -642,8 +674,8 @@ func TestTheControlOnASmallDatabaseIsJudgedByItsPages(t *testing.T) {
 		if _, err, _ := w.run(t, options); err != nil {
 			t.Fatal(err)
 		}
-		if got := w.kept.Second.Result.Control; got != want {
-			t.Errorf("judged by pages %v: the control says %q; want %q", byPages, got, want)
+		if got := w.kept.Second.Result; got.Control != want || got.ControlPassed != byPages {
+			t.Errorf("judged by pages %v: the control says %q, passed %v; want %q", byPages, got.Control, got.ControlPassed, want)
 		}
 		if loaded := slices.Contains(w.acts, "load deletes control"); loaded == byPages {
 			t.Errorf("judged by pages %v: a load for the control ran: %v", byPages, loaded)
@@ -658,8 +690,8 @@ func TestAControlThatStaysGoodIsNamed(t *testing.T) {
 	if _, err, _ := w.run(t, usual()); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.kept.Second.Result.Control; got != "part 3 did not name the list without its indexes" {
-		t.Errorf("the control says %q", got)
+	if got := w.kept.Second.Result; got.Control != "part 3 did not name the list without its indexes" || got.ControlPassed {
+		t.Errorf("the control says %q, passed %v", got.Control, got.ControlPassed)
 	}
 	if !slices.Contains(w.acts, "load deletes control") {
 		t.Error("a list that keeps its limit alone got no load for its control")

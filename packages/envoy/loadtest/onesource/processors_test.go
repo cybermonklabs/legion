@@ -89,6 +89,8 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		{name: "one hour with one high minute", shares: kept, peak: "graph-1", p95: true, by: "one hour"},
 		{name: "over it in both builds, with no hours repeated", shares: map[string]float64{"original-1": 0.7, "graph-1": 0.7}, max: true, by: "only the longer course repeats"},
 		{name: "a minute is missing", shares: kept, gaps: []string{"graph-1"}, by: "no value"},
+		{name: "a minute is missing in the only hour of the original build", shares: kept, gaps: []string{"original-1"}, by: "no value"},
+		{name: "a minute is missing in the only hour of the original build, and the head misses the p95", shares: map[string]float64{"graph-1": 0.7}, gaps: []string{"original-1"}, by: "one hour"},
 		{name: "a minute is missing and the others miss the p95 already", shares: map[string]float64{"graph-1": 0.7}, gaps: []string{"graph-1"}, by: "one hour"},
 		{name: "a minute of the uncounted first hour is missing", retry: true, shares: kept, gaps: []string{"graph-1"}, p95: true, max: true, by: "later hours"},
 		{name: "a minute is missing in one of three hours, and the higher of the two others counts", retry: true, max: true, by: "later hours",

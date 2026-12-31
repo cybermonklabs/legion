@@ -20,9 +20,10 @@ type Watched struct {
 	Versions       []Version
 }
 
-// Held is the strongest lock of the migration on a table, and the longest time for which it was
-// seen look after look.
+// Held is the strongest lock of a migration on a table, and the longest time for which it was seen
+// look after look. A lock that no later version explains has the version 0.
 type Held struct {
+	Version     int64
 	Table, Mode string
 	For         time.Duration
 }
@@ -86,17 +87,24 @@ func Watch(ctx context.Context, config *pgx.ConnConfig) (func() (Watched, error)
 		stop()
 		looking.Wait()
 		_ = db.Close(context.WithoutCancel(ctx))
-		if failed != nil {
-			return Watched{}, Fail("looking at the locks", failed)
-		}
-		for _, held := range w.strongest {
-			w.seen.Held = append(w.seen.Held, held)
-		}
-		slices.SortFunc(w.seen.Held, func(a, b Held) int {
-			return cmp.Or(cmp.Compare(slices.Index(lockStrength, b.Mode), slices.Index(lockStrength, a.Mode)), cmp.Compare(b.For, a.For), cmp.Compare(a.Table, b.Table))
+		w.close(0)
+		slices.SortStableFunc(w.seen.Held, func(a, b Held) int {
+			return cmp.Or(cmp.Compare(a.Version, b.Version), cmp.Compare(slices.Index(lockStrength, b.Mode), slices.Index(lockStrength, a.Mode)), cmp.Compare(b.For, a.For), cmp.Compare(a.Table, b.Table))
 		})
+		if failed != nil {
+			return w.seen, Fail("looking at the locks", failed)
+		}
 		return w.seen, nil
 	}, nil
+}
+
+func (w *watcher) close(version int64) {
+	for _, held := range w.strongest {
+		held.Version = version
+		w.seen.Held = append(w.seen.Held, held)
+	}
+	clear(w.strongest)
+	w.since = map[Held]time.Time{}
 }
 
 type watcher struct {
@@ -115,6 +123,9 @@ func (w *watcher) versions(ctx context.Context, db *pgx.Conn, note bool) error {
 	if err != nil {
 		return err
 	}
+	if note && len(versions) > 0 {
+		w.close(versions[len(versions)-1])
+	}
 	for _, version := range versions {
 		if w.known = version; note {
 			w.seen.Versions = append(w.seen.Versions, Version{version, time.Now()})
@@ -125,6 +136,9 @@ func (w *watcher) versions(ctx context.Context, db *pgx.Conn, note bool) error {
 
 func (w *watcher) look(ctx context.Context, db *pgx.Conn) error {
 	w.seen.Looks++
+	if err := w.versions(ctx, db, true); err != nil {
+		return err
+	}
 	rows, err := db.Query(ctx, heldLocks)
 	if err != nil {
 		return err
@@ -156,7 +170,7 @@ func (w *watcher) look(ctx context.Context, db *pgx.Conn) error {
 	}); err != nil {
 		return err
 	}
-	return w.versions(ctx, db, true)
+	return nil
 }
 
 func (w *watcher) hold(held map[Held]time.Time, table, mode string, now time.Time) {

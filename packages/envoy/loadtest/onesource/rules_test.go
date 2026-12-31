@@ -155,7 +155,10 @@ func TestPartThreeNamesAnItemThatIsClearlyDearer(t *testing.T) {
 	if len(left) != 1 || left[0].Subject != "changed" {
 		t.Errorf("part 3 leaves out %+v; want the one item whose rows changed", left)
 	}
-	losses, _, _ = onesource.CompareTimes(before, after)
+	losses, left, _ = onesource.CompareTimes(before, after)
+	if len(left) != 1 || left[0].Subject != "changed" {
+		t.Errorf("the comparison at one age leaves out %+v; want the one item whose rows changed", left)
+	}
 	named = nil
 	for _, loss := range losses {
 		named = append(named, loss.Subject)
@@ -170,12 +173,12 @@ func TestAListHasClearlyFewerRowsOverATenthFewerOnTheSameItems(t *testing.T) {
 	item := func(subject, id string, rows int64) onesource.Item {
 		return onesource.Item{Subject: subject, Item: id, Rows: rows}
 	}
-	first := []onesource.Item{item("answers", "a", 60), item("answers", "b", 40), item("inbox", "a", 100), item("comments", "a", 100)}
-	second := []onesource.Item{item("answers", "a", 50), item("answers", "b", 39), item("inbox", "a", 90), item("comments", "a", 100), item("comments", "z", 5)}
-	if got, want := onesource.Fewer(first, second), []string{"answers"}; !slices.Equal(got, want) {
+	first := []onesource.Item{item("answers", "a", 60), item("answers", "b", 40), item("inbox", "a", 100), item("comments", "a", 100), item("threads", "a", 7)}
+	second := []onesource.Item{item("answers", "a", 50), item("answers", "b", 39), item("inbox", "a", 90), item("comments", "a", 100), item("comments", "z", 5), item("threads", "b", 7)}
+	if got, want := onesource.Fewer(first, second), []string{"answers", "threads"}; !slices.Equal(got, want) {
 		t.Errorf("clearly fewer rows: %q; want %q", got, want)
 	}
-	if got, want := onesource.Fewer(nil, second), []string{"answers", "comments", "inbox"}; !slices.Equal(got, want) {
+	if got, want := onesource.Fewer(nil, second), []string{"answers", "comments", "inbox", "threads"}; !slices.Equal(got, want) {
 		t.Errorf("with no first half: %q; want every list, %q", got, want)
 	}
 }
@@ -191,6 +194,37 @@ func TestANumberThatKeepsItsLimitByLessThanATenthIsNarrow(t *testing.T) {
 		if got := onesource.Median(values); got != want {
 			t.Errorf("the median of %v is %v; want %v", values, got, want)
 		}
+	}
+}
+
+func TestAFamilyThatNoHourMeasuredFails(t *testing.T) {
+	t.Parallel()
+	const never, once = "p95 of the routes of shares, read", "p95 of the routes of comments, read"
+	hour := func(others ...onesource.Number) onesource.Hour {
+		one := hoursOf(200)[0]
+		one.Numbers, one.Unread = append(one.Numbers, others...), []string{never}
+		return one
+	}
+	measured := hour(onesource.Number{Name: once, Limit: 300, Value: 1})
+	measured.Unread = append(measured.Unread, once)
+	for name, got := range map[string][]onesource.Verdict{
+		"one hour":                          onesource.JudgeShort(nil, []onesource.Hour{hour()}),
+		"three more hours":                  onesource.JudgeShort(nil, []onesource.Hour{hour(), hour(), hour(), hour()}),
+		"the longer course":                 onesource.JudgeLonger(hour(), []onesource.Hour{hour(), hour(), hour()}, []onesource.Hour{hour(), hour(), hour(), hour()}),
+		"the original build alone lacks it": onesource.JudgeLonger(hour(), []onesource.Hour{hour(), hour(), hour()}, []onesource.Hour{hoursOf(200)[0], hoursOf(200)[0], hoursOf(200)[0], hoursOf(200)[0]}),
+	} {
+		var failed []string
+		for _, one := range got {
+			if !one.Pass {
+				failed = append(failed, one.Number+": "+string(one.By))
+			}
+		}
+		if len(got) != 2 || !slices.Equal(failed, []string{never + ": no hour measured it"}) {
+			t.Errorf("%s: %+v; want one failure, by the family that nobody measured", name, got)
+		}
+	}
+	if got := onesource.JudgeShort(nil, []onesource.Hour{measured}); len(got) != 3 || !got[1].Pass {
+		t.Errorf("a family with a number in the same hour: %+v", got)
 	}
 }
 

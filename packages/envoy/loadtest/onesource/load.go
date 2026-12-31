@@ -82,7 +82,7 @@ func ReadJudged(raw []byte) (Judged, error) {
 // With adds the families to an hour that measured the lists. The statements of a family are those
 // of its lists and writes, by which a first hour that is too long can be explained.
 func (h *Hour) With(log *Log, judged Judged) {
-	h.Numbers = append(judged.Numbers, h.Numbers...)
+	h.Numbers, h.Unread = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...)
 	for _, n := range judged.Numbers {
 		for subject, family := range h.Families {
 			if family != n.Subject {
@@ -117,8 +117,12 @@ func (n Nobody) Start(_ context.Context, _, _ string, warm, long time.Duration) 
 	return Window{From: from, To: from.Add(long)}, nil, nil
 }
 
-// Finish has no numbers.
-func (Nobody) Finish(context.Context) (Judged, error) { return Judged{}, nil }
+const everyFamily = "the times of each family of routes"
+
+// Finish has no numbers, so nothing says that the routes keep their limits.
+func (Nobody) Finish(context.Context) (Judged, error) {
+	return Judged{Unread: []string{everyFamily}}, nil
+}
 
 // Commands is a load that other programs make. In each argument and each path, {name}, {server},
 // {warm}, {hour}, {dir} and {clone} stand for those of the hour.

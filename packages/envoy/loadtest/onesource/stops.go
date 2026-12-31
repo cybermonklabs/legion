@@ -23,7 +23,10 @@ func Stops() []Stop {
 	comment := func(_ *Acts, seeded Seeded) string { return seeded.Comment }
 	question := func(_ *Acts, seeded Seeded) string { return seeded.ByAgent }
 	return []Stop{
-		{"a document address of 513 bytes", document, `update public.artifacts set ref_key = rpad(ref_key, 513, 'x') where id::text = $1`},
+		{"a document address of 513 bytes", document, `with long as (select ref_key as before, rpad(ref_key, 513, 'x') as after from public.artifacts where id::text = $1),
+			told as (update public.graph_tuples set to_id = after from long where to_id = before), said as (update public.graph_tuples set from_id = after from long where from_id = before and to_id <> before),
+			nodes as (update public.graph_nodes set id = after from long where id = before)
+			update public.artifacts set ref_key = after from long where id::text = $1`},
 		{"a comment without its node", comment, `delete from public.graph_nodes where kind = 'comment' and id = $1`},
 		{"a comment whose author differs from its node", comment, `update public.graph_nodes set made_by = jsonb_set(made_by, '{id}', '"another@measures.invalid"') where kind = 'comment' and id = $1`},
 		{"a comment whose time differs from its node", comment, `update public.graph_nodes set made_at = made_at + interval '1 microsecond' where kind = 'comment' and id = $1`},

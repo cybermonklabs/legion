@@ -50,10 +50,25 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 	if len(k.Builds) < 2 {
 		return Refuse("a run needs an older build and the head")
 	}
+	for _, fact := range k.Saver.Later {
+		if !slices.Contains(comparedFacts, fact) {
+			return Refuse("-later-fact names no fact that the program compares")
+		}
+		k.Log.Say("left out of each comparison with the graph", Name("fact", Word(fact)))
+	}
 	if err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error { return k.Expected.Ready(ctx, k.Log, db) }); err != nil {
 		return err
 	}
+	k.Log.Say("what this run makes by itself", Yes("faults_that_the_head_repairs", k.RepairsAct), Count("short_answers", k.ShortAnswers))
+	free, err := k.holdTheCleaning(ctx)
+	if err != nil {
+		return err
+	}
+	defer free()
 	older, head := k.Builds[len(k.Builds)-2], k.Builds[len(k.Builds)-1]
+	if err := k.noted(ctx); err != nil {
+		return err
+	}
 	for _, build := range k.Builds[:len(k.Builds)-1] {
 		k.Log.Say("a build migrates first", Name("build", Word(build)))
 		if err := k.Migrate(ctx, build); err != nil {
@@ -92,6 +107,9 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := k.still(ctx, v); err != nil {
+		return err
+	}
 	if k.RepairsAct {
 		for _, id := range []string{seeded.ByAgent, seeded.Again} {
 			v.want(names(first[aQuestion].Differ, id, factAct), "the program does not see a fault that was made by hand")
@@ -101,10 +119,16 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := k.copyTables(ctx); err != nil {
+		return err
+	}
 	if err := k.migrate(ctx, v, acts, head); err != nil {
 		return err
 	}
 	if err := serving.Stop(); err != nil {
+		return err
+	}
+	if err := errors.Join(k.tables(ctx, v, acts.Changed[:]), k.dropCopies(ctx)); err != nil {
 		return err
 	}
 	if serving, err = k.serve(ctx, head); err != nil {
@@ -115,11 +139,14 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 		return err
 	}
 	k.judge(v, first, second)
+	if err := k.answered(ctx, v, NewClient(serving.Base, k.Agent, k.people()), acts.Person, acts.Answered()); err != nil {
+		return err
+	}
 	lost, err := k.deleted(ctx, stored)
 	if err != nil {
 		return err
 	}
-	v.want(len(lost) == 0, "a deleted value is nowhere in the graph")
+	v.want(len(lost) == 0, "a value of before the migration is nowhere in the graph")
 	if err := k.control(v, first, second); err != nil {
 		return err
 	}
@@ -270,9 +297,13 @@ func (k *Keep) migrate(ctx context.Context, v *verdict, acts *Acts, head Build) 
 	}
 	began, ended, err := acts.Beside(ctx, k.Alone, k.After, func() error { return k.Migrate(ctx, head) })
 	seen, watching := watched()
-	if err := errors.Join(err, watching); err != nil {
+	if err != nil {
 		return Fail("the migration", err)
 	}
+	if watching != nil {
+		k.Log.Say("the locks were not watched to the end", Failure("why", watching))
+	}
+	v.want(watching == nil, "nobody watched the locks of the migration to its end")
 	k.Log.Say("the head has migrated", Name("build", Word(head)), Millis("took", ended.Sub(began)), Count("migrations", len(seen.Versions)), Count("looks", seen.Looks))
 	last := began
 	for _, version := range seen.Versions {
@@ -280,7 +311,7 @@ func (k *Keep) migrate(ctx context.Context, v *verdict, acts *Acts, head Build) 
 		last = version.Seen
 	}
 	for _, held := range seen.Held {
-		k.Log.Say("the strongest lock of the migration", Name("table", Word(held.Table)), Name("mode", Word(held.Mode)), Millis("for", held.For))
+		k.Log.Say("the strongest lock of a migration", Count("version", held.Version), Name("table", Word(held.Table)), Name("mode", Word(held.Mode)), Millis("for", held.For))
 	}
 	for _, blocked := range []struct {
 		what Word
@@ -288,17 +319,57 @@ func (k *Keep) migrate(ctx context.Context, v *verdict, acts *Acts, head Build) 
 	}{{"the longest wait for a lock of the migration", seen.Behind}, {"the longest wait of the migration for a lock", seen.Itself}} {
 		k.Log.Say(blocked.what, Millis("for", blocked.For), Name("at", Word(blocked.Table)))
 	}
-	for _, one := range WaitedFor(acts.Done()[before:], began, ended) {
+	k.beside(v, acts.Done()[before:], began, ended)
+	v.want(len(seen.Versions) > 0, "the head brought no migration")
+	return nil
+}
+
+func (k *Keep) beside(v *verdict, acts []Act, began, ended time.Time) {
+	for _, one := range WaitedFor(acts, began, ended) {
 		fields := []Field{Name("act", one.Name), Count("inside", one.Inside), Count("outside", one.Outside), Count("failed", one.Failed), Millis("longest_inside", one.LongestIn), Millis("longest_outside", one.LongestOut)}
 		if one.Why != nil {
 			fields = append(fields, Failure("first_failure", one.Why))
 		}
 		k.Log.Say("an act through the older build", fields...)
+		v.want(one.Inside > 0, "an act through the older build never met the migration")
 		v.want(one.Failed == 0, "an act through the older build failed")
 		v.want(one.LongestIn <= k.Longest, "an act through the older build waited for longer than it may")
 	}
-	v.want(len(seen.Versions) > 0, "the head brought no migration")
-	return nil
+}
+
+// answered looks at each answer that the acts gave beside the migration: the row, by the server, and
+// the graph have to say which one was the last, and whether an agent gave it for a person.
+func (k *Keep) answered(ctx context.Context, v *verdict, client *Client, person string, all map[string]Given) error {
+	wrong := 0
+	err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
+		for _, id := range slices.Sorted(maps.Keys(all)) {
+			last := all[id]
+			answer, err := client.Again(ctx, get(person, onAsk(id)))
+			if err != nil {
+				return Fail("an answer of beside the migration", err)
+			}
+			items, err := fromGraph(ctx, db, nodeOf[aQuestion], []string{id})
+			if err != nil {
+				return err
+			}
+			good := last.shownBy(shown(aQuestion, object(answer.Body), map[string]string{}), true)
+			if item := items[id]; item == nil || !last.shownBy(item.stated(aQuestion), !slices.Contains(k.Saver.Later, factAct)) {
+				good = false
+			}
+			if !good {
+				wrong++
+				k.Log.Say("an answer of beside the migration is another one", ID("id", id), Yes("by_an_agent_for_a_person", last.Agent))
+			}
+		}
+		return nil
+	})
+	k.Log.Say("answers of beside the migration", Count("questions", len(all)), Count("wrong", wrong))
+	v.want(len(all) > 0 && wrong == 0, "an answer that was given beside the migration is not kept")
+	return err
+}
+
+func (g Given) shownBy(facts facts, act bool) bool {
+	return facts[factSelected] == canonical([]string{g.Selected}) && (!act || (facts[factAct] != nothing) == g.Agent)
 }
 
 func (k *Keep) judge(v *verdict, first, second map[Word]*Saving) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -25,8 +26,15 @@ type Acts struct {
 
 	Changed [2]string
 
-	mu   sync.Mutex
-	done []Act
+	mu    sync.Mutex
+	done  []Act
+	given map[string]Given
+}
+
+// Given is the last answer that a question got.
+type Given struct {
+	Selected string
+	Agent    bool
 }
 
 // Act is one request of these.
@@ -184,8 +192,23 @@ func (a *Acts) answer(ctx context.Context, id string, selected string, agent boo
 	if agent {
 		call.Token, call.Body, name = a.Token, by("answers", body), doAnswerFor
 	}
-	_, err = a.do(ctx, name, call)
-	return err
+	if _, err := a.do(ctx, name, call); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.given == nil {
+		a.given = map[string]Given{}
+	}
+	a.given[id] = Given{selected, agent}
+	return nil
+}
+
+// Answered are the questions that got an answer, each with the last one.
+func (a *Acts) Answered() map[string]Given {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.given)
 }
 
 func (a *Acts) follow(ctx context.Context, id, session string, on bool) error {
@@ -320,8 +343,28 @@ func (a *Acts) ShortAnswers(ctx context.Context, n int) error {
 	return err
 }
 
+const streamsAtOnce = 4
+
+func (a *Acts) streams() (loops []func(ctx context.Context) error) {
+	for n := range streamsAtOnce {
+		who, first := a.someone(fmt.Sprintf("asks%d", n)), time.Duration(n)*betweenStreams
+		loops = append(loops, func(ctx context.Context) error {
+			if err := pause(ctx, first); err != nil {
+				return err
+			}
+			first = 0
+			id, err := a.short(ctx, who)
+			if err != nil {
+				return err
+			}
+			return a.stream(ctx, who, id)
+		})
+	}
+	return loops
+}
+
 func (a *Acts) loops() []func(ctx context.Context) error {
-	return []func(ctx context.Context) error{
+	return append(a.streams(), []func(ctx context.Context) error{
 		func(ctx context.Context) error {
 			id, err := a.made(ctx, doComment, post(a.Person, onIssue(a.Issue, "comments"), map[string]string{"body": a.words()}))
 			if err != nil {
@@ -358,14 +401,6 @@ func (a *Acts) loops() []func(ctx context.Context) error {
 			return a.follow(ctx, a.Changed[0], "follows", false)
 		},
 		func(ctx context.Context) error {
-			who := a.someone("asks")
-			id, err := a.short(ctx, who)
-			if err != nil {
-				return err
-			}
-			return a.stream(ctx, who, id)
-		},
-		func(ctx context.Context) error {
 			who := a.someone("cancels")
 			id, err := a.short(ctx, who)
 			if err != nil {
@@ -388,10 +423,13 @@ func (a *Acts) loops() []func(ctx context.Context) error {
 			}
 			return a.move(ctx, doReopen, "todo")
 		},
-	}
+	}...)
 }
 
-const betweenActs = 5 * time.Millisecond
+const (
+	betweenActs    = 5 * time.Millisecond
+	betweenStreams = 700 * time.Millisecond
+)
 
 // Beside repeats every act for as long as do takes, and before and after it for a while, which shows
 // how long the acts take by themselves. It gives the moments at which do began and ended.

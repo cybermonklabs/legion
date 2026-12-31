@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -46,17 +47,28 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
+	mustExec(t, migration, "begin; lock table comments in access exclusive mode; insert into schema_migrations (version) values (99990101000001)")
+	time.Sleep(300 * time.Millisecond)
+	mustExec(t, migration, "commit; begin; lock table asks in share mode")
+	time.Sleep(300 * time.Millisecond)
 	seen, err := watched()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(seen.Held) != 2 || seen.Held[0].Table != "comments" || seen.Held[0].Mode != "ShareRowExclusiveLock" || seen.Held[0].For < 300*time.Millisecond || seen.Held[1].Table != "asks" || seen.Held[1].Mode != "AccessShareLock" {
-		t.Errorf("the locks are %+v", seen.Held)
+	var held []string
+	for _, one := range seen.Held {
+		if one.Table == "comments" || one.Table == "asks" {
+			held = append(held, fmt.Sprint(one.Version, " ", one.Table, " ", one.Mode, " ", one.For >= 100*time.Millisecond))
+		}
+	}
+	want := []string{"0 asks ShareLock true", "99990101000000 comments ShareRowExclusiveLock true", "99990101000000 asks AccessShareLock true", "99990101000001 comments AccessExclusiveLock true"}
+	if !slices.Equal(held, want) {
+		t.Errorf("the locks are %q; want %q", held, want)
 	}
 	if seen.Behind.Table != "comments" || seen.Behind.For < 300*time.Millisecond || seen.Itself.For != 0 {
 		t.Errorf("behind the migration waited %+v, and itself %+v", seen.Behind, seen.Itself)
 	}
-	if len(seen.Versions) != 1 || seen.Versions[0].Version != 99990101000000 {
+	if len(seen.Versions) != 2 || seen.Versions[0].Version != 99990101000000 {
 		t.Errorf("the migrations are %+v", seen.Versions)
 	}
 }

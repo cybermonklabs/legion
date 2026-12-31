@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -43,6 +44,28 @@ func NewClient(base, agent string, people *signin.People) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost, transport.DisableCompression = 64, true
 	return &Client{Base: base, Agent: agent, People: people, HTTP: &http.Client{Transport: transport, Timeout: requestWithin}}
+}
+
+const (
+	againTries = 6
+	againAfter = 200 * time.Millisecond
+)
+
+// Again is Do for a read: one that got no answer, or one that only the moment explains, is sent again.
+func (c *Client) Again(ctx context.Context, call Call) (answer Answer, err error) {
+	for try := range againTries {
+		if try > 0 {
+			if err := pause(ctx, againAfter<<try); err != nil {
+				return answer, err
+			}
+		}
+		answer, err = c.Do(ctx, call)
+		var no refused
+		if err == nil || errors.As(err, &no) && no.Status < http.StatusInternalServerError && no.Status != http.StatusTooManyRequests {
+			return answer, err
+		}
+	}
+	return answer, err
 }
 
 // Do sends the request and reads its whole answer.

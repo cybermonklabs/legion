@@ -167,6 +167,23 @@ func TestEachRankingOfTheCheckRunsOnTheTablesThatTheOriginalBuildHas(t *testing.
 	}
 }
 
+func TestASessionOfTheRosterIsNoneThatIsSeenNowhereElse(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `set session_replication_role = replica;
+		insert into ask_followers (ask_id, session_id, since) values (gen_random_uuid(), 'unseen', now()), (gen_random_uuid(), 'listed', now());
+		insert into route_roster (answered, sessions, sent_at, expires_at) values (true, '[{"session_id": "another"}, {"session_id": "listed"}]', now(), now())`)
+	for _, list := range onesource.Lists("somebody") {
+		if list.Name != "the known sessions" {
+			continue
+		}
+		targets, err := list.Pick(context.Background(), conn, nil, onesource.Times{})
+		if err != nil || len(targets) != 1 || targets[0].Place != "1 of 100 seen nowhere else" {
+			t.Errorf("picked %+v, %v; want the one session that only a follow knows", targets, err)
+		}
+	}
+}
+
 func TestTheTimesCountBackFromTheNewestAnswer(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)

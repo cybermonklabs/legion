@@ -151,7 +151,7 @@ func (s *Saver) fetch(ctx context.Context, kind Word, batch []row) ([]saved, err
 }
 
 func (s *Saver) one(ctx context.Context, kind Word, one row) (out saved, err error) {
-	answer, err := s.Client.Do(ctx, one.call(kind))
+	answer, err := s.Client.Again(ctx, one.call(kind))
 	var no refused
 	if errors.As(err, &no) {
 		out.code = no.Error()

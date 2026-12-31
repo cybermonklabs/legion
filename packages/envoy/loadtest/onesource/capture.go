@@ -639,13 +639,13 @@ func planOf(ctx context.Context, conn *pgconn.PgConn, text string) ([]byte, erro
 type Direct struct {
 	conn  *pgconn.PgConn
 	line  int
-	ready string
+	ready map[string]string
 }
 
 // Direct connects as the server did for a statement that it sent.
 func (t *Tap) Direct(ctx context.Context, like Sent) (*Direct, error) {
 	conn, err := t.likeServer(ctx, like.line)
-	return &Direct{conn: conn, line: like.line}, err
+	return &Direct{conn: conn, line: like.line, ready: map[string]string{}}, err
 }
 
 // Sent is the statement as the server would send it.
@@ -661,14 +661,16 @@ const ownList = "own_list"
 
 // Ask runs the statement, kept prepared, and gives its number of rows.
 func (d *Direct) Ask(ctx context.Context, sent Sent) (rows int64, took time.Duration, err error) {
-	if d.ready != sent.text {
-		if _, err := d.conn.Prepare(ctx, ownList, sent.text, sent.types); err != nil {
+	name, known := d.ready[sent.text]
+	if !known {
+		name = fmt.Sprint(ownList, "_", len(d.ready))
+		if _, err := d.conn.Prepare(ctx, name, sent.text, sent.types); err != nil {
 			return 0, 0, err
 		}
-		d.ready = sent.text
+		d.ready[sent.text] = name
 	}
 	began := time.Now()
-	result := d.conn.ExecPrepared(ctx, ownList, sent.values, sent.formats, nil).Read()
+	result := d.conn.ExecPrepared(ctx, name, sent.values, sent.formats, nil).Read()
 	return int64(len(result.Rows)), time.Since(began), result.Err
 }
 
