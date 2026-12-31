@@ -196,6 +196,11 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 	const helper = "registry.example.com/workdisk@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const microVM = "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n"
+	// LEGSMOKE-7 is a canary: its pod runs in gVisor on a microvm sandbox and in a microVM on a
+	// gvisor sandbox.
+	const microVMCanary = "    sandbox:\n      type: microvm\n      canary_issues: [LEGSMOKE-7]\n      microvm:\n        compute_class: example-microvm\n"
+	const gVisorCanary = "    sandbox:\n      type: gvisor\n      canary_issues: [LEGSMOKE-7]\n      microvm:\n        compute_class: example-microvm\n"
+	const gVisor = "    sandbox:\n      type: gvisor\n      microvm:\n"
 	const work = "        block_work: {image: " + helper
 	const issue = ", issues: [LEGSMOKE-9]"
 	const gitCache = ", git_cache: 'https://git-cache.example.test'}\n"
@@ -212,17 +217,26 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		{"gVisor issue", "    sandbox:\n      type: gvisor\n      microvm:\n" + work + issue + "}\n", "whose pod runs in gVisor"},
 		{"kept volume", microVM + "        keep_volume: true\n" + work + issue + "}\n", "keep_volume"},
 		{"virtual issue", microVM + work + issue + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
-		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache,
+			"block_work selects every microVM issue, which includes runtime.kubernetes.sandbox.virtual.issues entry 1, already in a virtual workspace"},
+		{"virtual issue beside virtual repositories", microVM + work + issue + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
+			"block_work.issues entry 1 names an issue that the virtual workspace can also select through runtime.kubernetes.sandbox.virtual.repositories"},
 		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
 			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
 		{"lattice issue", microVM + work + issue + "}\n" + lattice + ", issues: [LEGSMOKE-9]}\n",
 			"block_work selects runtime.kubernetes.sandbox.lattice.issues entry 1, which already uses a Lattice workspace"},
 		{"lattice issue among several", microVM + work + ", issues: [LEGSMOKE-7, LEGSMOKE-9]}\n" + lattice + ", issues: [LEGSMOKE-8, LEGSMOKE-9]}\n",
 			"block_work selects runtime.kubernetes.sandbox.lattice.issues entry 2, which already uses a Lattice workspace"},
+		{"lattice issue beside lattice repositories with no issues", microVM + work + issue + "}\n" + lattice + "}\n",
+			"block_work.issues entry 1 names an issue that the Lattice workspace can also select through runtime.kubernetes.sandbox.lattice.repositories"},
 		{"implicit selection includes lattice repositories", microVM + work + "}\n" + lattice + "}\n",
 			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.lattice.repositories"},
-		{"implicit selection includes lattice issues", microVM + work + "}\n" + lattice + ", issues: [LEGSMOKE-9]}\n",
+		{"implicit selection includes lattice repositories with a microVM canary", gVisorCanary + work + "}\n" + lattice + "}\n",
 			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.lattice.repositories"},
+		{"implicit selection includes lattice issues", microVM + work + "}\n" + lattice + ", issues: [LEGSMOKE-9]}\n",
+			"block_work selects every microVM issue, which includes runtime.kubernetes.sandbox.lattice.issues entry 1, already in a Lattice workspace"},
+		{"implicit selection names each microVM lattice issue", microVMCanary + work + "}\n" + lattice + ", issues: [LEGSMOKE-7, LEGSMOKE-8, LEGSMOKE-9]}\n",
+			"block_work selects every microVM issue, which includes runtime.kubernetes.sandbox.lattice.issues entry 2, runtime.kubernetes.sandbox.lattice.issues entry 3, already in a Lattice workspace"},
 		{"not a mapping", microVM + "        block_work: " + helper + "\n", "block_work must be a mapping"},
 		{"unknown key", microVM + work + ", sidecar: true}\n", "sidecar"},
 		{"worker image not a string", microVM + work + ", worker_image: [registry.example.com/worker]}\n", "block_work.worker_image must be a string"},
@@ -253,12 +267,15 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		t.Errorf("block work with omitted issues and worker image = %+v, want just image %q", got, helper)
 	}
 
-	// The same rule as for virtual workspaces: named Block issues that Lattice does not name, and a
-	// Lattice block that selects no repository, are accepted.
+	// The rule agent-infra's project parser holds: named Block issues that Lattice does not name
+	// beside Lattice issues, a Lattice block that selects no repository, a Lattice issue whose pod
+	// runs in gVisor, and Lattice repositories in a project where no issue runs in a microVM are
+	// accepted.
 	for _, sandbox := range []string{
 		microVM + work + issue + "}\n" + lattice + ", issues: [LEGSMOKE-8]}\n",
-		microVM + work + issue + "}\n" + lattice + "}\n",
 		microVM + work + "}\n      lattice: {server: 'https://lattice.example'}\n",
+		microVMCanary + work + "}\n" + lattice + ", issues: [LEGSMOKE-7]}\n",
+		gVisor + work + "}\n" + lattice + "}\n",
 	} {
 		if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+sandbox), noEnv); err != nil {
 			t.Errorf("LoadForValidation of a Block selection that Lattice does not overlap = %v\n%s", err, sandbox)

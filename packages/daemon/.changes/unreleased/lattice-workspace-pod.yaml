@@ -9,6 +9,12 @@ body: |-
   repositories. Other issues in those repositories keep Git checkouts and their repository cache.
   New issue pods for those repositories use Lattice unless they keep a microVM volume.
   Live pods keep the workspace mode they started with.
+  Configuration with `sandbox.microvm.block_work` is refused when it can select an issue that
+  Lattice selects, with the rule of agent-infra's project parser: `block_work` without `issues`
+  is refused beside `lattice.repositories` with `lattice.issues` omitted while an issue can run
+  in a microVM, and beside a `lattice.issues` entry whose pod runs in a microVM; a named
+  `block_work` issue is refused when Lattice names it or selects through its repositories alone.
+  A named `block_work` issue is now also refused beside `virtual.repositories`.
   Set `ca.crt` in the `lattice-client` ConfigMap in the runtime namespace and allow the daemon's
   Role to read that ConfigMap.
   Set `runtime.kubernetes.sandbox.lattice.ca: system` instead when the server's certificate chains
