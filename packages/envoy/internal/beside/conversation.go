@@ -77,7 +77,8 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
-	stops   int // the stops before it was sent
+	stops   int  // the stops before it was sent
+	dropped bool // the launcher dropped it, and its answer is not read yet
 	refused int
 	after   time.Time
 }
@@ -308,7 +309,7 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	}
 	c.mu.Lock()
 	at := c.at
-	e.state, e.stops = sending, at.stops
+	e.state, e.stops, e.dropped = sending, at.stops, false
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
@@ -337,7 +338,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	defer c.mu.Unlock()
 	now := c.at == at
 	switch {
-	case err == nil && e.state == sending && c.at.stops == at.stops:
+	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
 	case err == nil && e.state == sending:
 		c.forATurn(e)
@@ -473,6 +474,9 @@ func (h *handler) Update(u acpclient.Update) {
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
 			h.c.forATurn(e)
+		case line.Update.State == legionacp.MessageDropped && e.state == sending:
+			// Only a repeat has no line of its own. If the answer says that the launcher has it, this came later.
+			e.dropped = true
 		}
 	case legionacp.UpdateTurnStarted:
 		h.c.at.turns++

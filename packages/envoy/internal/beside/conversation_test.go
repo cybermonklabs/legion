@@ -179,23 +179,35 @@ func TestAStopOfBeforeTheLauncherTookTheMessage(t *testing.T) {
 // A program that stood still for a moment reads the answer and the lines after it at once, and can come to the
 // lines first.
 func TestADropThatIsReadBeforeTheAnswer(t *testing.T) {
-	h := startHub(t)
-	h.begin()
-	h.fates["m1"] = "slow"
-	r := join(t, h)
-	r.put("m1")
-	h.awaitAsked(1)
-	h.end(legionacp.StopReasonFailed)
-	h.mu.Lock()
-	h.late(wentIn)
-	h.mu.Unlock()
-	testwait.Span(t, 200*time.Millisecond, "the program would offer the message at once, and nothing says that it does not")
-	h.wantCalls("m1", legionacp.MethodSteering)
-	h.begin()
-	h.waitFor("m1")
-	h.wantCalls("m1", legionacp.MethodSteering, legionacp.MethodSteering)
-	h.save()
-	r.wantSettled("m1")
+	for _, repeat := range []bool{false, true} {
+		t.Run(fmt.Sprint("a repeat over a new connection=", repeat), func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			calls := []string{legionacp.MethodSteering}
+			if !repeat {
+				h.fates["m1"] = "slow"
+			}
+			r := join(t, h)
+			r.put("m1")
+			if repeat {
+				h.waitFor("m1")
+				h.breakOff("m1", "silent")
+				calls = append(calls, legionacp.MethodSteering)
+			}
+			h.awaitAsked(len(calls))
+			h.end(legionacp.StopReasonFailed)
+			h.mu.Lock()
+			h.late(wentIn)
+			h.mu.Unlock()
+			testwait.Span(t, 200*time.Millisecond, "the program would offer the message at once, and nothing says that it does not")
+			h.wantCalls("m1", calls...)
+			h.begin()
+			h.waitFor("m1")
+			h.wantCalls("m1", append(calls, legionacp.MethodSteering)...)
+			h.save()
+			r.wantSettled("m1")
+		})
+	}
 }
 
 // The launcher gives a message up while no request for it is open.
