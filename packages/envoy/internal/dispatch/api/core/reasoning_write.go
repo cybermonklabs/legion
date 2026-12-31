@@ -61,6 +61,26 @@ func checkDocument(address string) (refKey string, ok bool) {
 	return refKey, ok
 }
 
+// BeginReasoningWrite is BeginCheckedWrite for a write that names no check.
+func (s *Server) BeginReasoningWrite(ctx context.Context, key string) (pgx.Tx, error) {
+	tx, _, err := s.BeginCheckedWrite(ctx, model.Actor{}, key, nil)
+	return tx, err
+}
+
+// BeginCheckedWrite opens the transaction of a write on the reasoning of issue key once the write has
+// its turn, with the owners that LockReasoningOwners locks. Where there is no such issue it holds
+// none, and the write's next read finds that out.
+func (s *Server) BeginCheckedWrite(ctx context.Context, reader model.Actor, key string, checks []string) (pgx.Tx, UnlockedDocuments, error) {
+	var unlocked UnlockedDocuments
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if unlocked, err = LockReasoningOwners(ctx, tx, reader, key, checks); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	return tx, unlocked, err
+}
+
 // LockReasoningOwners locks the owner of issue and of each document of checks that reader finds. The
 // write refuses a check of a document it did not find then as an absent check, even where a later
 // read finds it, since a prevented_by needs its check's document held.
