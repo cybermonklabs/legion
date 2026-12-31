@@ -102,8 +102,6 @@ func TaskWriteError(err error) error {
 		return Errorf(apicode.RunReportConflict, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
 		return Errorf(apicode.RunReportInput, "%s", err)
-	case errors.Is(err, workflowstore.ErrTaskReportHeld):
-		return ErrReportHeld
 	default:
 		return err
 	}
@@ -193,74 +191,115 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 	return RequireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
+// taskDecision is what a task report decides, and for a testing task what its checks read and what
+// the answer to the report tells the tester.
+type TaskDecision struct {
+	Decision report.TaskDecision         `json:"-" dispatch:"private"`
+	Serial   int64                       `json:"-" dispatch:"private"`
+	Failed   []string                    `json:"-" dispatch:"private"`
+	Tested   workflowstore.TestingResult `json:"-" dispatch:"private"`
+	Notice   string                      `json:"-" dispatch:"private"`
+}
+
+const testerVerdictNotice = "Dispatch did not use your verdict; the recorded checks decide."
+
 // taskReportDecision keeps the scheduler's rules (production checks on their recorded merge,
-// review commits, the tester's own failure, held retros) and ReportCustody's rule that every
-// current non-testing checker names the commit bound to its launch.
-func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (report.TaskDecision, int64, []string, error) {
+// review commits, held retros) and ReportCustody's rule that every current non-testing checker
+// names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
+// its report states. A live report that names no commit is judged at its pull request's head now.
+func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (TaskDecision, error) {
 	task := workflowstore.PlanTask(a.Definition)
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
-		return "", 0, nil, Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
+		return TaskDecision{}, Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
 	if facts.Commit != "" && !commitid.Valid(facts.Commit) || task.ProducesWork() && facts.Commit == "" {
-		return "", 0, nil, Errorf(apicode.RunReportInput, "the task requires an exact commit")
+		return TaskDecision{}, Errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
 	if source, production := workflow.ProductionSource(a); production {
 		if source == nil {
-			return "", 0, nil, ErrReportStale
+			return TaskDecision{}, ErrReportStale
 		}
 		_, merge, _ := workflow.ProductionMerge(a)
 		if merge == "" || placement.Revision != merge {
-			return "", 0, nil, ErrReportStale
+			return TaskDecision{}, ErrReportStale
 		}
 		if facts.Commit != merge {
 			if liveSubmission && !historical {
-				return "", 0, nil, Errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
+				return TaskDecision{}, Errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
 			}
-			return "", 0, nil, ErrReportStale
+			return TaskDecision{}, ErrReportStale
 		}
 		if facts.Verdict == "" {
-			return "", 0, nil, Errorf(apicode.RunReportInput, "the production check requires its verdict")
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "the production check requires its verdict")
 		}
 		if facts.Verdict == "fail" {
 			if len(facts.FailedTasks) != 0 && !slices.Equal(facts.FailedTasks, []string{source.Task}) {
-				return "", 0, nil, Errorf(apicode.RunReportInput, "the production check must name the task it checked")
+				return TaskDecision{}, Errorf(apicode.RunReportInput, "the production check must name the task it checked")
 			}
-			return report.TaskFail, 0, []string{source.ID}, nil
+			return TaskDecision{Decision: report.TaskFail, Failed: []string{source.ID}}, nil
 		}
-		return report.TaskDecision(facts.Verdict), 0, nil, nil
+		return TaskDecision{Decision: report.TaskDecision(facts.Verdict)}, nil
 	}
 	reviewing := report.IsReviewTaskRole(task.Role, task.Type)
 	if reviewing && placement.Revision != "" && facts.Commit == "" {
-		return "", 0, nil, Errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
+		return TaskDecision{}, Errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
 	}
 	checking := reviewing || task.Checking()
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
-			return "", 0, nil, Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
 		}
-		return "", 0, nil, ErrReportStale
+		return TaskDecision{}, ErrReportStale
 	}
 	if checking && !task.Testing() && facts.Verdict == "" {
-		return "", 0, nil, Errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
+		return TaskDecision{}, Errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
 	}
-	decision, serial := report.TaskPass, int64(0)
-	if facts.Verdict == "fail" {
-		decision = report.TaskFail
+	result := TaskDecision{Decision: report.TaskPass}
+	if task.Testing() {
+		// The checks can fail the report later, so its failed_tasks must name attested inputs now.
+		if _, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks); len(facts.FailedTasks) != 0 && !valid {
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed: failed_tasks names a task that this test does not attest")
+		}
+		head := workflowstore.TestedHead(placement, facts.Commit)
+		if liveSubmission && !historical {
+			head = workflow.CompletionHead(placement, facts.Commit)
+		}
+		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
+		if facts.Verdict != "" {
+			result.Notice = testerVerdictNotice
+		}
+		// A failure that the checks do not trace to an attested input returns no task. So a live
+		// report must name the tasks it failed when such a failure shows now, or when it states a
+		// failure while the checks wait. Any other report that waits is accepted.
+		if _, single := workflowstore.TaskFailureTargets(workflow, a, nil); liveSubmission && !historical && !single &&
+			len(facts.FailedTasks) == 0 && !result.Tested.Traced &&
+			(result.Decision == report.TaskFail || result.Decision == report.TaskWaiting && facts.Verdict == "fail") {
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed: this test attests several tasks, and its checks do not show which of them a failure belongs to; name each failed task in failed_tasks, or report again once the checks pass")
+		}
+	} else if facts.Verdict == "fail" {
+		result.Decision = report.TaskFail
 	}
-	if task.Testing() && (historical || decision != report.TaskFail) {
-		decision, serial = workflow.TestingDecision(a, placement, facts.Commit, historical)
-	}
-	if !historical && decision == report.TaskPass && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
+	if !historical && result.Decision == report.TaskPass && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID)
 	}) {
-		decision = report.TaskStale
+		result.Decision = report.TaskStale
 	}
-	if decision != report.TaskFail || workflow.HeldRetro(a) {
-		return decision, serial, nil, nil
+	if result.Decision != report.TaskFail || workflow.HeldRetro(a) {
+		return result, nil
 	}
 	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
-	if !valid {
-		return "", 0, nil, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
+	if task.Testing() {
+		failed, valid = workflowstore.TestingFailureTargets(workflow, a, facts.FailedTasks, result.Tested)
+		if !valid && len(facts.FailedTasks) == 0 {
+			// Only a historical or imported report gets here. Its failure traces to no attested
+			// input and it names none, so it returns no task and the test stays in testing.
+			result.Decision = report.TaskWaiting
+			return result, nil
+		}
 	}
-	return decision, serial, failed, nil
+	if !valid {
+		return TaskDecision{}, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
+	}
+	result.Failed = failed
+	return result, nil
 }
