@@ -87,7 +87,6 @@ type roomSyncChannel struct {
 type roomSync struct {
 	service   *Service
 	awareness func(ctx context.Context, payload string)
-	listening func()
 }
 
 func newRoomSync(service *Service) *roomSync {
@@ -142,9 +141,6 @@ func (r *roomSync) documentRemoved(ctx context.Context, room string) {
 func (r *roomSync) connected() {
 	r.service.hooks.countListenStand()
 	r.service.Reread()
-	if r.listening != nil {
-		r.listening()
-	}
 }
 
 func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(payload string) {
