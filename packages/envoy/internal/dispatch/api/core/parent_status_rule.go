@@ -476,9 +476,9 @@ func (conflict *ParentStatusConflict) Error() string {
 	return text.String()
 }
 
-func (conflict *ParentStatusConflict) Body(code string) ParentStatusConflictBody {
+func (conflict *ParentStatusConflict) Body(name string) ParentStatusConflictBody {
 	return ParentStatusConflictBody{
-		Code:   code,
+		Code:   name,
 		Error:  conflict.Error(),
 		Issues: conflict.issues,
 	}
