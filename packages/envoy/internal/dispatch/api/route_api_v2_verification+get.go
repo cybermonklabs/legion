@@ -24,7 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work its task attests now, " +
 			"or where the report or its launch names another pull request; only a testing or review task's report counts, as an attestation. " +
 			"An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and it or its launch names this pull request, or, where neither names one, its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made. " +
-			"Each other acceptance report the merge gate counts is missing, even where another counts. " +
+			"Each other acceptance report the merge gate counts is missing, whether or not another counts. " +
+			"Where one counts and the merge gate's acceptance fails, the decision counts it and names an acceptance task the merge gate needs as missing. " +
 			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
