@@ -183,7 +183,7 @@ func (m *sessionRelays) sourceVerdict(msg bus.SessionMessage, checked copyrules.
 	return checked, framePasses()
 }
 
-func handedToNoSession(subject string) bool {
+func senderUnjudged(subject string) bool {
 	if _, noticeLane := bus.ControllerNoticeRole(subject); noticeLane {
 		return false
 	}
@@ -196,7 +196,7 @@ func routeSourceRefusal(client *bus.Client, source, sourceSession, subject strin
 		return "", ""
 	case strings.TrimSpace(source) == "envoy":
 		return "source envoy is refused: only Envoy writes it; name source agent, or none", "source"
-	case handedToNoSession(subject) || !sourceForged(source, sourceSession, subject):
+	case senderUnjudged(subject) || !sourceForged(source, sourceSession, subject):
 		return "", ""
 	case sourceSessionNamesPublisher(sourceSession):
 		return fmt.Sprintf("source_session %q is a publisher's name; name a session's id, or leave source_session out", sourceSession), "source_session"
