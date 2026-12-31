@@ -44,7 +44,7 @@ func TestTheV2EventFeedExcludesTypesBeforeItCountsThePageAndTheTotal(t *testing.
 	created := model.Event{ID: opened.Items[0].ID, Seq: opened.Items[0].Seq, Type: opened.Items[0].Type}
 
 	seeded := appendFeedEvents(t, database, model.Event{IssueKey: new(key)},
-		"test.seeded", "comment.created", "test.seeded", "comment.created", "test.seeded",
+		model.PlanRecorded.Type(), "comment.created", model.PlanRecorded.Type(), "comment.created", model.PlanRecorded.Type(),
 		"comment.created", "comment.created", "comment.created", "comment.created", "comment.created")
 	first, second, third := seeded[0], seeded[2], seeded[4]
 	newest := seeded[len(seeded)-1]
@@ -70,7 +70,7 @@ func TestTheV2EventFeedExcludesTypesBeforeItCountsThePageAndTheTotal(t *testing.
 		{"?limit=2&exclude_types=%20", []model.Event{created, first}, 11},
 	} {
 		target := feed + row.query
-		got, want := readFeedV2(t, handler, target), pagedEventsOf(row.want...)
+		got, want := readFeedV2(t, handler, target), apitest.PagedEventsOf(core.ScopedEvents(row.want))
 		if !slices.Equal(got.Items, want) || got.Total != row.total {
 			t.Errorf("GET %s answers\n\t%+v\nwant the total %d and\n\t%+v", target, got, row.total, want)
 		}

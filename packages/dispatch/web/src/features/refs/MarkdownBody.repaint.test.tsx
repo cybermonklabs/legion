@@ -1510,3 +1510,26 @@ test("a body that paints anew gives the focus back to a link its ask card draws 
     summary.mockRestore();
   }
 });
+
+for (const preservePaintedNodes of [false, true]) {
+  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} paint of a framed picture whose address failed draws the new address its text gives the same place`, async () => {
+    const Body: PaintBody = (props) => <MarkdownBody {...props} pictures="framed" />;
+    const view = mountPaint("![Chart](https://pictures.test/a.png)\n\nWords.", Body, {
+      preservePaintedNodes,
+    });
+    try {
+      await view.waitForPaint(0);
+      const first = await within(view.body).findByRole("img", { name: "Chart" });
+      expect(first).toHaveAttribute("src", "https://pictures.test/a.png");
+      fireEvent.error(first);
+      await waitFor(() => expect(view.body.querySelector("img")).toBeNull());
+      const before = view.rerender("![Chart](https://pictures.test/b.png)\n\nWords.");
+      await view.waitForPaint(before);
+      await waitFor(() =>
+        expect(view.body.querySelector("img")).toHaveAttribute("src", "https://pictures.test/b.png")
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+}
