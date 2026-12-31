@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -144,8 +144,12 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/clikit:go_files",
 ]
 
+# keep
+_STRACE = ["TestHelpSystemCallsUnderStrace"]
+
 go_test(
     name = "envoy_test",
+    size = "small",  # keep
     srcs = [
         "closure_test.go",
         "config_test.go",
@@ -157,6 +161,10 @@ go_test(
         "source_test.go",
         "topics_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_STRACE),
+    ],  # keep
     data = _ENVOY_TEST_DATA,  # keep
     embed = [":envoy_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
@@ -171,4 +179,20 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_rogpeppe_go_internal//testscript",
     ],
+)
+
+# keep
+go_test_part(
+    name = "envoy_strace_test",
+    size = "small",
+    of = "envoy_test",
+    args = [
+        "-test.run",
+        anchored(_STRACE),
+    ],
+    tags = [
+        "requires-ptrace",
+        "x86_64",
+    ],
+    tools = ["prepush_strace"],
 )

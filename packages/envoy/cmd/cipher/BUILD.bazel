@@ -26,6 +26,8 @@ BACKEND_COUNT = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionNamesThePredicatesSessionToTheBrokerAndTheProxy",
+    "TestGitHubSessionRefusesASocketThatNamesNoSessionBeforeAnyBrokerCall",
     "TestGitHubSessionRenewsOrStopsAtExpiry",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
@@ -451,6 +453,7 @@ go_test(
         "secret_project_guard_test.go",
         "secret_project_test.go",
         "secret_prompt_clock_linux_test.go",
+        "secret_prompt_linux_test.go",
         "secret_prompt_other_test.go",
         "secret_prompt_reader_test.go",
         "secret_proxy_tags_test.go",

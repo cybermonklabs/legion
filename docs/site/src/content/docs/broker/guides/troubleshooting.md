@@ -324,8 +324,9 @@ prints for settling what a create left signs in as that create did.
 These are the messages of `agent-secrets machine list|revoke` and `agent-secrets grant list|revoke`
 ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/#revoke-a-grant-from-your-shell)),
 which act under this machine's login. `grant revoke` uses the session's revoke route instead
-when a launcher key or the helper identifies a session, or when `OMP_SESSION_ID`, `ENVOY_SESSION_ID`,
-`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty. A usage error exits 2; other failures exit 1.
+when a launcher key or the helper identifies a session, or when `agent-secrets` names one of its own
+(under an agent harness, from a session variable that holds a session id: the page above says which).
+A usage error exits 2; other failures exit 1.
 
 | Message | Cause | Fix |
 | --- | --- | --- |
