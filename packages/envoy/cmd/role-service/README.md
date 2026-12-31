@@ -166,6 +166,7 @@ If the key had no good record before, the service deletes that one, and every se
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
 Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
+Without that time the role stays `unavailable` at each process that has seen the lease ("An older lease").
 For 30 seconds after that time no role of the group that has no lease goes to anybody.
 
 When the bucket of the leases is lost as a whole:
@@ -179,6 +180,8 @@ When the bucket of the leases is lost as a whole:
    In a new bucket it could then give a role an epoch below the last one, and what the new holder does would count as an old holder's.
 
 4. Make the bucket again.
+
+5. If a role stays `unavailable`, set `leases_lost_at` to the present time once more.
 
 ## Sends
 
@@ -350,12 +353,45 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
+
+### An older lease
+
+A damaged NATS server can name an older lease of a role than the newest, or none.
+Each process remembers the newest lease of each role that it has read or written, also when it changes its connections.
+Where the leader names none, a process believes it only if the lease that it remembers may have been deleted: released 72 hours ago, its holder gone for 30 days, or older than the noted loss.
+Where the leader names an older one, every act on that role hears `unavailable`, and the log says `the leader names an older lease than this process has seen`.
+
+1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn.
+   The errors end once a server leads that holds the newest lease.
+
+2. If they go on under each server, none holds the newest lease any more.
+   Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`.
+   Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
+   The agents then claim their roles again, and get them from 30 seconds after that time on.
+
+After a loss of the whole bucket ("Which side serves a role"), each role that a process has seen in the old one is `unavailable` until the loss is noted.
+A process that has just started has seen nothing, and believes what the leader names.
+So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
+
+### An older record of a group
+
+Each process also remembers the newest record of each group that it has read, over all its connections.
+Where the leader of `KV_envoy_role_groups` names an older one, or none, nobody follows it, since two sides would then serve the group.
+Such a record counts as a missing one, so every act on a role of the group hears `unavailable`.
+The log says `the leader names an older record of a group than this process has read, or none`.
+
+1. Let each of the other servers lead the stream `KV_envoy_role_groups` in turn.
+   The errors end once a server leads that holds the newest record.
+
+2. If they go on under each server, write both records again as they were last, with `restored_at` at the present time.
+   A process follows a record with a lower revision only if it notes a later loss or a later restore, so the same holds after the bucket was made again.
+   Each holder then hears of a gap, also if it lost no mail.
 
 ## Logs
 
