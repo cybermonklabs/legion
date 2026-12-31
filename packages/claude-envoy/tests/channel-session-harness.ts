@@ -474,10 +474,6 @@ export function storeCalls() {
           jest.advanceTimersByTime(ms)
           return
         }
-        const gone = Math.floor(now - last)
-        if (gone < 1) return
-        last += gone
-        jest.advanceTimersByTime(gone)
       }
     },
     of<Records extends object>(records: Records): Records {

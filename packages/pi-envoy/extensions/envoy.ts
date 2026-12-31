@@ -6200,13 +6200,6 @@ function installDelivery(
       return { showsHere: false, taken: taken.promise };
     }
     if (role !== undefined) return undefined;
-    if (
-      recipient === owner.sessionID &&
-      subject.startsWith(legacyAgentSubject("")) &&
-      !isOwnSubject(owner.sessionID, subject)
-    ) {
-      throw new LoggableError(`a message to ${subject} waits for its own session`);
-    }
     if (!vars.hasRelayedSubagentTopics) return undefined;
     const mail = { subject, storedAtMs: storedAt };
     const written = followingSubagents(mail).map(async (target) => target.deliver(frame));
