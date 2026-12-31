@@ -1550,11 +1550,12 @@ test.each(["comment", "message", "ask"] as const)(
 test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
+  let onScreen: string | undefined = "reply:far-21";
   Element.prototype.getBoundingClientRect = function (this: Element) {
     if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
     const row = this.getAttribute("data-inbox-row");
     if (row === null) return measure.call(this);
-    return new DOMRect(0, row === "reply:far-21" ? 100 : 1_000, 800, 73);
+    return new DOMRect(0, row === onScreen ? 100 : 1_000, 800, 73);
   };
   try {
     const threads = Array.from({ length: 30 }, (_, index) =>
@@ -1602,6 +1603,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
     const scroller = document.querySelector("[data-issue-threads-scroller]");
     if (scroller === null) throw new Error("the list has no scroller");
     const drawnRow = rowOf("far-1");
+    onScreen = undefined;
     act(() => {
       control.away(rowOf("far-0"), 5, scroller);
       control.away(rowOf("far-1"), 5, scroller);
@@ -1796,6 +1798,22 @@ test("a scroll draws the held rows on the screen and two screens above it before
     });
     expect(held()).toEqual([]);
     expect(scroller.scrollTop, "the end stays in view").toBe(scroller.scrollHeight);
+
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+      for (const id of ["far-28", "far-29"]) control.away(threadsRow(id), 5, scroller);
+      scroller.scrollTop = scroller.scrollHeight - 100;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const heldInView = rows().filter((row) => {
+      const box = row.getBoundingClientRect();
+      return row.hasAttribute("data-inbox-row-held") && box.bottom > 0 && box.top < 100;
+    });
+    expect(
+      heldInView,
+      "a row that went far on a jump to the top is drawn when the reader is back at the end before it is held"
+    ).toEqual([]);
 
     const row = scroller.querySelector("[data-inbox-row]");
     if (row === null) throw new Error("the list has no row");
