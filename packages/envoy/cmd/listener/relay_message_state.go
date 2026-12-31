@@ -162,6 +162,8 @@ func (m *sessionRelays) edgeAnsweredLocked(token *relayToken, record *relayRecor
 		default:
 			m.refusedLocked(identity, token.copied, reason)
 		}
+	case reply == bus.RelayReplyNak && !refused:
+		givenBackLocked(identity)
 	case reply == bus.RelayReplyNak:
 		m.nakLocked(identity, token, live)
 	case reply == bus.RelayReplyDone && m.countingLocked(record, identity):
@@ -198,6 +200,10 @@ func (m *sessionRelays) nakLocked(identity *relayIdentity, token *relayToken, li
 		token.state |= relayTokenSettled
 	}
 	m.outcomes().nak(token.copied)
+	givenBackLocked(identity)
+}
+
+func givenBackLocked(identity *relayIdentity) {
 	if identity != nil && !identity.phase.acknowledged() {
 		identity.nakPending = true
 	}

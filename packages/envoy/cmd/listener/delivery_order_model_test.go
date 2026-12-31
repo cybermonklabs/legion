@@ -833,6 +833,8 @@ func (o *orderOracle) edgeAnswered(e orderEvent, record *orderTokenRecord, live 
 				o.settle()
 			}
 		}
+	case e.answer.reply == bus.RelayReplyNak && e.withheld == orderWithheldMark:
+		o.givenBack()
 	case e.answer.reply == bus.RelayReplyNak:
 		o.nak(record, live)
 	case e.answer.reply == bus.RelayReplyDone && e.answer.token.notice:
@@ -899,12 +901,16 @@ func (o *orderOracle) join(record *orderTokenRecord) {
 func (o *orderOracle) nak(record *orderTokenRecord, live bool) {
 	if live || !record.naked {
 		o.counts.nak++
-		if !o.acked {
-			o.nakPending = true
-		}
+		o.givenBack()
 	}
 	if !live {
 		record.naked = true
+	}
+}
+
+func (o *orderOracle) givenBack() {
+	if !o.acked {
+		o.nakPending = true
 	}
 }
 

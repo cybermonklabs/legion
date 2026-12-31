@@ -334,8 +334,8 @@ func TestAnEntrysDoneAfterTheEdgesSettlementCountsItsCompletion(t *testing.T) {
 	requireOrderAt(t, s, 6, orderCounts{sent: 2, redelivered: 1, received: 1, done: 1, refused: 1, refusal: withheldProjectNotHeld, roleReceipts: 1, acks: 2})
 }
 
-// The copy after an edge's nak must count as redelivered for a withheld answer, but in nak for
-// a bare Envoy-Relay-Withheld mark.
+// The copy after an edge's nak must count as redelivered for a withheld answer, but in sent alone
+// for a bare Envoy-Relay-Withheld mark, with which a socket gives a frame back.
 func TestTheCopyAfterAnEdgesNakCountsByWhatTheNakCounted(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -346,7 +346,7 @@ func TestTheCopyAfterAnEdgesNakCountsByWhatTheNakCounted(t *testing.T) {
 		{"withheld by Envoy-Relay-Answer", withheldTo(0, bus.RelayReplyNak, withheldNotInProject),
 			orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldNotInProject, consumerNaks: 1, awaiting: 1, oldestOwed: time.Hour}},
 		{"marked by Envoy-Relay-Withheld alone", markedTo(0, bus.RelayReplyNak),
-			orderCounts{sent: 2, nak: 1, consumerNaks: 1, awaiting: 1, oldestOwed: time.Hour}},
+			orderCounts{sent: 2, consumerNaks: 1, awaiting: 1, oldestOwed: time.Hour}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -546,7 +546,7 @@ func TestASweepAfterTheRelaysAcknowledgementCountsNoRemoval(t *testing.T) {
 
 // A copy that a session's nak asked for, and that the relay's run had pulled when its message left
 // the record with no acknowledgement, counts in nak and not as a redelivery, whatever dropped the
-// message. A nak of such a copy asks for the next one again, whichever way it comes, except an
+// message. After a nak of such a copy the next one is no redelivery either, whichever way it comes, except an
 // edge's refusal of a whole copy; one after an acknowledgement does not.
 func TestACopyPulledAfterANakCountsInNakOnceItsMessageIsDropped(t *testing.T) {
 	t.Parallel()

@@ -19,8 +19,8 @@ import (
 // reason alone. Each answer is the message's refusal and no delivery (relayAnswerOf): one refusal,
 // under other for the bare mark, which names no reason, and otherwise under the answer's reason,
 // or other for a reason outside the list; no receipt, completion or nak; and no role receipt to the
-// message's sender. A nak with Envoy-Relay-Withheld: true alone stays a nak: one nak
-// and no refusal, since only a done carries that mark alone. A done settles the message: the
+// message's sender. A nak with Envoy-Relay-Withheld: true alone gives the frame back and counts
+// nothing, and the next copy is no redelivery. A done settles the message: the
 // consumer acknowledges it, and no receipt is open, but the message stays awaited while the relay
 // holds its token, since an edge answer makes no token seen. After a nak the server delivers the
 // message again, and the copy the relay sends shows that it read the nak.
@@ -38,7 +38,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 			map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: "reason_of_another_release"}},
 		{"a nak marked by its answer alone", "ses_withheld_mark_nak", bus.RelayReplyNak, withheldNotInProject,
 			map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: withheldNotInProject}},
-		{"a nak marked withheld alone stays a nak", "ses_withheld_mark_bare_nak", bus.RelayReplyNak, "",
+		{"a nak marked withheld alone gives the frame back", "ses_withheld_mark_bare_nak", bus.RelayReplyNak, "",
 			map[string]string{relayHeaderWithheld: "true"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 			if row.reason == "" {
 				want = outcomeCounts{
 					refusedOutcome: 0, refusalSeries(metrics.Other): 0,
-					receivedOutcome: 0, doneOutcome: 0, nakOutcome: 1, handoverReceiptsMetric: 0,
+					receivedOutcome: 0, doneOutcome: 0, nakOutcome: 0, handoverReceiptsMetric: 0, redeliveredOutcome: 0,
 				}
 			}
 			if row.reply == bus.RelayReplyDone {
@@ -79,6 +79,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 				want[openReceiptsMetric], want[awaitingReceiptMetric] = 0, 1
 			} else {
 				requireFrames(t, session.receive(t, 1), item)
+				awaitCounts(t, rig.met, outcomeCounts{sentOutcome: 2})
 			}
 			requireCounts(t, rig.met, want)
 			if sent := append(sentTo(t, rig.harness.client, receiptDaemon), reportsOn(t, rig.harness.client, receiptReports)...); len(sent) != 0 {

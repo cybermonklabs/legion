@@ -1059,7 +1059,6 @@ GROUPS = [
         "TestAPublishToALaneTheListenerOwnsIsRefused",
         "TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing",
         "TestAPublishToARoleTopicCarriesNeitherCount",
-        "TestAPublishToTheListenersKeptLaneIsRefused",
         "TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget",
         "TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused",
         "TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing",
