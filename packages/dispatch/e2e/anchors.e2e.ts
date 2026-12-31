@@ -88,6 +88,74 @@ test("a block-anchored comment remains with its block through a reword and quote
   }
 });
 
+const NUMBERED = [
+  { quote: "A plain paragraph", text: "A plain paragraph of words." },
+  { quote: "const lantern", text: "```js\nconst lantern = 1;\nconst other = 2;\n```" },
+  { quote: "Reader", text: "```mermaid\ngraph TD\n  Reader --> Writer\n```" },
+  { quote: "Colour", text: "| Colour | Use |\n| --- | --- |\n| Blue | Practice |" },
+  { quote: "Body text", text: ':::callout{#k kind="note" title="Read this"}\nBody text.\n:::' },
+] as const;
+
+// SLOW(>=2s): a cold load of a spec that draws a diagram, with five comments beside it
+test("the number of comments on code, a diagram, a table cell and a typed block stands at that block, as a paragraph's does", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Introduction.\n\n${NUMBERED.map(({ text }) => text).join("\n\n")}\n`,
+    title: "Numbers beside blocks",
+  });
+  const commented: { blockId: string; markId: string; quote: string }[] = [];
+  for (const { quote } of NUMBERED) {
+    const { anchor } = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `On ${quote}.`,
+    });
+    if (anchor === null || anchor.block_id === null) {
+      throw new Error(`The comment on ${quote} does not have a block anchor.`);
+    }
+    commented.push({ blockId: anchor.block_id, markId: anchor.mark_id, quote });
+  }
+  const alice = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(
+      documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "1 references on block" })).toHaveCount(
+      NUMBERED.length
+    );
+    const belowTheTopOfItsBlock = async () => {
+      const read: Record<string, number> = {};
+      for (const { blockId, markId, quote } of commented) {
+        read[quote] = await markSpan(page, markId)
+          .first()
+          .evaluate((words, id) => {
+            const block = words.closest(".proof-code-block, p");
+            const number = document.querySelector(`[data-block-references="${CSS.escape(id)}"]`);
+            if (block === null || number === null) throw new Error(`block ${id} is not drawn`);
+            return Math.round(
+              number.getBoundingClientRect().top - block.getBoundingClientRect().top
+            );
+          }, blockId);
+      }
+      return read;
+    };
+    await expect(async () => {
+      const read = await belowTheTopOfItsBlock();
+      const paragraph = read["A plain paragraph"];
+      expect(read).toEqual(Object.fromEntries(NUMBERED.map(({ quote }) => [quote, paragraph])));
+      expect(paragraph).toBeGreaterThanOrEqual(-8);
+      expect(paragraph).toBeLessThanOrEqual(8);
+    }).toPass({ timeout: 5_000 });
+  } finally {
+    await alice.close();
+  }
+});
+
 async function settledMarkdown(artifactId: string, holds: (markdown: string) => boolean) {
   let markdown = "";
   await expect
