@@ -1,4 +1,5 @@
-import type { GoingConversation } from "@legion/contracts/dispatch-api-v2";
+import type { GoingConversation, GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -30,6 +31,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { useDocumentTitle } from "../../shell/useDocumentTitle";
+import { keepAtSide } from "../panel/panel-store";
 import { RunView, TurnView } from "../plan-card/PlanCard";
 import { restingModel } from "../plan-card/usePlanBar";
 import { useRun } from "../plan-card/useRun";
@@ -169,6 +171,34 @@ function HistoryTurn({
   );
 }
 
+function continueInPanel(conversation: GoingConversationRead, login: string): void {
+  const turns = conversation.turns ?? [];
+  const newest = turns.at(-1);
+  if (newest === undefined) return;
+  const context = conversation.latest_context ?? conversation.context;
+  keepAtSide({
+    draft: "",
+    earlier: turns.slice(0, -1).map((turn) => turn.id),
+    id: newest.id,
+    login,
+    place:
+      context === null
+        ? undefined
+        : {
+            context: {
+              block: context.block,
+              issue: context.issue,
+              issues: [],
+              path: context.path,
+              project: context.project,
+              session: "",
+            },
+            scope: undefined,
+          },
+    typed: newest.words,
+  });
+}
+
 function ConversationView({ id }: { readonly id: string }): ReactNode {
   const login = useQuery(whoAmIQuery()).data?.login;
   const read = useQuery(conversationQuery(id));
@@ -198,6 +228,13 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
               Dispatch forgets it <Timestamp at={conversation.kept_until} />
             </span>
           </p>
+        )}
+        {conversation === undefined || login === undefined || turns.length === 0 ? null : (
+          <div className="mt-3">
+            <Button onClick={() => continueInPanel(conversation, login)} variant="secondary">
+              Continue in the panel
+            </Button>
+          </div>
         )}
       </header>
       {gone ? (

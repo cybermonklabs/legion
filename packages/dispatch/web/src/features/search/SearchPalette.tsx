@@ -1460,6 +1460,17 @@ function PaletteDialog({
               <Hint keys={["Backspace"]} words="for the whole project" />
             ) : null}
             <Hint keys={["Esc"]} words="to close" />
+            <span className="ml-auto">
+              <Button
+                onClick={() => {
+                  onClose();
+                  void navigate(HISTORY_PATH);
+                }}
+                variant="secondary-compact"
+              >
+                History
+              </Button>
+            </span>
           </div>
         </div>
       </div>
