@@ -151,10 +151,9 @@ const (
 	TransferKeyTag        = "envoy-transfer-key-v1"
 )
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII a role-side
-// cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	mailboxIDPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
 )
 
@@ -173,7 +172,13 @@ const (
 	PresenceTmuxNameMaxBytes         = 256
 	PresenceTmuxLayoutMaxBytes       = 2000
 	PresenceTmuxIndexMax             = 2147483647
+	PresenceMailboxesMax             = 64
+	PresenceMailSessionMaxBytes      = 200
+	PresenceMailIdentityMaxBytes     = 97
 )
+
+// PresenceMaxBytes is the encoded maximum of a presence. Generated from ENVOY_PRESENCE_MAX_BYTES.
+const PresenceMaxBytes = 36939
 
 // The bounds of a transfer: the most followed subjects a committed state names, the longest
 // role-side cut, and the encoded maximum of a committed, an open and an activated state.

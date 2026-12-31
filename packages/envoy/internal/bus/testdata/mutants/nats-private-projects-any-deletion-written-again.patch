@@ -1,0 +1,15 @@
+# nats-private-projects-any-deletion-written-again: a deletion that the server wrote becomes a deletion of ours although no switch explains the project.
+# package: ./envoybus/
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_the_server_and_unread_at_the_leader/a_private_project_without_its_switch
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/a_private_project_without_its_switch
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -204,7 +204,7 @@
+ 		}
+ 	}
+ 	for _, project := range slices.Concat(standing.copied, standing.foreign) {
+-		if act := standing.act(project); act == keepKey || act == leaveKey && standing.keys[project].at != 0 {
++		if act := standing.act(project); act == keepKey || act == leaveKey {
+ 			again = append(again, project)
+ 		}
+ 	}
