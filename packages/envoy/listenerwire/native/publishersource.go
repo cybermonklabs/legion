@@ -4,12 +4,16 @@ import "strings"
 
 // PublisherSourceTableVersion goes up by one with each change of a row: the shared vectors name the
 // version they were written for.
-const PublisherSourceTableVersion = 9
+const PublisherSourceTableVersion = 10
 
 // ForgedSourceReason identifies a source refused on its first-published subject.
 const ForgedSourceReason = "forged_source"
 
 const senderClaimedSource = "agent"
+
+// ProgramTopicPrefix begins the topics kept for the deployment's programs. The source program
+// stands on them alone, and no other source does.
+const ProgramTopicPrefix = "notifications.team.program."
 
 var publisherSourceLanes = map[string][]string{
 	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch.", "notifications.envoy.github_rate.", "private.*.notifications.dispatch.record."},
@@ -20,19 +24,17 @@ var publisherSourceLanes = map[string][]string{
 	"whatsapp":        {"notifications.whatsapp."},
 	"ghostwispr":      {"notifications.ghostwispr."},
 	"legion-daemon":   {"notifications.envoy.github_rate."},
+	"program":         {ProgramTopicPrefix},
 }
 
 // PublisherSourceAllowed reports whether source may appear on originSubject.
 func PublisherSourceAllowed(source, originSubject string) bool {
-	if source == "" || source == senderClaimedSource {
-		return true
-	}
 	for _, lane := range publisherSourceLanes[source] {
 		if onPublisherLane(lane, originSubject) {
 			return true
 		}
 	}
-	return false
+	return (source == "" || source == senderClaimedSource) && !strings.HasPrefix(originSubject, ProgramTopicPrefix)
 }
 
 func onPublisherLane(lane, subject string) bool {

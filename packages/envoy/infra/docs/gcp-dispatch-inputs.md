@@ -861,7 +861,7 @@ These conditions also apply to every listener position of `gcp:ClusteredNatsHub`
 Turn the check on in one change at every listener of one hub: the shared listeners, the webhook listener and the one beside Dispatch.
 A listener without it still delivers what the others refuse.
 Turn the check on only when every writer uses a subject its source may stand on, including every build and setting a rollback can restore, and both waits below have ended on that stack.
-Each build that judges, the running one and the one a rollback restores, must hold a table of publishers and subjects with every writer's row: `native.PublisherSourceTableVersion` 9 or later.
+Each build that judges, the running one and the one a rollback restores, must hold a table of publishers and subjects with every writer's row: `native.PublisherSourceTableVersion` 10 or later.
 Sessions need the plugin release that leaves a publisher's name out of the sender it shows, because the check does not change what an older plugin shows for a message that no listener judged.
 With the check on, the send and publish routes answer `400` naming `source` or `source_session` and its value before storing, waking or handing over a message that a reader would refuse.
 A program sending a session's message must use source `agent` or name no source, and must name a session's id in `source_session` or leave it out.
@@ -873,6 +873,8 @@ Look for pods on an older image of each writer, and replace them before both wai
 A changed setting that moves a writer to another subject starts both waits again, as a new build does.
 Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
 This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
+A Dispatch message that the role service hands to a listener is refused with `400` too: the check judges it on the role's topic, where `dispatch` may not publish.
+Turn the check on for a stack only once that hand-over carries its send subject as the origin.
 
 - **Messages to a role: wait 75 hours** from the latest of: the end of the last Dispatch process that stored role messages itself instead of sending them through the role service; the last role message stored without its origin header under a publisher's source; and the last request to a role under source `envoy`, shown by `listener send` or `listener publish` with `source` and `role` or `topic`.
 - **Messages to one session: wait 72 hours** from the latest of: the last message a publisher, including the listener's own notices, wrote on a session's agent subject; the last such copy handed over to a successor, logged at INFO as `listener handed over a publisher's copy that was first published on an agent subject`; and the last such message stored without its origin header under a publisher's source.

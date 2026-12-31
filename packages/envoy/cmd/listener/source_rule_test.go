@@ -124,7 +124,7 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 			rig := sourceRuleRig(t, on)
 			const sid = "ses_source_rule"
 			standIn := startSessionStandIn(t, rig.url, sid, answerDone)
-			rig.register(t, sid, map[string]any{"topics": []string{"notifications.team.source-rule"}})
+			rig.register(t, sid, map[string]any{"topics": []string{"notifications.team.source-rule", native.ProgramTopicPrefix + "source-rule"}})
 			for _, row := range []struct{ subject, source, origin, topic string }{
 				{"notifications.agent.PP." + sid, "dispatch", "", ""},
 				{"notifications.agent.PP." + sid, "dispatch", "notifications.dispatch.agent.PP." + sid, ""},
@@ -132,6 +132,8 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 				{"notifications.team.source-rule", "slack", "notifications.slack.genuine", ""},
 				{"notifications.agent._." + sid, "not-a-source", "", ""},
 				{contracts.LegacyAgentSubject(sid), "github", "envoy.roles.v1.send.dispatch.caller", ""},
+				{native.ProgramTopicPrefix + "source-rule", "agent", "", ""},
+				{"notifications.agent.PP." + sid, "program", "", ""},
 				{"notifications.agent.PP." + sid, "dispatch", "", "notifications.dispatch.issue.PP.PP-1.changed"},
 			} {
 				item := listenerTestEnvelope(row.subject, "source-rule-"+id.New())
@@ -158,6 +160,8 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 				requireSourceRuleCount(t, rig.harness, "forged_source", "github", 1)
 				requireSourceRuleCount(t, rig.harness, "forged_source", "slack", 1)
 				requireSourceRuleCount(t, rig.harness, "forged_source", "other", 1)
+				requireSourceRuleCount(t, rig.harness, "forged_source", "agent", 1)
+				requireSourceRuleCount(t, rig.harness, "forged_source", "program", 1)
 				if got := sourceRuleCountOn(t, rig.harness, "forged_source", "dispatch", "relay"); got != 4 {
 					t.Errorf("the relay counted %d of its 4 refusals under its own path", got)
 				}
@@ -301,6 +305,7 @@ func TestSourceRuleGenuinePublisherCopiesReachTheHost(t *testing.T) {
 				{"slack", "notifications.slack.channel.message", "notifications.slack.channel.message"},
 				{"whatsapp", "notifications.whatsapp.chat.message", "notifications.whatsapp.chat.message"},
 				{"ghostwispr", "notifications.ghostwispr.meeting.message", "notifications.ghostwispr.meeting.message"},
+				{"program", native.ProgramTopicPrefix + "deploys.started", native.ProgramTopicPrefix + "deploys.started"},
 				{"dispatch", contracts.LegacyAgentSubject(sid), contracts.RoleTopicPrefix + role},
 			}
 			standIn := startSessionStandIn(t, rig.url, sid, answerDone)
@@ -323,7 +328,7 @@ func TestSourceRuleGenuinePublisherCopiesReachTheHost(t *testing.T) {
 				requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
 			}
 			sourceRuleMarker(t, rig, standIn, sid)
-			for _, source := range []string{"dispatch", "github", "dispatch-repair", "envoy", "slack", "whatsapp", "ghostwispr", "legion-daemon"} {
+			for _, source := range []string{"dispatch", "github", "dispatch-repair", "envoy", "slack", "whatsapp", "ghostwispr", "legion-daemon", "program"} {
 				requireSourceRuleCount(t, rig.harness, "forged_source", source, 0)
 			}
 		})
