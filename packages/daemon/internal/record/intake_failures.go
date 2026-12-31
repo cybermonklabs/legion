@@ -427,7 +427,7 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 		if err != nil {
 			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
 		}
-		if issue == nil || !TreeMember(*issue) {
+		if issue == nil {
 			if _, err := tx.Exec(ctx, `delete from intake_failures where id = $1`, failure.ID); err != nil {
 				return fmt.Errorf("delete the give-up %d of an event no Legion issue owns: %w", failure.ID, err)
 			}

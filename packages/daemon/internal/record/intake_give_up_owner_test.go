@@ -93,3 +93,28 @@ func TestAGiveUpOfALegionIssuesEventGoesToItsArchitectNotTheController(t *testin
 			noticeIDOf(t, st, given.ID), given.NoticeID, queued, want)
 	}
 }
+
+// A child parked in backlog has left the workflow but stays in its recorded tree, so a give-up of its
+// event is owned: it keeps its record for a replay and is told to an architect.
+func TestAGiveUpOfAParkedChildsEventKeepsItsRecord(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	st := migratedStore(t)
+	registerIntakeController(t, st, "LEGION")
+	seedGiveUpIssue(t, st, "LEGION", "LEGION-208")
+	parent := "LEGION-208"
+	var child Issue
+	inTx(t, st, func(tx pgx.Tx) {
+		child = seedAt(t, tx, Issue{Key: "LEGION-209", Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: parent, Project: "LEGION", Title: "a child parked in backlog", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V"}, phase.Done)
+	})
+	if TreeMember(child) {
+		t.Fatalf("UNKNOWN: the seeded child %+v is in the workflow, so this case tests nothing", child)
+	}
+	message := failingMessage("LEGION", 44)
+	message.Subject = "notifications.dispatch.issue.LEGION-209.issue.updated"
+	given := giveUpAt(t, st, message, now)
+	if given.Dropped || given.NoticeID == 0 {
+		t.Fatalf("the give-up of the parked child's event = %+v, want its record kept and told in a notice", given)
+	}
+}
