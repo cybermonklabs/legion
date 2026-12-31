@@ -1013,7 +1013,7 @@ pushTest.describe("behind a cookie gate", () => {
         await expect(
           page.getByRole("status", { name: "A new version is available" })
         ).toBeVisible();
-        expect(responses.some((row) => row.path === "/api/v1/dashboard/builds")).toBe(true);
+        expect(responses.some((row) => row.path === "/api/v2/dashboard-builds")).toBe(true);
         expect(responses.filter((row) => row.fromWorker)).toEqual([]);
         const reload = page.waitForEvent("load");
         await failBuildScript(page);

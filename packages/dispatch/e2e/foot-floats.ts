@@ -6,6 +6,19 @@ export function updateBanner(page: Page): Locator {
   return page.getByRole("status", { name: "A new version is available" });
 }
 
+export async function serveNextBuild(page: Page): Promise<void> {
+  await page.route("**/api/v2/dashboard-builds", (route) =>
+    route.fulfill({
+      json: {
+        items: [{ entry: "/assets/index-next.js", serving: true }],
+        limit: 50,
+        offset: 0,
+        total: 1,
+      },
+    })
+  );
+}
+
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
   await page.route(`**/api/v1/issues/${refusedKey}`, async (route) => {
     if (route.request().method() === "PATCH")
@@ -16,11 +29,7 @@ export async function refuseChanges(page: Page, refusedKey: string): Promise<voi
 
 export async function routeFloats(page: Page, refusedKey: string): Promise<void> {
   await refuseChanges(page, refusedKey);
-  await page.route("**/api/v1/dashboard/builds", (route) =>
-    route.fulfill({
-      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-    })
-  );
+  await serveNextBuild(page);
 }
 
 export async function openWithFloats(page: Page, refusedKey: string, path: string): Promise<void> {

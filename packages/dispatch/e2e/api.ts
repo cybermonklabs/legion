@@ -394,7 +394,7 @@ function postHook<P extends HookPathsOf<"post">>(
 }
 
 export function getDashboardBuilds(options: ApiOptions = {}) {
-  return get("/api/v1/dashboard/builds", {}, options);
+  return get("/api/v2/dashboard-builds", {}, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {

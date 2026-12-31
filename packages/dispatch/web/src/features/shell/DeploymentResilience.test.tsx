@@ -416,12 +416,17 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
+function buildsServed(serving: string, ...others: string[]) {
+  const items = [serving, ...others].sort().map((entry) => ({ entry, serving: entry === serving }));
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
 function serverAnswering(
   builds: { status: number; body: unknown } | "network failure",
   pageEntry = "/assets/index-new.js"
 ) {
   function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v1/dashboard/builds") {
+    if (input === "/api/v2/dashboard-builds") {
       if (builds === "network failure") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
@@ -448,7 +453,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -461,7 +466,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
       signal: expect.any(AbortSignal),
@@ -1331,17 +1336,14 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: {
-        serving: "/assets/index-new.js",
-        live: ["/assets/index-current.js", "/assets/index-new.js"],
-      },
+      body: buildsServed("/assets/index-new.js", "/assets/index-current.js"),
     },
   ],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+      body: buildsServed("/assets/index-current.js"),
     },
   ],
   [
@@ -1370,7 +1372,7 @@ for (const [when, builds] of noNotice) {
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
         headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
         signal: expect.any(AbortSignal),
@@ -1392,7 +1394,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1406,7 +1408,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),
@@ -1425,7 +1427,7 @@ test("the check of a page with no build names no build and no capability", async
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1436,7 +1438,7 @@ test("the check of a page with no build names no build and no capability", async
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     await settleCheck();
 
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       signal: expect.any(AbortSignal),
     });
@@ -1455,7 +1457,7 @@ test("waits one minute before checking for another deployment on focus", async (
     serverAnswering(
       {
         status: 200,
-        body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+        body: buildsServed("/assets/index-current.js"),
       },
       "/assets/index-current.js"
     )
@@ -1506,7 +1508,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
             start(body) {
               buildsBody = body;
               body.enqueue(
-                new TextEncoder().encode('{"serving":"/assets/index-new.js","live":["/')
+                new TextEncoder().encode('{"total":1,"items":[{"serving":true,"entry":"/')
               );
               signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
             },
@@ -1542,7 +1544,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     deadlines[1]?.controller.abort(new DOMException("timed out", "TimeoutError"));
     await settleCheck();
     try {
-      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"]}'));
+      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"}]}'));
       buildsBody?.close();
     } catch {}
     await settleCheck();

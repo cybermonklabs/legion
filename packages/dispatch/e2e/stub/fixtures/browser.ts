@@ -4,13 +4,15 @@ import { isLiveSocketUrl } from "../../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "../live-frames";
 
 export async function answerTheBuildPoll(page: Page, origin = ""): Promise<void> {
-  await page.route(`${origin}/api/v1/dashboard/builds`, async (route) => {
+  await page.route(`${origin}/api/v2/dashboard-builds`, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const entry = await page.evaluate(() => {
       const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
       return script === null ? "" : new URL(script.src).pathname;
     });
-    await route.fulfill({ json: { live: [entry], serving: entry } });
+    await route.fulfill({
+      json: { items: [{ entry, serving: true }], limit: 50, offset: 0, total: 1 },
+    });
   });
 }
 

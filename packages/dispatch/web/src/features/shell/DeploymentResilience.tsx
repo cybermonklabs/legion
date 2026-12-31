@@ -2,6 +2,7 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -20,7 +21,7 @@ const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
 
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
@@ -49,14 +50,9 @@ async function deploymentChanged(): Promise<boolean> {
   } finally {
     endRead(read, utf8Bytes(body));
   }
-  const { live } = JSON.parse(body) as { live?: unknown };
-  if (!Array.isArray(live) || live.length !== 1) {
-    return false;
-  }
-  const [newest] = live;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
+  const newest = total === 1 ? items?.[0]?.entry : undefined;
+  return newest !== undefined && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running;
 }
 
 let leavingPage = false;
