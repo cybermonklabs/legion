@@ -3,8 +3,8 @@ import {
   type DispatchSetting,
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
-import { everyRow, type ListPage } from "../whole-list";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { type DispatchClient, LIST_KEPT_CHANGING } from "../dispatch-http";
 import {
   asObject,
   type CommandContext,
@@ -52,7 +52,8 @@ function settingReader(client: DispatchClient): SettingReader {
           client,
           `${path}${query}limit=${limit}&offset=${offset}`
         )) as ListPage<unknown>,
-      (row) => String(asObject(row)?.[rowKey])
+      (row) => String(asObject(row)?.[rowKey]),
+      LIST_KEPT_CHANGING
     );
   };
 }

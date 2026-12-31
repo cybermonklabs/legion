@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
+import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
@@ -19,7 +20,6 @@ import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "../../packages/envoy-client/src/session-settings";
-import { everyRow, type ListPage } from "../../packages/envoy-client/src/whole-list";
 
 const REPO = join(import.meta.dir, "..", "..");
 const ENGINE_READER = join(REPO, "packages/envoy/internal/dispatch/pmdoc/gen/differential.ts");
@@ -1132,7 +1132,8 @@ async function main(options: RunOptions): Promise<number> {
                   rate,
                   { requests: 0 }
                 ),
-              (project) => project.key
+              (project) => project.key,
+              "The projects kept changing while they were read. Run the census again."
             )
           ).map((project) => project.key);
     console.error(`census: ${projects.length} projects into ${options.corpus}`);

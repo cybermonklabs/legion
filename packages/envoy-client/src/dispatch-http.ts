@@ -188,6 +188,7 @@ import {
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
@@ -197,7 +198,6 @@ import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
-import { everyRow, type ListPage } from "./whole-list";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const legacyWorkflowMerges = z.object({
@@ -787,6 +787,9 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
 export interface IssueReadOptions {
   readonly events?: number | "all" | undefined;
 }
+
+export const LIST_KEPT_CHANGING =
+  "The list kept changing while it was read. Run the command again.";
 
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
@@ -3437,7 +3440,8 @@ export class DispatchClient {
   ): Promise<Row[]> {
     return everyRow(
       (page) => this.#json<ListPage<Row>>("GET", path, undefined, { ...query, ...page }),
-      keyOf
+      keyOf,
+      LIST_KEPT_CHANGING
     );
   }
 

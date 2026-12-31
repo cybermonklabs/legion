@@ -2,7 +2,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { everyRow, type ListPage } from "../../packages/envoy-client/src/whole-list.ts";
+import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list.ts";
 import { flag } from "../owner-proxy/graph/args.ts";
 import {
   captureCommand,
@@ -226,7 +226,8 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
           deps.dispatchGet,
           `/api/v2/projects?limit=${limit}&offset=${offset}`
         )) as ListPage<unknown>,
-      (row) => stringField(row, "key")
+      (row) => stringField(row, "key"),
+      "the projects kept changing while they were read; run the audit again"
     );
     projects = new Set(rows.map((row) => stringField(row, "key")).filter((key) => key !== ""));
     for (const row of rows) {

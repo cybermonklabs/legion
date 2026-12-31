@@ -42,11 +42,12 @@ async function readOnce<Row>(
 
 export async function everyRow<Row>(
   readPage: ReadPage<Row>,
-  keyOf: (row: Row) => string
+  keyOf: (row: Row) => string,
+  keptChanging: string
 ): Promise<Row[]> {
   for (let reading = 0; reading < WHOLE_LIST_READINGS; reading += 1) {
     const rows = await readOnce(readPage, keyOf);
     if (rows !== undefined) return rows;
   }
-  throw new Error("The list kept changing while it was read. Run the command again.");
+  throw new Error(keptChanging);
 }
