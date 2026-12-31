@@ -4,7 +4,7 @@ package schemanodes
 
 var afterAttributeNodesRead func()
 
-func attributeNodesRead() {
+func afterAttributeNodesReadForTest() {
 	if afterAttributeNodesRead != nil {
 		afterAttributeNodesRead()
 	}
