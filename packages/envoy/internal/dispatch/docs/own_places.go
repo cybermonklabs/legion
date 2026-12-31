@@ -28,6 +28,13 @@ func (p *settledPlaces) leftInDoubt(mark anchoredMark) bool {
 	return p != nil && p.doubtful[mark.rowKey()]
 }
 
+func (p *settledPlaces) decides(mark anchoredMark) bool {
+	_, named := p.blocks[mark.rowKey()]
+	return named || mark.closed && p.leftInDoubt(mark)
+}
+
+func (p *settledPlaces) decideRows() bool { return len(p.blocks) > 0 || len(p.doubtful) > 0 }
+
 type placeDecision struct {
 	settledPlaces
 	kept     map[pmdoc.MarkRef][]pmdoc.Range

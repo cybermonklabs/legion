@@ -418,6 +418,7 @@ type anchorRefreshing struct {
 	decidedComment string
 	settled        *settledPlaces
 	quoteStays     bool
+	decidedAlone   bool
 }
 
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
@@ -439,7 +440,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		return err
 	}
 	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
-		return mark.isComment(refreshing.decidedComment)
+		return mark.isComment(refreshing.decidedComment) || refreshing.decidedAlone && !refreshing.settled.decides(mark)
 	})
 	found, ids, err := placesOfAnchors(tree, anchors, refreshing.settled)
 	if err != nil {
@@ -460,7 +461,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		case place.marked || doubtful:
 			record = markRecord{kind: markUnknown}
 		}
-		if !mark.closed {
+		if !mark.closed && !refreshing.decidedAlone {
 			refreshed.Orphaned = doubtful || !place.marked
 			if place.found && !refreshing.quoteStays {
 				refreshed.Quote = record.quote
