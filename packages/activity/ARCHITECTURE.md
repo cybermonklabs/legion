@@ -459,7 +459,8 @@ A saved answer returns 403 `access_denied` during an active hold and 409 `stale_
 An unavailable visibility check returns 503 `access_unverified`.
 A fresh child read fails with `access_denied` when a hold covers what it reads, including a hold recorded after the question started, and with `access_unverified` when it cannot read the holds.
 The child records each session whose title or transcript the answer shows: a model statement's row with a title, every session of a copied table with a title that model-written SQL reads, and each transcript it quotes.
-When the answer arrives and on each later read of the saved answer, the main process checks those sessions against the holds, in every scope; an answer that shows a session a hold now withholds fails, or is refused, with 409 `stale_generation`.
+A verified count of an experiment's sessions says how many of them are withheld, so it also records each session it counts as not withheld.
+When the answer arrives and on each later read of the saved answer, the main process checks those sessions against the holds, in every scope; an answer with a recorded session that a hold now withholds fails, or is refused, with 409 `stale_generation`.
 Past 10,000 such sessions the answer keeps only its first model read's withdrawal revision and generation, and any change to either refuses it.
 The SQL that marks a session withheld reads the holds itself, so a statement built before a hold decides by the holds of the read that runs it.
 Clients tell these refusals from other unknown sources by the code alone, never by the message.

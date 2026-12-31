@@ -13,6 +13,7 @@ import { HttpError } from "../../http";
 import {
   issueTimelineMarkerTable,
   sessionTitleSql,
+  shownSessionLimit,
   withheldSessionSql,
   withheldSessions,
 } from "../../model/issue-timeline";
@@ -123,6 +124,35 @@ FROM (SELECT DISTINCT host, session_id FROM ${table}) members`,
     params,
     limit: 1,
   };
+}
+
+/**
+ * The experiment sessions that the count reports as not withheld, up to one past the shown-session
+ * limit. An answer that gives the count names them as shown sessions, so a later read of it is
+ * refused once a hold withholds one of them (the saved count would then be wrong).
+ */
+export function experimentCountedSessions(
+  db: Database,
+  read: SelectionRead,
+  scope: ExperimentScope
+): ReadStatement {
+  const { cte, params, table } = experimentMembers(db, read, scope);
+  const withheld = withheldSessionSql(db, "members.host", "members.session_id");
+  return {
+    name: "counted",
+    sql: `${cte}
+SELECT members.host, members.session_id FROM (SELECT DISTINCT host, session_id FROM ${table}) members
+WHERE NOT (${withheld})
+ORDER BY members.host, members.session_id`,
+    params,
+    limit: shownSessionLimit + 1,
+  };
+}
+
+/** The sessions that `experimentCountedSessions` read, for `StoreContext.onSessionsShown`. */
+export function countedSessionsOf(result: Result | undefined) {
+  if (!result) throw new Error("The experiment's counted sessions were not read.");
+  return result.rows.map((row) => countedSessionRow.parse(row));
 }
 
 export function experimentSession(
@@ -292,6 +322,9 @@ type Result = ReadResult["results"][string];
 
 const countRow = z.object({ count: z.int().nonnegative() });
 const experimentCountRow = countRow.extend({ withheld: z.int().nonnegative() });
+const countedSessionRow = z
+  .object({ host: z.string(), session_id: z.string() })
+  .transform(({ host, session_id }) => ({ host, sessionId: session_id }));
 const keyRow = z.object({ issueKey: issueKeySchema });
 const issueRow = z.object({
   issueKey: issueKeySchema,

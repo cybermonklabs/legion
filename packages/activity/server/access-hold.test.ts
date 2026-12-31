@@ -1063,8 +1063,9 @@ function linkFreeRunToGhost() {
 
 // Fails if status, cancel or a follow-up still serves a saved Ask answer that names a session's
 // title once a hold withholds that session, in a scope that no hold covers. The answer was built
-// before the hold, so the main process checks the sessions it shows on each read of it. An answer
-// that names no withheld session is still served, and the first is served again after a release.
+// before the hold, so the main process checks the sessions it shows on each read of it. A count
+// saved while the hold is recorded already counts that session as withheld and names no other, so
+// it is still served; the first answer is served again after a release.
 test("a saved Ask answer that names a session is refused in a scope without the hold once a hold withholds that session", async () => {
   const unlink = linkFreeRunToGhost();
   try {
@@ -1073,9 +1074,9 @@ test("a saved Ask answer that names a session is refused in a scope without the 
     const before = await settleAsk(named);
     expect(before).toMatchObject({ status: 200, job: { status: "complete" } });
     expect(before.text).toContain(freeTitle);
+    holdDemo();
     const counted = await startAsk(freeRun, { question: "How many sessions ran?" });
     expect(await settleAsk(counted)).toMatchObject({ status: 200, job: { status: "complete" } });
-    holdDemo();
     const reads = [
       await call("/api/ask/status", { id: named }),
       await call("/api/ask/cancel", { id: named }, {}),
@@ -1226,6 +1227,45 @@ test("Ask's count of an experiment's sessions says how many of them are withheld
     expect(await count()).toContain(
       `1 session in the selected experiments during the window. ${withheldSessionsText(1)}`
     );
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    unlink();
+  }
+});
+
+// Fails if a verified count of an experiment's sessions saved before a hold is served after the hold
+// withholds a session that it counted: the saved count would say that no session is withheld. A
+// count read while the hold is recorded counts that session as withheld already, so it is served.
+// Without the hold, both are served.
+test("a saved count of an experiment's sessions is refused once a hold withholds a session it counted", async () => {
+  const unlink = linkFreeRunToGhost();
+  const saved = async () => {
+    const id = await startAsk(freeRun, { question: "How many sessions ran?" });
+    const answer = await settleAsk(id);
+    expect(answer).toMatchObject({
+      status: 200,
+      job: { status: "complete", answer: { kind: "verified" } },
+    });
+    return { id, text: z.string().parse(answer.job.answer.text) };
+  };
+  const read = async (id: string) => {
+    const response = await call("/api/ask/status", { id });
+    return { status: response.status, code: JSON.parse(response.text).error?.code ?? null };
+  };
+  const served = { status: 200, code: null };
+  try {
+    service.answerAsk(runQuery);
+    const before = await saved();
+    expect(before.text).not.toContain(withheldSessionsText(1));
+    expect(await read(before.id)).toEqual(served);
+    holdDemo();
+    expect(await read(before.id)).toEqual({ status: 409, code: "stale_generation" });
+    const during = await saved();
+    expect(during.text).toContain(withheldSessionsText(1));
+    expect(await read(during.id)).toEqual(served);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    expect([await read(before.id), await read(during.id)]).toEqual([served, served]);
   } finally {
     service.answerAsk(undefined);
     restoreIssueTimelineVisibility(service.db, ["DEMO"]);

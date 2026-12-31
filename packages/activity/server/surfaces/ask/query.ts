@@ -15,12 +15,14 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import {
   type Coverage,
   countEvidence,
+  countedSessionsOf,
   countOf,
   dispatchEvidence,
   type Evidence,
   type ExperimentScope,
   experimentCount,
   experimentCountEvidence,
+  experimentCountedSessions,
   experimentExploreSchema,
   experimentMembers,
   experimentSession,
@@ -554,7 +556,7 @@ export function createQuery({
       const count = experimentCount(db, read, scope);
       return transcript
         ? [count, experimentSession(db, read, scope, run.parsed.sessions, run.parsed.sessionHost)]
-        : [count];
+        : [count, experimentCountedSessions(db, read, scope)];
     });
   }
 
@@ -571,6 +573,9 @@ export function createQuery({
     const statement = built[0];
     if (!count || !statement) throw new Error("The experiment count returned no result.");
     const evidence = experimentCountEvidence(statement, scope, count);
+    // The count says how many sessions are withheld, so a hold that withholds another one makes the
+    // saved answer wrong: the sessions it counts as not withheld are checked on each later read.
+    if (countOf(count) > 0) run.onSessionsShown?.(countedSessionsOf(result.results.counted));
     return answer(
       run,
       read,

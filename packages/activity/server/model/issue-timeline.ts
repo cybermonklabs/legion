@@ -156,7 +156,8 @@ export function withheldSessions(
 }
 
 /**
- * The sessions whose title or transcript an Ask answer shows, listed when there are at most
+ * The sessions whose title or transcript an Ask answer shows (and those that its count of an
+ * experiment's sessions reports as not withheld), listed when there are at most
  * `shownSessionLimit` of them. Past that, the answer keeps only its first read's withdrawal
  * `revision` (of all projects) and `generation`, so any later hold, release or publication counts
  * as a change that may withhold one of them.
