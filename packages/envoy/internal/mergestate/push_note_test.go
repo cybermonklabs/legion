@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -490,8 +491,16 @@ func TestRunPushesTriesAFailedPushAgainAndListsOnceForThePushesThatWaited(t *tes
 		onMain, onRelease := numberedPR(1), numberedPR(2)
 		seedRecord(t, bucket, Record{PullRequest: onMain, Base: "main"})
 		seedRecord(t, bucket, Record{PullRequest: onRelease, Base: "release"})
+		var mu sync.Mutex
 		var listings []string
+		made := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(listings)
+		}
 		listener := listenerOn(&hookedBucket{memBucket: bucket, scan: func(_ context.Context, filter string) error {
+			mu.Lock()
+			defer mu.Unlock()
 			listings = append(listings, filter)
 			if len(listings) == 1 {
 				return nats.ErrTimeout
@@ -509,13 +518,13 @@ func TestRunPushesTriesAFailedPushAgainAndListsOnceForThePushesThatWaited(t *tes
 			answerPush(t, listener, "release")
 		}
 		synctest.Wait()
-		if len(listings) != 1 || len(notesIn(t, bucket)) != 2 {
-			t.Fatalf("after a failed listing the work made %d listings and left the notes %v, want 1 and one for each branch", len(listings), notesIn(t, bucket))
+		if first := made(); len(first) != 1 || len(notesIn(t, bucket)) != 2 {
+			t.Fatalf("after a failed listing the work made %d listings and left the notes %v, want 1 and one for each branch", len(first), notesIn(t, bucket))
 		}
 		synctest.Sleep(PublishInterval)
 		requireMarked(t, bucket, map[PullRequest]bool{onMain: true, onRelease: true})
-		if len(listings) != 2 {
-			t.Errorf("the pushes that waited took the listings %v, want one more for their repository", listings[1:])
+		if both := made(); len(both) != 2 {
+			t.Errorf("the pushes that waited took the listings %v, want one more for their repository", both[1:])
 		}
 
 		if _, _, err := update(bucket, onMain, false, func(r *Record) error { r.Owed = false; return nil }); err != nil {
