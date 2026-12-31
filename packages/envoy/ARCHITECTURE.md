@@ -897,7 +897,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.
   The start of a relay and the start of the hub each take several statements, so each reads the identity before and after them; an identity never comes back.
   Once the new log has grown past an old horizon, no comparison of IDs shows the reset, and an event below that horizon can still be open.
-  A page of the Legion facts and a batch of the keyword fill therefore carry the identity of the log that their horizon was proven in, compare it after their last read of the log, and write nothing where it differs.
+  A page of the Legion facts and a batch of the keyword fill therefore carry the identity of the log that their horizon was proven in, compare it after they read the events above their cursor, and write nothing where it differs.
+  A batch of the fill that reads old events again makes no such comparison: it moves no cursor, and the next batch checks the cursor's event.
+  The cursors of the Legion facts do not name their log, so a reset must delete them too.
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
