@@ -89,7 +89,7 @@ outcome() {
 readonly plain=vm_sql_plain
 readonly quote="it's"
 readonly dquote='say "hi"'
-readonly backslash='back\slash'
+readonly test_backslash='back\slash'
 readonly escaped="a\\'b"
 readonly renamed="back\\slash's \"x\""
 readonly created='new "one"'
@@ -99,7 +99,7 @@ readonly probe_escape="nosuch\\'' or datname = '$plain"
 readonly percent='vm_sql_pct%41'
 readonly percent_decoded=vm_sql_pctA
 readonly role_db=$'vm_sql d/?#@%41 \xc3\xa9'
-readonly names=("$plain" "$quote" "$dquote" "$backslash" "$escaped" "$renamed" "$created" "$copied" "$probe_any" "$percent" "$percent_decoded" "$role_db")
+readonly names=("$plain" "$quote" "$dquote" "$test_backslash" "$escaped" "$renamed" "$created" "$copied" "$probe_any" "$percent" "$percent_decoded" "$role_db")
 readonly utf8=$'\xc3\xa9'
 
 mark=$failures
@@ -150,7 +150,7 @@ arm() {
   [ "$(admin_psql -c 'show standard_conforming_strings')" = "$setting" ] ||
     { fail "PGOPTIONS did not turn standard_conforming_strings $setting, so this arm reads nothing"; return; }
   for name in "${names[@]}"; do drop_db "$name"; done
-  for name in "$plain" "$quote" "$dquote" "$backslash" "$escaped" "$percent" "$percent_decoded"; do make_db "$name"; done
+  for name in "$plain" "$quote" "$dquote" "$test_backslash" "$escaped" "$percent" "$percent_decoded"; do make_db "$name"; done
 
   mark=$failures
   got=$(psql_at postgres "select :'database' || ' ' || :'template'" "database=$plain" "template=$quote") || true
@@ -168,7 +168,7 @@ arm() {
   passed "$mark" "$setting: psql_at and pg_url connect to the database they name"
 
   mark=$failures
-  for name in "$quote" "$dquote" "$backslash" "$escaped"; do
+  for name in "$quote" "$dquote" "$test_backslash" "$escaped"; do
     outcome db_exists "$name"
     ((rc == 0)) || fail "$setting: db_exists '$name' answered $rc, want 0 (it exists): ${said:-no error}"
   done
@@ -222,9 +222,9 @@ arm() {
   passed "$mark" "$setting: db_drop drops the database it names and no other"
 
   mark=$failures
-  outcome db_rename "$backslash" "$renamed"
-  { ((rc == 0)) && ! holds "$backslash" && holds "$renamed"; } ||
-    fail "$setting: db_rename '$backslash' '$renamed' answered $rc and left [$(databases | tr '\n' ',')]: ${said:-no error}"
+  outcome db_rename "$test_backslash" "$renamed"
+  { ((rc == 0)) && ! holds "$test_backslash" && holds "$renamed"; } ||
+    fail "$setting: db_rename '$test_backslash' '$renamed' answered $rc and left [$(databases | tr '\n' ',')]: ${said:-no error}"
   passed "$mark" "$setting: db_rename renames the database it names to the name it is given"
 
   mark=$failures
