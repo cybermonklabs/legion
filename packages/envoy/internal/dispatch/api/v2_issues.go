@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	var shape core.ReadShape
@@ -118,7 +118,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
 	open := asks.OfIssue(key, asks.StateOpen, nil)
 	if inDocument != "" {
 		open = asks.OpenInDocument(key, inDocument)
@@ -126,7 +126,7 @@ func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	return s.askRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
 }
 
-func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
