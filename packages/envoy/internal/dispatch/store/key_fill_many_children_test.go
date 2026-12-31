@@ -220,37 +220,62 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies.
+// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies. Each
+// change of a message waits, so that together they outlast the fill's transaction however fast the stamps are.
 func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 	t.Parallel()
 	replies := manyChildrenCases[2]
 	for _, childrenFirst := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stored first=%t", childrenFirst), func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			fillClock(t, database)
-			seedContentProjects(t, database)
-			replies.store(t, database, childrenFirst)
-			var installed string
-			if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
-				t.Fatal(err)
-			}
-			for _, condition := range []struct{ held, without string }{
-				{" and not (" + RowSecurityClasses.unfilledRow("messages", "p") + ")", ""},
-				{"current_setting('" + keyFillTable + "', true) is distinct from 'messages'", "true"},
-			} {
-				if !strings.Contains(installed, condition.held) {
-					t.Fatalf("the installed propagation of messages holds no %q to remove", condition.held)
+		for _, carries := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stored first=%t/carries=%t", childrenFirst, carries), func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				limit := keyFillDeadlockTimeout(t, database) / 2
+				fillClock(t, database)
+				seedContentProjects(t, database)
+				replies.store(t, database, childrenFirst)
+				changeRow(t, database, fmt.Sprintf(`create function slow_message() returns trigger language plpgsql as $$
+					begin
+						perform pg_sleep(%f);
+						return null;
+					end $$;
+					create trigger slow_message after update on messages for each row execute function slow_message()`,
+					2*limit.Seconds()/float64(replies.children)))
+				if carries {
+					carryReplies(t, database)
 				}
-				installed = strings.ReplaceAll(installed, condition.held, condition.without)
-			}
-			changeRow(t, database, installed)
-			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, replies.fills())
-			if err == nil || !strings.Contains(err.Error(), "fill the keys of messages: one row of messages") || !strings.Contains(err.Error(), manySource) {
-				t.Errorf("the fill answers %v, want an error that names the message", err)
-			}
-		})
+				err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, replies.fills())
+				if !carries {
+					if err != nil {
+						t.Fatalf("the fill of messages that each change alone: %v", err)
+					}
+					requireRowSecurityExpectedKeys(t, database, replies.tables)
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "fill the keys of messages: one row of messages") || !strings.Contains(err.Error(), manySource) {
+					t.Errorf("the fill answers %v, want an error that names the message", err)
+				}
+			})
+		}
 	}
+}
+
+func carryReplies(t *testing.T, database *Store) {
+	t.Helper()
+	var installed string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
+		t.Fatal(err)
+	}
+	for _, condition := range []struct{ held, without string }{
+		{" and not (" + RowSecurityClasses.unfilledRow("messages", "p") + ")", ""},
+		{"current_setting('" + keyFillTable + "', true) is distinct from 'messages'", "true"},
+	} {
+		if !strings.Contains(installed, condition.held) {
+			t.Fatalf("the installed propagation of messages holds no %q to remove", condition.held)
+		}
+		installed = strings.ReplaceAll(installed, condition.held, condition.without)
+	}
+	changeRow(t, database, installed)
 }
 
 func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {

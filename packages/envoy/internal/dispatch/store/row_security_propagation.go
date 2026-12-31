@@ -531,10 +531,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if slices.ContainsFunc(steps, func(step propagationStep) bool { return len(l[step.table].JudgedTriggers) != 0 }) {
 		declarations += " strayed bigint;"
 	}
-	planCache := ""
-	if l[parent].GenericPlanPropagation {
-		planCache = " set plan_cache_mode = force_generic_plan"
-	}
+	planCache := planSettings(l[parent].GenericPlanPropagation, false)
 	if !slices.ContainsFunc(steps, passesUpdates) {
 		return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
