@@ -254,6 +254,12 @@ fn where_the_newest_one_saw_another_list_nothing_is_looked_at_twice() {
             let verdicts = engine.hold(&[sees()]).unwrap();
             assert_eq!(!matches!(verdicts[..], [Verdict::Run(_)]), holds, "{seen}, {results} results: {verdicts:?}");
             looks.push(engine.paths_looked_at() + engine.looked_again());
+            // The one that holds saw the same list, so it is not compared: each of the others is, once.
+            assert_eq!(
+                engine.results_compared(),
+                results - usize::from(holds),
+                "{seen}, {results} results: how often one was compared"
+            );
         }
         looks
     });
