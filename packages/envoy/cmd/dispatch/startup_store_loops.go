@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -100,7 +101,7 @@ func (startup *startupState) startStoreLoops() {
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
-		platform.RunIndexRetirement(ctx, database, platform.IndexRetirementRetry, startup.serving)
+		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})
 	if !boot.skipsOwedIndexBuild() {
 		runner.startJob(jobOwedIndexBuild, func() {

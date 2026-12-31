@@ -25368,7 +25368,11 @@ function askWriteFetch(requests: string[], openAsks: () => Response): typeof fet
     const method = init?.method ?? "GET";
     requests.push(`${method} ${target.pathname}`);
     if (target.pathname === "/api/v1/asks/open") return openAsks();
-    if (target.pathname === `/api/v2/asks/${askUUID}/followers/session-42`) return response({});
+    if (target.pathname === `/api/v2/asks/${askUUID}/followers/session-42`) {
+      return method === "PUT"
+        ? response({ session_id: "session-42", since: "2026-09-20T00:00:00Z" })
+        : new Response(null, { status: 204 });
+    }
     if (new RegExp(`^/api/v[12]/asks/${askUUID}`).test(target.pathname)) {
       const ask = {
         id: askUUID,

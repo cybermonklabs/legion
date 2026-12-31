@@ -174,11 +174,6 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return false, cause
 	}
 	stray, unnamed := source.readable && source.judged == liveIsStray, source.judged == liveIsUnnamed
-	if stray || unnamed {
-		if replaced, err := documentReplaced(ctx, tx, id, source.read); err != nil || replaced {
-			return false, err
-		}
-	}
 	cause := source.text.err
 	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
 		return false, cause

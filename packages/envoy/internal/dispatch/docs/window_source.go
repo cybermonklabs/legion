@@ -170,7 +170,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 		source.replaced = true
 	case stand == "":
 		source.windowless = true
-	case !source.readable:
+	case source.judged != liveIsAhead:
 		source.replaced, err = documentReplaced(ctx, source.tx, artifactID, source.read)
 	}
 	return source, err

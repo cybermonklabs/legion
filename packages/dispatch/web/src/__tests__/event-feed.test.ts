@@ -2296,10 +2296,10 @@ test("references.published refreshes each read that its document's index can cha
     [["reference-targets", ["owed"]], { targets: [{ index_owed: true, ref: "owed" }] }],
     [
       ["priorities", "owed"],
-      { priorities: [{ description_references: [{ index_owed: true, ref: "owed" }] }] },
+      { items: [{ description_references: [{ index_owed: true, ref: "owed" }] }] },
     ],
     [["reference-targets", ["whole"]], { targets: [{ ref: "whole" }] }],
-    [["priorities", "whole"], { priorities: [{ description_references: [{ ref: "whole" }] }] }],
+    [["priorities", "whole"], { items: [{ description_references: [{ ref: "whole" }] }] }],
     [["issue", "HOLDS-1", "steps"], {}],
     [["issue", "OTHER-1", "coverage"], behindOn("artifact-4")],
     [["decisions", "OTHER-1"], {}],
