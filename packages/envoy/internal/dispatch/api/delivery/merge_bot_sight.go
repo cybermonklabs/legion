@@ -126,9 +126,8 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 }
 
 // blankMergeBotBuildRun empties what can name a test in a build run of a batch that holds a hidden
-// pull request: its result's reason, its Jobs' lost reasons, its stored objects' names and its
-// containers' end messages, which can hold the end of a container's log. The outcome, the run ids,
-// the container names, their exit codes and the states stay.
+// pull request: its result's reason, its Jobs' lost reasons and its stored objects' names. The
+// outcome, the run ids and the states stay.
 func blankMergeBotBuildRun(run *mergeBotBuildRunV2) {
 	if run == nil {
 		return
@@ -144,13 +143,6 @@ func blankMergeBotBuildRun(run *mergeBotBuildRunV2) {
 		job.Objects = slices.Clone(job.Objects)
 		for j := range job.Objects {
 			job.Objects[j].Name = ""
-		}
-		for p := range job.Pods {
-			pod := &job.Pods[p]
-			pod.Ended = slices.Clone(pod.Ended)
-			for e := range pod.Ended {
-				pod.Ended[e].Message = ""
-			}
 		}
 	}
 }
