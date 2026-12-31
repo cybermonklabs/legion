@@ -1856,14 +1856,10 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	message, _ := messageOf(event)
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") && textOf(message.Target) != ""
 	var eventIntents []eventIntent
-	if targeted || carriesMentionIntents(event) {
+	if targeted || mayCarryIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
-	d.intentTargets = intentTargetsOf(eventIntents)
-	if len(eventIntents) > 0 && !targeted {
-		comment, _ := commentOf(event)
-		d.commentID = comment.ID
-	}
+	d.intentTargets, d.commentID = intentTargetsOf(eventIntents), intentCommentOf(eventIntents)
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
 	// relays and whose place no later attempt has, BEFORE any other copy of the event so
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
@@ -2698,6 +2694,20 @@ func stepSummary(step model.StepRecordedEventPayload) string {
 func carriesMentionIntents(event model.Event) bool {
 	comment, _ := commentOf(event)
 	return (event.Type == "comment.created" || event.Type == "comment.edited") && len(comment.Mentions) > 0
+}
+
+func mayCarryIntents(event model.Event) bool {
+	_, undecoded := event.Payload.(model.UndecodedEventPayload)
+	return undecoded || carriesMentionIntents(event)
+}
+
+func intentCommentOf(intents []eventIntent) string {
+	for _, one := range intents {
+		if one.intent.PostKind == model.IntentPostComment {
+			return one.intent.PostID
+		}
+	}
+	return ""
 }
 
 func intentTargetsOf(intents []eventIntent) []string {
