@@ -28,6 +28,7 @@ type reader struct {
 	facts facts
 	by    rolelease.Caller
 	epoch uint64
+	may   func(f rolelease.Facts, by rolelease.Caller, epoch uint64) rolelease.Standing
 	page  map[rolemailbox.ID]native.RoleMailCopy
 	list  *privateList
 }
@@ -48,7 +49,7 @@ func (r *reader) MayAct(ctx context.Context) error {
 			return errProject
 		}
 	}
-	switch rolelease.MayAct(r.facts.Facts, r.by, r.epoch) {
+	switch r.may(r.facts.Facts, r.by, r.epoch) {
 	case rolelease.StandingHeld:
 		return nil
 	case rolelease.StandingSuperseded:
@@ -194,7 +195,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
-	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
+	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayDecide, page: map[rolemailbox.ID]native.RoleMailCopy{}}
 	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, ask.After)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err

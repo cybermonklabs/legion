@@ -23,6 +23,7 @@ func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.Ro
 func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse, endedByRefusal,
 		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) (bool, error) {
+			r.may = rolelease.MayDecide
 			return e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, cmp.Or(ask.Reason.Case, "other"))
 		})
 }
@@ -57,5 +58,5 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 	if err != nil {
 		return false, err
 	}
-	return end(ctx, role, &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch}, rolemailbox.Ref{ID: rolemailbox.ID(ask.Copy), Sequence: ask.Seq})
+	return end(ctx, role, &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayAct}, rolemailbox.Ref{ID: rolemailbox.ID(ask.Copy), Sequence: ask.Seq})
 }

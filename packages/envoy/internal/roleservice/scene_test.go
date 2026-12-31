@@ -30,7 +30,7 @@ var (
 )
 
 func agent(session string) rolelease.Caller {
-	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Owner: "owner-1", Projects: []string{"ACME"}}
+	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Context: strings.Repeat("c", 64), Owner: "owner-1", Projects: []string{"ACME"}}
 }
 
 type sent struct {
@@ -98,7 +98,6 @@ func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleCla
 	if by.Session != s.marked {
 		s.world.Seen(by.Session, "p")
 	}
-	by.Context = strings.Repeat("c", 64)
 	answer := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{
 		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
 	})
