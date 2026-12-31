@@ -368,6 +368,18 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 - `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
   It may ask an `answer` between them.
 
+- `"outside": ["program", "argument"]` in your first line names a program for work that nobody is to record, such as one build for all units.
+  The engine starts it once, in your directory and with your variables, and ends it with your plug-in.
+  Before anything else it then sends `{"outside": true}`, or `{"outside": false}` where the program is not there, and wants no reply.
+  With `false`, do that work yourself: the results have to be the same.
+  - It is `false` without `--watch`, without `--accept plug-in`, for `status` and `check --beside`, and where the program could not be started.
+  - Talk to the program in a way of your own, such as a socket in a new directory, so that two runs have one each.
+  - Nobody sees what it reads. So answer for each file that can change what it makes, and for the program itself with its lasting arguments: by your `version`, or by a question.
+    `check --beside` finds what you forgot, as you do the work there.
+  - Each record of the run says `plug-in: what its program outside did (<name>)`.
+  - A file that it writes is a file like any other for a unit that reads it.
+  - If it ends too early, end the units that need it with `failed` and a word that says so, or do the work yourself.
+
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.
   With `"numbers": true` in your first line, the engine does the same.

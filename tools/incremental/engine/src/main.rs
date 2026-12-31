@@ -8,7 +8,7 @@ use incremental::facts::Notes;
 use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Kept, Load};
-use incremental::plugin::{Plugin, Program};
+use incremental::plugin::{Outside, Plugin, Program};
 use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
@@ -197,15 +197,39 @@ impl Options {
     }
 }
 
-/// Starts the plug-in, under the recorder if this run is watched.
+/// Starts the plug-in, under the recorder if this run is watched. A program that it names outside is started where the client accepts
+/// not to know what the plug-in's own process does: this one is a part of that.
 fn start(options: &Options, world: &World, store: &mut Store, lock: &Arc<File>) -> Result<Program> {
+    let outside = if !options.is_watched {
+        Outside::None
+    } else if options.watch.accepted.iter().any(|one| one == PLUG_IN) {
+        Outside::By(Box::new(plain(options, lock)))
+    } else {
+        Outside::Not(format!("this run does not say --accept {PLUG_IN}"))
+    };
+    start_beside(options, outside, world, store, lock)
+}
+
+/// How a program starts that nobody watches. It has the lock of the project as long as it is there, as the plug-in has.
+fn plain(options: &Options, lock: &Arc<File>) -> Plain {
+    Plain { given: options.given(), terminal: options.watch.terminal, lock: Some(lock.clone()) }
+}
+
+/// The same, and this is what happens with a program that the plug-in names outside.
+fn start_beside(
+    options: &Options,
+    outside: Outside,
+    world: &World,
+    store: &mut Store,
+    lock: &Arc<File>,
+) -> Result<Program> {
     let _span = profile::Span::new(profile::Class::Start);
     let starter: Box<dyn Start> = if options.is_watched {
         recorder(Watch { stamps: store.stamps()?, lock: Some(lock.clone()), ..options.watch.clone() })?
     } else {
-        Box::new(Plain { given: options.given(), terminal: options.watch.terminal, lock: Some(lock.clone()) })
+        Box::new(plain(options, lock))
     };
-    Program::start_with(starter, options.plugin.clone(), world.place(""))
+    Program::start_beside(starter, outside, options.plugin.clone(), world.place(""))
 }
 
 /// How the load program that the plug-in names starts: under the recorder, with the variables and in the directory of the
@@ -298,7 +322,8 @@ fn note_counts(engine: &Engine) {
 
 fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, lock) = enter(options)?;
-    let mut plugin = start(options, &world, &mut store, lock.held())?;
+    // Nothing runs, so nothing has to be done outside.
+    let mut plugin = start_beside(options, Outside::None, &world, &mut store, lock.held())?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
@@ -335,9 +360,10 @@ fn check_beside(options: &Options) -> Result<bool> {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
     let (_, _, lock) = enter(options)?;
+    // All that the plug-in reads is to be seen here, so nothing is done outside.
     let (mut open, mut start) = (
         || open(options, Store::open_to_run),
-        |world: &World, store: &mut Store| start(options, world, store, lock.held()),
+        |world: &World, store: &mut Store| start_beside(options, Outside::None, world, store, lock.held()),
     );
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.unsaid {
