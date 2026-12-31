@@ -599,7 +599,7 @@ func (f *schemaFunction) readAssignment(query string) string {
 			continue
 		}
 		target := update.GetTargetList()[0].GetResTarget()
-		parts := append(slices.Clone(target.GetIndirection()), target.GetVal())
+		parts := []*pgquery.Node{target.GetVal()}
 		for _, part := range parts {
 			if why := dynamic(part); why != "" {
 				return why
