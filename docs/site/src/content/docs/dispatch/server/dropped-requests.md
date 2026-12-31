@@ -14,7 +14,7 @@ A statement that takes a session-level advisory lock and fails closes its connec
 ### A socket whose client leaves
 
 When a live socket ends, the statements that its subscriptions run close their connections in the same way.
-So does the read, every 15 seconds, of whether a document socket's caller may still see the document's project.
+So does the read, every 6 seconds, of whether a document socket's caller may still see the document's project.
 The read of who a socket's caller is runs to its end, because other requests can wait for the same answer.
 The socket's access line still reads `101`.
 
