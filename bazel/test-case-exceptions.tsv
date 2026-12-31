@@ -436,7 +436,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestModelTokenRefusesAMissingFlagBeforeCallingCognito"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestNoRefusalPathPrintsACanary"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestNoRefusalPathPrintsACanary"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestNumberedPullRequestsWithTheInstalledLeakChecker"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestNumberedPullRequestsWithTheInstalledLeakChecker"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestOnlyAPipeIsOpenedAsTheContainersLog"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestOnlyAPipeIsOpenedAsTheContainersLog"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestP0BoundCommands"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestP0BoundCommands"]]

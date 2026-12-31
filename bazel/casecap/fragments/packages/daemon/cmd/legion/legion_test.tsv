@@ -353,7 +353,6 @@
 ["TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason"]	300
 ["TestModelTokenRefusesAMissingFlagBeforeCallingCognito"]	300
 ["TestNoRefusalPathPrintsACanary"]	300
-["TestNumberedPullRequestsWithTheInstalledLeakChecker"]	300
 ["TestOnlyAPipeIsOpenedAsTheContainersLog"]	300
 ["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]	300
 ["TestP0BoundCommands"]	300

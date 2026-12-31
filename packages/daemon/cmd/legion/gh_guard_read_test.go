@@ -82,34 +82,21 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 	}
 }
 
+// TestNumberedPullRequestsWithTheInstalledLeakChecker runs the installed shared checker, which comes
+// from a private repository, so it runs on demand by legion_leak_check (BUILD.bazel) where
+// LEGION_TEST_SHARED_GH_CHECK names it. legion_test leaves it out. Its rows run in CI with a stand-in
+// checker (TestNumberedPullRequestsWithAStandInLeakChecker).
 func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	check := os.Getenv("LEGION_TEST_SHARED_GH_CHECK")
 	if check == "" {
-		t.Skip("set LEGION_TEST_SHARED_GH_CHECK to an absolute path to the installed shared checker")
+		t.Fatal("set LEGION_TEST_SHARED_GH_CHECK to an absolute path to the installed shared checker")
 	}
 	t.Parallel()
 	check, err := filepath.Abs(check)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, defaultDir := gitCredentialBundle(t)
-	home := t.TempDir()
-	fixture := fixturegit.Isolated(t, home)
-	checkout := t.TempDir()
-	fixture.Run(checkout, fixturegit.InitWorkTree("", "")...)
-	fixture.Run(checkout, "git", "remote", "add", "origin", "https://github.com/acme/widgets.git")
-	noRemote := t.TempDir()
-	fixture.Run(noRemote, fixturegit.InitWorkTree("", "")...)
-
-	stub := filepath.Join(t.TempDir(), "gh")
-	script := "#!/bin/sh\n" +
-		"for last; do :; done\n" +
-		"if [ \"$last\" = --help ]; then exec " + shellWord(ghHelpStandIn(t)) + " \"$@\"; fi\n" +
-		"if [ \"$1\" = api ]; then exit 1; fi\n" +
-		"printf '%s\\000' \"$@\" >>\"$GH_STANDIN_RECORD\"\n"
-	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	checkout, noRemote, run := numberedPullRequestRig(t)
 	const comment = "Closed unmerged. Evidence: https://example.invalid/check/17"
 	for _, tc := range []struct {
 		name    string
@@ -126,27 +113,21 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 		{name: "unknown destination", args: []string{"close", "17"}, refusal: "the destination is not known", dir: noRemote},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := filepath.Join(t.TempDir(), "gh-ran")
 			args := append([]string{"pr"}, tc.args...)
 			dir := tc.dir
 			if dir == "" {
 				dir = checkout
 			}
-			code, stdout, stderr := legionGhIn(t, dir, map[string]string{
-				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-				"HOME": home, "XDG_CACHE_HOME": t.TempDir(), "XDG_STATE_HOME": t.TempDir(),
-				"PATH":              ghWrapperDir(t) + ":" + filepath.Dir(fixturegit.CompiledGit(t)) + ":/usr/bin:/bin",
-				"PUBLIC_LEAK_CHECK": check, "GH_STANDIN_RECORD": record,
-			}, "", args...)
+			code, stdout, stderr, ghRan := run(t, dir, check, nil, args...)
 			if tc.refusal != "" {
-				if code != 2 || stdout != "" || !strings.Contains(stderr, tc.refusal) || readRecord(t, record) != "" {
+				if code != 2 || stdout != "" || !strings.Contains(stderr, tc.refusal) || ghRan != "" {
 					t.Fatalf("gh %q = %d, stdout %q, stderr %q; want %q before real gh runs", args, code, stdout, stderr, tc.refusal)
 				}
 				return
 			}
 			want := strings.Join(args, "\x00") + "\x00"
-			if got := readRecord(t, record); code != 0 || got != want {
-				t.Fatalf("gh %q = %d, stdout %q, stderr %q; recorded arguments %q, want %q", args, code, stdout, stderr, got, want)
+			if code != 0 || ghRan != want {
+				t.Fatalf("gh %q = %d, stdout %q, stderr %q; recorded arguments %q, want %q", args, code, stdout, stderr, ghRan, want)
 			}
 		})
 	}
