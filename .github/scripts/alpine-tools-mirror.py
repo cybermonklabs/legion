@@ -58,6 +58,11 @@ def registry_helper(command):
 def read_lock(path):
     raw = path.read_bytes()
     lock = json.loads(raw)
+    if not isinstance(lock, dict):
+        raise ValueError('the lock must be a JSON object')
+    unknown = lock.keys() - {'comment', 'release', 'packages', 'strace_packages'}
+    if unknown:
+        raise ValueError(f'unknown top-level lock field: {", ".join(sorted(unknown))}')
     digest_lines = {}
     for line_number, line in enumerate(raw.decode().splitlines(), 1):
         match = re.fullmatch(r'\s*"(?:x86_64|aarch64)":\s*"([0-9a-f]{64})",?\s*', line)

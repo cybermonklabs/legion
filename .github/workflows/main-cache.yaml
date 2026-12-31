@@ -223,6 +223,7 @@ jobs:
           python3 -I .github/scripts/alpine-tools-mirror.py check-sources --base "$LEGION_BASE_SHA"
           changed=$(git diff --name-only "$LEGION_BASE_SHA" HEAD -- bazel/tools/alpine-tools.lock.json \
             bazel/tools/alpine_tools.bzl bazel/tools/prepush_strace.bzl \
+            .github/ci-tools.yaml .github/scripts/ci-tools.sh bazel/ci_tools.bzl \
             .github/scripts/alpine-tools-mirror.py .github/workflows/alpine-tools-mirror.yaml)
           if [[ -n "$changed" ]]; then
             python3 -I .github/scripts/alpine-tools-mirror.py check

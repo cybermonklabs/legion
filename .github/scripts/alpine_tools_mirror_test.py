@@ -64,6 +64,17 @@ class AlpineToolsMirrorTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'UNKNOWN: lock contains zero'):
                 mirror.read_lock(lock)
 
+    def test_unknown_top_level_lock_field_is_rejected(self):
+        with TemporaryDirectory() as temporary:
+            lock_path = Path(temporary) / 'lock.json'
+            pin = {'version': '1-r0', 'x86_64': '1' * 64, 'aarch64': '2' * 64}
+            lock = {'release': 'v3.22', 'packages': {'musl': pin}}
+            for field, value in [('other_packages', {'other': pin}), ('unexpected', True)]:
+                with self.subTest(field=field):
+                    lock_path.write_text(json.dumps({**lock, field: value}))
+                    with self.assertRaisesRegex(ValueError, f'unknown top-level lock field.*{field}'):
+                        mirror.read_lock(lock_path)
+
     def test_direct_alpine_downloads_are_refused_with_source_lines(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
