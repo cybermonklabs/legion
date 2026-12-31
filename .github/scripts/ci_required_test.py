@@ -1797,7 +1797,8 @@ sh_test rule //pkg/new:moved
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
         self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
-        self.assertEqual('bazel-bep${{ env.LEGION_REPORT_SUFFIX }}', job['steps'][-1]['with']['name'])
+        upload, = [step for step in job['steps'] if step.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertEqual('bazel-bep${{ env.LEGION_REPORT_SUFFIX }}', upload['with']['name'])
         for name in ('Build and test', 'Record failed targets and how Bazel ended'):
             step, = [step for step in job['steps'] if step.get('name') == name]
             self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
