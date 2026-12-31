@@ -671,6 +671,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
+	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)

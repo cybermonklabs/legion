@@ -171,10 +171,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 					write.name, response.Code, response.Body.String())
 			}
 			begun := transactionStart(t, database, callPID)
-			late := time.NewTimer(time.Until(begun.Add(lateLockWaitStart)))
-			defer late.Stop()
+			testwait.Span(t, time.Until(begun.Add(lateLockWaitStart)), "the second lock wait starts late in the transaction's bound, which PostgreSQL counts in real time")
 			select {
-			case <-late.C:
+			default:
 			case response := <-answered:
 				t.Fatalf("%s answered while the issue's owner lock was held, before %s of its bound: status=%d body=%s",
 					write.name, lateLockWaitStart, response.Code, response.Body.String())
