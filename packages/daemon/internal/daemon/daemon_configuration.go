@@ -165,6 +165,7 @@ type plan struct {
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
 	agentRuns               *taskwayRuns
+	taskEnds                *taskEnds
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
 	volumeReports           *volumeTrimReports
@@ -341,6 +342,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
+		taskEnds:   &taskEnds{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,

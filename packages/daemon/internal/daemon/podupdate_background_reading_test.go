@@ -293,16 +293,21 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			wait: replacementReady,
 		},
 		{
-			name: "an agent the launcher runs holds nothing between turns, with its task and no activity report",
+			name: "an agent the launcher runs holds the round between turns, with no activity report, while the task it began is unfinished",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
-					reportedAt(withTask(roundMember(t, claim.RoleImplementer, podUpdatePod)), time.Time{}),
+					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
 					roundMember(t, claim.RoleTester, podUpdatePod),
 				}
 			},
-			runs: func(group []supervise.Claim) *taskwayRuns { return launcherRuns(group[:1]) },
-			now:  later,
-			wait: replacementReady,
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := launcherRuns(group[:1])
+				runs.began(group[0].Token, group[0].Generation, taskLaunchOf(group[0]))
+				return runs
+			},
+			now:   later,
+			wait:  waitsForHolds,
+			holds: roundHolds{tasks: []string{holdName(t, claim.RoleImplementer)}},
 		},
 		{
 			name: "an agent the launcher runs holds the round in its turn",

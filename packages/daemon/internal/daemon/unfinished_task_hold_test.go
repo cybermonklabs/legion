@@ -1,0 +1,278 @@
+package daemon
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
+)
+
+// taskLaunchOf is the launch of the task withTask gives the claim.
+func taskLaunchOf(c supervise.Claim) claim.TaskLaunch {
+	return claim.TaskLaunch{Issue: podUpdateIssue, Task: "task-" + string(c.Role), Attempt: "1", Launch: 1}
+}
+
+// readEnds is the task reconcile's reading of the round's issue: the open launches given, each bound to
+// its claim's process.
+func readEnds(ends ...taskEnd) *taskEnds {
+	return &taskEnds{issues: map[string][]taskEnd{podUpdateIssue: ends}}
+}
+
+func launchEnd(c supervise.Claim, launch claim.TaskLaunch, ended bool) taskEnd {
+	return taskEnd{launch: launch, claim: c.Token, generation: c.Generation, session: c.Session, ended: ended}
+}
+
+func taskEndOf(c supervise.Claim, ended bool) taskEnd {
+	return launchEnd(c, taskLaunchOf(c), ended)
+}
+
+// startedRun is the launcher's run of the claim, whose agent this daemon let start the task's launch.
+func startedRun(c supervise.Claim) *taskwayRuns {
+	runs := launcherRuns([]supervise.Claim{c})
+	runs.began(c.Token, c.Generation, taskLaunchOf(c))
+	return runs
+}
+
+// askedForTask is the launcher's run of the claim, whose agent asked for a task and was let start none.
+func askedForTask(c supervise.Claim) *taskwayRuns {
+	runs := launcherRuns([]supervise.Claim{c})
+	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, WantsTask: true})
+	return runs
+}
+
+// stoppedByAsk is the claim as a person's or the controller's stop leaves it: its session ended and the
+// stop's mark holds (supervise's askedStopEnd).
+func stoppedByAsk(c supervise.Claim) supervise.Claim {
+	c.State, c.StoppedStartRow = supervise.StateQueued, 41
+	return c
+}
+
+func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
+	t.Parallel()
+	// Long after any bound: no time ends the hold of an unfinished task.
+	later := podUpdateStart.Add(72 * time.Hour)
+	implementer := func(t *testing.T) supervise.Claim { return roundMember(t, claim.RoleImplementer, podUpdatePod) }
+	tests := []struct {
+		name  string
+		claim func(t *testing.T) supervise.Claim
+		runs  func(c supervise.Claim) *taskwayRuns
+		ends  func(c supervise.Claim) *taskEnds
+		held  bool
+	}{
+		{
+			name:  "a plugin agent idle between turns, or in a declared wait, keeps its begun task's delivery and holds the pod",
+			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+			held:  true,
+		},
+		{
+			name:  "a plugin agent's begun task holds the pod before the task reconcile reads the issue",
+			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
+			ends:  func(supervise.Claim) *taskEnds { return &taskEnds{} },
+			held:  true,
+		},
+		{
+			name:  "a plugin agent whose report Dispatch took holds nothing while idle, though its delivery is not yet dropped",
+			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
+		},
+		{
+			name:  "a plugin agent whose task launch is no longer open holds nothing",
+			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
+			ends:  func(supervise.Claim) *taskEnds { return readEnds() },
+		},
+		{
+			name:  "a plugin agent whose process exited holds nothing with its unfinished task",
+			claim: func(t *testing.T) supervise.Claim { return stoppedProcess(withTask(implementer(t))) },
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+		},
+		{
+			name:  "a stop that a person or the controller asked for ends a plugin agent's hold",
+			claim: func(t *testing.T) supervise.Claim { return stoppedByAsk(withTask(implementer(t))) },
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+		},
+		{
+			name:  "an agent the launcher runs, idle between turns, holds the pod while the task it began is unfinished",
+			claim: implementer,
+			runs:  startedRun,
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+			held:  true,
+		},
+		{
+			name:  "an agent the launcher runs holds the pod with the launch bound to its run, after the daemon's restart",
+			claim: implementer,
+			runs:  func(c supervise.Claim) *taskwayRuns { return launcherRuns([]supervise.Claim{c}) },
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+			held:  true,
+		},
+		{
+			name:  "an agent the launcher runs holds the pod after the daemon's restart, before the task reconcile reads the issue",
+			claim: implementer,
+			runs:  func(c supervise.Claim) *taskwayRuns { return launcherRuns([]supervise.Claim{c}) },
+			ends:  func(supervise.Claim) *taskEnds { return &taskEnds{} },
+			held:  true,
+		},
+		{
+			name:  "an agent the launcher runs whose report Dispatch took holds nothing while idle",
+			claim: implementer,
+			runs:  startedRun,
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
+		},
+		{
+			name:  "an agent the launcher runs holds nothing for a launch bound to it that it was not let start",
+			claim: implementer,
+			runs:  askedForTask,
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+		},
+		{
+			name:  "an agent the launcher runs holds nothing for a new launch after the task it began ended",
+			claim: implementer,
+			runs:  startedRun,
+			ends: func(c supervise.Claim) *taskEnds {
+				next := taskLaunchOf(c)
+				next.Launch = 2
+				return readEnds(taskEndOf(c, true), launchEnd(c, next, false))
+			},
+		},
+		{
+			name:  "an agent the launcher runs whose process exited holds nothing with its unfinished task",
+			claim: func(t *testing.T) supervise.Claim { return stoppedProcess(implementer(t)) },
+			runs:  startedRun,
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+		},
+		{
+			name:  "a stop that a person or the controller asked for ends the hold of an agent the launcher runs",
+			claim: func(t *testing.T) supervise.Claim { return stoppedByAsk(implementer(t)) },
+			runs:  startedRun,
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := tc.claim(t)
+			group := []supervise.Claim{c, roundMember(t, claim.RoleTester, podUpdatePod)}
+			clock := roundClock{now: later, tasks: tc.ends(c)}
+			if tc.runs != nil {
+				clock.runs = tc.runs(c)
+			}
+			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
+
+			holds := s.readRoundHolds(group, podUpdateRound, clock)
+			var want []string
+			if tc.held {
+				want = []string{holdName(t, claim.RoleImplementer)}
+			}
+			if !slices.Equal(holds.tasks, want) {
+				t.Errorf("the round's holds name the unfinished tasks of %v, want %v", holds.tasks, want)
+			}
+			wait := s.readReplacement(group, podUpdateRound, clock).wait
+			switch {
+			case tc.held && wait != waitsForHolds:
+				t.Errorf("72 hours on, the walk reads wait %d, want waitsForHolds: no bound ends an unfinished task's hold", wait)
+			case !tc.held && wait == waitsForHolds:
+				t.Errorf("the walk reads waitsForHolds with holds %+v, want the pod free", holds)
+			}
+			if tc.held {
+				if got := holds.attributes(); len(got) < 2 || got[0] != "unfinishedTask" {
+					t.Errorf("the hold line's attributes are %v, want unfinishedTask first", got)
+				}
+			}
+		})
+	}
+}
+
+// TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart reads the launch that the start of a launcher's
+// agent records as begun, and that the launch holds the pod until the reconcile reads its report.
+func TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	rig := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
+		&startTaskAuthority{eligible: true})
+	c := supervise.Claim{Token: token, Issue: startTaskIssue, Role: claim.RoleImplementer, Generation: startTaskGeneration,
+		Session: startTaskSession, State: supervise.StateIdle, Locator: podUpdateLocator(token, startTaskIssue, "pod-8")}
+	ends := &taskEnds{}
+	running := dispatch.WorkflowAttempt{ID: startTaskAttempt, TaskKey: "build", TeamRun: "team-1", Current: true}
+	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{running}}, []store.SavedTaskLaunch{row})
+	rig.runs.agents.Took(token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: true})
+	if unfinishedTask(c, rig.runs, ends) {
+		t.Fatal("an agent that asked for a task and was let start none holds its pod for the launch bound to its run")
+	}
+
+	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart || answer.Launch == nil {
+		t.Fatalf("the start answer = %+v, want may-start", answer)
+	}
+	if !unfinishedTask(c, rig.runs, ends) {
+		t.Fatal("the agent that was let start its task holds nothing for it, want the pod held until the task ends")
+	}
+	reported := running
+	reported.Report = &report.Receipt{ID: "report-1", Issue: row.Issue, Run: row.Attempt, Launch: row.Launch, Session: row.Session,
+		Status: report.Accepted}
+	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{reported}}, []store.SavedTaskLaunch{row})
+	if unfinishedTask(c, rig.runs, ends) {
+		t.Fatal("the agent whose report Dispatch took still holds its pod while idle")
+	}
+}
+
+func TestTheTaskReconcileReadsWhetherEachOpenLaunchsTaskEnded(t *testing.T) {
+	t.Parallel()
+	launch := func(attempt, task string) store.SavedTaskLaunch {
+		row := store.SavedTaskLaunch{Claim: "legion-legion-legion-208-implementer", Session: "ses-1", ProcessGeneration: 3}
+		row.Issue, row.Task, row.Attempt, row.Launch, row.TeamRun = "LEGION-208", task, attempt, 1, "team-1"
+		return row
+	}
+	receipt := func(row store.SavedTaskLaunch, status string) *report.Receipt {
+		return &report.Receipt{ID: "report-" + row.Attempt, Issue: row.Issue, Run: row.Attempt, Launch: row.Launch, Session: row.Session, Status: status}
+	}
+	working, reported, returned, replaced, cancelled, unread :=
+		launch("a-working", "build"), launch("a-reported", "test"), launch("a-returned", "review"),
+		launch("a-replaced", "plan"), launch("a-cancelled", "docs"), launch("a-unread", "lint")
+	snapshot := dispatch.WorkflowSnapshot{Issue: "LEGION-208",
+		Tasks: []dispatch.WorkflowTaskSlot{{Key: "docs", TeamRun: "team-1", Cancelled: true}},
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: working.Attempt, Current: true},
+			{ID: reported.Attempt, Current: true, Report: receipt(reported, report.Accepted)},
+			{ID: returned.Attempt, Current: true, Report: receipt(returned, report.Returned)},
+			{ID: replaced.Attempt},
+			{ID: cancelled.Attempt, Current: true},
+		}}
+	ends := &taskEnds{}
+	for _, row := range []store.SavedTaskLaunch{working, reported} {
+		if ends.ended(row.TaskLaunch) {
+			t.Fatalf("the launch of %s reads ended before the reconcile read its issue", row.Attempt)
+		}
+	}
+	ends.read(snapshot, []store.SavedTaskLaunch{working, reported, returned, replaced, cancelled, unread})
+	for _, tc := range []struct {
+		row   store.SavedTaskLaunch
+		ended bool
+		why   string
+	}{
+		{row: working, why: "its attempt is current and Dispatch holds no report of it"},
+		{row: reported, ended: true, why: "Dispatch took its report"},
+		{row: returned, why: "Dispatch returned its report, so the task goes on"},
+		{row: replaced, ended: true, why: "another attempt replaced its attempt"},
+		{row: cancelled, ended: true, why: "its task left the plan"},
+		{row: unread, why: "the snapshot holds no attempt of it"},
+	} {
+		if got := ends.ended(tc.row.TaskLaunch); got != tc.ended {
+			t.Errorf("the launch of %s reads ended %t, want %t: %s", tc.row.Attempt, got, tc.ended, tc.why)
+		}
+	}
+	ends.read(snapshot, []store.SavedTaskLaunch{reported})
+	if !ends.ended(working.TaskLaunch) {
+		t.Error("a launch the reconcile no longer reads as open, whose process ended, still reads as unfinished")
+	}
+}

@@ -51,6 +51,7 @@ type taskwayRuns struct {
 	authority   taskwayLaunchAuthority
 	shorten     func(claim.Token)
 	waiting     map[claim.Token]agentStateOfPod
+	started     map[claim.Token]startedTask
 	refusals    *taskCustodyRefusals
 	diagnostics taskwayDiagnostics
 }
@@ -403,6 +404,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	if text == nil || text.BoundAt == nil {
 		return wait("Dispatch does not hold this task's text yet. Ask again.")
 	}
+	t.began(token, ask.Generation, current.TaskLaunch)
 	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart,
 		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
 }
@@ -524,6 +526,7 @@ func (t *taskwayRuns) Forgot(token claim.Token) {
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.forget(token)
+	t.forgetStarted(token)
 	t.diagnostics.forgot(token)
 	agents, runs, _ := t.held()
 	if runs != nil {
@@ -593,6 +596,45 @@ func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
 	}
 	agents, _, _ := t.held()
 	return agents != nil && agents.OwesTurnEnd(token, generation)
+}
+
+// startedTask is the task launch whose start this daemon last let the agent of a run begin.
+type startedTask struct {
+	generation uint64
+	launch     claim.TaskLaunch
+}
+
+func (t *taskwayRuns) began(token claim.Token, generation uint64, launch claim.TaskLaunch) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.started == nil {
+		t.started = map[claim.Token]startedTask{}
+	}
+	t.started[token] = startedTask{generation: generation, launch: launch}
+}
+
+func (t *taskwayRuns) forgetStarted(token claim.Token) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.started, token)
+}
+
+// unfinishedTask says whether the agent of the living run of a claim has begun a task that has not
+// ended. The run began the task that this daemon last let it start, until that task ends. A daemon
+// that let it start none since its own start reads the launch bound to the run's session and process,
+// unless the launcher says the agent asked for a task and was not let start one.
+func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
+	t.mu.RLock()
+	started, held := t.started[c.Token]
+	agents := t.agents
+	t.mu.RUnlock()
+	if held && started.generation == c.Generation {
+		return !ends.ended(started.launch)
+	}
+	if agents != nil && agents.StateTold(c.Token, c.Generation) && agents.WantsTask(c.Token) {
+		return false
+	}
+	return ends.boundOpen(c)
 }
 
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
