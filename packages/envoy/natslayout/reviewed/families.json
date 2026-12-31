@@ -91,6 +91,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.kept.cutoff.>",
+    "writers": [],
+    "except": [],
+    "class": "no-crossing",
+    "writer_accounts": { "first-hold": [], "containment": [] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.kept.daemon.>",
     "writers": ["role-storage"],
     "except": [],
