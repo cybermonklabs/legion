@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const sessionLine = "natscallout: refused a session for its mail path"
@@ -92,6 +93,26 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			require.NotContains(t, log.String(), url.QueryEscape("person@example.com"))
 		})
 	}
+}
+
+func TestARefusalForAnUnreadableAuthorityIsLoggedWithItsCauseAlone(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	a := newSession(t, "ses_a", time.Hour)
+	a.answer.Authority = []byte(`{"later":1,` + string(a.answer.Authority[1:]))
+	log := &logtest.Buffer{}
+	service := startService(t, url, keys, Deps{Introspect: introspector(a), Log: slog.New(slog.NewTextHandler(log, nil)),
+		Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession}, Decide)
+	_, err := connectSession(t, url, a, nil)
+	require.ErrorIs(t, err, nats.ErrAuthorization)
+	service.Close()
+	require.Contains(t, log.Lines("natscallout: refused NATS connections"), "path_try_again=1")
+	require.Contains(t, log.Lines("natscallout: refused NATS connections"), "no context for a session on the path native: native: token answer: unknown field later")
+	require.NotContains(t, log.String(), "the stored path cannot be told", "the log blames the store of the paths, which answered")
+	require.Contains(t, log.Lines(sessionLine), "session=ses_a reason=path_try_again")
+	require.Empty(t, log.Lines("cannot send to a role"), "the refused session is logged as an admitted one")
+	require.NotContains(t, log.String(), "person@example.com")
 }
 
 func TestASessionIsDueALineOnceAMinute(t *testing.T) {
