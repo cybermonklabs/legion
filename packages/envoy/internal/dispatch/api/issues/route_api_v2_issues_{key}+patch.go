@@ -55,7 +55,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
-			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
+			"that sequence. parent null keeps a parent that the caller does not see and is answered as for an issue with no parent; the other fields are judged with the parent that stays. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
 			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
