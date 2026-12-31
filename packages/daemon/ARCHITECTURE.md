@@ -128,7 +128,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The agent's own role-init starts it when the launcher asks (`launcher/homecommand_linux.go`), so it sees and changes the agent's own home, while each other command of the launcher for the role has a home layer of its own in memory.
   It shares the agent's namespaces, except the user namespace, so the command and the agent see and can signal each other's processes.
   A parent process of its own ends all its processes when its shell ends, at the limit, when the agent ends, and when the launcher is gone.
-  An agent that kills this parent goes on: the command has no known end, and its processes end with the agent.
+  When the agent kills or stops that parent, role-init knows the rest by its user namespace and ends it, and the answer says that the end is not known.
+  Under gVisor, which does not name the parent of a user namespace, a process that the command had put into another one then lives until the agent ends.
+  An answer says `limit` or `closing` only when the launcher saw the command end.
   Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
   The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
   A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.

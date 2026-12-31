@@ -77,7 +77,8 @@ while [ ! -e "$RIG/agent-ends" ]; do
 	if [ -e "$RIG/agent-kills" ]; then
 		for p in /proc/[0-9]*; do
 			if grep -qx "PPid:[[:space:]]*$PPID" $p/status && tr '\0' '\n' <$p/cmdline | grep -qx ` + HomeCommandSubcommand + `; then
-				kill -9 ${p#/proc/}
+				readlink $p/fd/3 >>"$RIG/agent-saw"
+				kill -$(cat "$RIG/agent-kills") ${p#/proc/}
 			fi
 		done 2>/dev/null
 		rm "$RIG/agent-kills"
@@ -90,7 +91,7 @@ tick plain &
 setsid bash -c 'tick session' "$TAG-command" &
 ( setsid bash -c 'tick twice & exit' "$TAG-command" & )
 ( setsid bash -c 'trap "" TERM HUP INT QUIT; ( tick deaf & ) & exit' "$TAG-command" & )
-( unshare -U bash -c 'tick namespace & exit' "$TAG-command" 2>/dev/null & )
+( unshare -U bash -c 'tick nested & exit' "$TAG-nested" 2>/dev/null || touch "$RIG/no-nested" ) &
 passes() { echo x >>"$RIG/passes"; sleep 0.01; passes & }
 ( passes ) </dev/null >/dev/null 2>&1
 echo said
@@ -171,11 +172,19 @@ func (r *homeRig) untilTheRoleEnded() {
 	}
 }
 
-func (r *homeRig) touch(name string) {
+func (r *homeRig) touch(name string) { r.write(name, "") }
+
+func (r *homeRig) write(name, text string) {
 	r.Helper()
-	if err := os.WriteFile(filepath.Join(r.outside, name), nil, 0o600); err != nil {
+	whole := filepath.Join(r.outside, name)
+	if err := errors.Join(os.WriteFile(whole+".new", []byte(text), 0o600), os.Rename(whole+".new", whole)); err != nil {
 		r.Error(err)
 	}
+}
+
+func (r *homeRig) has(name string) bool {
+	_, err := os.Stat(filepath.Join(r.outside, name))
+	return err == nil
 }
 
 func (r *homeRig) size(name string) int64 {
@@ -241,18 +250,28 @@ func (r *homeRig) runsManyProcesses() *homeRun {
 func (r *homeRig) untilManyRun() {
 	r.Helper()
 	r.grow("plain", "session", "twice", "deaf", "passes", "agent", "agent-orphan")
+	testwait.Eventually(r.T, "the process in another user namespace", func() bool { return r.size("nested") > 0 || r.has("no-nested") })
+	if r.has("no-nested") {
+		r.Log("this kernel gives the command no user namespace, so no process of it is in one")
+	}
 	if len(r.processesOf("command")) < 5 {
 		r.Fatalf("the command has the processes %v, want at least five", r.processesOf("command"))
 	}
 }
 
-func (r *homeRig) nothingLeft() {
+var filesOfManyProcesses = []string{"plain", "session", "twice", "deaf", "passes", "nested"}
+
+func (r *homeRig) nothingLeft(files ...string) {
 	r.Helper()
-	if left := r.processesOf("command"); len(left) > 0 {
+	left := r.processesOf("command")
+	if slices.Contains(files, "nested") {
+		left = append(left, r.processesOf("nested")...)
+	}
+	if len(left) > 0 {
 		r.Errorf("the processes %v of the command still run", left)
 	}
 	sizes := func() (all []int64) {
-		for _, name := range []string{"plain", "session", "twice", "deaf", "passes", "namespace"} {
+		for _, name := range files {
 			all = append(all, r.size(name))
 		}
 		return all
@@ -289,11 +308,11 @@ func TestACommandOfAClientSharesTheHomeOfTheAgent(t *testing.T) {
 	inEachForm(t, formsWithAHome, func(t *testing.T, form string) {
 		const facts = `facts() {
 	id -u; id -g; for n in mnt pid ipc net uts; do readlink /proc/self/ns/$n; done
-	for ((n = 3; n < 40; n++)); do [ ! -e /proc/$$/fd/$n ] || echo "descriptor $n"; done
+	for ((n = 3; n < 40; n++)); do [ ! -e /proc/$BASHPID/fd/$n ] || echo "descriptor $n"; done
 }; `
 		r := newHomeRig(t, form, facts+`
 echo agent >"$ROLE_HOME/from-agent"
-facts >"$RIG/agent-facts"
+( exec >"$RIG/agent-facts"; facts )
 until [ -s "$ROLE_HOME/from-command" ]; do sleep 0.02; done
 cat "$ROLE_HOME/from-command" >"$RIG/agent-read"
 `+homeAgent)
@@ -301,7 +320,7 @@ cat "$ROLE_HOME/from-command" >"$RIG/agent-read"
 		run := r.runs(facts + `
 cat "$ROLE_HOME/from-agent"
 echo command >"$ROLE_HOME/from-command"
-facts >"$RIG/command-facts"
+( exec >"$RIG/command-facts"; facts )
 if readlink /proc/$PPID/fd/3 >/dev/null; then echo open; else echo hidden; fi
 until [ -e "$RIG/looked" ]; do sleep 0.02; done`)
 		r.grow("agent-read")
@@ -362,7 +381,7 @@ func TestACommandOfAClientEndsWithAllItsProcesses(t *testing.T) {
 				if got := endedWith(r.ends(run)); got != tc.want {
 					t.Errorf("the command ended with %s, want %s", got, tc.want)
 				}
-				r.nothingLeft()
+				r.nothingLeft(filesOfManyProcesses...)
 				r.grow("agent", "agent-orphan")
 			})
 		}
@@ -392,29 +411,58 @@ func TestACommandOfAClientEndsWithItsLauncher(t *testing.T) {
 		r.untilManyRun()
 		_, _ = line.Close(), r.process.status.Close()
 		testwait.Eventually(t, "the processes of the command to end", func() bool { return len(r.processesOf("command")) == 0 })
-		r.nothingLeft()
+		r.nothingLeft(filesOfManyProcesses...)
 		r.grow("agent", "agent-orphan")
 	})
 }
 
-func TestTheAgentThatKillsTheParentOfACommandGoesOn(t *testing.T) {
+func TestTheRestOfACommandThatLostItsParentEnds(t *testing.T) {
 	t.Parallel()
 	inEachForm(t, allForms, func(t *testing.T, form string) {
-		r := newHomeRig(t, form, homeAgent)
-		run := r.runsManyProcesses()
-		r.touch("agent-kills")
-		if got := endedWith(r.ends(run)); got != "unknown" {
-			t.Errorf("the command whose parent the agent killed ended with %s, want unknown", got)
+		for name, signal := range map[string]string{"as the agent kills it": "KILL", "as the agent stops it": "STOP"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newHomeRig(t, form, homeAgent)
+				run := r.runsManyProcesses()
+				r.write("agent-kills", signal)
+				if got := endedWith(r.ends(run)); got != "unknown" {
+					t.Errorf("the command ended with %s, want unknown", got)
+				}
+				known := filesOfManyProcesses
+				if !namesNamespaceParents(t) {
+					known = slices.DeleteFunc(slices.Clone(known), func(file string) bool { return file == "nested" })
+				}
+				r.nothingLeft(known...)
+				if r.size("agent-saw") != 0 {
+					t.Error("the agent can read the line of the command to the launcher")
+				}
+				r.grow("agent", "agent-orphan")
+				next := r.runs("echo next")
+				if got := endedWith(r.ends(next)); got != "exit 0" || next.heard.String() != "next\n" {
+					t.Errorf("the next command ended with %s and printed %q, want exit 0 and next", got, next.heard)
+				}
+				if err := r.process.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				r.untilTheRoleEnded()
+				r.nothingLeft(filesOfManyProcesses...)
+			})
 		}
-		r.grow("agent", "agent-orphan")
-		next := r.runs("echo next")
-		if got := endedWith(r.ends(next)); got != "exit 0" || next.heard.String() != "next\n" {
-			t.Errorf("the next command ended with %s and printed %q, want exit 0 and next", got, next.heard)
-		}
-		r.touch("agent-ends")
-		r.untilTheRoleEnded()
-		r.nothingLeft()
 	})
+}
+
+func namesNamespaceParents(t *testing.T) bool {
+	t.Helper()
+	own, err := os.Open("/proc/self/ns/user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Close() }()
+	parent, err := namespaceParent(own)
+	if parent != nil {
+		_ = parent.Close()
+	}
+	return !errors.Is(err, unix.ENOTTY)
 }
 
 func TestACommandOfAClientEndsWithTheAgent(t *testing.T) {
@@ -427,7 +475,7 @@ func TestACommandOfAClientEndsWithTheAgent(t *testing.T) {
 			t.Errorf("the command that ran as the agent ended ended with %s, want closing", got)
 		}
 		r.untilTheRoleEnded()
-		r.nothingLeft()
+		r.nothingLeft(filesOfManyProcesses...)
 	})
 }
 

@@ -68,6 +68,12 @@ func untilEnded(output string) func(context.Context, string, io.Writer) error {
 	}
 }
 
+func untilLeft(output string) func(context.Context, string, io.Writer) error {
+	return func(ctx context.Context, line string, to io.Writer) error {
+		return fmt.Errorf("%w after %w", agentrun.ErrStillRuns, untilEnded(output)(ctx, line, to))
+	}
+}
+
 func TestACommandRunsOnceInTheAgentsDirectoryAlsoDuringATurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -131,6 +137,7 @@ func TestHowACommandEnds(t *testing.T) {
 	}{
 		"with a code":             {prints("no\n", &agentrun.ExitError{Code: 3, Err: errors.New("exit 3")}), 0, false, `{"output":"no","exitCode":3,"ended":"exit"}`},
 		"at the limit":            {untilEnded("a\n"), 120 * time.Second, false, `{"output":"a","ended":"limit"}`},
+		"not at the limit":        {untilLeft("a\n"), 120 * time.Second, false, `{"output":"a","ended":"unknown"}`},
 		"with the agent":          {untilEnded("a\n"), time.Second, true, `{"output":"a","ended":"closing"}`},
 		"before it started":       {prints("", errors.New("no bash")), 0, false, `{"output":"","ended":"unknown"}`},
 		"after more than fits":    {prints(strings.Repeat("é", 9_000), nil), 0, false, `{"output":"` + strings.Repeat("é", 8_000) + `","exitCode":0,"ended":"exit"}`},

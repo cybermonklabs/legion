@@ -611,7 +611,8 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()
 	served := make(chan struct{})
-	go func() { serveHomeCommands(cfg); close(served) }()
+	broken := make(chan *homeParent)
+	go func() { serveHomeCommands(cfg, broken); close(served) }()
 	refuseHomeCommands := func() {
 		_ = unix.Shutdown(cfg.StatusFD, unix.SHUT_RD)
 		<-served
@@ -625,6 +626,10 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		case <-exits:
 			if _, err := reapNamespace(cmd.Process.Pid); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
+			}
+		case parent := <-broken:
+			if err := parent.endRest(); err != nil {
+				roleLogf(cfg, "role-init: a command in the role's home lost its parent: %v", err)
 			}
 		case sig := <-dropped:
 			roleLogf(cfg, "role-init: dropped a signal sent to the role's process group (%v): it ends only the processes of the role that take it", sig)

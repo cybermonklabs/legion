@@ -27,6 +27,8 @@ var (
 	// nobody could tell which messages the program has. The runner then sends it nothing.
 	ErrNoMessageID = errors.New("the adapter does not say that it keeps the ID of a message (" + legionacp.KeyMessageID +
 		"), so no message goes to it: the image must change it with change-acp-adapter.sh")
+	// ErrStillRuns is the error of Host.Run for a command that the host could not end.
+	ErrStillRuns = errors.New("the command still ran after its end was ordered")
 	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
 	ErrWaitNotTaken = errors.New("the daemon takes no waits")
 )

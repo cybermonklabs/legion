@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -33,7 +34,7 @@ const roleCommandDrain = 2 * time.Second
 var (
 	errNoRoleCommand     = errors.New("launcher: a command of the role is named by no argv")
 	errNoRoleProgram     = errors.New("launcher: no generation of the role runs, so nothing runs beside one")
-	errCommandLeft       = errors.New("launcher: the role's command still ran after the launcher ended it")
+	errCommandLeft       = fmt.Errorf("launcher: %w", agentrun.ErrStillRuns)
 	errCommandUnreported = errors.New("launcher: the role-init of a command ended without saying how the command itself ended")
 	errCommandsEnded     = errors.New("launcher: the commands of this generation of the role have ended, so no command of it starts")
 )

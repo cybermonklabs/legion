@@ -96,7 +96,13 @@ func roleInitTakes(role *net.UnixConn, rights []byte) bool {
 	return err == nil
 }
 
-func serveHomeCommands(cfg RoleInitConfig) {
+type homeParent struct {
+	cmd  *exec.Cmd
+	user *os.File
+	line *os.File
+}
+
+func serveHomeCommands(cfg RoleInitConfig, broken chan<- *homeParent) {
 	body, rights := make([]byte, 1), make([]byte, unix.CmsgSpace(4*homeCommandFiles))
 	for {
 		n, held, _, _, err := unix.Recvmsg(cfg.StatusFD, body, rights, unix.MSG_CMSG_CLOEXEC)
@@ -106,13 +112,13 @@ func serveHomeCommands(cfg RoleInitConfig) {
 		case err != nil || n == 0:
 			return
 		}
-		if err := startHomeCommand(rights[:held]); err != nil {
+		if err := startHomeCommand(rights[:held], broken); err != nil {
 			roleLogf(cfg, "role-init: start a command in the role's home: %v", err)
 		}
 	}
 }
 
-func startHomeCommand(rights []byte) error {
+func startHomeCommand(rights []byte, broken chan<- *homeParent) error {
 	messages, err := unix.ParseSocketControlMessage(rights)
 	if err != nil {
 		return err
@@ -124,29 +130,80 @@ func startHomeCommand(rights []byte) error {
 			return err
 		}
 		for _, fd := range fds {
-			file := os.NewFile(uintptr(fd), "home command")
-			defer func() { _ = file.Close() }()
-			files = append(files, file)
+			files = append(files, os.NewFile(uintptr(fd), "home command"))
 		}
 	}
+	defer func() {
+		for _, file := range files {
+			_ = file.Close()
+		}
+	}()
 	if len(files) != homeCommandFiles {
 		return fmt.Errorf("the launcher gave %d descriptors, want %d", len(files), homeCommandFiles)
 	}
-	parent := exec.Command("/proc/self/exe", "launcher", HomeCommandSubcommand)
-	parent.Args[0] = os.Args[0]
-	parent.ExtraFiles, parent.Stdout, parent.Stderr = files[:1], files[1], files[2]
-	parent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := parent.Start(); err != nil {
+	cmd := exec.Command("/proc/self/exe", "launcher", HomeCommandSubcommand)
+	cmd.Args[0] = os.Args[0]
+	cmd.ExtraFiles, cmd.Stdout, cmd.Stderr = files[:1], files[1], files[2]
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return parent.Process.Release()
+	user, err := os.Open(fmt.Sprintf("/proc/%d/ns/user", cmd.Process.Pid))
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
+	parent := &homeParent{cmd: cmd, user: user, line: files[0]}
+	files = files[1:]
+	go func() {
+		if parent.wait() != nil {
+			broken <- parent
+			return
+		}
+		parent.close()
+	}()
+	return nil
+}
+
+func (p *homeParent) close() { _, _ = p.user.Close(), p.line.Close() }
+
+func (p *homeParent) wait() error {
+	for errors.Is(unix.Waitid(unix.P_PID, p.cmd.Process.Pid, nil, unix.WEXITED|unix.WSTOPPED|unix.WNOWAIT, nil), unix.EINTR) {
+	}
+	_ = p.cmd.Process.Kill()
+	return p.cmd.Wait()
+}
+
+func (p *homeParent) endRest() error {
+	defer p.close()
+	var space unix.Stat_t
+	if err := unix.Fstat(int(p.user.Fd()), &space); err != nil {
+		return err
+	}
+	return endEvery(func() ([]descendant, error) {
+		pids, err := procPIDs("/proc")
+		var left []descendant
+		for _, pid := range pids {
+			process, in, _ := inUserNamespaces(pid, []unix.Stat_t{space})
+			if !in {
+				continue
+			}
+			if !process.live {
+				_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+			}
+			left = append(left, process)
+		}
+		return left, err
+	})
 }
 
 // HomeCommand is the parent of one command in the home of a role's program. It ends only when nothing of
 // the command is left, and it ends the command when the launcher closes the line, which it also does by
 // dying.
 func HomeCommand() error {
-	if err := adoptOrphans(); err != nil {
+	if err := errors.Join(adoptOrphans(), unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)); err != nil {
 		return err
 	}
 	syscall.CloseOnExec(roleStatusFD)
@@ -159,7 +216,6 @@ func HomeCommand() error {
 	cmd.Env, cmd.Dir = asked.Env, asked.Directory
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", asked.Argv[0], err)
 	}
