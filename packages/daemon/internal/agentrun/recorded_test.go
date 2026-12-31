@@ -1,0 +1,235 @@
+package agentrun_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
+)
+
+// A recorded line is one that passed between a launcher, the adapter and Claude Code around a person's stop. The files
+// are in testdata/claude-code-stops. The first line of each names the programs and the day. Files in its directory
+// not-seen are written by hand, in the same form: no run has shown these orders.
+type recorded struct {
+	At       float64        `json:"ms"`
+	Launcher string         `json:"launcher"` // prompt, steer or cancel
+	Adapter  string         `json:"adapter"`  // answers
+	Claude   map[string]any `json:"claude"`
+	ID       string         `json:"id"`
+	Result   string         `json:"result"`
+}
+
+func (l recorded) says(kind string) bool {
+	return l.Claude["subtype"] == kind || l.Claude["state"] == kind
+}
+
+func readRecorded(t *testing.T, name string) (lines []recorded) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "claude-code-stops", name+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range bytes.Split(bytes.TrimSpace(data), []byte("\n"))[1:] {
+		var line recorded
+		if err := json.Unmarshal(text, &line); err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// play lets the launcher send and stop where the recorded one did, and gives it each line of the adapter and of Claude
+// Code at its time, with this launcher's IDs. It returns the launcher with the viewer that sent the messages.
+func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*rig, *viewer) {
+	t.Helper()
+	r := newRig(t)
+	r.launch()
+	r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
+	pass(time.Second)
+	var asked string
+	ids, answers := make(map[string]string), make(map[string]func(string))
+	r.agent.Aside = func(id string, answer func(string)) { ids[asked], answers[asked] = id, answer }
+	v, start := r.view("write"), time.Now()
+	for _, line := range lines {
+		pass(time.Until(start.Add(time.Duration(line.At * float64(time.Millisecond)))))
+		switch {
+		case line.Launcher == "cancel":
+			cancel(r, r.running())
+			synctest.Wait()
+		case line.Launcher != "":
+			asked = line.ID
+			if line.Launcher == "prompt" {
+				v.prompt(line.ID, line.ID)
+			} else {
+				v.asks(line.ID, line.ID)
+			}
+			if ids[line.ID] == "" {
+				t.Fatalf("the launcher did not send %s", line.ID)
+			}
+		case line.Adapter != "":
+			answers[line.ID](line.Result)
+			synctest.Wait()
+		default:
+			said := make(map[string]any)
+			for key, value := range line.Claude {
+				said[key] = value
+			}
+			if id, named := said["command_uuid"].(string); named {
+				said["command_uuid"] = ids[id]
+				if line.says("started") {
+					r.agent.Write(ids[id], id)
+				}
+			}
+			if named, found := said["user_message_uuids"].([]any); found {
+				var real []any
+				for _, id := range named {
+					real = append(real, ids[id.(string)])
+				}
+				said["user_message_uuids"] = real
+			}
+			r.agent.Raw(said)
+			synctest.Wait()
+		}
+	}
+	r.agent.Aside = nil
+	return r, v
+}
+
+func byAPerson(r *rig, turn string) { r.stopTurn(turn) }
+
+func byTheController(r *rig, turn string) {
+	go func() { _, _ = r.daemon.orders().CancelTurn(r.t.Context(), r.opened, turn) }()
+}
+
+// worksOn shows that the launcher could have started a turn: it does so for the next message.
+func (r *rig) worksOn() {
+	r.t.Helper()
+	before := len(r.prompts())
+	r.turn("m-9", "Go on.").next()
+	pass(time.Minute)
+	if got := r.prompts(); len(got) != before+1 || !strings.Contains(got[before], "Go on.") {
+		r.t.Fatalf("after the stop the next message gave the prompts %q", got[before:])
+	}
+}
+
+// What a stop ends stays ended, in each order that Claude Code was seen to say it in. In ends, each turn of the
+// recording stands with its end, in the order in which the daemon hears of them. After says of each message what a
+// client hears that sends it again: read, held until a turn ends well, or free to start a turn.
+func TestWhatAStopEndsStaysEnded(t *testing.T) {
+	t.Parallel()
+	const completed, stopped = launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped
+	const read = legionacp.OutcomeInjected
+	type after map[string]string
+	for name, want := range map[string]struct {
+		ends  []launcherwire.EndReason
+		after after
+	}{
+		"dropped":                                                    {[]launcherwire.EndReason{stopped, stopped}, after{"p1": held}},
+		"dropped-then-a-new-message":                                 {[]launcherwire.EndReason{stopped, stopped, completed}, after{"p1": free, "p2": read}},
+		"begun-after-the-stop":                                       {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
+		"begun-before-the-stop":                                      {[]launcherwire.EndReason{stopped}, after{"p1": read}},
+		"after-the-request":                                          {[]launcherwire.EndReason{stopped}, after{"p1": read}},
+		"in-a-tool-call":                                             {[]launcherwire.EndReason{stopped}, after{"p1": read}},
+		"a-new-message-before-the-stopped-one-begins":                {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": read}},
+		"a-new-message-while-the-stopped-one-ends":                   {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": read}},
+		"in-the-end-of-the-message-before":                           {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": read}},
+		"a-steered-message-after-the-first-word":                     {[]launcherwire.EndReason{stopped}, after{"p1": read, "p2": held}},
+		"a-steered-message-before-the-first-word":                    {[]launcherwire.EndReason{stopped}, after{"p1": read, "p2": held}},
+		"a-steered-message-before-the-first-word-then-a-new-message": {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": free, "p3": read}},
+		"a-steered-message-runs-on":                                  {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
+		"a-steered-message-runs-on-together-with-a-new-message":      {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": read, "p3": read}},
+		"the-message-completes-after-the-stop":                       {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": held}},
+		"dropped-in-the-turn-of-a-job-that-completes":                {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
+		"a-job-completed-before-the-stop":                            {[]launcherwire.EndReason{completed, stopped, completed, stopped}, after{"p1": read, "p2": read}},
+		"a-job-completes-after-the-stop":                             {[]launcherwire.EndReason{completed, stopped, stopped, stopped}, after{"p1": read, "p2": read}},
+		"a-message-behind-the-end-of-a-job":                          {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
+		"a-subagent-ends-after-the-stop":                             {[]launcherwire.EndReason{stopped, completed}, after{"p1": read}},
+		"two-subagents-one-ends-after-the-stop":                      {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
+		"a-command-ends-after-the-stop":                              {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
+		"a-subagent-ends-after-the-stop-of-a-later-message":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
+		"a-job-ended-and-its-turn-begins-after-the-stop":             {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
+		"a-job-ended-and-its-turn-begins-with-the-stop":              {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
+		"a-command-and-a-subagent-that-ends-after-the-stop":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
+
+		"not-seen/the-stopped-message-fails":                   {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
+		"not-seen/begun-after-the-whole-turn-of-a-new-message": {[]launcherwire.EndReason{stopped, completed, stopped}, after{"p1": read, "p2": read}},
+		"not-seen/a-steered-message-fails-after-the-stop":      {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
+		"not-seen/a-job-failed-before-the-stop":                {[]launcherwire.EndReason{completed, stopped, stopped, stopped}, after{"p1": read, "p2": read}},
+	} {
+		for by, cancel := range map[string]func(*rig, string){"a person": byAPerson, "the controller": byTheController} {
+			t.Run(name+" by "+by, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					lines := readRecorded(t, name)
+					r, v := play(t, lines, cancel)
+					pass(time.Hour)
+					sent := 1 + len(slices.DeleteFunc(slices.Clone(lines), func(l recorded) bool { return l.Launcher != "prompt" }))
+					if got := r.prompts(); len(got) != sent {
+						t.Fatalf("the program got %d prompts, want %d: %q", len(got), sent, got)
+					}
+					wantReasons(t, r, append([]launcherwire.EndReason{completed}, want.ends...)...)
+					for message, state := range want.after {
+						v.steer(message, message, state)
+					}
+					r.worksOn()
+				})
+			})
+		}
+	}
+}
+
+// The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing of what
+// was stopped, but for one time, which the contract names: Claude Code said that it works, and not yet on which message.
+// Its own turn for a job that ended after the stop is new work, and goes on.
+func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join("testdata", "claude-code-stops")
+	seen, _ := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	unseen, _ := filepath.Glob(filepath.Join(directory, "not-seen", "*.jsonl"))
+	if len(seen) == 0 || len(unseen) == 0 {
+		t.Fatalf("%d recorded files, and %d of orders that nobody has seen", len(seen), len(unseen))
+	}
+	for _, file := range append(seen, unseen...) {
+		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
+		lines := readRecorded(t, name)
+		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
+		unnamed := false
+		for at := stop; at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
+			switch line := lines[at]; {
+			case line.says("running"):
+				unnamed = true
+			case line.says("started"), line.says("idle"):
+				unnamed = false
+			}
+			if unnamed {
+				continue
+			}
+			said, err := json.Marshal(lines[at])
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Run(name+" after "+string(said), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r, _ := play(t, lines[:at+1], byAPerson)
+					sent := len(r.prompts())
+					r.dies()
+					pass(time.Hour)
+					if got := r.prompts(); len(got) != sent {
+						t.Fatalf("after its restart the launcher sent %q", got[sent:])
+					}
+					r.worksOn()
+				})
+			})
+		}
+	}
+}

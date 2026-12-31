@@ -98,7 +98,7 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
-		if t.settled {
+		if t.settled || r.halted { // It asked the model nothing: Claude Code dropped the message that was stopped.
 			t.result.Reason = launcherwire.EndReasonStopped
 		}
 	}
