@@ -274,3 +274,11 @@ begin
   return null;
 end;
 $$;
+
+create or replace function public.append_controller_feed(
+  p_project text, p_event bigint, p_type text, p_actor jsonb, p_changes jsonb, p_words text
+) returns void language plpgsql set search_path = pg_catalog, public, pg_temp as $$
+begin
+  return;
+end;
+$$;
