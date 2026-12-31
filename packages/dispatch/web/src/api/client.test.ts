@@ -21,12 +21,11 @@ import { dispatchNow } from "./dispatch-clock";
 import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
+  const error = `no route for ${method} ${path}`;
   return Response.json(
-    {
-      code: "NOT_FOUND",
-      error: `no route for ${method} ${path}`,
-      hint: "GET /api/v1 lists every route",
-    },
+    path.startsWith("/api/v2/")
+      ? { code: "NO_ROUTE", error, hint: "GET /api/v2 lists every route" }
+      : { code: "NOT_FOUND", error, hint: "GET /api/v1 lists every route" },
     { status: 404 }
   );
 }
@@ -163,7 +162,7 @@ test("four no-route answers throw the message that a release is in progress", as
 
 test("a POST answered with no route is sent again with the same body", async () => {
   const stub = scriptedFetch([
-    () => noRoute("POST", "/api/v1/issues"),
+    () => noRoute("POST", "/api/v2/issues"),
     () => Response.json({ key: "CORE-1" }, { status: 201 }),
   ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
@@ -171,7 +170,7 @@ test("a POST answered with no route is sent again with the same body", async () 
   await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
   expect(stub.requests).toHaveLength(2);
   const [first, second] = stub.requests;
-  expect(second?.path).toBe("/api/v1/issues");
+  expect(second?.path).toBe("/api/v2/issues");
   expect(second?.init?.method).toBe("POST");
   expect(second?.init?.headers).toEqual(first?.init?.headers as HeadersInit);
   const headersOf = (init: RequestInit | undefined): Record<string, string> =>
@@ -416,7 +415,7 @@ test("every request names the page build and each web capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
-    () => noRoute("POST", "/api/v1/issues"),
+    () => noRoute("POST", "/api/v2/issues"),
     () => Response.json({ key: "CORE-1" }, { status: 201 }),
   ]);
   const uploads: RequestInit[] = [];

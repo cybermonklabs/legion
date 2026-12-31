@@ -4,7 +4,7 @@ import type {
   IssueMapLane,
   IssueMapOutside,
   IssueMapResponse,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-v2";
 
 export interface CardWords {
   readonly joins: ReadonlySet<string>;

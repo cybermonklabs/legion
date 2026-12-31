@@ -13,7 +13,7 @@ export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, Dispat
         rows.map((row) => [row.id, { row, task }] as const)
       )
     );
-    for (const { steps } of input.runs.tasks ?? []) {
+    for (const { steps } of input.runs.tasks) {
       let next: string | undefined;
       for (const record of [...(steps ?? [])].reverse()) {
         const reported =

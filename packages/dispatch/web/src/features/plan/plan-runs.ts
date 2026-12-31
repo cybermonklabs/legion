@@ -55,7 +55,7 @@ export function planRuns(
 
 export function newestRun(steps: IssueSteps): StepRecord | undefined {
   let newest: StepRecord | undefined;
-  for (const task of steps.tasks ?? []) {
+  for (const task of steps.tasks) {
     for (const run of task.steps ?? []) {
       if (
         newest === undefined ||

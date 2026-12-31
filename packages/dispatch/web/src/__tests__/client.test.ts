@@ -24,6 +24,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
+  statusChangeRequest,
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
@@ -433,7 +434,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const RECEIVED_PATH = "/api/v2/request-keys/upload-3/received";
 
 async function step(ms: number): Promise<void> {
   const until = performance.now() + ms;
@@ -1133,6 +1134,11 @@ test("API client sends the documented method and JSON body for mutations", async
     keyed("write-1")
   );
   await api.patchIssue("CORE-1", { status: "done" }, keyed("write-2"));
+  await api.send(
+    statusChangeRequest("CORE-1", { include_children: true, status: "done" }),
+    keyed("write-4")
+  );
+  await api.releaseIssueClaim("CORE-1", keyed("write-5"));
   await api.answerAsk(
     "ask-1",
     {
@@ -1145,9 +1151,14 @@ test("API client sends the documented method and JSON body for mutations", async
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/projects"],
-    ["PATCH", "/api/v1/issues/CORE-1"],
+    ["PATCH", "/api/v2/issues/CORE-1"],
+    ["PATCH", "/api/v2/issues/CORE-1"],
+    ["DELETE", "/api/v2/issues/CORE-1/claim"],
     ["POST", "/api/v1/asks/ask-1/answer"],
   ]);
+  expect(
+    stub.requests.map(({ init }) => new Headers(init?.headers).get("Idempotency-Key"))
+  ).toEqual(["write-1", "write-2", "write-4", null, "write-3"]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     actor: { id: "session-1", kind: "session" },
     key: "CORE",
@@ -1155,6 +1166,11 @@ test("API client sends the documented method and JSON body for mutations", async
   });
   expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ status: "done" });
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+    include_children: true,
+    status: "done",
+  });
+  expect(stub.requests[3]?.body).toBeUndefined();
+  expect(JSON.parse(stub.requests[4]?.body as string)).toEqual({
     expected_edited_at: "2026-09-12T12:00:00Z",
     selected: ["Ship"],
     text: "Approved",
@@ -1398,6 +1414,33 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
     "/api/v1/issues/CORE-1/comments?artifact=spec",
+  ]);
+});
+test("the steps read holds every task past the route's largest page, in the server's order", async () => {
+  const tasks = Array.from({ length: 401 }, (_, index) => ({
+    document: null,
+    needs: null,
+    steps: [],
+    task: `t${index}`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const asked = new URL(path, "http://dispatch.test").searchParams;
+    const limit = Number(asked.get("limit") ?? 50);
+    const offset = Number(asked.get("offset") ?? 0);
+    return Response.json({
+      items: tasks.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: tasks.length,
+    });
+  });
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listSteps("CORE-1")).toEqual({ tasks });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/step-tasks?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/step-tasks?limit=200&offset=200",
+    "/api/v2/issues/CORE-1/step-tasks?limit=200&offset=400",
   ]);
 });
 test("API client searches with the documented query parameters", async () => {
@@ -1906,7 +1949,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v1/search?q=astrolabe"],
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/me/asks/waiting-count"],

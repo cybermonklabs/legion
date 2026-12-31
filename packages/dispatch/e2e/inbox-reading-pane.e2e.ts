@@ -562,7 +562,7 @@ test("a priority pick from the column head that Dispatch refuses after the reade
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const path = `/api/v1/issues/${issue.key}`;
+    const path = `/api/v2/issues/${issue.key}`;
     let firstPatch: unknown;
     await page.route(`**${path}`, async (route) => {
       const request = route.request();
@@ -623,7 +623,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const path = `/api/v1/issues/${issue.key}`;
+    const path = `/api/v2/issues/${issue.key}`;
     let refused = false;
     await page.route(`**${path}`, (route) => {
       if (route.request().method() !== "PATCH" || refused) return route.fallback();
