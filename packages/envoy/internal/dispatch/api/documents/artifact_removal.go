@@ -71,14 +71,14 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bounded, cancel := core.BoundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
-	ctx := r.Context()
-	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
+	marked, bound := core.WithTransactionBound(r.Context())
+	tx, artifact, open, ok := s.beginRemovalWrite(w, r.WithContext(marked))
 	if !ok {
 		return
 	}
+	ctx, cancel := bound.Within(marked)
+	defer cancel()
+	r = r.WithContext(ctx)
 	defer tx.Rollback(ctx)
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -191,12 +191,13 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
-		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
+		core.OwnerForArtifact(artifact).Event(actor), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	), goneNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer store.HoldTurn(tx)()
 	if err := commitUnderBound(ctx, tx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

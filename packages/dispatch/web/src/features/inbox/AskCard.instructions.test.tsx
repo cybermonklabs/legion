@@ -1,11 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { api } from "../../api/client";
+import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import { answerRoute } from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import {
   agentWording,
   card,
@@ -237,5 +241,46 @@ test("a press that finds another run going keeps the box and its words, and says
     view.unmount();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
+  }
+});
+
+test("instructions whose answer a reload cut off are in Pending changes after it", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const instructions = "shorter, keep the term lease mirror";
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const sent = answerRoute<(id: string, body: unknown, bounds: WriteBounds) => Promise<never>>(
+    "POST",
+    "/api/v2/asks/*/instructed-rewrites"
+  ).mockImplementation(() => new Promise<never>(() => {}));
+  const { view } = renderCard(keyedCard(ask));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    await card().findByRole("textbox", { name: "Rewrite with instructions" });
+    await user.keyboard(`${instructions}{Enter}`);
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    key = sent.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const pending = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    expect(await pending.findByRole("note", { name: "Your text:" })).toHaveTextContent(
+      instructions
+    );
+  } finally {
+    pending.unmount();
+    writes.clear();
   }
 });
