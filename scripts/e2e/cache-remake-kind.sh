@@ -41,16 +41,23 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$? failed
+  local status=$? ended failed
   trap '' INT TERM
+  ended=$(run_status "$status")
   if [ -n "$kind_cluster" ]; then
-    kind_sandbox_deadline 60 docker rm -f "$kind_cluster-driver" >/dev/null 2>&1 || true
-    if ! kind_sandbox_teardown "$(run_status "$status")" "$arm_evidence" && run_passed "$status"; then
+    if ! kind_sandbox_remove_container "$kind_cluster-driver" && run_passed "$status"; then
+      check="the removal of container $kind_cluster-driver"
+      status=1
+    fi
+    if ! kind_sandbox_teardown "$ended" "$arm_evidence" && run_passed "$status"; then
       check="the teardown of kind cluster $kind_cluster"
       status=1
     fi
   fi
-  rm -rf -- "$work" || echo "could not remove $work" >&2
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   failed="$label: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
   run_verdict "$status" "$label: PASS in $((SECONDS - started))s (evidence: $evidence)" "$failed"
 }

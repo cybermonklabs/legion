@@ -4,19 +4,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd -P)
 fail() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 2; }
 note() { printf '%s\n' "$*"; }
-remove_container() {
-  local name=$1 said
-  kind_sandbox_capture --stderr 60 docker rm -f -v "$name" || kind_sandbox_captured="docker rm -f -v $name exited $?: $kind_sandbox_captured"
-  said=$kind_sandbox_captured
-  if ! kind_sandbox_capture 60 docker ps -aq --no-trunc --filter "name=^/$name\$"; then
-    printf 'host-records-pod-kind: could not list containers, so container %s may remain; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
-    return 1
-  fi
-  if [ -n "$kind_sandbox_captured" ]; then
-    printf 'host-records-pod-kind: container %s is still present; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
-    return 1
-  fi
-}
 cluster_gone() {
   [ -n "$kind_cluster" ] || return 0
   if ! kind_sandbox_capture --both 60 "$kind_bin" get clusters; then
@@ -80,7 +67,7 @@ preflight_stop() {
   local status=$1
   trap '' INT TERM
   kind_sandbox_stop
-  if [ -n "$reading" ]; then remove_container "$reading" || status=1; fi
+  if [ -n "$reading" ]; then kind_sandbox_remove_container "$reading" || true; fi
   exit "$status"
 }
 image_read() {
@@ -88,7 +75,7 @@ image_read() {
   shift 2
   reading=$reader
   if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
-    remove_container "$reader" || true
+    kind_sandbox_remove_container "$reader" || true
     reading=
     fail "the candidate image $image_id did not answer $entrypoint $*"
   fi
@@ -144,21 +131,24 @@ if [ "${HOST_RECORDS_PREFLIGHT_ONLY:-}" = 1 ]; then exit 0; fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/host-records-kind.XXXXXXXX")
 pg=host-records-pg-$$
 cleanup() {
-  local status=$?
+  local status=$? kept=0
   trap - EXIT
   trap '' INT TERM
   kind_sandbox_stop
-  rm -f -- "$work/postgres.env" || { printf 'host-records-pod-kind: could not remove %s\n' "$work/postgres.env" >&2; status=1; }
+  rm -f -- "$work/postgres.env" || { printf 'host-records-pod-kind: could not remove %s\n' "$work/postgres.env" >&2; kept=1; }
   if [ -n "$kind_cluster" ]; then
-    kind_k_capture 120 -n legion get pods -o json &&
-      jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' <<<"$kind_sandbox_captured" >"$evidence/pods-at-exit.json" 2>"$evidence/pods-at-exit.error.txt" || status=1
+    {
+      kind_k_capture 120 -n legion get pods -o json &&
+        jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' <<<"$kind_sandbox_captured" >"$evidence/pods-at-exit.json"
+    } 2>"$evidence/pods-at-exit.error.txt" || kept=1
   fi
-  kind_sandbox_teardown 0 "$evidence" || status=1
-  cluster_gone || status=1
+  kind_sandbox_teardown 0 "$evidence" || kept=1
+  cluster_gone || kept=1
   if [ -s "$evidence/postgres-container.txt" ]; then kind_sandbox_deadline 60 docker logs "$pg" >"$evidence/postgres.log" 2>&1 || true; fi
-  remove_container "$pg" || status=1
-  rm -rf -- "$work" || { printf 'host-records-pod-kind: could not remove the work directory %s\n' "$work" >&2; status=1; }
+  kind_sandbox_remove_container "$pg" || kept=1
+  rm -rf -- "$work" || { printf 'host-records-pod-kind: could not remove the work directory %s\n' "$work" >&2; kept=1; }
   printf 'Evidence: %s\n' "$evidence"
+  [ "$kept" -eq 0 ] || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
 trap cleanup EXIT

@@ -39,20 +39,26 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$? ended name
+  local status=$? ended name containers=()
   trap '' INT TERM
   ended=$(run_status "$status")
   [ -z "$build_pid" ] || kill "$build_pid" 2>/dev/null || true
-  for name in "${drivers[@]}"; do
-    kind_sandbox_deadline 60 docker rm -f -v "$cluster-$name" "$cluster-nats-$name" >/dev/null 2>&1 || true
+  for name in "${drivers[@]}"; do containers+=("$cluster-$name" "$cluster-nats-$name"); done
+  for name in "${containers[@]}" "$pg"; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
   done
-  kind_sandbox_deadline 60 docker rm -f -v "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
   if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
     status=1
   fi
-  rm -rf "$work"
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "gateway class kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "gateway class kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

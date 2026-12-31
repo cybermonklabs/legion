@@ -8,11 +8,18 @@ A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a 
 ```
 
 The caller defines `note` and `fail`, which exits, and calls `kind_sandbox_teardown` from its `EXIT` trap.
-When the teardown returns 1, the caller runs the rest of its cleanup and fails the run.
-A caller that ends with [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_verdict` sets its check to `the teardown of kind cluster NAME` when the run had passed, so the `FAIL` line names the cluster;
-a run that had failed keeps its check and status, and the teardown's own line names the cluster.
-`first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and `controller-exec-kind.sh` exit 1 instead.
+Each step of a caller's exit cleanup runs, also when an earlier step failed or passed its deadline:
+the teardown, the removal of each of its containers with `kind_sandbox_remove_container`, the removal of an image it built, and the removal of its work directory.
+A step that fails makes a run that had passed fail, and a run that had failed, or that a signal ended, keeps its status.
+A caller that ends with [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_verdict` then sets its check to the step, so the `FAIL` line names what remains:
+`the teardown of kind cluster NAME`, `the removal of container NAME`, `the removal of image NAME`, `the removal of the work directory PATH`, or `issue-pod-start-kind.sh`'s `the removal of the arm's volumes in PATH`;
+a run that had failed keeps its check and status, and the step's own line names what remains.
+`first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and `controller-exec-kind.sh` exit 1 instead when the run had passed.
+A step reports a removal only after it has seen the thing gone.
+What a cleanup reads after a failure for the evidence, such as pod lists and logs, is best effort:
+a read that fails or passes its deadline is named on standard error or in its evidence file, and it changes no status.
 `issue-pod-start-kind.sh` and `cache-remake-kind.sh` also delete each arm's cluster during the run, and a teardown that returns 1 there fails the arm's `<arm>-teardown` check.
+So does an arm's volume directory that `issue-pod-start-kind.sh` could not remove there, and the exit cleanup then tries to remove it again.
 Ordinary callers pass the status [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_status` gives the run, so a run a signal ended keeps the cluster's evidence as a failed run does.
 `claude-plugin-layout-kind.sh` saves failure metadata and logs itself and passes zero to teardown, to exclude credential-bearing specs from the shared failure dump.
 `LEGION_E2E_KIND` names the kind binary when it is not on `PATH`.
@@ -139,7 +146,7 @@ Each item below names a function, then what it does.
 
   runs `COMMAND`, a static binary of `WORK`, in a busybox container named `<the cluster>-NAME` on the kind network beside the node, with `--cpus 2 --memory 2g`, `WORK` mounted at its own path, the caller's user and each `docker run` `OPTION`:
   the pods reach the kind network's containers, while a host firewall can drop what they send the host at the network's gateway.
-  The command uses the digest-pinned BusyBox image `kind_busybox`; the caller's `EXIT` trap removes the container by name.
+  The command uses the digest-pinned BusyBox image `kind_busybox`; the caller's `EXIT` trap removes the container with `kind_sandbox_remove_container`.
   `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
 
 - `kind_sandbox_worker_image COMMIT`
@@ -151,6 +158,14 @@ Each item below names a function, then what it does.
   If neither tag resolves, or no pull token comes, the command returns 1 and prints nothing on standard output.
   `automatic-upgrade-kind.sh`, `role-profile-kind.sh`, `gateway-class-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `issue-create-production-kind.sh` and `first-message-pod-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, `host-records-pod-kind.sh` where neither `LEGION_E2E_IMAGE` nor `LEGION_E2E_LOCAL_IMAGE` is set, and `issue-pod-start-kind.sh` for each arm's commit.
   `claude-plugin-layout-kind.sh` asks it for `HEAD`, or for the ancestor that `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` names when the checkout differs from that commit only in the driver package's Go tests and under `scripts/e2e` (see [its doc](../claude-plugin-layout-kind.md)).
+
+- `kind_sandbox_remove_container NAME`
+
+  removes the container `NAME` with `docker rm -f -v` by that exact name, and then lists all containers, stopped ones included, filtered on `^/NAME$`.
+  It returns 0 only when that listing succeeds and shows no container.
+  When the listing fails, or still shows the container, it returns 1 and prints, on standard error, the container, what `docker rm` said or its exit status, and the command that removes the container.
+  A container that was never made is no failure: `docker rm` then fails, and the listing shows none.
+  The exit cleanups of `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and each caller of `run_verdict` that starts containers call it for each container by name, and `host-records-pod-kind.sh` also for each container of its image preflight.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
@@ -187,11 +202,14 @@ Each Docker, kind, kubectl and curl command of the functions above runs under `k
 
 - `kind_sandbox_worker_image`: 60 for each `curl`.
 
+- `kind_sandbox_remove_container`: 60 for the `docker rm` and 60 for the listing.
+
 - `kind_sandbox_teardown`: 60 for the probe container's `docker rm` and for its listing, 60 for `kind get clusters`, 120 for each `kubectl` read of the failure record, and 600 for `kind delete cluster`.
 
 `kind_sandbox_on_kind`'s `docker run` has no deadline of this library's: it runs a caller's launch driver for as long as that caller's proof runs.
 `kind_k` has none either.
 
 Each caller's exit cleanup ignores INT and TERM, so a command of it that hung would keep it from the teardown, or from its end, for good.
-So every Docker, kubectl and `sudo` command that an exit cleanup runs, before or after the teardown, runs under `kind_sandbox_deadline`, directly or through `kind_k_within` or `kind_k_capture`:
-60 seconds for each `docker rm`, `docker inspect`, `docker ps`, `docker logs` and `sudo`, 300 for a `kubectl` read of every pod's whole log, 180 for `share-volumes-kind.sh`'s `kubectl delete`, whose own `--timeout` is 120, 120 for `docker rmi` and each other `kubectl` call, and 600 for a container that gives the work directory or the arm's volumes back.
+So every Docker, kubectl and `sudo` command that an exit cleanup runs, before or after the teardown, runs under `kind_sandbox_deadline`, directly or through `kind_sandbox_capture`, `kind_k_within` or `kind_k_capture`:
+60 seconds for each `docker rm`, `docker inspect`, `docker ps`, `docker image ls`, `docker logs` and `sudo`, 300 for a `kubectl` read of every pod's whole log, 180 for `share-volumes-kind.sh`'s `kubectl delete`, whose own `--timeout` is 120, 120 for `docker rmi` and each other `kubectl` call, and 600 for a container that gives the work directory or the arm's volumes back.
+A command that passes its deadline is a failed step, and the cleanup goes on with the next one.

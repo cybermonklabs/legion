@@ -49,7 +49,10 @@ cleanup() {
     status=1
   fi
   chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "hub file restart kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "hub file restart kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

@@ -42,24 +42,37 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
+  local status=$? name
   trap '' INT TERM
   if ! run_passed "$status" && [ -n "$kind_cluster" ]; then
-    kind_k_capture 120 -n legion get pods -o json &&
-      jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' <<<"$kind_sandbox_captured" \
-        >"$evidence/pods-at-failure.json" 2>"$evidence/pods-at-failure.error.txt" || status=1
-    kind_k_capture 120 -n legion get sandboxes -o json &&
-      jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' <<<"$kind_sandbox_captured" \
-        >"$evidence/sandboxes-at-failure.json" 2>"$evidence/sandboxes-at-failure.error.txt" || status=1
-    kind_k_within 120 -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" || status=1
+    {
+      kind_k_capture 120 -n legion get pods -o json &&
+        jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' <<<"$kind_sandbox_captured" \
+          >"$evidence/pods-at-failure.json"
+    } 2>"$evidence/pods-at-failure.error.txt" || echo "could not record the pods at the failure; see $evidence/pods-at-failure.error.txt" >&2
+    {
+      kind_k_capture 120 -n legion get sandboxes -o json &&
+        jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' <<<"$kind_sandbox_captured" \
+          >"$evidence/sandboxes-at-failure.json"
+    } 2>"$evidence/sandboxes-at-failure.error.txt" || echo "could not record the Sandboxes at the failure; see $evidence/sandboxes-at-failure.error.txt" >&2
+    kind_k_within 120 -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" ||
+      echo "could not record the events at the failure; see $evidence/events-at-failure.error.txt" >&2
   fi
-  kind_sandbox_deadline 60 docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
+  for name in "$driver" "$pg"; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   kind_broker_logs "$evidence/fake-broker.log"
   if ! kind_sandbox_teardown 0 "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
     status=1
   fi
-  rm -rf "$work"
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "claude plugin layout kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "claude plugin layout kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

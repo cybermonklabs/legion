@@ -47,7 +47,10 @@ cleanup() {
     check="the teardown of kind cluster $kind_cluster"
     status=1
   fi
-  rm -rf "$work"
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "sandbox patch answers kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "sandbox patch answers kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

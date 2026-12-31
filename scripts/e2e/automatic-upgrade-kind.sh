@@ -61,16 +61,32 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
+  local status=$? ended name
   trap '' INT TERM
-  kind_sandbox_deadline 60 docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
+  ended=$(run_status "$status")
+  for name in "$pg" ${driver:+"$driver"}; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   kind_broker_logs "$evidence/fake-broker.log"
-  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
     status=1
   fi
   kind_sandbox_deadline 120 docker rmi "$new_tag" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if ! kind_sandbox_capture 60 docker image ls -q "$new_tag" || [ -n "$kind_sandbox_captured" ]; then
+    echo "image $new_tag may remain; remove it with: docker rmi $new_tag" >&2
+    if run_passed "$status"; then
+      check="the removal of image $new_tag"
+      status=1
+    fi
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "automatic upgrade kind e2e (${runs[*]}): PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "automatic upgrade kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

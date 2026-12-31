@@ -166,8 +166,8 @@ Excluded for Oh My Pi in pods: `lost-record` (Pi records live in the conversatio
 Each image read runs as the container `host-records-read-<pid>`.
 If a read fails, the script removes that container by name before it refuses the run.
 Before the first read, the script installs a preflight cleanup for INT and TERM.
-It stops the read that runs then with `kind_sandbox_stop`, removes its container with `docker rm -f -v` by its exact name, and proves it gone with an exact-name listing, as the exit cleanup does for PostgreSQL.
-It then ends the run with status 130 or 143, or 1 if the container may remain.
+It stops the read that runs then with `kind_sandbox_stop`, and removes its container with [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_remove_container`, which runs `docker rm -f -v` by its exact name and proves it gone with an exact-name listing, as the exit cleanup does for PostgreSQL.
+It then ends the run with status 130 or 143, also when the container may remain, which it names with the command that removes it.
 A second INT or TERM that comes before the preflight cleanup sets an empty trap for both signals runs that cleanup again, and that run stops the read, removes its container and ends the run.
 After the preflight, the script makes its work directory and installs its exit cleanup in place of the preflight's.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
@@ -182,11 +182,14 @@ The script and [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) 
 The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM to its `timeout` and then KILL to the command's whole process group, so a child that ignores TERM ends too.
 The cleanup first removes PostgreSQL's env file, before any step that can fail.
 It saves the pods at exit, deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
-It saves the PostgreSQL container's log and removes the container with `docker rm -f -v` by its exact name.
+A read of the pods that fails or passes its deadline writes its standard error to `pods-at-exit.error.txt`.
+It saves the PostgreSQL container's log and removes the container with `kind_sandbox_remove_container`: `docker rm -f -v` by its exact name.
 A listing of all containers filtered on that exact name must then show none.
 If the listing fails or still shows the container, the run fails and names the container.
 The run also fails, and names the cluster, if `kind get clusters` fails or still lists it.
 Last, the cleanup removes the work directory, and the run fails if it cannot.
+Each step runs, also when an earlier one failed or passed its deadline.
+A step that fails makes a run that had passed exit 1, and a run that had failed, or that a signal ended, keeps its exit status.
 
 Each Docker, kind and kubectl command of the script and of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) has a deadline, the cluster setup and its downloads included.
 Each runs through that library's `kind_sandbox_deadline`, `timeout -k 10 --verbose --` in a process group of its own, or its `kind_k_within` for `kubectl`.

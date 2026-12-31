@@ -50,14 +50,16 @@ The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM 
 The cleanup first removes both credential files, before any step that can fail.
 After a failure it saves the pods' logs, and it always saves the fake broker's log.
 It deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
-It removes a driver container that is still there and the PostgreSQL container with `docker rm -f -v`, each by its exact name.
-A listing of all containers filtered on that exact name must then show none.
+It removes a driver container that is still there and the PostgreSQL container with [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_remove_container`, each by its exact name:
+`docker rm -f -v`, and then a listing of all containers filtered on that exact name, which must show none.
 If the listing fails or still shows the container, the run fails and names the container.
 The library's teardown removes the `/dev` probe's container `first-message-pod-<pid>-dev-probe` the same way.
 The run also fails, and names the cluster, if `kind get clusters` fails or still lists it.
 Last, a container gives the work directory's files back to the caller with `chown`, and the script removes the directory.
 That container has `--cpus 1 --memory 512m --network none` and the work directory as its one mount.
 If that container fails, the script removes it by name, and the run fails and names the directory.
+Each step runs, also when an earlier one failed or passed its deadline.
+A step that fails makes a run that had passed exit 1, and a run that had failed, or that a signal ended, keeps its exit status.
 
 ## Deadlines
 

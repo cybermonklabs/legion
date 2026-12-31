@@ -31,12 +31,18 @@ cleanup() {
   local status=$? ended
   trap '' INT TERM
   ended=$(run_status "$status")
-  kind_sandbox_deadline 60 docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
+  if ! kind_sandbox_remove_container "$cluster-driver" && run_passed "$status"; then
+    check="the removal of container $cluster-driver"
+    status=1
+  fi
   if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
     status=1
   fi
-  rm -rf "$work"
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "shared clone kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "shared clone kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

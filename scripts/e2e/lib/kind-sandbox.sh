@@ -275,6 +275,20 @@ kind_sandbox_worker_image() {
   return 1
 }
 
+kind_sandbox_remove_container() {
+  local name=$1 said
+  kind_sandbox_capture --stderr 60 docker rm -f -v "$name" || kind_sandbox_captured="docker rm -f -v $name exited $?: $kind_sandbox_captured"
+  said=${kind_sandbox_captured:-docker rm -f -v $name exited 0}
+  if ! kind_sandbox_capture 60 docker ps -aq --no-trunc --filter "name=^/$name\$"; then
+    printf 'could not list containers, so container %s may remain; %s; remove it with: docker rm -f -v %s\n' "$name" "$said" "$name" >&2
+    return 1
+  fi
+  if [ -n "$kind_sandbox_captured" ]; then
+    printf 'container %s is still present; %s; remove it with: docker rm -f -v %s\n' "$name" "$said" "$name" >&2
+    return 1
+  fi
+}
+
 kind_sandbox_teardown() {
   local status=$1 evidence=$2
   kind_sandbox_stop

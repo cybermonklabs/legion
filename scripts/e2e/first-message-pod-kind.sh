@@ -4,19 +4,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 note() { printf '  %s\n' "$*"; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-remove_container() {
-  local name=$1 said
-  kind_sandbox_capture --stderr 60 docker rm -f -v "$name" || kind_sandbox_captured="docker rm -f -v $name exited $?: $kind_sandbox_captured"
-  said=$kind_sandbox_captured
-  if ! kind_sandbox_capture 60 docker ps -aq --no-trunc --filter "name=^/$name\$"; then
-    printf 'could not list containers, so container %s may remain; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
-    return 1
-  fi
-  if [ -n "$kind_sandbox_captured" ]; then
-    printf 'container %s is still present; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
-    return 1
-  fi
-}
 cluster_gone() {
   [ -n "$kind_cluster" ] || return 0
   if ! kind_sandbox_capture --both 60 "$kind_bin" get clusters; then
@@ -44,10 +31,10 @@ mkdir -p "$base"
 evidence=
 pg="first-message-pod-pg-$$"
 cleanup() {
-  local status=$?
+  local status=$? kept=0
   trap '' INT TERM
   kind_sandbox_stop
-  rm -f -- "$work/driver.env" "$work/postgres.env" || { echo "could not remove the run's credential files from $work" >&2; status=1; }
+  rm -f -- "$work/driver.env" "$work/postgres.env" || { echo "could not remove the run's credential files from $work" >&2; kept=1; }
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     kind_k_within 300 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
       >"$evidence/pod-logs.txt" 2>&1 || echo "could not read all pod logs" >&2
@@ -55,19 +42,20 @@ cleanup() {
   if [ -n "$evidence" ]; then
     kind_broker_logs "$evidence/fake-broker.log"
   fi
-  kind_sandbox_teardown "$status" "$evidence" || status=1
-  cluster_gone || status=1
-  if [ -n "$kind_cluster" ]; then remove_container "$kind_cluster-driver" || status=1; fi
-  remove_container "$pg" || status=1
+  kind_sandbox_teardown "$status" "$evidence" || kept=1
+  cluster_gone || kept=1
+  if [ -n "$kind_cluster" ]; then kind_sandbox_remove_container "$kind_cluster-driver" || kept=1; fi
+  kind_sandbox_remove_container "$pg" || kept=1
   if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --cpus 1 --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :
   else
-    remove_container "$pg-cleanup" || true
+    kind_sandbox_remove_container "$pg-cleanup" || true
     echo "could not remove the run's work directory $work" >&2
-    status=1
+    kept=1
   fi
+  [ "$kept" -eq 0 ] || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
 work=$(mktemp -d "$base/first-message-pod.XXXXXXXX")

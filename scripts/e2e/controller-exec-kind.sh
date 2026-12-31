@@ -14,9 +14,9 @@ work=$(mktemp -d)
 cleanup() {
   local status=$?
   trap '' INT TERM
-  kind_sandbox_teardown "$status" "$work" || status=1
+  if ! kind_sandbox_teardown "$status" "$work" && [ "$status" -eq 0 ]; then status=1; fi
   if [ "$status" -eq 0 ]; then
-    rm -rf -- "$work"
+    rm -rf -- "$work" || { echo "could not remove the work directory $work" >&2; status=1; }
   else
     note "Evidence: $work"
   fi

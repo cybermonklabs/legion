@@ -93,6 +93,9 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
 
 The run creates its own kind cluster and PostgreSQL container and removes both at exit.
+The exit deletes the cluster, removes the driver's container and the PostgreSQL container with [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_remove_container`, which runs `docker rm -f -v` by the exact name and then must find no container of that name in a listing, and last gives the work directory back with a `chown` container and removes it.
+Each step runs, also when an earlier one failed or passed its deadline, and a step that fails is named.
+A step that fails makes a run that had passed exit 1, and a run that had failed, or that a signal ended, keeps its exit status.
 Set `ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR` to choose the evidence directory.
 It holds `proof.log`, the broker's log, and for each arm its daemon's log, `dispatch-requests.jsonl` (the front's record), `model-requests.jsonl` (what the stand-in answered, with no request body) and `probes.json` (what each command printed and how each part read).
 The script's last checks read `proof.log` for the control's `architect-create-refused FAIL` and its closed probe issue, for each of the candidate's six parts and `CHECK v-issue-create-production candidate: PASS`, and fail a run in which the broker wrote no registration of a pod's session.
