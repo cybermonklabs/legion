@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The advice of a document write names, in `superseded_approval.design_gates`, only issues that the caller sees. A
+  private project's issue can record a public document as its design gate, and whoever wrote that document's next
+  version read the issue's key. The kept answer of a repeated write leaves such a gate out too, and is not
+  given back for a result whose check stands on an issue that the caller does not see. While a project is private, a
+  kept refusal of a write to an issue, a document or an ask keeps its status and its code, and comes without its reason
+  to a caller who does not see what the reason names. The refusal of a broadcast that reaches nobody, and
+  that of a result whose check stands on an issue that the caller does not see, answer `ANSWER_NOT_KEPT` there. A repeated
+  write of a plan leaves out each hidden issue, and a repeated `POST /api/v1/artifacts/{id}/approval-requests` comes
+  without `spec_form` for a caller who does not see every project.
+time: 2026-12-31T04:40:00Z
