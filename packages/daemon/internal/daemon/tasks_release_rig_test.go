@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -228,6 +230,15 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 			summary, last_handoff, completed_at, step_task, step_place)
 			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', $7, $8)`,
 			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1)
+		// The release before counted each start of a step in step_starts, and the import reads a
+		// step's runs from there alone: the run of this done step ended with its pass. Its record
+		// holds the keys of that release's step record (record.StepRecord), which named no commit.
+		exec(fmt.Sprintf("the %s's run of %s", role, key), `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+			values ($1, $2, 'step', $3, 1, $4, now() - interval '3 hours', 'ended', jsonb_build_object('id', $5::text, 'task', $2::text,
+				'step', $3::integer, 'kind', 'step', 'role', $6::text, 'type', $7::text, 'agent', $4::text, 'generation', 1,
+				'started_at', now() - interval '3 hours', 'session', $8::text, 'ended_at', now() - interval '2 hours', 'result', 'passed'))`,
+			key, left.task, i+1, string(r.token(claim.Role(role))), uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"/"+role+" before the release")).String(),
+			role, string(stepTypes[role]), "ses_"+role+"_"+strings.ToLower(key))
 	}
 	working := left.role()
 	exec("the "+string(working)+"'s row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
