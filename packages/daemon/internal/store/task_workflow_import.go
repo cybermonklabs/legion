@@ -122,6 +122,15 @@ func (c LegacyTaskClaim) live() bool {
 		c.State != "failed" && c.State != "retired"
 }
 
+// failedAtItsLaunch reports whether c is a claim whose launch failed at each try with its session
+// kept. The release before held its issue then, and sent such a claim its run's entry again once the
+// hold was released (admit's entryCovered; 20261223231252_obsolete_holds): the claim goes on in its
+// session. LiveTaskLaunches gives it only the run the import opened for the step its phase row
+// names, one no start of the release before counted.
+func (c LegacyTaskClaim) failedAtItsLaunch() bool {
+	return c.State == "failed" && c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation
+}
+
 type LegacyTaskDelivery struct {
 	Claim                string     `json:"claim_token"`
 	ID                   string     `json:"delivery_id"`
@@ -519,13 +528,14 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 	}
 	live := make(map[string]LegacyTaskBinding)
 	for _, c := range s.Claims {
-		if !c.live() {
+		failed := c.failedAtItsLaunch()
+		if !c.live() && !failed {
 			continue
 		}
 		var held LegacyTaskBinding
 		var unknown []LegacyTaskRun
 		for _, run := range s.Runs {
-			if run.Claim != c.Token || !s.open(run) {
+			if run.Claim != c.Token || !s.open(run) || failed && !run.Uncounted {
 				continue
 			}
 			if run.Kind == "merge" && c.State == "queued" && c.Locator == nil {
