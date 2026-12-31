@@ -611,7 +611,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
 	}
-	if invalidated != nil && !read.After(*invalidated) || settled != nil && !read.After(*settled) {
+	if invalidated != nil && !read.After(*invalidated) {
 		_, native := repo.taskSubjects[p.Number]
 		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
 	}
