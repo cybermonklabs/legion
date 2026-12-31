@@ -48,6 +48,8 @@ const (
 	runAny
 	// runOf is the claim's tree and process generation.
 	runOf
+	// runInTree is the claim's tree alone: a tree's close ends every run of the claim in that tree.
+	runInTree
 )
 
 // Of names on the end the run of c it was decided on: c's claim, tree and process generation. The machine refuses
@@ -64,18 +66,26 @@ func (r RequestEnd) AnyRun() RequestEnd {
 	return r
 }
 
+// In names on the close the tree it was decided on. The machine refuses the close with ErrEndOutdated once the claim
+// is in another tree, so the close of a tree never ends the run of a claim that moved out of it.
+func (r RequestTreeClose) In(tree string) RequestTreeClose {
+	r.run = endRun{kind: runInTree, tree: tree}
+	return r
+}
+
 // endOutdated is the one judgment of an end's run: it refuses the request with ErrEndOutdated unless run is the
-// claim's run in tree at generation. next also takes the generation after run's: a start in flight that an end cut can
-// write it after the cut, and that start was the end's run when the end cut it.
+// claim's run in tree at generation, or, for a close, the claim's run in tree. next also takes the generation after
+// run's: a start in flight that an end cut can write it after the cut, and that start was the end's run when the end
+// cut it.
 func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool) error {
-	if run.kind != runOf {
+	if run.kind != runOf && run.kind != runInTree {
 		return nil
 	}
 	var why string
 	switch {
 	case tree != run.tree:
 		why = fmt.Sprintf("it was decided on the claim in tree %s, and the claim is in tree %s", run.tree, tree)
-	case generation != run.generation && (!next || generation != run.generation+1):
+	case run.kind == runOf && generation != run.generation && (!next || generation != run.generation+1):
 		why = fmt.Sprintf("it was decided on process generation %d, and the claim is at generation %d", run.generation, generation)
 	default:
 		return nil
@@ -85,8 +95,11 @@ func endOutdated(request string, run endRun, state ClaimState, tree string, gene
 
 // endRunOf is the request name and the run an end names, and the zero endRun for any other event.
 func endRunOf(ev Event) (string, endRun) {
-	if end, ok := ev.(RequestEnd); ok {
-		return "end", end.run
+	switch named := ev.(type) {
+	case RequestEnd:
+		return "end", named.run
+	case RequestTreeClose:
+		return "close", named.run
 	}
 	return "", endRun{}
 }
