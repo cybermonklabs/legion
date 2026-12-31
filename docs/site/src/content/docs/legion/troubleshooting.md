@@ -947,15 +947,14 @@ The operator files the daemon defect, including the claim, its two log lines, SQ
 The notice tells the operator where to find those lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
-controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
-`tick` is (`workflow: the controller whose program the memory guard ended is told why`). The
-notice names the program by its executable, with none of its arguments, and its pid, the memory
-it held, the pod's reading and the pod's limit. The controller's session and the pod's other
-processes go on; nothing is held. Each kill is a notice of its own, and a report the launcher
-sends twice is still one notice. The notice's own reason tells the controller what to do: not to
-run the same program again unchanged, but to bound its output or send heavy work where the
-deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
+daemon writes one line of that kill in its log
+(`workflow: the memory guard ended a program of the controller`), and the controller gets no
+notice of it. The line names the program by its executable, with none of its arguments, and its
+pid, the memory it held, the pod's reading and the pod's limit. The controller's session and the
+pod's other processes go on; nothing is held. Each kill is a line of its own, and a report the
+launcher sends twice is still one line. The command that was ended fails in the turn that ran it.
+An `eval` cell of the controller that answered `Kernel died during execution` or
+`kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
@@ -1386,8 +1385,8 @@ starts registers on this daemon's contract and reports ready, so the issue's pha
 whole of the refusal.
 
 Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
-a pod update round, never of a refresh.
+refresh that is not finishing, and the notice of a stalled round that the issue's architect gets
+is of a pod update round, never of a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.

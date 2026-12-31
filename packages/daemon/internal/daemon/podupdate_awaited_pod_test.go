@@ -154,8 +154,8 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue received an unexpected message after replacement: %q", messages)
 	}
-	if notices := rig.notices(); len(notices) > 0 {
-		t.Errorf("the controller was told %+v, want nothing: the round ended before its bound", notices)
+	if notices := rig.stallNotices(); len(notices) > 0 {
+		t.Errorf("the issue's architect was told %+v, want nothing: the round ended before its bound", notices)
 	}
 }
 
