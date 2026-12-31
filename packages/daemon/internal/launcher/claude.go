@@ -865,6 +865,39 @@ func (k *claudeKeeper) save(ctx context.Context) {
 	k.take(current)
 }
 
+// saveBrought saves at once the conversation that the start brought from another home of the program, before the
+// agent runs. The claim names the file that it came from until the agent registers, and only a running agent
+// registers: so the session database holds the conversation before the claim names no other copy of it.
+func (k *claudeKeeper) saveBrought(parent context.Context) error {
+	if k == nil {
+		return errors.New("no keeper saves this start's conversation")
+	}
+	ctx, cancel := context.WithTimeout(parent, saveTimeout)
+	defer cancel()
+	k.save(ctx)
+	switch {
+	case k.stale:
+		return errors.New("the keeper of this generation no longer holds its claim")
+	case k.transcript.path == "":
+		return errors.New("the keeper finds no file of the conversation")
+	}
+	info, err := rolefile.StatFile(k.transcript.path)
+	if err != nil {
+		return err
+	}
+	if err := k.connect(ctx); err != nil {
+		return err
+	}
+	saved, _, err := k.readRow(ctx, k.transcript.path)
+	if err != nil {
+		return err
+	}
+	if int64(len(saved)) < info.Size() {
+		return fmt.Errorf("the session database holds %d of the %d bytes of %s", len(saved), info.Size(), k.transcript.path)
+	}
+	return nil
+}
+
 func (k *claudeKeeper) holdsClaim(ctx context.Context) error {
 	if err := k.connect(ctx); err != nil {
 		return err

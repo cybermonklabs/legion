@@ -30,8 +30,8 @@ func (r *Runtime) guardSessionVolumeReap(ctx context.Context, s *sandbox) error 
 }
 
 // guardCodexConversation refuses the start of one role that would replace the issue's volume while it holds the only
-// copy of another claim's Codex conversation. A claim names the file for as long as that is so: once the pod's
-// launcher runs Codex, the conversation is in the session database and the claim names none.
+// copy of another claim's Codex conversation. A claim names the file for as long as that is so: the pod's launcher
+// saves the conversation in the session database before Codex runs, and the claim names no file once Codex registers.
 func (r *Runtime) guardCodexConversation(ctx context.Context, s *sandbox, issue string, own claim.Token) error {
 	if !ownsKeptVolume(s) {
 		return nil

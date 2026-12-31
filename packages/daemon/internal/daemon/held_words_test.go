@@ -207,6 +207,34 @@ func TestAHeldMessageThatGoesOverEnvoyTellsItsNewsOnce(t *testing.T) {
 	}
 }
 
+// The claim retires a held message in a transaction after the one that stores it for Envoy. A daemon that ends
+// between the two stores it again at its next pass, and the agent must still get it once.
+func TestAHeldMessageThatGoesOverEnvoyIsStoredOnceWhenItsRetirementWasLost(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	runner := &outbox{pool: st.Pool(), records: record.NewStore(), now: time.Now, log: quietLogger()}
+	implementer := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Role: claim.RoleImplementer}
+	tester := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleTester), Issue: custodyTestIssue, Role: claim.RoleTester}
+	for i, tc := range []struct {
+		claim    supervise.Claim
+		delivery string
+		want     int
+	}{
+		{implementer, "held-once", 1},
+		{implementer, "held-once", 1},
+		{implementer, "held-later", 2},
+		{tester, "held-once", 3},
+	} {
+		if err := runner.tellHeld(ctx, tc.claim, supervise.Delivery{ID: tc.delivery}, "Keep these exact words."); err != nil {
+			t.Fatal(err)
+		}
+		if queued := agentMessages(t, st.Pool()); len(queued) != tc.want {
+			t.Fatalf("after pass %d (%s, %s) the messages to the agents are %v, want %d", i+1, tc.claim.Role, tc.delivery, queued, tc.want)
+		}
+	}
+}
+
 func agentMessages(t *testing.T, pool *store.Pool) []int64 {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select id from outbox where kind = $1 order by id", record.OutboxKindAgentMessage)

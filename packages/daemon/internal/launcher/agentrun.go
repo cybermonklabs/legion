@@ -813,6 +813,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
+	if file := command.Agent.ConversationFile; file != "" {
+		if err := active.keeper.saveBrought(life); err != nil {
+			return fmt.Errorf("save the conversation that this start brought from %s before the agent runs: %w", file, err)
+		}
+	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true

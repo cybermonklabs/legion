@@ -174,6 +174,28 @@ func TestCodexGetsItsModelAndItsConversationFromTheOrder(t *testing.T) {
 	}
 }
 
+// A start that brought a Codex conversation from another home runs no agent while the conversation is not saved:
+// a running agent registers, and then its claim names no copy on the disk.
+func TestACodexStartThatCannotSaveTheConversationItBroughtRunsNoAgent(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
+	old := filepath.Join(state, codexHomeDir, "claim", "1", "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+	write(t, old, "{}\n", time.Now())
+	order := command.Agent
+	order.Program, order.Conversation, order.ConversationFile = shimwire.AgentProgramCodex, codexThread, old
+	order.ModelGateway = &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"}
+	ran := false
+	m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+		ran = true
+		return nil
+	}
+	err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})
+	if err == nil || !strings.Contains(err.Error(), "save the conversation that this start brought from "+old) || ran {
+		t.Errorf("a start whose conversation no keeper saves: %v, and the agent ran: %t; want a refusal before the agent", err, ran)
+	}
+}
+
 // The file that the role reads names the session database as the role sees it. The launcher reaches it by
 // its own URL of the generation's proxy.
 func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
