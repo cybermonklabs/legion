@@ -69,7 +69,6 @@ import {
   MarginSlotProvider,
   useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
-import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -613,7 +612,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
-  useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",
