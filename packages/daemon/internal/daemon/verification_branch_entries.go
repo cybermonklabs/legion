@@ -17,13 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	tasks := nonmergingIssueBranches(snapshot)
 	if len(tasks) == 0 {
 		return nil
 	}
 	w := q.work
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil {
 		return err
 	}

@@ -94,7 +94,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}, decisionsFence),
 			fenced(docsStep{
 				name: "the decisions document's tie rows", order: docsProjectionStep, names: "the decisions document's block nodes",
-				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowDropStatement,
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
@@ -217,7 +217,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}
 			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, "decisions", agentOfTheReleaseBefore,
-				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n")
+				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database of dispatch://CORE-1.\n")
 			for document, refKey := range map[string]*string{spec: &specRefKey, decisions: &decisionsRefKey} {
 				if err := r.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(refKey); err != nil {
 					t.Fatalf("read the ref_key of %s: %v", document, err)

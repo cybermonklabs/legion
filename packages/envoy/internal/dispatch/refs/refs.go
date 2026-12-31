@@ -65,6 +65,7 @@ type Replacement struct {
 	insertedAt       *time.Time
 	stored           map[Target]struct{}
 	changed          []Target
+	dropped          []Target
 	held             []Target
 	forms            bool
 }
@@ -116,12 +117,13 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
+	dropped := slices.Clone(changed)
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -138,7 +140,7 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
-	r.queueClear(b)
+	r.queueDropped(b)
 	r.queueInsert(b, r.kinds, r.ids)
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
@@ -165,7 +167,7 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
 		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
 	}
-	r.queueClear(b)
+	r.queueDropped(b)
 	r.queueInsert(b, keptKinds, keptIDs)
 	if len(newKinds) > 0 {
 		b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
@@ -188,15 +190,21 @@ const insertReferencesWithExcerptsStatement = `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
-func (r Replacement) queueClear(b *store.WriteBatch) {
-	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+func (r Replacement) queueDropped(b *store.WriteBatch) {
+	var kinds []string
+	ids := make(map[string][]string)
+	for _, target := range r.dropped {
+		if _, listed := ids[target.Kind]; !listed {
+			kinds = append(kinds, target.Kind)
+		}
+		ids[target.Kind] = append(ids[target.Kind], target.ID)
+	}
+	for _, kind := range kinds {
+		b.Queue("clear references", `
+			delete from refs
+			where from_kind = $1 and from_id = $2 and to_kind = $3 and to_id = any($4::text[])
+		`, r.fromKind, r.fromID, kind, ids[kind])
+	}
 }
 
 func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
