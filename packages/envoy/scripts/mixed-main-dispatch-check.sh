@@ -140,14 +140,38 @@ for version in ('v1', 'v2'):
     print(f'{version}: access account admitted; live full kind and legacy timestamp observed')
 PY
 
-mkdir "$work/home" "$work/run" "$work/keys" "$work/signins"
-trade_env=(PATH="$PATH" HOME="$work/home" XDG_RUNTIME_DIR="$work/run" AGENT_SECRETS_URL="$broker_url"
+stack_dir=$(banner_value DEV_STACK_DIR)
+[[ -x "$stack_dir/bin/agent-secrets" ]]
+mkdir "$work/home" "$work/run" "$work/keys" "$work/signins" "$work/client-state"
+trade_env=(PATH="$stack_dir/bin:$PATH" HOME="$work/home" XDG_RUNTIME_DIR="$work/run"
+  XDG_STATE_HOME="$work/client-state" AGENT_SECRETS_URL="$broker_url"
   AGENT_SECRETS_KEY_DIR="$work/keys" AGENT_SECRETS_SIGNIN_DIR="$work/signins" AGENT_SECRETS_HELPER_SOCK=
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes AGENT_SECRETS_SESSION="$(banner_value DEV_STACK_PRIV_SESSION)"
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$(banner_value DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE)"
   AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$(banner_value AGENT_SECRETS_ACCOUNT_TOKEN_FILE)")
 trade() { env -i "${trade_env[@]}" "$bun_bin" "$root/packages/cipher-client/scripts/print-trade.ts"; }
-trade >"$work/live.json" 2>"$work/live.err" || { echo 'The healthy mixed-version token trade failed' >&2; exit 1; }
+live_status=0
+trade >"$work/live.json" 2>"$work/live.err" || live_status=$?
+if ((live_status != 0)); then
+  printf 'The healthy mixed-version token trade failed with exit %s\n' "$live_status" >&2
+  python3 - "$work/live.err" "$(banner_value DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE)" \
+    "$(banner_value AGENT_SECRETS_ACCOUNT_TOKEN_FILE)" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+text = Path(sys.argv[1]).read_text(errors='replace')
+for token_file in sys.argv[2:]:
+    token = Path(token_file).read_text().strip()
+    if token:
+        text = text.replace(token, '[redacted]')
+text = re.sub(r'(?i)Bearer\s+\S+|[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}', '[redacted]', text)
+for line in text.splitlines():
+    if line.startswith(('print-trade:', 'error:')):
+        print(line[:350], file=sys.stderr)
+PY
+  exit 1
+fi
 jq -e --arg person "$person" --arg project "$project" \
   '.active and .person == $person and .project_scope == "named" and .projects == [$project]' "$work/live.json" >/dev/null
 kept_count=$(pg_url_run "$broker_db_url" psql -qAt -v ON_ERROR_STOP=1 -v "person=$person" <<'SQL'
