@@ -1,0 +1,5 @@
+kind: Fixed
+body: Two overlapping reads of a repository's default branch no longer drop a good answer or let an older answer replace a newer one.
+time: 2026-12-30T16:12:51Z
+custom:
+    Issue: INFRA-10385
