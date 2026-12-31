@@ -7,13 +7,15 @@ type StagingHoldReader interface {
 	StagingUnitHold(context.Context, string, []Member) (StagingHold, error)
 	StagingCooldown(context.Context, string, []Member) (StagingCooldown, error)
 	StagingUnitCooldown(context.Context, string, []Member) (StagingCooldown, error)
+	StagingMemberCooldown(context.Context, string, Member) (StagingCooldown, error)
 }
 
 type StagingMemberHold struct {
-	Members  []Member
-	History  StagingHold
-	Whole    bool
-	Cooldown StagingCooldown
+	Members   []Member
+	History   StagingHold
+	Whole     bool
+	OneMember bool
+	Cooldown  StagingCooldown
 }
 
 func (h StagingMemberHold) blocks(base string, cooldowns bool) bool {
@@ -67,6 +69,15 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 			}
 		}
 	}
+	for _, m := range members {
+		cooldown, err := source.StagingMemberCooldown(ctx, repo, m)
+		if err != nil {
+			return nil, err
+		}
+		if cooldown.Active {
+			holds = append(holds, StagingMemberHold{Members: []Member{m}, Cooldown: cooldown, OneMember: true})
+		}
+	}
 	return holds, nil
 }
 
@@ -92,19 +103,31 @@ func splitByStagingHolds(members []Member, base string, holds []StagingMemberHol
 			return nil, blocked
 		}
 	}
-	var blocked map[int]StagingMemberHold
+	blocked := map[int]StagingMemberHold{}
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
-			if h.Whole || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
+			if h.Whole || h.OneMember || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
-			}
-			if blocked == nil {
-				blocked = map[int]StagingMemberHold{}
 			}
 			for _, m := range unit {
 				blocked[m.Number] = h
 			}
 			break
+		}
+	}
+	for _, m := range members {
+		if _, held := blocked[m.Number]; held {
+			continue
+		}
+		if h, held := blocked[m.Lower]; held {
+			blocked[m.Number] = h
+			continue
+		}
+		for _, h := range holds {
+			if h.OneMember && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, []Member{m}) {
+				blocked[m.Number] = h
+				break
+			}
 		}
 	}
 	if len(blocked) == 0 {

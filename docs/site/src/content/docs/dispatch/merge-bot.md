@@ -656,13 +656,14 @@ database `ended_at`. A different latest terminal verdict resets the next level t
 different heads have a different key. Expired cooldowns permit another attempt; changing a
 staging ID alone does not reset the level.
 
-One-unit cooldowns can omit their unit from a larger proposal. An exact whole-group cooldown
-defers that matching candidate without consuming its half ordinal. The next half read can select
-it after expiry. The issue notice includes the database-derived retry deadline; the current
-staging API schema does not expose that deadline.
+Each member of such an ending waits out its cooldown at its head, in any larger proposal too.
+The bot leaves the member out, with every layer stacked on it, and stages the other members. A
+cooldown that holds every member of a candidate defers it without consuming its half ordinal.
+The next half read can select it after expiry. The issue notice includes the database-derived
+retry deadline; the current staging API schema does not expose that deadline.
 
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
-[StagingCooldown and StagingUnitCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
+[StagingCooldown, StagingUnitCooldown and StagingMemberCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
 If the latest group records a built member as held or draft, or still-current readiness fails
 at the end, the staging ends `not_ready` and writes no failure exclusion. The staging loop has no

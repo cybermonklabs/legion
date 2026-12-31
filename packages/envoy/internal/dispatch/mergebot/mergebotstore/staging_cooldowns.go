@@ -16,14 +16,11 @@ const stagingCooldownSelect = `select s.verdict,` + stagingCooldownUntil + `,` +
 const stagingCooldownOrder = ` order by s.ended_at desc,s.id desc limit 1`
 const stagingCooldownQuery = stagingCooldownSelect + stagingCooldownMatch + stagingCooldownOrder
 const stagingUnitCooldownQuery = stagingCooldownSelect + stagingCooldownMatch + ` and s.unit_count=1` + stagingCooldownOrder
+const stagingMemberCooldownQuery = stagingCooldownSelect + ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null and s.verdict=any($4::text[])
+ and s.members @> jsonb_build_array(jsonb_build_object('number',$2::int,'head',$3::text)) order by 2 desc limit 1`
 
-func readStagingCooldown(ctx context.Context, q stagingQuerier, repo string, members []mergebot.Member, unitOnly bool) (mergebot.StagingCooldown, error) {
-	numbers, heads := stagingHeadKeys(members)
-	query := stagingCooldownQuery
-	if unitOnly {
-		query = stagingUnitCooldownQuery
-	}
-	rows, err := q.Query(ctx, query, repo, numbers, heads)
+func readStagingCooldown(ctx context.Context, q stagingQuerier, query string, args ...any) (mergebot.StagingCooldown, error) {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return mergebot.StagingCooldown{}, err
 	}
@@ -42,16 +39,28 @@ func readStagingCooldown(ctx context.Context, q stagingQuerier, repo string, mem
 	return cooldown, nil
 }
 func (r holdReader) StagingCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
-	return readStagingCooldown(ctx, r.q, repo, members, false)
+	numbers, heads := stagingHeadKeys(members)
+	return readStagingCooldown(ctx, r.q, stagingCooldownQuery, repo, numbers, heads)
 }
 func (r holdReader) StagingUnitCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
-	return readStagingCooldown(ctx, r.q, repo, members, true)
+	numbers, heads := stagingHeadKeys(members)
+	return readStagingCooldown(ctx, r.q, stagingUnitCooldownQuery, repo, numbers, heads)
+}
+
+func (r holdReader) StagingMemberCooldown(ctx context.Context, repo string, m mergebot.Member) (mergebot.StagingCooldown, error) {
+	return readStagingCooldown(ctx, r.q, stagingMemberCooldownQuery, repo, m.Number, m.Head, []string{string(mergebot.StagingStalled), string(mergebot.StagingCancelledThrice)})
 }
 func (s *Store) StagingCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
 	return (holdReader{s.pool}).StagingCooldown(ctx, repo, members)
 }
 func (s *Store) StagingUnitCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
 	return (holdReader{s.pool}).StagingUnitCooldown(ctx, repo, members)
+}
+
+// StagingMemberCooldown reads the latest retry deadline of the stalled or thrice-cancelled
+// stagings that held m at its head, whatever else each of them held.
+func (s *Store) StagingMemberCooldown(ctx context.Context, repo string, m mergebot.Member) (mergebot.StagingCooldown, error) {
+	return (holdReader{s.pool}).StagingMemberCooldown(ctx, repo, m)
 }
 
 func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (int, error) {
