@@ -261,43 +261,6 @@ func keyOf(fn *ast.FuncDecl) writerKey {
 	return k
 }
 
-func ordinaryGradeForwarder(dir string, fn *ast.FuncDecl) bool {
-	return dir == apiDir && fn != nil && keyOf(fn) == (writerKey{"server", "ordinaryGradeGitHub"})
-}
-
-func ordinaryGradeForwardStatus(call *ast.CallExpr) bool {
-	write, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || write.Sel.Name != "WriteHeader" || len(call.Args) != 1 {
-		return false
-	}
-	status, ok := call.Args[0].(*ast.SelectorExpr)
-	if !ok || status.Sel.Name != "Status" {
-		return false
-	}
-	answer, ok := status.X.(*ast.Ident)
-	if !ok || answer.Obj == nil {
-		return false
-	}
-	binding, ok := answer.Obj.Decl.(*ast.AssignStmt)
-	if !ok || binding.Tok != token.DEFINE || len(binding.Lhs) != 2 || len(binding.Rhs) != 1 {
-		return false
-	}
-	first, ok := binding.Lhs[0].(*ast.Ident)
-	if !ok || first.Obj != answer.Obj {
-		return false
-	}
-	forward, ok := binding.Rhs[0].(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	source, ok := forward.Fun.(*ast.SelectorExpr)
-	if !ok || source.Sel.Name != "Forward" {
-		return false
-	}
-	reader, ok := source.X.(*ast.Ident)
-	return ok && reader.Name == "reader"
-}
-
 func (w *writes) check() []string {
 	dir := w.src.dir
 	for _, table := range []struct {
@@ -319,9 +282,6 @@ func (w *writes) check() []string {
 	for _, c := range w.calls {
 		status, ok := w.rawWrite(c.call, c.scope)
 		if !ok || w.skipped[c.fn] {
-			continue
-		}
-		if ordinaryGradeForwarder(dir, c.fn) && ordinaryGradeForwardStatus(c.call) {
 			continue
 		}
 		w.status(status, c.scope, write{what: w.src.text(c.call.Fun), at: w.src.at(c.call)})

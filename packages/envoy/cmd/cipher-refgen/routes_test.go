@@ -766,6 +766,7 @@ type Response struct{}
 }
 
 func TestReadRoutesResolvesSharedConstantPatterns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		declaration string
 		wantError   bool
@@ -802,6 +803,7 @@ func routes() []apiRoute {
 }
 
 func TestJSONResponseArrayDocumentsVisibleFields(t *testing.T) {
+	t.Parallel()
 	g, err := newGraph(writeTree(t, map[string]string{
 		apiDir + "/api.go": `package api
 

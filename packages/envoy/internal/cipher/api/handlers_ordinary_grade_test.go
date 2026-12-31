@@ -6,6 +6,7 @@ import (
 )
 
 func TestOrdinaryGradeRoutesRequireProofAndRefuseAnUnconfiguredBackend(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	const installs = "/v1/linux/ordinary/installs"

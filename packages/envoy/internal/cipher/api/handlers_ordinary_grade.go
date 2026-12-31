@@ -175,27 +175,50 @@ type OrdinaryGradeDeferred struct {
 	PendingGrade ordinarygrade.PendingGrade `json:"pending_grade"`
 }
 
+// The operations the ordinary grade routes name in the "broker: <operation> failed" line of a 503.
+const (
+	ordinaryGradeAdmitOp   = "admit an ordinary grade installation"
+	ordinaryGradeRosterOp  = "list the ordinary grade installations"
+	ordinaryGradeResumeOp  = "resume an ordinary grade observation"
+	ordinaryGradeRunsOp    = "read an ordinary grade observation's runs"
+	ordinaryGradeForwardOp = "forward an ordinary grade read to GitHub"
+	ordinaryGradeImportOp  = "record an ordinary grade import"
+	ordinaryGradeRetireOp  = "retire an ordinary grade installation"
+)
+
+// errOrdinaryGradesUnconfigured is the cause an ordinary grade route logs on a broker that serves
+// no ordinary grades.
+var errOrdinaryGradesUnconfigured = errors.New("this broker serves no ordinary grades (BROKER_ORDINARY_GRADE_CONFIG_FILE)")
+
+// errOrdinaryGradeNoRunHints is the cause the runs route logs for a read that answered no list.
+var errOrdinaryGradeNoRunHints = errors.New("the ordinary grade run read answered no list")
+
 // ordinaryGradeRosterError answers a roster that could not be built. A refusal or a missing rate
 // allowance answers as any read does. Any other failure is the broker's own store failing, so
 // the population is unknown. A store read with no admission is not an error: it is an empty roster.
+// Each 503 logs err (logUnavailable).
 func ordinaryGradeRosterError(w http.ResponseWriter, err error) {
 	var refusal *store.OrdinaryGradeBudgetError
 	if errors.As(err, &refusal) || errors.Is(err, ordinarygrade.ErrForwardDenied) || errors.Is(err, ordinarygrade.ErrInstallUnverified) ||
 		errors.Is(err, ordinarygrade.ErrForwardUnknown) {
-		ordinaryGradeError(w, err)
+		ordinaryGradeError(w, ordinaryGradeRosterOp, err)
 		return
 	}
+	logUnavailable(ordinaryGradeRosterOp, err)
 	writeError(w, http.StatusServiceUnavailable, "population_unknown", "the broker could not read its ordinary grade admissions")
 }
 
-func ordinaryGradeUnavailable(w http.ResponseWriter) {
+// ordinaryGradeUnavailable answers 503 install_unverified, whose words name no cause, and logs the
+// cause err of op, as every 503 does (logUnavailable).
+func ordinaryGradeUnavailable(w http.ResponseWriter, op string, err error) {
+	logUnavailable(op, err)
 	writeError(w, http.StatusServiceUnavailable, "install_unverified", "ordinary grade evidence is unavailable")
 }
 
 func (s *server) admitOrdinaryGrade(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
 	deps := s.deps.OrdinaryGrades
 	if deps == nil || deps.Installer == nil {
-		ordinaryGradeUnavailable(w)
+		ordinaryGradeUnavailable(w, ordinaryGradeAdmitOp, errOrdinaryGradesUnconfigured)
 		return
 	}
 	if r.URL.RawQuery != "" {
@@ -211,13 +234,13 @@ func (s *server) admitOrdinaryGrade(w http.ResponseWriter, r *http.Request, who 
 	var admission ordinaryGradeAdmissionResponse
 	admission, err = deps.Installer.Admit(r.Context(), actor, install)
 	if err != nil {
-		ordinaryGradeError(w, err)
+		ordinaryGradeError(w, ordinaryGradeAdmitOp, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, admission)
 }
 
-func (s *server) ordinaryGradeReader(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) (OrdinaryGradeReads, bool) {
+func (s *server) ordinaryGradeReader(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal, op string) (OrdinaryGradeReads, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -226,7 +249,7 @@ func (s *server) ordinaryGradeReader(w http.ResponseWriter, r *http.Request, who
 	}
 	deps := s.deps.OrdinaryGrades
 	if deps == nil || deps.Reads == nil || deps.Writer.Service == "" || deps.Writer.Issuer == "" || deps.Writer.Subject == "" {
-		ordinaryGradeUnavailable(w)
+		ordinaryGradeUnavailable(w, op, errOrdinaryGradesUnconfigured)
 		return nil, false
 	}
 	if !ordinaryGradeWriterMatches(deps.Writer, who) {
@@ -246,7 +269,7 @@ func (s *server) acknowledgeOrdinaryGradeImport(w http.ResponseWriter, r *http.R
 	w.Header().Set("Cache-Control", "no-store")
 	deps := s.deps.OrdinaryGrades
 	if deps == nil || deps.Imports == nil || deps.Writer.Service == "" || deps.Writer.Issuer == "" || deps.Writer.Subject == "" {
-		ordinaryGradeUnavailable(w)
+		ordinaryGradeUnavailable(w, ordinaryGradeImportOp, errOrdinaryGradesUnconfigured)
 		return
 	}
 	if !ordinaryGradeWriterMatches(deps.Writer, who) {
@@ -272,7 +295,7 @@ func (s *server) acknowledgeOrdinaryGradeImport(w http.ResponseWriter, r *http.R
 		return
 	}
 	if err != nil {
-		ordinaryGradeError(w, err)
+		ordinaryGradeError(w, ordinaryGradeImportOp, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -282,7 +305,7 @@ func (s *server) retireOrdinaryGradeInstall(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-store")
 	deps := s.deps.OrdinaryGrades
 	if deps == nil || deps.Retirements == nil || deps.Writer.Service == "" || deps.Writer.Issuer == "" || deps.Writer.Subject == "" {
-		ordinaryGradeUnavailable(w)
+		ordinaryGradeUnavailable(w, ordinaryGradeRetireOp, errOrdinaryGradesUnconfigured)
 		return
 	}
 	if !ordinaryGradeWriterMatches(deps.Writer, who) {
@@ -296,14 +319,18 @@ func (s *server) retireOrdinaryGradeInstall(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := deps.Retirements.RetireInstall(r.Context(), admission); err != nil {
-		ordinaryGradeError(w, err)
+		ordinaryGradeError(w, ordinaryGradeRetireOp, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) ordinaryGradeInstalls(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
-	reader, ok := s.ordinaryGradeReader(w, r, who)
+	op := ordinaryGradeRosterOp
+	if r.URL.RawQuery != "" {
+		op = ordinaryGradeResumeOp
+	}
+	reader, ok := s.ordinaryGradeReader(w, r, who, op)
 	if !ok {
 		return
 	}
@@ -331,12 +358,12 @@ func (s *server) resumeOrdinaryGrade(w http.ResponseWriter, r *http.Request) {
 	}
 	continuations := s.deps.OrdinaryGrades.Continuations
 	if continuations == nil {
-		ordinaryGradeUnavailable(w)
+		ordinaryGradeUnavailable(w, ordinaryGradeResumeOp, errOrdinaryGradesUnconfigured)
 		return
 	}
 	closed, err := continuations.ResumeOrdinaryGradeObservation(r.Context(), admission, observation, previous)
 	if err != nil {
-		ordinaryGradeError(w, err)
+		ordinaryGradeError(w, ordinaryGradeResumeOp, err)
 		return
 	}
 	coordinate := func(push ordinarygrade.ForwardPush, position int64) ordinaryGradeCoordinate {
@@ -348,7 +375,7 @@ func (s *server) resumeOrdinaryGrade(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) ordinaryGradeRuns(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
-	reader, ok := s.ordinaryGradeReader(w, r, who)
+	reader, ok := s.ordinaryGradeReader(w, r, who, ordinaryGradeRunsOp)
 	if !ok {
 		return
 	}
@@ -361,15 +388,21 @@ func (s *server) ordinaryGradeRuns(w http.ResponseWriter, r *http.Request, who r
 	}
 	var hints ordinaryGradeRunHints
 	hints, err = reader.Runs(r.Context(), r.PathValue("admission"), r.PathValue("observation"), start.UTC(), end.UTC())
-	if err != nil || hints == nil {
-		ordinaryGradeError(w, err)
+	if err == nil && hints == nil {
+		err = errOrdinaryGradeNoRunHints
+	}
+	if err != nil {
+		ordinaryGradeError(w, ordinaryGradeRunsOp, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, hints)
 }
 
+// ordinaryGradeGitHub answers a permitted read with GitHub's answer as GitHub gave it
+// (writeCarried), with the headers the writer reads: GitHub's 404 of a deleted ref and its 410 of
+// an expired archive are GitHub's answers, and no refusal of the broker.
 func (s *server) ordinaryGradeGitHub(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
-	reader, ok := s.ordinaryGradeReader(w, r, who)
+	reader, ok := s.ordinaryGradeReader(w, r, who, ordinaryGradeForwardOp)
 	if !ok {
 		return
 	}
@@ -377,27 +410,29 @@ func (s *server) ordinaryGradeGitHub(w http.ResponseWriter, r *http.Request, who
 	prefix := ordinaryInstallRoute + "/" + url.PathEscape(admission) + "/observations/" + url.PathEscape(observation) + "/github"
 	target, ok := strings.CutPrefix(r.RequestURI, prefix)
 	if !ok || !strings.HasPrefix(target, "/repos/") {
-		ordinaryGradeError(w, ordinarygrade.ErrForwardDenied)
+		ordinaryGradeError(w, ordinaryGradeForwardOp, ordinarygrade.ErrForwardDenied)
 		return
 	}
 	answer, err := reader.Forward(r.Context(), admission, observation, target)
 	if err != nil {
-		ordinaryGradeError(w, err)
+		ordinaryGradeError(w, ordinaryGradeForwardOp, err)
 		return
 	}
+	header := http.Header{}
 	for _, name := range []string{"Content-Type", "Link", "X-RateLimit-Remaining"} {
 		if value := answer.Header.Get(name); value != "" {
-			w.Header().Set(name, value)
+			header.Set(name, value)
 		}
 	}
-	w.WriteHeader(answer.Status)
-	_, _ = w.Write(answer.Body)
+	writeCarried(w, answer.Status, header, answer.Body)
 }
 
-func ordinaryGradeError(w http.ResponseWriter, err error) {
+// ordinaryGradeError answers err, the failure of op: 403 for a refusal, and otherwise 503, which
+// logs err (ordinaryGradeUnavailable).
+func ordinaryGradeError(w http.ResponseWriter, op string, err error) {
 	if errors.Is(err, ordinarygrade.ErrForwardDenied) || errors.Is(err, ordinarygrade.ErrInstallUnverified) {
 		writeError(w, http.StatusForbidden, "install_unverified", "ordinary grade scope is unverified")
 		return
 	}
-	ordinaryGradeUnavailable(w)
+	ordinaryGradeUnavailable(w, op, err)
 }

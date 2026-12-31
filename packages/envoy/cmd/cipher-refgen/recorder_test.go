@@ -345,52 +345,6 @@ func TestARefusalIsWrittenOnlyThroughARegisteredWriter(t *testing.T) {
 	}
 }
 
-func TestOrdinaryGitHubForwardingKeepsBrokerRefusals(t *testing.T) {
-	const file = apiDir + "/ordinary.go"
-	const handler = `package api
-
-import "net/http"
-
-type server struct{ reader ordinaryGradeReads }
-
-func (s *server) ordinaryGradeGitHub(w http.ResponseWriter, r *http.Request) {
-	reader := s.reader
-	answer, err := reader.Forward(r.Context(), "admission", "observation", r.URL.Path)
-	if err != nil {
-		writeError(w, http.StatusForbidden, "install_unverified", "ordinary grade scope is unverified")
-		return
-	}
-	w.WriteHeader(answer.Status)
-	_, _ = w.Write(answer.Body)
-}
-`
-	tree := maps.Clone(refusalBase)
-	tree[file] = handler
-	root := writeTree(t, tree)
-	g, err := newGraph(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const path = "/v1/linux/ordinary/installs/{admission}/observations/{observation}/github/{path...}"
-	got, err := g.handlerOutcomes(route{Method: "GET", Pattern: path, Handler: "ordinaryGradeGitHub", Dir: apiDir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []answer{{Status: 403, Code: "install_unverified", Messages: []string{"ordinary grade scope is unverified"}}}
-	if !slices.EqualFunc(answers(got), want, answerEqual) {
-		t.Errorf("forwarded route's broker outcomes = %+v, want %+v", got, want)
-	}
-	if err := checkRefusalWrites(root); err != nil {
-		t.Errorf("the checked GitHub forward is refused: %v", err)
-	}
-	tree[file] = strings.Replace(handler, "w.WriteHeader(answer.Status)", "w.WriteHeader(http.StatusNotFound)\n\tw.WriteHeader(answer.Status)", 1)
-	err = checkRefusalWrites(writeTree(t, tree))
-	wantProblem := lineOf(t, tree, file, "w.WriteHeader(http.StatusNotFound)") + "w.WriteHeader writes 404 outside a registered writer"
-	if err == nil || !strings.HasPrefix(err.Error(), wantProblem) || strings.Contains(err.Error(), "\n") {
-		t.Errorf("a local raw refusal beside the GitHub forward = %v, want %q", err, wantProblem)
-	}
-}
-
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()

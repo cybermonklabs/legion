@@ -43,16 +43,18 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // registered once NewCurrent has, after NewStoreReads, whose counter the first load already
 // counts through. The labels are store metadata the owners write, never a caller's text, and
 // never a value. A store id in private is the broker's own credential, which the policy never
-// serves to a caller (the ordinary grades' GitHub App secret, which carries no owner tag): the
-// gauge leaves it out, so it does not read as a fault to fix.
+// serves to a caller (the ordinary grades' GitHub App secret), and which carries no owner tag: the
+// gauge leaves it out while the policy refuses it for that alone (ReasonOwnerTagMissing), so the
+// expected refusal does not read as a fault to fix, and counts it for any other reason, such as an
+// owner tag that names nobody or a name two secrets hold, as it counts every secret.
 func NewUnservableSecrets(r *metrics.Registry, c *Current, private ...string) {
 	r.NewGaugeSetFunc("broker_unservable_secrets",
-		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed). The broker's own credentials are left out.",
+		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed). The broker's own credentials are left out while their missing owner tag is their one refusal.",
 		func() []metrics.GaugeSample {
 			refused := c.Get().Refused
 			samples := make([]metrics.GaugeSample, 0, len(refused))
 			for id, refusal := range refused {
-				if slices.Contains(private, id) {
+				if refusal.Reason == ReasonOwnerTagMissing && slices.Contains(private, id) {
 					continue
 				}
 				samples = append(samples, metrics.GaugeSample{

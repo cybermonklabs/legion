@@ -164,6 +164,7 @@ func ordinaryGradeTestRate(remaining string) http.Header {
 }
 
 func TestOrdinaryGradeTransportRefusesWithoutUpstream(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	p := f.permit(transportActivity)
 	roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -196,6 +197,7 @@ func TestOrdinaryGradeTransportRefusesWithoutUpstream(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportSettlesAnExpiredReservationWithoutForwarding(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	deadline := time.Now().Add(-time.Second)
 	budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{deadline}}
@@ -211,6 +213,7 @@ func TestOrdinaryGradeTransportSettlesAnExpiredReservationWithoutForwarding(t *t
 }
 
 func TestOrdinaryGradeTransportAdvancesAuthorizedActivity(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	permit := f.permit(transportActivity)
 	deadline := time.Now().Add(time.Minute)
@@ -251,6 +254,7 @@ func TestOrdinaryGradeTransportAdvancesAuthorizedActivity(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportDownloadUsesTwoDebits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		githubReading string
@@ -326,6 +330,7 @@ func TestOrdinaryGradeTransportDownloadUsesTwoDebits(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportRefusesUnvalidatedDownloads(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		locations      []string
@@ -379,6 +384,7 @@ func TestOrdinaryGradeTransportRefusesUnvalidatedDownloads(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportSettlesAfterBodyCancellation(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -414,6 +420,7 @@ func TestOrdinaryGradeTransportSettlesAfterBodyCancellation(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportRedactsFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		download     bool
@@ -469,6 +476,7 @@ func TestOrdinaryGradeTransportRedactsFailures(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportRetriesOnlySettlement(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	deadline := time.Now().Add(time.Minute)
 	budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{deadline}}
@@ -499,6 +507,7 @@ func TestOrdinaryGradeTransportRetriesOnlySettlement(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportRejectsOversizeSuccess(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	p := f.permit(transportActivity)
 	const overJSONLimit = (4 << 20) + 1
@@ -529,6 +538,7 @@ func TestOrdinaryGradeTransportRejectsOversizeSuccess(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportSettlesRateOnNotFoundOrGone(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			f := newOrdinaryGradeTransportFixture(t)
@@ -562,6 +572,7 @@ func TestOrdinaryGradeTransportSettlesRateOnNotFoundOrGone(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportKeepsRateWhenBodyCloseFails(t *testing.T) {
+	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{time.Now().Add(time.Minute)}}
 	body := &ordinaryGradeTestBody{Reader: strings.NewReader("private upstream body"), closeErr: errors.New("synthetic close failure")}
@@ -580,6 +591,7 @@ func TestOrdinaryGradeTransportKeepsRateWhenBodyCloseFails(t *testing.T) {
 }
 
 func TestOrdinaryGradeTransportIgnoresUnverifiedRateHeaders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(http.Header)

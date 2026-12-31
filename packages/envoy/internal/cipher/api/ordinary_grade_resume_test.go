@@ -39,6 +39,7 @@ func (p *ordinaryResumeProbe) ResumeOrdinaryGradeObservation(_ context.Context, 
 }
 
 func TestOrdinaryGradeDiscoveryResumesOnlyForTheAuthorizedWriter(t *testing.T) {
+	t.Parallel()
 	probe := new(ordinaryResumeProbe)
 	const issuer = "https://example.test/broker"
 	writer := requests.SessionPrincipal{Kind: "pod", Service: "grade-writer", Issuer: issuer, Subject: "fixture-writer"}

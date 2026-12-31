@@ -20,6 +20,7 @@ import (
 // ordinary_grade_producers. A publication-only retry republishes an earlier result: its producer is
 // the origin attempt's merge job, never the copy in the retry, so the retry keeps its grade.
 func TestOrdinaryGradeObservationRecordsTheVerifiedProducer(t *testing.T) {
+	t.Parallel()
 	const (
 		repo       = "/repos/example/grades"
 		activity   = repo + "/activity?ref=refs/heads/sample&per_page=100"
