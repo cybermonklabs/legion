@@ -141,7 +141,7 @@ func copyFilledColumns(ctx context.Context, pool *store.Pool, except []string) (
 			return nil, fmt.Errorf("look for values in the columns of %s that no server fills: %w", table, err)
 		}
 		for i, column := range held {
-			if has[i] {
+			if has[i] && table != "merge_bot_staging_left" {
 				filled = append(filled, table+"."+column)
 			}
 		}
