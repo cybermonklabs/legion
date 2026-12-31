@@ -700,7 +700,7 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 	s.await(3*time.Minute, "the new daemon to see the implementer working in its original session", func() (bool, string) {
 		listed := r.listed(r.implementer)
 		if session, _ := listed["session"].(string); session != "" && session != r.session {
-			s.fail("the daemon lists session %q after the upgrade, want the task's session %q", session, r.session)
+			s.fail("the daemon lists a different session after the upgrade: got %q, want the task's session %q", session, r.session)
 		}
 		served := operatorClaimOf(listed)
 		return served.Session == r.session && claimHeldIn(served, supervise.StateWorking, nil) &&

@@ -31,7 +31,7 @@ declare -A control_step=(
 declare -A control_reason=(
   [controller-minute]="a turn of the project's controller agreeing the upgrade's minute did not happen"
   [replace-unsafe]="the original issue pod is absent or changed:"
-  [discard-task]="the daemon lists session "
+  [discard-task]="the daemon lists a different session after the upgrade:"
   [discard-work]="the resumed task's workspace does not hold unpushed work "
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
