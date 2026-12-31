@@ -191,7 +191,7 @@ func TestAProofFrontierTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, services, serviceRequest(row.taken))
 			require.NoError(t, err)
 			require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want,
-				Owner: natsgrant.ProofFrontierOwner([]string{"EXAMPLE", "SECOND"}), Expires: now.Add(time.Hour)}, decision)
+				Owner: natsgrant.ProofFrontierOwner([]string{"EXAMPLE", "SECOND"}), Expires: now.Add(time.Hour), Drawn: true}, decision)
 			_, err = Decide(t.Context(), deps, services, serviceRequest(row.refused))
 			requireNotListed(t, err, "service not listed: "+proofFrontierAccount)
 		})
