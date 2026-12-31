@@ -405,7 +405,8 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 //     whatever else it did; another person's credential acting in it ties it to them, which the
 //     live view's re-ask before the replay and before each batch of frames reads.
 //   - An open viewer, while a project is private, is relayed a session that wrote in no project
-//     the viewer does not see, once session_projects_filled holds its row. Where the listener record lists the session's credential's
+//     the viewer does not see, once the pairs of the acts on issues are all written
+//     (session_projects_filled). Where the listener record lists the session's credential's
 //     projects, each must be one the viewer sees ([] included), and the session must have written
 //     in a project or list one. That list is the whole rule for such a session: a full member's
 //     credential reads a private project only where its list names it (CredentialCovers), and
