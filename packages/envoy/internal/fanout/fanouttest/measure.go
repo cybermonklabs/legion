@@ -178,16 +178,21 @@ type SessionJudged struct {
 	Lateness
 }
 
-// Copies are the copies the window owes against those that ENVOY_MAILBOXES holds.
+// Copies are the copies the window owes against those that ENVOY_MAILBOXES holds. A copy that is stored a
+// second time or out of order behind one of the window's counts as the window's, whenever its message came.
 type Copies struct {
-	Owed       int64    `json:"owed"`
-	Stored     int64    `json:"stored"`
-	Missing    int64    `json:"missing"`
-	TooLate    int64    `json:"too_late"`
-	Doubled    int64    `json:"doubled"`
-	OutOfOrder int64    `json:"out_of_order"`
-	Unowed     int64    `json:"unowed"`
-	Examples   []string `json:"examples"`
+	Owed       int64 `json:"owed"`
+	Stored     int64 `json:"stored"`
+	Missing    int64 `json:"missing"`
+	TooLate    int64 `json:"too_late"`
+	Doubled    int64 `json:"doubled"`
+	OutOfOrder int64 `json:"out_of_order"`
+	Unowed     int64 `json:"unowed"`
+	// OtherContext are the stored copies under a context that is not their session's own.
+	OtherContext int64 `json:"other_context"`
+	// NoContext are the stored copies of a record that does not hold their context.
+	NoContext int64    `json:"no_context,omitempty"`
+	Examples  []string `json:"examples"`
 }
 
 // QuietCopies are the window's copies to sessions that had rested on the day, whether the run judges them or
@@ -645,12 +650,22 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 				of.example("%s of slice %d holds a %s of %d at %d, which the day does not owe it", session, slice, c.Kind, c.LogSeq, c.Seq)
 				continue
 			case seen[c.LogSeq]:
+				of = count(newest)
 				of.Doubled++
 				of.example("%s of slice %d holds a second copy of %d at %d", session, slice, c.LogSeq, c.Seq)
 				continue
 			case c.LogSeq < newest:
-				of.OutOfOrder++
-				of.example("%s of slice %d holds the copy of %d at %d, after that of %d", session, slice, c.LogSeq, c.Seq, newest)
+				late := count(newest)
+				late.OutOfOrder++
+				late.example("%s of slice %d holds the copy of %d at %d, after that of %d", session, slice, c.LogSeq, c.Seq, newest)
+			}
+			switch c.Context {
+			case FixtureContext(session):
+			case "":
+				of.NoContext++
+			default:
+				of.OtherContext++
+				of.example("%s of slice %d holds the copy of %d at %d under the context %s, which is not its own", session, slice, c.LogSeq, c.Seq, c.Context)
 			}
 			if deadline != 0 && c.StoredAt > deadline {
 				of.TooLate++
@@ -743,7 +758,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 	for _, missed := range []struct {
 		n    int64
 		what string
-	}{{lost, "were not stored"}, {j.out.Copies.TooLate, "were stored too late"}, {j.out.Copies.Doubled, "were stored twice"}, {j.out.Copies.OutOfOrder, "were stored out of order"}} {
+	}{{lost, "were not stored"}, {j.out.Copies.TooLate, "were stored too late"}, {j.out.Copies.Doubled, "were stored twice"}, {j.out.Copies.OutOfOrder, "were stored out of order"}, {j.out.Copies.OtherContext, "were stored under another session's rights"}} {
 		if missed.n > 0 {
 			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, j.out.Copies.Owed, missed.what))
 		}

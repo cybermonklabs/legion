@@ -261,9 +261,11 @@ go_control_run_test(
     )
     for fault, case, message in [
         ("clocks-far-apart-count-in-full", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "0 copies excused by the clocks; want a miss false and copies excused true"),
+        ("copy-under-another-context-passes", "TestJudgeNamesWhatEachRunMissed/a_copy_under_the_rights_of_another_session", "failures [], want one that starts \"1 of 400 copies were stored under another session's rights\""),
         ("direct-mail-ends-early", "TestStageNamesASessionForItsDirectMailUntil72HoursAfterItsOwnEnd", "Copies:18 CopiesUnion:17"),
         ("filling-counts-mail-after-an-own-end", "TestDirectMailAfterAnOwnEndChangesNeitherTheFillingNorWhatTheReplicaKnows", "the filling differs where the day names an ended session for its direct mail"),
         ("filling-forgets-its-seed", "TestTheSameSeedGivesTheSameFilling", "two fillings of one seed differ"),
+        ("disorder-in-the-window-is-the-leads", "TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault", "failures [], want that 1 of 360 copies were stored out of order"),
         ("held-up-loader-is-late-by-no-rule", "TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring", "messages count as stored late"),
         ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
         ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop", "; want 20 of 100"),

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -171,11 +171,6 @@
+ 			}
+ 			if copyrules.OnEnvoyLane(r.pending.Subject) {
+ 				raw, err := r.raw(ctx, r.pending.Seq)
+-				if errors.Is(err, nats.ErrMsgNotFound) {
+-					r.terminal = &Hole{First: r.next, Last: r.next}
+-					r.endBatch()
+-					return route.Message{}, r.terminal
+-				}
+ 				if err != nil {
+ 					return route.Message{}, err
+ 				}
