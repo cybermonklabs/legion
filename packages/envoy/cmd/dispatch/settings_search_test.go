@@ -56,6 +56,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value}, `DISPATCH_MEANING_SLOTS="`+value+`" (expected a whole number of at least 2`)
 		}
 	},
+	"DISPATCH_FILE_SEARCH": func(t *testing.T) {
+		for value, want := range map[string]store.FileSearch{"": store.FileSearchOff, "off": store.FileSearchOff, "uploads": store.FileSearchUploads, "all": store.FileSearchAll} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}); boot.FileSearch != want {
+				t.Errorf("DISPATCH_FILE_SEARCH=%q: FileSearch = %d, want %d", value, boot.FileSearch, want)
+			}
+		}
+		for _, value := range []string{"ALL", " all", "on", "1", "files"} {
+			refusedWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}, `DISPATCH_FILE_SEARCH="`+value+`" (expected off, uploads or all)`)
+		}
+	},
 	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})

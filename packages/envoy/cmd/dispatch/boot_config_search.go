@@ -18,6 +18,7 @@ type searchBootConfig struct {
 	MeaningVectorArms        bool
 	MeaningSlots             int
 	SearchAddedIssues        bool
+	FileSearch               store.FileSearch
 	MeaningVectorsFillPacing api.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     core.MeaningVectorPrewarm
@@ -49,6 +50,8 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	var err error
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
+	boot.FileSearch, err = fileSearch(env)
+	problems.invalid("DISPATCH_FILE_SEARCH", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
@@ -66,6 +69,19 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, core.SearchStatementBound)
 	}
 	return value, nil
+}
+
+func fileSearch(env settingValues) (store.FileSearch, error) {
+	switch value := env.get("DISPATCH_FILE_SEARCH"); value {
+	case "", "off":
+		return store.FileSearchOff, nil
+	case "uploads":
+		return store.FileSearchUploads, nil
+	case "all":
+		return store.FileSearchAll, nil
+	default:
+		return store.FileSearchOff, fmt.Errorf("DISPATCH_FILE_SEARCH=%q (expected off, uploads or all)", value)
+	}
 }
 
 func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.FillPacing {
