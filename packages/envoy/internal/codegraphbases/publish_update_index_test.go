@@ -13,7 +13,9 @@ import (
 	"cloud.google.com/go/storage"
 )
 
-func TestUpdateIndexDistinguishesAbsenceAfterCreateConflict(t *testing.T) {
+// Ruling 208: the create path writes the index only if it does not exist. A precondition failure of
+// that write is a refusal: no further request, and the other writer's index stays as it left it.
+func TestUpdateIndexRefusesAfterLostCreate(t *testing.T) {
 	for _, arm := range []string{"first_open_404", "readable_create_winner", "create_winner_disappears"} {
 		t.Run(arm, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
@@ -65,47 +67,84 @@ func TestUpdateIndexDistinguishesAbsenceAfterCreateConflict(t *testing.T) {
 			if arm != "first_open_404" && (winnerGeneration <= 0 || !bytes.Equal(retainedWinner, winnerBytes)) {
 				t.Fatalf("fixture did not publish and retain the concurrent winner: generation=%d body=%q", winnerGeneration, retainedWinner)
 			}
-			if arm == "create_winner_disappears" {
-				wantRequests := []storageTestRequest{read, create, read}
-				wantStatuses := []int{http.StatusNotFound, http.StatusPreconditionFailed, http.StatusNotFound}
-				if len(requests) < len(wantRequests) || len(actualStatuses) < len(wantStatuses) ||
-					!slices.Equal(requests[:len(wantRequests)], wantRequests) || !slices.Equal(actualStatuses[:len(wantStatuses)], wantStatuses) {
-					t.Fatalf("fixture missed the conditional loss and unavailable winner: requests=%v statuses=%v", requests, actualStatuses)
+			if arm != "first_open_404" {
+				wantLive := winnerGeneration
+				if arm == "create_winner_disappears" {
+					wantLive = 0
 				}
-				if !slices.Equal(requests, wantRequests) || !slices.Equal(actualStatuses, wantStatuses) || live != 0 ||
-					!slices.Equal(editedEntries, []int{0}) || !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, storage.ErrObjectNotExist) {
-					t.Fatalf("UpdateIndex recreated an index after its create-only write lost: err=%v requests=%v statuses=%v edits=%v live=%d body=%q",
-						err, requests, actualStatuses, editedEntries, live, liveBytes)
+				if !slices.Equal(requests, []storageTestRequest{read, create}) ||
+					!slices.Equal(actualStatuses, []int{http.StatusNotFound, http.StatusPreconditionFailed}) ||
+					!slices.Equal(editedEntries, []int{0}) || live != wantLive || !errors.Is(err, errIndexCreateLost) || !storePreconditionFailed(err) {
+					t.Fatalf("UpdateIndex did not refuse after its create lost: err=%v requests=%v statuses=%v edits=%v live=%d, want live %d",
+						err, requests, actualStatuses, editedEntries, live, wantLive)
 				}
-				t.Logf("UpdateIndex stopped after the unavailable winner: statuses=%v writes=%v, err=%v", actualStatuses, requests, err)
+				t.Logf("UpdateIndex refused after its create lost: statuses=%v requests=%v err=%v", actualStatuses, requests, err)
 				return
 			}
 
-			wantRequests := []storageTestRequest{read, create}
-			wantStatuses := []int{http.StatusNotFound, http.StatusOK}
-			wantEdits := []int{0}
-			if arm == "readable_create_winner" {
-				retry := storageTestRequest{kind: "upload", name: name, generation: strconv.FormatInt(winnerGeneration, 10)}
-				wantRequests = []storageTestRequest{read, create, read, retry}
-				wantStatuses = []int{http.StatusNotFound, http.StatusPreconditionFailed, http.StatusOK, http.StatusOK}
-				wantEdits = append(wantEdits, len(winner.Entries))
-			}
-			if err != nil || !slices.Equal(requests, wantRequests) || !slices.Equal(actualStatuses, wantStatuses) ||
-				!slices.Equal(editedEntries, wantEdits) || live <= winnerGeneration {
-				t.Fatalf("UpdateIndex rejected a permitted write: err=%v requests=%v statuses=%v edits=%v live=%d winner=%d",
-					err, requests, actualStatuses, editedEntries, live, winnerGeneration)
+			if err != nil || !slices.Equal(requests, []storageTestRequest{read, create}) ||
+				!slices.Equal(actualStatuses, []int{http.StatusNotFound, http.StatusOK}) || !slices.Equal(editedEntries, []int{0}) || live <= 0 {
+				t.Fatalf("UpdateIndex rejected a permitted write: err=%v requests=%v statuses=%v edits=%v live=%d",
+					err, requests, actualStatuses, editedEntries, live)
 			}
 			var installed Index
-			if err := jsonv2.Unmarshal(liveBytes, &installed); err != nil || installed.Engine.Hash != engine.Hash || len(installed.Entries) != wantEdits[len(wantEdits)-1] {
+			if err := jsonv2.Unmarshal(liveBytes, &installed); err != nil || installed.Engine.Hash != engine.Hash || len(installed.Entries) != 0 {
 				t.Fatalf("live index did not preserve the selected engine and entries: %s, %v", liveBytes, err)
-			}
-			for i, entry := range installed.Entries {
-				if entry.Generation != winner.Entries[i].Generation || entry.Manifest != winner.Entries[i].Manifest || entry.Database != winner.Entries[i].Database {
-					t.Fatalf("retry replaced an entry from the readable winner: %+v", entry)
-				}
 			}
 			t.Logf("UpdateIndex wrote the selected live index: statuses=%v requests=%v generation=%d", actualStatuses, requests, live)
 		})
+	}
+}
+
+// Ruling 104: the create path can find an index at its read, lose its update write to another writer,
+// and then find the index missing. It refuses with ErrObjectIntegrity and creates no new index.
+func TestUpdateIndexRefusesAbsenceAfterUpdateConflict(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	engine, name := objectTestEngine(), objectTestIndexName()
+	seededBytes := readObjectGolden(t, "index")
+	var seeded Index
+	if err := jsonv2.Unmarshal(seededBytes, &seeded); err != nil || len(seeded.Entries) == 0 {
+		t.Fatalf("invalid seeded index fixture: %+v, %v", seeded, err)
+	}
+	first := fake.put(name, seededBytes)
+	fake.beforeUpload = func(key string) {
+		if key == name && fake.live[key] == first {
+			fake.putLocked(name, seededBytes)
+		}
+	}
+	var statuses []int
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		response := httptest.NewRecorder()
+		fake.mu.Lock()
+		fake.serveLocked(response, r)
+		statuses = append(statuses, response.Code)
+		if r.Method == http.MethodPost && response.Code == http.StatusPreconditionFailed {
+			delete(fake.live, name)
+		}
+		fake.mu.Unlock()
+		for key, values := range response.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(response.Code)
+		_, _ = response.Body.WriteTo(w)
+		return true
+	}
+
+	var editedEntries []int
+	err := store.updateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, true, func(index *Index) (bool, error) {
+		editedEntries = append(editedEntries, len(index.Entries))
+		return true, nil
+	})
+	fake.mu.Lock()
+	live, requests, actualStatuses := fake.live[name], slices.Clone(fake.requests), slices.Clone(statuses)
+	fake.mu.Unlock()
+	read := storageTestRequest{kind: "media", name: name}
+	update := storageTestRequest{kind: "upload", name: name, generation: strconv.FormatInt(first, 10)}
+	if !slices.Equal(requests, []storageTestRequest{read, update, read}) ||
+		!slices.Equal(actualStatuses, []int{http.StatusOK, http.StatusPreconditionFailed, http.StatusNotFound}) ||
+		!slices.Equal(editedEntries, []int{len(seeded.Entries)}) || live != 0 || !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("create path after an update conflict and a missing index: err=%v requests=%v statuses=%v edits=%v live=%d",
+			err, requests, actualStatuses, editedEntries, live)
 	}
 }
 
