@@ -1399,7 +1399,7 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
+func (e *Engine) closedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person, session string) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
@@ -1412,15 +1412,25 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 			items = append(items, named)
 		}
 	}
-	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, now)
-	if err != nil {
-		return err
+	closer, lines, ended, ids := "A person", "", []int64(nil), []int64(nil)
+	if session != "" {
+		left, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		closer = "Session " + session
+		lines, ids = recordsLeftOpen(left)
+	} else {
+		var left []record.Defect
+		if ended, left, err = e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, now); err != nil {
+			return err
+		}
+		lines, ids = leftOpen(left)
 	}
-	body := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue.Key)
+	body := fmt.Sprintf("%s closed %s before the checks of its goal closed it.", closer, issue.Key)
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
-	lines, ids := leftOpen(left)
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: body + lines}); err != nil {
 		return err
 	}
@@ -1433,8 +1443,13 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 		return err
 	}
 	issue.NextChange = 0
-	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
-		"person", person, "ended", ended, "requests_left_open", ids)
+	if session != "" {
+		e.logOnCommit(ctx, "workflow: the owning architect's session closed an issue whose close waited for its checks; its open records stay open",
+			"issue", issue.Key, "waited", items, "session", session, "records_left_open", ids)
+	} else {
+		e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
+			"person", person, "ended", ended, "requests_left_open", ids)
+	}
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
@@ -1458,6 +1473,20 @@ func leftOpen(left []record.Defect) (string, []int64) {
 	for _, request := range left {
 		lines.WriteString("\n" + requestLeftOpen(request))
 		ids = append(ids, request.ID)
+	}
+	return lines.String(), ids
+}
+
+func recordsLeftOpen(left []record.Defect) (string, []int64) {
+	var lines strings.Builder
+	ids := make([]int64, 0, len(left))
+	for _, open := range left {
+		line := fmt.Sprintf("Record %d (%s) stays open.", open.ID, open.Kind)
+		if open.Kind == record.DefectKindRequest && open.Role == record.RequesterPerson {
+			line = requestLeftOpen(open)
+		}
+		lines.WriteString("\n" + line)
+		ids = append(ids, open.ID)
 	}
 	return lines.String(), ids
 }

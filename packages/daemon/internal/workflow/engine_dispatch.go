@@ -116,7 +116,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.Status == record.DoneStatus {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.closedPast(ctx, tx, issue, fact.DispatchUser(), fact.ActorSession); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
@@ -179,6 +179,11 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
+	if waits && fact.Status == record.DoneStatus && fact.ActorSession != "" {
+		if _, owns, err := e.sessionsArchitectOwns(ctx, tx, issue, fact.ActorSession); err != nil || owns {
+			return false, err
+		}
+	}
 	if !waits && fact.Status == record.DoneStatus {
 		var err error
 		if controller {
@@ -267,20 +272,31 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 }
 
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !record.OutOfWorkflow(fact.Status) {
 		return false, nil
 	}
-	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
-	if err != nil || !held {
-		return false, err
-	}
-	owns, err := e.architectOwns(ctx, tx, issue, architect)
+	architect, owns, err := e.sessionsArchitectOwns(ctx, tx, issue, fact.ActorSession)
 	if err != nil || !owns {
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
 		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
 	return true, nil
+}
+
+func (e *Engine) sessionsArchitectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, session string) (string, bool, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return "", false, nil
+	}
+	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, session)
+	if err != nil || !held {
+		return "", false, err
+	}
+	owns, err := e.architectOwns(ctx, tx, issue, architect)
+	if err != nil || !owns {
+		return "", false, err
+	}
+	return architect, true, nil
 }
 
 func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
