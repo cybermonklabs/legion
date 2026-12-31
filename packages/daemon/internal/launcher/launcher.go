@@ -107,6 +107,9 @@ type Config struct {
 	holdShim func(pid int) (*os.File, error)
 	// launchReceiveGate runs in a reporting generation's receiver before its first read.
 	launchReceiveGate func(generation uint64)
+	// sweepFault, when it returns an error, fails one look for what a generation left, before the
+	// look itself runs.
+	sweepFault func(generation uint64) error
 }
 
 func (c Config) cover() RoleCover {
@@ -1641,6 +1644,11 @@ func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced &
 // them with its first process, and only a command that outlived its end is left. In a microVM such a
 // command can stand outside the namespaces.
 func (m *manager) endScope(generation uint64) error {
+	if m.cfg.sweepFault != nil {
+		if err := m.cfg.sweepFault(generation); err != nil {
+			return err
+		}
+	}
 	m.scopeMu.Lock()
 	defer m.scopeMu.Unlock()
 	return m.endScopeLocked(generation)

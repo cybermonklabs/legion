@@ -4,13 +4,16 @@ package launcher
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +27,26 @@ import (
 // starts the probe as a stand-in for role-init or for the worker shim.
 const reportProbeEnv = "LEGION_LAUNCHER_TEST_REPORT_PROBE"
 
-func init() { mainHelpers[reportProbeEnv] = reportProbeMain }
+func init() {
+	mainHelpers[reportProbeEnv] = reportProbeMain
+	mainHelpers[accessSubjectEnv] = accessSubjectMain
+}
+
+// What a case asks of a worker shim probe beyond recording what it was handed.
+const (
+	// probeIgnoreTermEnv makes the probe and what it starts ignore SIGTERM.
+	probeIgnoreTermEnv = "LEGION_LAUNCHER_TEST_PROBE_IGNORE_TERM"
+	// probeDescendantEnv makes the probe start one more process: "detach" starts it in a POSIX session
+	// of its own, and a number starts it in that process group.
+	probeDescendantEnv = "LEGION_LAUNCHER_TEST_PROBE_DESCENDANT"
+	// probeExitEnv makes the probe exit 0 once it has written its record.
+	probeExitEnv = "LEGION_LAUNCHER_TEST_PROBE_EXIT"
+	// probeSubjectEnv makes the probe non-dumpable, start a non-dumpable subject beside it in its own
+	// namespaces and answer the case's asks to read another process's memory.
+	probeSubjectEnv = "LEGION_LAUNCHER_TEST_PROBE_SUBJECT"
+	// accessSubjectEnv names the directory where a non-dumpable subject marks itself ready.
+	accessSubjectEnv = "LEGION_LAUNCHER_TEST_ACCESS_SUBJECT"
+)
 
 // probeFD is one descriptor a probe held at entry.
 type probeFD struct {
@@ -45,6 +67,13 @@ type reportProbe struct {
 	FDs      []probeFD
 	Slot     int
 	SendErr  string
+
+	Group, Session int
+	UserNS         uint64
+	Descendant     int
+	DescendantErr  string
+	Subject        int
+	SubjectErr     string
 }
 
 func (p reportProbe) flag(name string) (string, bool) {
@@ -108,6 +137,21 @@ func reportProbeMain() {
 			probe.Reserved = append(probe.Reserved, name)
 		}
 	}
+	if os.Getenv(probeIgnoreTermEnv) != "" {
+		signal.Ignore(syscall.SIGTERM)
+	}
+	probe.Group, _ = unix.Getpgid(0)
+	probe.Session, _ = unix.Getsid(0)
+	probe.UserNS = nsInode("/proc/self/ns/user")
+	dir := os.Getenv(reportProbeEnv)
+	subject := os.Getenv(probeSubjectEnv) != ""
+	if subject {
+		if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+			probe.SubjectErr = err.Error()
+		} else {
+			probe.Subject, probe.SubjectErr = startAccessSubject(dir)
+		}
+	}
 	var slot *exec.Cmd
 	if fdText, ok := probe.flag(shimwire.LaunchReportFlag); ok && len(probe.Args) > 0 && probe.Args[0] == shimArgument {
 		fd, _ := strconv.Atoi(fdText)
@@ -124,11 +168,19 @@ func reportProbeMain() {
 			probe.SendErr = err.Error()
 		}
 	}
+	if how := os.Getenv(probeDescendantEnv); how != "" {
+		probe.Descendant, probe.DescendantErr = startDescendant(how)
+	}
 	raw, _ := json.Marshal(probe)
-	dir := os.Getenv(reportProbeEnv)
 	name := filepath.Join(dir, fmt.Sprintf("probe-%d.json", probe.PID))
 	if err := os.WriteFile(name+".tmp", raw, 0o600); err == nil {
 		_ = os.Rename(name+".tmp", name)
+	}
+	if os.Getenv(probeExitEnv) != "" {
+		os.Exit(0)
+	}
+	if subject {
+		go answerAccess(dir, probe.PID)
 	}
 	if slot != nil && slot.Process != nil {
 		_ = slot.Wait()
@@ -136,6 +188,109 @@ func reportProbeMain() {
 	for {
 		time.Sleep(time.Hour)
 	}
+}
+
+// startDescendant starts a process that ignores SIGTERM, either in a POSIX session of its own or in the
+// process group how names.
+func startDescendant(how string) (int, string) {
+	cmd := exec.Command("/bin/sh", "-c", `trap "" TERM; exec /bin/sleep 600`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if how != "detach" {
+		group, err := strconv.Atoi(how)
+		if err != nil {
+			return 0, err.Error()
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	}
+	if err := cmd.Start(); err != nil {
+		return 0, err.Error()
+	}
+	go func() { _ = cmd.Wait() }()
+	return cmd.Process.Pid, ""
+}
+
+// startAccessSubject starts a non-dumpable subject in the probe's own namespaces and waits until it is.
+func startAccessSubject(dir string) (int, string) {
+	self, err := os.Executable()
+	if err != nil {
+		return 0, err.Error()
+	}
+	cmd := exec.Command(self)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, reportProbeEnv+"=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Env = append(cmd.Env, accessSubjectEnv+"="+dir)
+	if err := cmd.Start(); err != nil {
+		return 0, err.Error()
+	}
+	go func() { _ = cmd.Wait() }()
+	ready := filepath.Join(dir, fmt.Sprintf("subject-%d", cmd.Process.Pid))
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			return cmd.Process.Pid, ""
+		}
+	}
+	return cmd.Process.Pid, "the subject did not mark itself ready"
+}
+
+func accessSubjectMain() {
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		os.Exit(3)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv(accessSubjectEnv), fmt.Sprintf("subject-%d", os.Getpid())), nil, 0o600); err != nil {
+		os.Exit(4)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+// answerAccess answers each ask the case writes to dir for this probe with the result of reading the
+// asked process's memory.
+func answerAccess(dir string, self int) {
+	ask := filepath.Join(dir, fmt.Sprintf("ask-%d", self))
+	for ; ; time.Sleep(10 * time.Millisecond) {
+		raw, err := os.ReadFile(ask)
+		if err != nil {
+			continue
+		}
+		_ = os.Remove(ask)
+		target, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil {
+			continue
+		}
+		answer := filepath.Join(dir, fmt.Sprintf("answer-%d-%d", self, target))
+		if os.WriteFile(answer+".tmp", []byte(memoryAccess(target)), 0o600) == nil {
+			_ = os.Rename(answer+".tmp", answer)
+		}
+	}
+}
+
+// memoryAccess reads one byte at address 0 of pid. The kernel checks ptrace access before it reads, so
+// EPERM is a refusal and EFAULT is access to a page that is not there.
+func memoryAccess(pid int) string {
+	local := make([]byte, 1)
+	_, err := unix.ProcessVMReadv(pid, []unix.Iovec{{Base: &local[0], Len: 1}}, []unix.RemoteIovec{{Base: 0, Len: 1}}, 0)
+	switch {
+	case errors.Is(err, unix.EFAULT):
+		return "permitted"
+	case errors.Is(err, unix.EPERM):
+		return "denied"
+	case err == nil:
+		return "read"
+	default:
+		return err.Error()
+	}
+}
+
+func nsInode(path string) uint64 {
+	var stat unix.Stat_t
+	if unix.Stat(path, &stat) != nil {
+		return 0
+	}
+	return stat.Ino
 }
 
 const probeSentinelEnv = "LEGION_LAUNCHER_TEST_PROBE_SENTINEL"

@@ -222,6 +222,13 @@ func (g *pidGuard) record(cmd *exec.Cmd, kind *map[int]bool) (int, error) {
 	}
 	g.pids[pid] = true
 	_, _, _, g.began[pid], _, _ = readStat("/proc", pid)
+	if err := auxiliarySession(pid); err != nil {
+		delete(g.pids, pid)
+		delete(g.began, pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return 0, fmt.Errorf("register the launcher's process %d: %w", pid, err)
+	}
 	if kind != nil {
 		if *kind == nil {
 			*kind = map[int]bool{}
@@ -423,9 +430,6 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 		return nil
 	}
 	if active.isolated {
-		if m.signal != nil {
-			return m.signal(active.pid, sig)
-		}
 		return signalGroup(active.pid, sig)
 	}
 	if !m.namespaced && !m.cfg.ReapOrphans {

@@ -554,6 +554,24 @@ func readGroupAndSession(root string, pid int) (group, session int, err error) {
 	return group, session, nil
 }
 
+// auxiliarySession checks that a process the launcher just started for itself runs in the launcher's
+// POSIX session or in one of its own, and so never in the session of a reporting controller's shim,
+// whose descendants could then join the auxiliary's process group and share its exemption.
+func auxiliarySession(pid int) error {
+	_, session, err := readGroupAndSession("/proc", pid)
+	if err != nil {
+		return fmt.Errorf("read its session: %w", err)
+	}
+	own, err := unix.Getsid(0)
+	if err != nil {
+		return fmt.Errorf("read the launcher's session: %w", err)
+	}
+	if session != own && session != pid {
+		return fmt.Errorf("it runs in session %d, neither the launcher's %d nor one of its own", session, own)
+	}
+	return nil
+}
+
 // endUnisolatedShim ends a controller shim whose isolation could not be held, with its process group,
 // and waits for it.
 func endUnisolatedShim(cmd *exec.Cmd) {

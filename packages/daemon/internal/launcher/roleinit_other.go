@@ -65,3 +65,5 @@ func endUnisolatedShim(cmd *exec.Cmd) {
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
 }
+
+func auxiliarySession(int) error { return nil }
