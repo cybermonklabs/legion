@@ -125,13 +125,14 @@ func releasedClaimEnds() []ReleasedClaimEnd {
 }
 
 type ReleasedClaim struct {
-	Token      claim.Token      `json:"token"`
-	Issue      string           `json:"issue,omitempty"`
-	Role       claim.Role       `json:"role"`
-	Session    string           `json:"session,omitempty"`
-	Ended      ReleasedClaimEnd `json:"ended,omitempty"`
-	BootStarts bool             `json:"bootStarts"`
-	Detail     string           `json:"detail,omitempty"`
+	Token            claim.Token      `json:"token"`
+	Issue            string           `json:"issue,omitempty"`
+	Role             claim.Role       `json:"role"`
+	Session          string           `json:"session,omitempty"`
+	Ended            ReleasedClaimEnd `json:"ended,omitempty"`
+	BootStarts       bool             `json:"bootStarts"`
+	BootStartUnknown bool             `json:"bootStartUnknown,omitempty"`
+	Detail           string           `json:"detail,omitempty"`
 }
 
 func ProjectReleaseResponseOf(release store.ProjectRelease) (ProjectReleaseResponse, error) {
