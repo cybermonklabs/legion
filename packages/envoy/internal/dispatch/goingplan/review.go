@@ -170,64 +170,16 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if len(values) == 0 {
 		return row, nil
 	}
-	if IsCall(row.Tool) {
-		return editCall(row, values)
+	if !IsCall(row.Tool) {
+		return Row{}, boundRowRefusal(row)
 	}
-	if row.Class == goingtools.DocumentEdit {
-		return Row{}, refusal("a changed document operation needs a new proposal and review")
-	}
-	tool, args, err := fieldArguments(row)
-	if err != nil {
-		return Row{}, err
-	}
-	for key, raw := range values {
-		if _, known := args[key]; !known {
-			return Row{}, refusal("%q is not shown on this row", key)
-		}
-		switch key {
-		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision":
-			return Row{}, refusal("%q cannot be changed in a review", key)
-		}
-		before, _ := json.Marshal(args[key])
-		if SameValue(before, raw) {
-			continue
-		}
-		if hasSymbolicIssue(args[key]) {
-			return Row{}, refusal("%q is bound to a create in this plan", key)
-		}
-		value, err := decodeArguments(append(append([]byte(`{"value":`), raw...), '}'))
-		if err != nil || hasSymbolicIssue(value["value"]) {
-			return Row{}, refusal("%q cannot set a new symbolic dependency in a review", key)
-		}
-		args[key] = value["value"]
-	}
-	if err := checkArguments(tool, args); err != nil {
-		return Row{}, err
-	}
-	if err := checkIssueRefs(tool, args); err != nil {
-		return Row{}, err
-	}
-	row.Arguments, err = json.Marshal(args)
-	return row, err
-}
-
-func hasSymbolicIssue(value any) bool {
-	if values, ok := value.([]any); ok {
-		for _, v := range values {
-			if hasSymbolicIssue(v) {
-				return true
-			}
-		}
-	}
-	_, found := issueRef(value)
-	return found
+	return editCall(row, values)
 }
 
 // ResolveCreates uses only keys attached to committed creates of this plan.
 func ResolveCreates(row Row, created map[int]string) (Row, error) {
-	if IsCall(row.Tool) {
-		return resolveCallCreates(row, created)
+	if !IsCall(row.Tool) {
+		return row, boundRowRefusal(row)
 	}
-	_, _, err := fieldArguments(row)
-	return row, err
+	return resolveCallCreates(row, created)
 }

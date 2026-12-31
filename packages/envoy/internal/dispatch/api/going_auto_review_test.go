@@ -740,8 +740,7 @@ func TestAutoReviewWaitsForACreateWithTextAndEveryRowThatNamesNoOpenRoute(t *tes
 		{"a comment", autoReviewCall(http.MethodPost, "/api/v2/issues/FERRY-1/comments", `{"body":"x"}`), reviewAlwaysWaits},
 		{"a path no route serves", autoReviewCall(http.MethodPost, "/api/v2/rockets", `{}`), reviewAlwaysWaits},
 		{"a body its route refuses", autoReviewCall(http.MethodPatch, "/api/v2/issues/FERRY-1", `{"title":7}`), reviewAlwaysWaits},
-		{"a suggestion", goingplan.Row{Tool: "dispatch_suggest", Arguments: json.RawMessage(`{"issue":"FERRY-1","body":"x"}`)}, reviewAlwaysWaits},
-		{"a document edit", goingplan.Row{Tool: "dispatch_doc_edit", Arguments: json.RawMessage(`{"artifact":"spec","body":"x"}`)}, reviewAlwaysWaits},
+		{"a row of a tool the bar no longer binds", goingplan.Row{Tool: "dispatch_retired", Arguments: json.RawMessage(`{"issue":"FERRY-1","body":"x"}`)}, reviewAlwaysWaits},
 	} {
 		if got := s.autoReviewOptIn(tc.row); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)

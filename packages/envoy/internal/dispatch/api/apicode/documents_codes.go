@@ -65,6 +65,9 @@ var (
 	// DocumentUnloadable can often be repaired from the latest saved version, but that discards every
 	// later edit; a person decides whether to rebuild.
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
+	// DocumentVersionMoved refuses a block edit read on a version of the document that is no
+	// longer its last; it names the version the document stands at, which a fresh read answers.
+	DocumentVersionMoved = v2Only("DOCUMENT_VERSION_MOVED", http.StatusConflict)
 )
 
 var (

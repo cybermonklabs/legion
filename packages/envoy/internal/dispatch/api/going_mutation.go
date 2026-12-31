@@ -3,11 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -15,20 +13,13 @@ import (
 type goingMutationKey struct{}
 
 type goingRouteMutation struct {
-	item          string
-	fields        []string
-	sequence      *int
-	session       string
-	following     *bool
-	rank          *string
-	beforeIssue   func(context.Context, pgx.Tx) error
-	keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error
-	document      *goingDocumentBase
-	documentIssue string
-	reject        *goingplan.Effect
-	keptRejection func()
-	answerBody    json.RawMessage
-	made          []string
+	item        string
+	fields      []string
+	sequence    *int
+	rank        *string
+	beforeIssue func(context.Context, pgx.Tx) error
+	keep        func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	made        []string
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {
@@ -54,16 +45,6 @@ func (m *goingRouteMutation) checkIssue(issue model.Issue) error {
 		return errIssueChanged()
 	}
 	return nil
-}
-
-func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.Artifact) (context.Context, error) {
-	if m == nil {
-		return ctx, nil
-	}
-	if m.document == nil || m.item != artifact.ID || m.documentIssue != artifactIssueKey(artifact) {
-		return ctx, errGoingMutation
-	}
-	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
 func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
@@ -176,35 +157,4 @@ func goingValue(value any) json.RawMessage {
 		panic(err)
 	}
 	return encoded
-}
-
-func (m *goingRouteMutation) checkFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string) error {
-	if m == nil {
-		return nil
-	}
-	if askID != m.item || sessionID != m.session {
-		return errGoingMutation
-	}
-	if m.following == nil {
-		return errGoingMutation
-	}
-	var now bool
-	if err := tx.QueryRow(ctx, `select exists(select from ask_followers where ask_id = $1::uuid and session_id = $2)`, askID, sessionID).Scan(&now); err != nil {
-		return err
-	}
-	if now != *m.following {
-		return errIssueChanged()
-	}
-	return nil
-}
-
-func (m *goingRouteMutation) keepFollower(ctx context.Context, tx pgx.Tx, follow bool) error {
-	if m == nil {
-		return nil
-	}
-	status := http.StatusNoContent
-	if follow {
-		status = http.StatusOK
-	}
-	return m.keep(ctx, tx, nil, status)
 }

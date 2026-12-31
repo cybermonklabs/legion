@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advice": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WriteAdvice"
+        },
+        {
+          "$ref": "#/components/schemas/DocumentWriteAdvice"
+        }
+      ]
+    },
+    "edits": {
+      "items": {
+        "$ref": "#/components/schemas/EditedBlock"
+      },
+      "type": "array"
+    },
+    "undo": {
+      "$ref": "#/components/schemas/BlockEditsUndoBody",
+      "description": "The body that, sent to this route, puts each edited block back as it was."
+    },
+    "version": {
+      "$ref": "#/components/schemas/Version"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "version",
+    "edits",
+    "undo"
+  ],
+  "type": "object"
+}

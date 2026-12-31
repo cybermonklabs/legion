@@ -79,12 +79,15 @@ const (
 )
 
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
-// value, as the row read it before the change, the call writes back.
+// value, as the row read it before the change, the call writes back. Answer names the member of
+// the route's answer that holds the whole body of the call, for a route that answers how to put
+// its own change back; such an Undo states no Body and no Earlier.
 type Undo struct {
 	Method  string
 	Pattern string
 	Body    map[string]any
 	Earlier []string
+	Answer  string
 }
 
 // Made says whether the declaration states an Undo at all.
@@ -208,6 +211,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s takes If-Match and names no Since read whose ETag it takes", operation.Name)
 		case operation.Kept != "" && (operation.Undo.Made() || operation.Since.Kept()):
 			return Catalogue{}, fmt.Errorf("%s keeps its own issue change and also names an Undo or a Since read", operation.Name)
+		case operation.Undo.Answer != "" && (len(operation.Undo.Body) != 0 || len(operation.Undo.Earlier) != 0):
+			return Catalogue{}, fmt.Errorf("%s takes its Undo's body from its answer and also states body members", operation.Name)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,

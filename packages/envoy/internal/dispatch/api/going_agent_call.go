@@ -181,7 +181,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 }
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
-	if request.Row != nil || goingWriteTool(request.Tool) {
+	if request.Row != nil {
 		return a.callApprovedRow(ctx, request, caller, try)
 	}
 	if request.Tool == agentwire.ToolDispatch {

@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -43,23 +42,6 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
 }
-
-var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {
-	tools, routes := make(map[string]bool), make(map[[2]string]bool)
-	for _, tool := range goingtools.Writes() {
-		tools[tool.Spec.Name] = true
-		for _, route := range tool.Routes {
-			routes[[2]string{route.Method, route.Pattern}] = true
-			for _, undo := range route.UndoRoutes {
-				method, pattern, _ := strings.Cut(undo, " ")
-				routes[[2]string{method, pattern}] = true
-			}
-		}
-	}
-	return tools, routes
-}()
-
-func goingWriteTool(name string) bool { return goingWriteTools[name] }
 
 func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCaller, run string) ([]agentwire.PlanRun, error) {
 	pool := a.s.deps.Store.Pool
@@ -219,10 +201,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {
-		var refused goingplan.Refusal
-		if row.Class == goingtools.DocumentEdit && errors.As(err, &refused) {
-			return denied(refused.Error())
-		}
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameSinceShown(row, before, *plan, landings) {
@@ -249,24 +227,8 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		call.IfMatch = resolved.Observation.Tag
 		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.lookups)
 	}
-	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, made: slices.Collect(maps.Values(created))}
-	if row.Class == goingtools.Link {
-		var shown struct{ Following bool }
-		if err := json.Unmarshal(before.Before, &shown); err != nil {
-			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-		mutation.following = &shown.Following
-	} else if row.Class == goingtools.DocumentEdit {
-		var base goingDocumentBase
-		if err := json.Unmarshal(row.Before, &base); err != nil {
-			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-		if base.Token == "" || base.Version <= 0 {
-			return denied("the approved row has no guarded document version")
-		}
-		mutation.document = &base
-		mutation.documentIssue = row.Issue
-	} else if row.Issue != "" {
+	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, made: slices.Collect(maps.Values(created))}
+	if row.Issue != "" {
 		issue, err := backend.issue(ctx, row.Item)
 		if err != nil {
 			return unless(err, "the issue is no longer available")
@@ -332,9 +294,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return err
 		}
 		landing.Answer = goingLandedAnswer(status, effect)
-		if mutation.answerBody != nil {
-			landing.Answer.Body = mutation.answerBody
-		}
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
@@ -352,21 +311,16 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 	}
 	code := goingAnswerCode(answer)
-	documentConflict := row.Class == goingtools.DocumentEdit &&
-		(code == apicode.PreconditionFailed.Name() || code == apicode.EditLostToConcurrentChange.Name())
-	if answer.Status == http.StatusConflict && (code == apicode.IssueChanged.Name() || documentConflict) {
+	if answer.Status == http.StatusConflict && code == apicode.IssueChanged.Name() {
 		reader, err := a.s.goingPlanReader(ctx, guard, caller.actor)
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		fresh, err := reader.Observe(ctx, row.Change())
-		var refused goingplan.Refusal
-		switch {
-		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
-			return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
-		case err != nil && (!documentConflict || !errors.As(err, &refused)):
+		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
+		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
 	}
 	if answer.Status < 400 {
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
@@ -584,10 +538,6 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
 	return s.sendGoingWrite(context.WithValue(ctx, goingMutationKey{}, mutation), caller, call, nil)
-}
-
-func goingWriteRoute(method, pattern string) bool {
-	return goingWriteRoutes[[2]string{method, pattern}]
 }
 
 func (a *AgentListener) savedGoingWrite(ctx context.Context, run string, step int) (bool, error) {

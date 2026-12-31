@@ -1,0 +1,204 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+)
+
+const (
+	blockEditsBefore = "Harbour access.\n\nNorth gate opens at eight.\n\nSee the old ferry map.\n\nKeep the tide notice here.\n"
+	blockEditsAfter  = "Harbour access.\n\nNorth gate opens at nine.\n\nKeep the tide notice here.\n"
+	blockEditsLater  = "Harbour access.\n\nNorth gate opens at nine.\n\nKeep the tide notice at the end.\n"
+)
+
+type blockEditsDocument struct {
+	w        commandWitness
+	issue    string
+	artifact string
+	blocks   []documentPreconditionBlock
+}
+
+func newBlockEditsDocument(t *testing.T) blockEditsDocument {
+	t.Helper()
+	w := newCommandWitness(t)
+	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "Harbour access plan", blockEditsBefore)
+	d := blockEditsDocument{w: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
+	d.blocks = readDocumentPreconditionBlocks(t, w.alice, d.artifact)
+	if len(d.blocks) != 4 {
+		t.Fatalf("the seed has %d blocks, want 4: %+v", len(d.blocks), d.blocks)
+	}
+	d.require(t, "seed", blockEditsBefore, 1)
+	return d
+}
+
+func (d blockEditsDocument) path() string { return "/api/v2/artifacts/" + d.artifact + "/block-edits" }
+
+func (d blockEditsDocument) read(t *testing.T) (string, int) {
+	t.Helper()
+	res := dispatchRequest(t, d.w.alice, http.MethodGet, "/api/v2/artifacts/"+d.artifact+"?include=text", nil, "")
+	requireCommandStatus(t, "read the document", res, http.StatusOK)
+	got := decodeBody[artifactV2](t, res)
+	if got.Markdown == nil {
+		t.Fatalf("the read held no text: %s", res.Body)
+	}
+	return *got.Markdown, got.VersionCount
+}
+
+func (d blockEditsDocument) require(t *testing.T, stage, markdown string, versions int) {
+	t.Helper()
+	if got, count := d.read(t); got != markdown || count != versions {
+		t.Fatalf("%s: the document holds %q in %d versions, want %q in %d", stage, got, count, markdown, versions)
+	}
+}
+
+func (d blockEditsDocument) edit(t *testing.T, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, d.w.alice, http.MethodPost, d.path(), body, "")
+}
+
+func (d blockEditsDocument) writeLater(t *testing.T, version int) {
+	t.Helper()
+	blocks := readDocumentPreconditionBlocks(t, d.w.alice, d.artifact)
+	res := d.edit(t, map[string]any{"version": version, "edits": []map[string]string{{"block": blocks[2].ID, "markdown": "Keep the tide notice at the end."}}})
+	requireCommandStatus(t, "a later block edit", res, http.StatusOK)
+}
+
+func requireRefusalCode(t *testing.T, name string, res *httptest.ResponseRecorder, status int, code, words string) {
+	t.Helper()
+	var told struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &told); err != nil || res.Code != status || told.Code != code || !strings.Contains(told.Error, words) {
+		t.Fatalf("%s answered %d %s, want %d %s saying %q", name, res.Code, res.Body, status, code, words)
+	}
+}
+
+func TestBlockEditsWriteTheBlocksAndAnswerTheBodyThatPutsThemBack(t *testing.T) {
+	t.Parallel()
+	d := newBlockEditsDocument(t)
+	res := d.edit(t, map[string]any{"version": 1, "edits": []map[string]string{
+		{"block": d.blocks[2].ID, "markdown": ""},
+		{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."},
+	}})
+	requireCommandStatus(t, "the block edit", res, http.StatusOK)
+	answer := decodeBody[blockEditsResponse](t, res)
+	want := []editedBlock{
+		{Block: d.blocks[1].ID, Before: "North gate opens at eight.", After: "North gate opens at nine."},
+		{Block: d.blocks[2].ID, Before: "See the old ferry map."},
+	}
+	if answer.Version.Number != 2 || len(answer.Edits) != len(want) || answer.Edits[0] != want[0] || answer.Edits[1] != want[1] {
+		t.Fatalf("the block edit answered version %d and edits %+v, want version 2 and %+v", answer.Version.Number, answer.Edits, want)
+	}
+	if answer.Undo.Version != 2 || len(answer.Undo.Edits) != 1 ||
+		answer.Undo.Edits[0].Markdown != "North gate opens at eight.\n\nSee the old ferry map." {
+		t.Fatalf("the block edit answered the undo %+v, want version 2 and one edit that gives both blocks back", answer.Undo)
+	}
+	d.require(t, "after the block edit", blockEditsAfter, 2)
+	requireCommandStatus(t, "the answer's undo", d.edit(t, answer.Undo), http.StatusOK)
+	d.require(t, "after the undo", blockEditsBefore, 3)
+	requireRefusalCode(t, "the undo sent again", d.edit(t, answer.Undo), http.StatusConflict, "DOCUMENT_VERSION_MOVED", "stands at version 3")
+	d.require(t, "after the refused undo", blockEditsBefore, 3)
+}
+
+func TestBlockEditsRefuseWhatTheyCannotWrite(t *testing.T) {
+	t.Parallel()
+	d := newBlockEditsDocument(t)
+	ask := ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich gate opens first?\n\n- North: at eight\n- South: at nine\n:::"
+	for _, tc := range []struct {
+		name, code, words string
+		status            int
+		body              map[string]any
+	}{
+		{"a version the document moved past", "DOCUMENT_VERSION_MOVED", "stands at version 1, and the edit was read at version 4", http.StatusConflict,
+			map[string]any{"version": 4, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."}}}},
+		{"a block the document does not hold", "TARGET_NOT_FOUND", `block "missing-block" is not in the document`, http.StatusNotFound,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": "missing-block", "markdown": "Words."}}}},
+		{"an edit that takes every block out", "INVALID_OP", "would have no text, because the edit takes all its text out", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{
+				{"block": d.blocks[0].ID, "markdown": ""}, {"block": d.blocks[1].ID, "markdown": ""},
+				{"block": d.blocks[2].ID, "markdown": ""}, {"block": d.blocks[3].ID, "markdown": ""},
+			}}},
+		{"an ask block in the markdown", "INVALID_ASK_BLOCK", "an ask block there opens an ask to people", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": ask}}}},
+		{"an edit that changes nothing", "INVALID_OP", "the edits change no block", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "North gate opens at eight."}}}},
+	} {
+		requireRefusalCode(t, tc.name, d.edit(t, tc.body), tc.status, tc.code, tc.words)
+	}
+	d.require(t, "after every refusal", blockEditsBefore, 1)
+}
+
+func startBlockEditsCall(t *testing.T) (blockEditsDocument, commandCallRun) {
+	t.Helper()
+	d := newBlockEditsDocument(t)
+	change := agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: commandJSON(t, map[string]any{
+		"method": http.MethodPost, "path": d.path(), "body": map[string]any{"version": 1, "edits": []map[string]string{
+			{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."}, {"block": d.blocks[2].ID, "markdown": ""},
+		}},
+	})}
+	path, client := d.w.propose(t, "Change the gate time and take the map out", change)
+	plan := d.w.readPlan(t, path)
+	if row := plan.Rows[0]; row.Class != "call" || !row.Undoable {
+		t.Fatalf("the block edit row shows class %q and undoable %t, want an undoable call", row.Class, row.Undoable)
+	}
+	requireCommandStatus(t, "approve the block edit row", d.w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	id := strings.TrimPrefix(path, commandBarRuns+"/")
+	run, step := claimCommandRows(t, client, id, []int{0})
+	c := commandCallRun{w: d.w, issue: d.issue, id: id, path: path, client: client, run: run, step: step}
+	if answer := c.carryOut(t, c.step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved block edit answered %d %s", answer.Status, answer.Body)
+	}
+	d.require(t, "after the approved block edit", blockEditsAfter, 2)
+	landings, err := goingplan.Landings(t.Context(), d.w.db.Pool, c.id)
+	if err != nil || len(landings) != 1 || landings[0].Effect == nil || landings[0].Effect.Undo == nil ||
+		landings[0].Effect.Undo.Path != d.path() || landings[0].Effect.Undo.Body["version"] != float64(2) {
+		t.Fatalf("the block edit kept %+v (%v), want one landing whose Undo sends the answer's undo back to the route", landings, err)
+	}
+	if err := c.client.End(t.Context(), agentwire.EndRequest{Run: c.run.ID, LeaseToken: c.run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	return d, c
+}
+
+func TestABlockEditCallRowIsUndoneByTheBodyItsAnswerHeld(t *testing.T) {
+	t.Parallel()
+	d, c := startBlockEditsCall(t)
+	res := reverseCommand(c.w.alice, c.path)
+	requireCommandStatus(t, "Undo the run", res, http.StatusOK)
+	outcome := decodeBody[goingplan.Undo](t, res)
+	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) == 0 {
+		t.Fatalf("the Undo answered %s, want the row's one line", res.Body)
+	}
+	for _, field := range outcome.Lines[0].Fields {
+		if !field.OK {
+			t.Fatalf("the Undo answered %s, want the row reversed", res.Body)
+		}
+	}
+	d.require(t, "after the Undo", blockEditsBefore, 3)
+}
+
+func TestABlockEditCallRowIsKeptWhenTheDocumentChangedAfterIt(t *testing.T) {
+	t.Parallel()
+	d, c := startBlockEditsCall(t)
+	d.writeLater(t, 2)
+	d.require(t, "after the later edit", blockEditsLater, 3)
+	res := reverseCommand(c.w.alice, c.path)
+	requireCommandStatus(t, "Undo the run", res, http.StatusOK)
+	outcome := decodeBody[goingplan.Undo](t, res)
+	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) == 0 {
+		t.Fatalf("the Undo answered %s, want the row's one line", res.Body)
+	}
+	for _, field := range outcome.Lines[0].Fields {
+		if field.OK || !strings.Contains(field.Message, "stands at version 3") {
+			t.Fatalf("the Undo answered %s, want the row kept because the document moved", res.Body)
+		}
+	}
+	d.require(t, "after the kept Undo", blockEditsLater, 3)
+}
