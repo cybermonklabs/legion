@@ -225,8 +225,8 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
       timeout: 1000,
     });
 
-    answer = 200;
     await refused.getByRole("button", { exact: true, name: "Retry" }).focus();
+    answer = 200;
     await page.keyboard.press("Enter");
     await expect(reply).toBeVisible();
     await expect(refused).toHaveCount(0);

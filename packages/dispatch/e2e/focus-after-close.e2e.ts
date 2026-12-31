@@ -946,6 +946,7 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
       })
     );
     await page.goto("/projects/CORE/issues");
+    await expect(page.getByTestId("main-content")).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     const control = updateBanner(page).getByRole("button", { name: "Dismiss update notice" });
     return { act: () => control.press("Enter"), control, target: page.getByRole("main") };
