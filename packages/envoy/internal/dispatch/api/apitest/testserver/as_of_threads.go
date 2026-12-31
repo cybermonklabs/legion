@@ -110,7 +110,8 @@ func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *
 		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()))
 	}
 	took := apitest.RowsRead{Answer: response.Body.String()}
-	for _, statement := range r.Take() {
+	statements := append([]apitest.ListReadStatement{{Sql: `select count(*) from public.issue_sessions where (select false)`}}, r.Take()...)
+	for _, statement := range statements {
 		head := strings.ToLower(strings.TrimSpace(statement.Sql))
 		if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") {
 			continue
