@@ -128,13 +128,15 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 	for n, label := range []string{"agent-authenticated-legacy", "agent-authenticated-recorded"} {
 		env := []string{"PATH=" + filepath.Dir(git) + ":" + plan.Path, "LEGION_WORKSPACE=" + ws.Dir,
 			"LEGION_ISSUE=ACME-1", workspace.ReviewBaseEnv + "=" + base, workspace.ReviewHeadEnv + "=" + head,
-			workspace.GitBaseURLVariable + "=" + origin.URL, workspace.GitOriginCAFileVariable + "=" + originCA, reviewAgentEnv + "=" + label + " " + root}
+			workspace.GitBaseURLVariable + "=" + origin.URL, workspace.GitOriginCAFileVariable + "=" + originCA,
+			"NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1", reviewAgentEnv + "=" + label + " " + root}
 		if n == 1 {
 			env = append(env, fmt.Sprintf(`%s={"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`,
 				workspace.ReviewComparisonEnv, base, head, ancestor))
 		}
 		generation := uint64(n + 1)
 		offset := len(f.stderr.String())
+		requestsBefore := asked.Load()
 		start := reviewer.start(shimwire.LauncherStart{ID: label, Generation: generation,
 			Argv: append([]string{plan.Self}, reentry(t, "TestReviewAgentHelper")...), Env: env})
 		if !start.OK {
@@ -142,12 +144,13 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 		}
 		exit := reviewer.awaitExit(generation)
 		log := f.stderr.String()[offset:]
+		requests := asked.Load() - requestsBefore
 		if n == 0 {
-			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") || asked.Load() == 0 {
-				t.Fatalf("legacy control exited %+v after %d requests to the origin:\n%s", exit, asked.Load(), log)
+			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") || requests != 2 {
+				t.Fatalf("legacy control exited %+v after %d requests to the origin, want a failure and 2 requests:\n%s", exit, requests, log)
 			}
-		} else if exit.Code != 0 || exit.Signal != "" || strings.Contains(log, "merge-base took") {
-			t.Fatalf("recorded review exited %+v:\n%s", exit, log)
+		} else if exit.Code != 0 || exit.Signal != "" || strings.Contains(log, "merge-base took") || requests != 0 {
+			t.Fatalf("recorded review exited %+v after %d requests to the origin, want success and no requests:\n%s", exit, requests, log)
 		}
 	}
 	output := reported(strings.ReplaceAll(f.stderr.String(), "\nreviewer: ", "\n"))
