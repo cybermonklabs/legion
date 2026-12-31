@@ -114,6 +114,7 @@ go_test(
         "messages_test.go",
         "notice_comment_edits_test.go",
         "notice_comments_test.go",
+        "notice_origins_test.go",
         "post_corrections_actor_test.go",
         "post_corrections_events_test.go",
         "post_corrections_graph_test.go",

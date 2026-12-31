@@ -30,7 +30,7 @@ func (s *Server) QueueForUnknownSession(
 	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.anyPrivate)
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}

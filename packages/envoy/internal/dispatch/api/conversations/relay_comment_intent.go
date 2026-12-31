@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -78,16 +79,17 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return state, err
 	}
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate bool
 	if err := tx.QueryRow(ctx, `
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
-		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
+		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
+		       `+access.AnyPrivateProjectSQL+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -110,7 +112,9 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
+	state := relayAttemptState{
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, anyPrivate: anyPrivate,
+	}
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
@@ -169,6 +173,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
+		anyPrivate: state.anyPrivate,
 	}, nil, nil
 }
 
