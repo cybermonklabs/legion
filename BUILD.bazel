@@ -1045,6 +1045,7 @@ _PACK_CONTENT_DATA = [
     ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
     ".github/scripts/release-pack-prebuild-pi-envoy.sh",
     ".github/scripts/release-pack-prebuild-pi-legion.sh",
+    ".github/scripts/repo-paths.sh",
     ".github/scripts/release_pack_content_test.py",
     "//packages/cipher-client:tree",
     "//packages/claude-envoy:tree",

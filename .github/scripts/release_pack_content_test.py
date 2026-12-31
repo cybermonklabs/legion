@@ -330,6 +330,48 @@ def _stage_working_copy(tmpdir_path):
             symlinks=True, ignore=_copy_ignore,
         )
 
+    # When Bazel resolves directory symlinks into declared files, the
+    # entries under packages/claude-envoy/skills/ that are relative
+    # links to skills/<name> in a real checkout become ordinary
+    # directories with copies.  Restore each one that is byte-identical
+    # to its canonical skill; refuse a directory that diverges.
+    def _dir_inventory(root):
+        """Map every entry under *root* to its type and content."""
+        items = {}
+        for p in sorted(root.rglob("*")):
+            rel = p.relative_to(root)
+            if p.is_symlink():
+                items[rel] = ("link", os.readlink(p))
+            elif p.is_file():
+                items[rel] = ("file", p.read_bytes())
+            elif p.is_dir():
+                items[rel] = ("dir",)
+            else:
+                raise RuntimeError(f"unsupported entry {p}")
+        return items
+
+    _claude_skills = work / "packages" / "claude-envoy" / "skills"
+    if _claude_skills.is_dir() and not _claude_skills.is_symlink():
+        for _entry in sorted(_claude_skills.iterdir()):
+            if _entry.is_symlink():
+                continue
+            if not _entry.is_dir():
+                raise RuntimeError(
+                    f"packages/claude-envoy/skills/{_entry.name}: "
+                    f"expected a directory or symlink, found a file")
+            _canonical = work / "skills" / _entry.name
+            if not _canonical.is_dir() or _canonical.is_symlink():
+                raise RuntimeError(
+                    f"packages/claude-envoy/skills/{_entry.name}: "
+                    f"no canonical skills/{_entry.name} directory")
+            if _dir_inventory(_entry) != _dir_inventory(_canonical):
+                raise RuntimeError(
+                    f"packages/claude-envoy/skills/{_entry.name}: "
+                    f"content differs from skills/{_entry.name}")
+            _link_target = os.path.relpath(_canonical, _entry.parent)
+            shutil.rmtree(_entry)
+            _entry.symlink_to(_link_target)
+
     pkg_data = json.loads((work / "package.json").read_text())
     for ws in pkg_data.get("workspaces", []):
         ws_dir = work / ws
