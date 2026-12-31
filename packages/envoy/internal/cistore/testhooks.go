@@ -55,6 +55,7 @@ func (h *storeTestHooks) summaryPassEnded() {
 type revisionsTestHooks struct {
 	attaching func()
 	watching  func(from uint64)
+	ended     func(err error)
 }
 
 func (h *revisionsTestHooks) beforeAttach() {
@@ -66,6 +67,12 @@ func (h *revisionsTestHooks) beforeAttach() {
 func (h *revisionsTestHooks) beforeWatch(from uint64) {
 	if h.watching != nil {
 		h.watching(from)
+	}
+}
+
+func (h *revisionsTestHooks) afterWatch(err error) {
+	if h.ended != nil {
+		h.ended(err)
 	}
 }
 

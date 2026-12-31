@@ -739,7 +739,7 @@ export function CommentTurn({
     key: item.root.id,
     lastReplyAt: item.replies.at(-1)?.created_at,
     replies: [...item.replies],
-    resolved: item.closed,
+    resolved: item.root.resolved,
     root: { comment: item.root, kind: "comment" },
   };
   const deliveriesFor = (commentId: string): readonly CommentDeliveryAttempt[] =>
