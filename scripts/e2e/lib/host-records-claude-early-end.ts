@@ -4722,6 +4722,193 @@ export async function claudeWhileTheLinkMoves(scenarios: Scenarios, dir: string,
   );
 }
 
+const WINNERS = ["the-second-plugin", "the-first-plugin"] as const;
+type Winner = (typeof WINNERS)[number];
+
+/** The session's own Claude Code, without the plugin's server and the row's driver. */
+const claudesOf = (host: Host): number[] =>
+  owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`))
+    .filter(({ argv }) => argv[0]?.endsWith("/claude") === true)
+    .map(({ pid }) => pid);
+
+/**
+ * One session is open in two terminals, and the first one's server dies and stays away for longer than its plugin's first search. From then on both
+ * plugins look every five seconds for a server on that session, and either can win the one that comes. The row lets `winner` win: it stops the other
+ * terminal's Claude Code until then. Later the person types `/clear` in the first terminal. The new session's messages reach that terminal alone,
+ * and a message to the older session reaches the second one alone.
+ */
+async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, winner: Winner): Promise<void> {
+  const { model, relay, rig } = scenarios;
+  const own = join(dir, `${winner}-wins`);
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  reportsItsSessions(host, own);
+  await host.start();
+  const opening = `before-it-${randomUUID()}`;
+  await answered(scenarios, host, opening);
+  const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
+  if (socket === undefined) throw new Refusal("The row cannot read the socket of the first terminal's server");
+  const beside = scenarios.host(join(own, "beside"), true, host.id, undefined, host.root);
+  beside.isBeside = true;
+  beside.pluginData = host.pluginData;
+  await beside.start(true, rig.plugin, false);
+  await orRefuse("The second terminal starts no server", () => serversOf(beside).length > 0);
+  await Bun.sleep(SETTLE_MS);
+
+  const stopped = new Set<number>();
+  const stops = (pids: readonly number[]): void => {
+    for (const pid of pids) {
+      signal(pid, "SIGSTOP");
+      stopped.add(pid);
+    }
+  };
+  const goOnAgain = (): void => {
+    for (const pid of stopped) signal(pid, "SIGCONT");
+    stopped.clear();
+  };
+  const at = Date.now();
+  const stages: Json[] = [];
+  const stage = (name: string): void => {
+    stages.push({ name, afterMs: Date.now() - at, first: serverStandings(host), second: serverStandings(beside) });
+  };
+  const listens = (of: Host): boolean => serverStandings(of).some((each) => each.listens.includes(socket));
+  const takesTheSocket = async (of: Host): Promise<boolean> => {
+    for (const end = Date.now() + COMES_AGAIN_MS; Date.now() < end; await Bun.sleep(50)) if (listens(of)) return true;
+    return false;
+  };
+  // A plugin that has found a server keeps one request open there. A single look at a server is shorter.
+  const isFound = async (of: Host): Promise<boolean> => {
+    let since: number | undefined;
+    for (const end = Date.now() + 60_000; Date.now() < end; await Bun.sleep(100)) {
+      const isOpen = serverStandings(of).some(({ connected }) => connected.includes(socket));
+      since = isOpen ? (since ?? Date.now()) : undefined;
+      if (since !== undefined && Date.now() - since > 2_000) return true;
+    }
+    return false;
+  };
+  const startsTheServer = async (): Promise<void> => {
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
+  };
+  try {
+    stage("two-terminals");
+    const killedAt = Date.now();
+    if (winner === "the-second-plugin") {
+      // The second terminal's own server must not take the socket meanwhile.
+      const servers = serversOf(beside).map(({ pid }) => pid);
+      stops(servers);
+      await killServers(host);
+      await Bun.sleep(FIRST_SEARCH_MS);
+      await startsTheServer();
+      if (!(await takesTheSocket(host))) throw new Refusal("The first terminal's new server does not take its session's socket");
+      stops(claudesOf(host));
+      for (const pid of servers) {
+        signal(pid, "SIGCONT");
+        stopped.delete(pid);
+      }
+      if (!(await isFound(host))) throw new Refusal("The second terminal's plugin does not find the first one's new server");
+    } else {
+      await killServers(host);
+      if (!(await takesTheSocket(beside))) throw new Refusal("The second terminal's server does not take the socket that is free now");
+      stops(claudesOf(beside));
+      if (!(await isFound(beside))) throw new Refusal("The first terminal's plugin does not find the second one's server");
+    }
+    stage("one-plugin-has-won");
+    goOnAgain();
+    if (winner === "the-first-plugin") {
+      await Bun.sleep(Math.max(0, killedAt + FIRST_SEARCH_MS - Date.now()));
+      await startsTheServer();
+      await orRefuse("The first terminal has no server again", () => serversOf(host).length > 0);
+    }
+    await Bun.sleep(15_000);
+    stage("before-the-clear");
+    await host.capture("before-the-clear");
+    await beside.capture("before-the-clear");
+
+    const asked = model.requests.length;
+    const clearedAt = Date.now();
+    await host.prompt("/clear");
+    const session = await sessionNamedAtTheClear(own);
+    const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
+    next.pluginData = host.pluginData;
+    await orRefuse("The listener does not list the session after the /clear", async () => (await registered(scenarios, session)) !== null);
+    const words = { newOfAnAgent: tag("to-the-new-session-of-an-agent"), newOfAPerson: tag("to-the-new-session-of-a-person"), older: tag("to-the-older-session") };
+    const sentAt = Date.now();
+    await relay.publish(session, words.newOfAnAgent);
+    await relay.publish(host.id, words.older);
+    let refusal: string | null = null;
+    // Dispatch refuses a person's message, or marks it as failed, until the session has its plugin again. The person sends it once more then.
+    const isTaken = await soon(async () => {
+      const id = await relay
+        .post(relay.rig.dispatch, `/api/v1/agents/${session}/messages`, { body: words.newOfAPerson, delivery: "steer" }, true)
+        .then((answer) => answer.id as string)
+        .catch((error: unknown) => {
+          refusal = String(error).slice(0, 300);
+          return undefined;
+        });
+      if (id === undefined) return false;
+      await Bun.sleep(FAILS_WITHIN_MS);
+      const { message } = await relay.messageThread(id);
+      const deliveries = message.deliveries as Json[];
+      const isLost = deliveries.length > 0 && deliveries.every(({ state }) => state === "failed");
+      if (isLost) refusal = String(deliveries.at(-1)!.error).slice(0, 300);
+      return !isLost;
+    }, COMES_AGAIN_MS);
+    const personTakenAfterMs = isTaken ? Date.now() - sentAt : null;
+    const readBy = (each: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, each));
+    await soon(() => Object.values(words).every((each) => readBy(each).length > 0), COMES_AGAIN_MS);
+    await Bun.sleep(QUIET_MS);
+    stage("at-the-end");
+    await host.capture("final");
+    await beside.capture("final");
+    const inConversations = async (each: string): Promise<{ older: number; next: number }> => ({
+      older: matching(await host.stored("transcript"), host.id, each).length,
+      next: matching(await next.stored("transcript"), session, each).length,
+    });
+    const onScreens = async (each: string): Promise<{ first: boolean; second: boolean }> => ({
+      first: unspaced(await host.file("output")).includes(each),
+      second: unspaced(await beside.file("output")).includes(each),
+    });
+    const messages: Json = {};
+    for (const [name, each] of Object.entries(words)) {
+      const requests = readBy(each);
+      const ofTheOlder = requests.filter((request) => holds(request, opening)).length;
+      messages[name] = {
+        rows: await inConversations(each),
+        screens: await onScreens(each),
+        requests: { older: ofTheOlder, next: requests.length - ofTheOlder },
+        most: whatTheAgentHad(scenarios, each, asked),
+        readAfterMs: requests[0] === undefined ? null : requests[0].at - sentAt,
+        isDone: relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
+      };
+    }
+    const seen = { winner, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, stages, refusal, personTakenAfterMs, messages };
+    record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
+    const said = JSON.stringify(seen);
+    for (const [name, { rows, requests, most }] of Object.entries(messages) as [string, Json][]) {
+      const [right, wrong] = name === "older" ? (["older", "next"] as const) : (["next", "older"] as const);
+      const where = right === "older" ? "second" : "first";
+      assert(rows[wrong] === 0 && requests[wrong] === 0, `${name} shows in the other terminal's conversation: ${said}`);
+      assert(rows[right] > 0 && requests[right] > 0, `${name} never shows in the ${where} terminal: ${said}`);
+      assert(most.itself <= 1 && most.quotes <= 1, `The agent has ${name} twice: ${said}`);
+    }
+  } finally {
+    goOnAgain();
+  }
+}
+
+export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  const only = process.env.HOST_RECORDS_WINNER;
+  const winners = WINNERS.filter((each) => only === undefined || only === each);
+  if (winners.length === 0) throw new Refusal(`HOST_RECORDS_WINNER names no case of this row: ${only}`);
+  await sideBySide(
+    winners.map((winner) => () => twoTerminalsAfterALostServer(scenarios, dir, winner)),
+    1
+  );
+}
+
 export async function claudeStoppedInTheHandOver(
   scenarios: Scenarios,
   dir: string,
