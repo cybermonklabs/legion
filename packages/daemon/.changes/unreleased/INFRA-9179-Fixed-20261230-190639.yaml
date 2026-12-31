@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When Codex refuses a call the Codex bridge makes while it starts a worker, the bridge's error now
+  names Codex's own reason after the error code, for example `Codex thread/start refused with error
+  code -32603: "error creating thread: ... bwrap: Failed to make / slave: Permission denied"`. Before,
+  the error gave the code alone. A refusal that has no message still gives the code alone.
+time: 2026-12-30T19:06:39Z
+custom:
+  Issue: INFRA-9179
