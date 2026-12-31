@@ -111,6 +111,8 @@ struct Says<'s> {
     meanwhile: Option<(&'static str, &'s dyn Fn())>,
     /// What somebody does as the plug-in is asked about this unit for the first time in a run.
     before_put: Option<(&'static str, &'s dyn Fn())>,
+    /// What somebody does after the plug-in said that the outputs of this unit may be put back, and before the first is written.
+    comes_back: Option<(&'static str, &'s dyn Fn())>,
     /// What the plug-in says of each output of this unit that would be put back.
     says: Option<(&'static str, PutAnswer)>,
     /// What each unit found that ran and read something, in their order.
@@ -136,6 +138,7 @@ impl<'s> Says<'s> {
             made: Vec::new(),
             meanwhile: None,
             before_put: None,
+            comes_back: None,
             says: None,
             found: RefCell::default(),
             come_back: RefCell::default(),
@@ -217,6 +220,9 @@ impl<'s> Says<'s> {
             does();
             Claim::Again
         }));
+        if let Some((unit, does)) = self.comes_back {
+            plugin.comes_back = Some((unit.to_owned(), Box::new(does)));
+        }
         if self.before_put.is_some() || self.says.is_some() {
             let mut before_put = self.before_put;
             plugin.before_put = Some(Box::new(move |name: &str, puts: &[ToPut]| {
@@ -2725,7 +2731,9 @@ fn a_unit_that_can_not_be_put_back_loses_no_file() {
 
 /// One result of a unit has a link, and another one a file below the path of that. It is not put back through the link, over what
 /// somebody has where that leads: the unit fails, and the words name the link and whose result left it. A status says so too, and so
-/// it is where the link is of another version. A link that somebody made himself leads on, also where a result had another one.
+/// it is where the link is of another version, and where the plug-in says that the output may be put back. A link that somebody made
+/// himself after the run leads to what can be his: where the plug-in has no word for the output, nothing is put over what no result
+/// had there, and where it says that the output may be put back, that is for it to judge.
 #[test]
 fn nothing_is_put_back_through_a_link_that_another_result_left() {
     for (link, file) in [("out/d", "out/d/x"), ("out/d", "out/d/in/x"), ("way/d", "out/d/x")] {
@@ -2757,9 +2765,50 @@ fn nothing_is_put_back_through_a_link_that_another_result_left() {
                 let said = format!("{:?}", ends["one"]);
                 assert!(said.contains(&format!("a result of one left it as {link}")), "{case}: {said}");
                 assert!(matches!(foreseen["one"], Now::Unplaced(_)), "{case}: {foreseen:?}");
+                says.says = Some(("one", PutAnswer::Put));
+                let ends = says.drive(&[("one", file)], &[]);
+                assert_eq!((words(&ends).as_str(), scratch.read(&to).as_str()), ("one failed", "somebody's"), "{case}");
             } else {
+                assert_eq!((words(&ends).as_str(), scratch.read(&to).as_str()), ("one failed", "somebody's"), "{case}");
+                let why = why_not(&ends["one"]);
+                assert!(why.contains("leads there, to ../src, and no result had what is there now"), "{case}: {why}");
+                assert!(matches!(foreseen["one"], Now::Unplaced(_)), "{case}: {foreseen:?}");
+                says.says = Some(("one", PutAnswer::Put));
+                let ends = says.drive(&[("one", file)], &[]);
                 assert_eq!((words(&ends).as_str(), scratch.read(&to).as_str()), ("one restored", "the same"), "{case}");
             }
+        }
+    }
+}
+
+/// Where the plug-in says that an output may be put back through a link that somebody made after the run, what is at its end is for it
+/// to judge, and the output is put back. A link that comes after the plug-in said so is one that it did not see: nothing is put over
+/// what no result had at its end, and that stays.
+#[test]
+fn a_link_that_comes_after_the_plug_in_said_that_an_output_may_be_put_back_leads_to_what_stays() {
+    for when in ["after it says", "before it says"] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("keep")).unwrap();
+        let mut says = Says::new(&scratch);
+        says.says = Some(("one", PutAnswer::Put));
+        assert_eq!(words(&says.drive(&[("one", "out/d/x")], &[])), "one ran", "{when}");
+        fs::remove_dir_all(scratch.path("out/d")).unwrap();
+        scratch.write("keep/x", "somebody's");
+        let link = || symlink("../keep", scratch.path("out/d")).unwrap();
+        match when {
+            "before it says" => says.before_put = Some(("one", &link)),
+            _ => says.comes_back = Some(("one", &link)),
+        }
+        let ends = says.drive(&[("one", "out/d/x")], &[]);
+        let is = (words(&ends), scratch.read("keep/x"));
+        assert!(scratch.path("out/d").is_symlink(), "{when}");
+        if when == "before it says" {
+            assert_eq!((is.0.as_str(), is.1.as_str()), ("one restored", "the same"), "{when}");
+        } else {
+            assert_eq!((is.0.as_str(), is.1.as_str()), ("one failed", "somebody's"), "{when}");
+            let why = why_not(&ends["one"]);
+            let said = "the link out/d leads there, to ../keep, and no result had what is there now";
+            assert!(why.contains(said), "{when}: {why}");
         }
     }
 }

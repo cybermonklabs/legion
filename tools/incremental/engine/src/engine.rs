@@ -73,6 +73,21 @@ struct Put {
     dir_goes: bool,
     /// Whether each file of it is put there as another name of the store's file where it can be ([`PutAnswer::Link`]).
     by_link: bool,
+    /// Where the plug-in said that it may be put back: the links that were on the way to it then ([`Seen::These`]).
+    seen: Option<Vec<(PathBuf, String)>>,
+}
+
+/// Which links on the way to an output the plug-in could see when it said that the output may be put back ([`Plugin::before_put`]).
+/// What is at the end of such a link is for the plug-in to judge ([`Engine::stopped_by_a_link`]).
+#[derive(Clone, Copy)]
+enum Seen<'s> {
+    /// It said nothing of the output.
+    Nothing,
+    /// It has just said it, so each link that is on the way now.
+    All,
+    /// It said it before, as these links were on the way, each by where it is and its text. The puts of the unit can have made
+    /// others since.
+    These(&'s [(PathBuf, String)]),
 }
 
 /// What a status foresees of a unit whose result holds and is not all in place ([`Engine::foresee`]).
@@ -4023,14 +4038,18 @@ impl<'a> Engine<'a> {
     }
 
     /// Why this output of a unit is not put back, where a symbolic link is on the way to its place: the engine would write where that
-    /// leads, over what somebody has there. `outputs` are those of the result that is put back, and `goes` says which link is taken away
-    /// before.
+    /// leads, over what somebody has there. `outputs` are those of the result that is put back, `goes` says which link is taken away
+    /// before, and `seen` which links the plug-in could see when it said that the output may be put back.
     ///
     /// - Through a link that a unit made and that no result of now has, nothing is put back ([`Engine::left_by`]).
     /// - Each other link leads on: somebody made it, as where a project has its outputs on another disk, or a unit has it now. One that is
     ///   older than the run of this result was on the way then, so what is at its end is the place of the output, as without a link. Behind
     ///   one that is newer, or of which nobody can say that, somebody can have files of his own. There nothing is put over a file or a
     ///   link that no result had there with that content. What a result had is in the store.
+    /// - Except where the plug-in said that the output may be put back with such a link on the way: what is at its end is then for the
+    ///   plug-in to judge, as what stands at the place of an output without a link is. It refuses, or it puts a file of somebody's
+    ///   aside first ([`Plugin::before_put`], [`Plugin::outputs_come_back`]). That holds only for a link that it could see then, and not
+    ///   for one that the puts of the unit made after it.
     ///
     /// The time is that of the link itself, which no program can set back. A copy of a project has only new links.
     fn stopped_by_a_link(
@@ -4040,15 +4059,10 @@ impl<'a> Engine<'a> {
         (name, path): (&str, &Below),
         at: &Path,
         goes: impl Fn(&Path) -> bool,
+        seen: Seen<'_>,
     ) -> Option<Unplaced> {
-        let places = self.world.places();
-        let from = if at.starts_with(places.root()) { places.root() } else { places.of(&path.place)? };
-        // Nearly no output has a link on the way.
-        if !at.ancestors().skip(1).take_while(|above| *above != from).any(Path::is_symlink) {
-            return None;
-        }
         let stopped = |at: &Path, why: String| Some(Unplaced::put(name, at, &std::io::Error::other(why)));
-        let (mut links, end) = match links::on_the_way(from, at) {
+        let (mut links, end) = match self.links_on_the_way(path, at)? {
             Ok(found) => found,
             Err(error) => return Some(Unplaced::put(name, at, &error)),
         };
@@ -4065,14 +4079,20 @@ impl<'a> Engine<'a> {
                 );
             }
         }
+        let is_unseen = |link: &&Link| match seen {
+            Seen::Nothing => true,
+            Seen::All => false,
+            Seen::These(these) => !these.iter().any(|(at, content)| *at == link.at && *content == link.content),
+        };
         let record = self.held.get(unit).and_then(|held| held.record.as_ref());
         let began = record.and_then(|record| self.store.began(record));
-        let link = links.iter().find(|link| !link.is_older(began, WRITTEN_WITHIN))?;
+        let link = links.iter().filter(is_unseen).find(|link| !link.is_older(began, WRITTEN_WITHIN))?;
         let mut known = Known::default();
         let waiting = self.store.waiting(unit);
         let had = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
         had.for_each(|kept| known.add(&self.store, path, kept));
         let (link, to) = (self.shown(&link.at), link.to());
+        let places = self.world.places();
         let is = |path: &Below, at: &Path| places.at(path).is_some_and(|is| left::is_one(&is, at));
         let other_had = |at: &Path, content: &str| links::had_there(&self.store, at, content, is);
         match known.first_other(&end, &|link| self.world.leads_into_checkout(link), &other_had) {
@@ -4091,6 +4111,24 @@ impl<'a> Engine<'a> {
                 ),
             ),
         }
+    }
+
+    /// The links on the way to the place of an output, with where the place is without them ([`links::on_the_way`]), or nothing where
+    /// none is on the way.
+    fn links_on_the_way(&self, path: &Below, at: &Path) -> Option<std::io::Result<(Vec<Link>, PathBuf)>> {
+        let places = self.world.places();
+        let from = if at.starts_with(places.root()) { places.root() } else { places.of(&path.place)? };
+        // Nearly no output has a link on the way.
+        if !at.ancestors().skip(1).take_while(|above| *above != from).any(Path::is_symlink) {
+            return None;
+        }
+        Some(links::on_the_way(from, at))
+    }
+
+    /// The links that a plug-in sees on the way to the place of an output as it says that the output may be put back ([`Seen::These`]).
+    fn seen_on_the_way(&self, path: &Below, at: &Path) -> Vec<(PathBuf, String)> {
+        let found = self.links_on_the_way(path, at).and_then(std::io::Result::ok);
+        found.into_iter().flat_map(|(links, _)| links).map(|link| (link.at, link.content)).collect()
     }
 
     /// The unit that made this link, and the path that it had for it, where no result of now has the link: neither the `outputs` that this
@@ -4243,6 +4281,7 @@ impl<'a> Engine<'a> {
             }
             _ => None,
         };
+        let answered = said.is_some();
         let answers = match (said, link) {
             (Some(answers), _) => answers,
             (None, Some(why)) => return Ok(Placing::Runs(Why::Excluded(why))),
@@ -4256,11 +4295,6 @@ impl<'a> Engine<'a> {
             self.refused.insert(unit.to_owned());
             return Ok(Placing::Unplaced(refused));
         }
-        // What is put below such a link would go to where that leads, over what somebody has there. A link that somebody made leads on,
-        // as for a run.
-        let links = if found.is_empty() { Vec::new() } else { self.left_links(unit, outputs) };
-        let above =
-            |link: &Path, at: &Path| at.ancestors().skip(1).find(|above| left::is_one(above, link)).map(Path::to_owned);
         let mut puts = Vec::with_capacity(found.len());
         for ((name, path, content, at), answer) in found.into_iter().zip(answers) {
             if let PutAnswer::Leave(note) = answer {
@@ -4270,24 +4304,22 @@ impl<'a> Engine<'a> {
                 self.left.entry(unit.to_owned()).or_default().insert(name.clone(), path.clone());
                 continue;
             }
-            if let Some(link) = links.iter().find_map(|link| above(link, &at)) {
-                let why = std::io::Error::other("what is put back would go to where this link leads");
-                let mut unplaced = Unplaced::put(name, &link, &why);
-                unplaced.error += &self.who_left(&link);
-                return Ok(Placing::Unplaced(unplaced));
-            }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
             let dir_goes = is_tree || self.dir_is_its_own(unit, path, &at);
             match if left.takes(&at) { Ok(None) } else { foreseen::can_put(&at, is_tree, dir_goes, writable) } {
                 Ok(chmod) => {
                     // What is taken away before is not on the way.
-                    if let Some(why) = self.stopped_by_a_link(unit, outputs, (name, path), &at, |link| left.takes(link))
+                    let seen = if answered { Seen::All } else { Seen::Nothing };
+                    if let Some(why) =
+                        self.stopped_by_a_link(unit, outputs, (name, path), &at, |link| left.takes(link), seen)
                     {
                         return Ok(Placing::Unplaced(why));
                     }
                     writable.extend(chmod.clone());
                     let by_link = answer == PutAnswer::Link;
-                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes, by_link });
+                    let seen = answered.then(|| self.seen_on_the_way(path, &at));
+                    let (name, content) = (name.clone(), content.clone());
+                    puts.push(Put { name, at, content, chmod, dir_goes, by_link, seen });
                 }
                 Err((path, error)) => {
                     let mut unplaced = Unplaced::put(name, &path, &error);
@@ -4653,10 +4685,12 @@ impl<'a> Engine<'a> {
             plugin.outputs_come_back(unit)?;
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
-        for Put { name, at, content, chmod, dir_goes, by_link } in puts {
-            // What was put back before can be a link on the way to it.
+        for Put { name, at, content, chmod, dir_goes, by_link, seen } in puts {
+            // What was put back before can be a link on the way to it. Behind one that the plug-in saw, a file of somebody's that went
+            // aside on another file system as a copy is still there, and goes now.
+            let seen = seen.as_deref().map_or(Seen::Nothing, Seen::These);
             if let Some(Kept::Path(path, _)) = outputs.get(&name)
-                && let Some(why) = self.stopped_by_a_link(unit, outputs, (&name, path), &at, |_| false)
+                && let Some(why) = self.stopped_by_a_link(unit, outputs, (&name, path), &at, |_| false, seen)
             {
                 return Ok(Err(Err(why)));
             }
@@ -5168,20 +5202,6 @@ impl<'a> Engine<'a> {
                 left::is_one(&own, at) || entries.any(|(below, _)| left::is_one(&own.join(below), at))
             },
         )
-    }
-
-    /// Where the links are that other results of this unit left, and that one with these outputs does not have.
-    fn left_links(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Vec<PathBuf> {
-        let waiting = self.store.waiting(unit);
-        let had = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
-        let links = had.filter_map(|kept| match kept {
-            Kept::Path(path, content) if world::link_target(content).is_some() => {
-                let is_left = !outputs.values().any(|now| now == kept) && self.is_as_left(path, content);
-                self.world.places().at(path).filter(|_| is_left)
-            }
-            _ => None,
-        });
-        links.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     /// Whose result left what is in the way of an output, as words for that ([`Unplaced::error`]). Of a directory it says that it can

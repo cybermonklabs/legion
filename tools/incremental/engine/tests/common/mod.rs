@@ -234,6 +234,9 @@ pub struct Closures<'a> {
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
     /// Each unit that [`Plugin::outputs_come_back`] named, in turn.
     pub come_back: RefCell<Vec<String>>,
+    /// What somebody does as [`Plugin::outputs_come_back`] names this unit, once: after the plug-in said that the outputs may be put
+    /// back, and before the first of them is written.
+    pub comes_back: Option<(String, Box<dyn FnOnce() + 'a>)>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -289,6 +292,7 @@ impl<'a> Closures<'a> {
             before_put: None,
             puts_asked: RefCell::default(),
             come_back: RefCell::default(),
+            comes_back: None,
             clock: None,
             takes: 1,
             slowest: None,
@@ -510,6 +514,9 @@ impl Plugin for Closures<'_> {
 
     fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
         self.come_back.borrow_mut().push(unit.to_owned());
+        if let Some((_, does)) = self.comes_back.take_if(|(of, _)| *of == unit) {
+            does();
+        }
         Ok(())
     }
 
