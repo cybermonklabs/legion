@@ -134,6 +134,7 @@ type Registry struct {
 	roleRepair      roleClaimRepair
 	renewalFailures renewalFailures
 	sharedFailures  *sharedRenewalFailures
+	removals        openRemovals
 	legacySubjects  LegacySubjectCounter
 	timers          clock.Clock
 	reaperCounters  ReaperCounters

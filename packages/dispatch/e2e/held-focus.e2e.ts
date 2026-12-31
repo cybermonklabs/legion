@@ -335,7 +335,7 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
   });
 }
 
-test("Rebuild from the latest version keeps keyboard focus while rebuilding", async ({ page }) => {
+test("Rebuild this document keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
   await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
     route.request().method() === "GET"
@@ -348,7 +348,7 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
   await checkPress(
-    button(page, "Rebuild from the latest version"),
+    button(page, "Rebuild this document"),
     "Rebuild",
     /Rebuilding/,
     "POST",
@@ -366,7 +366,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,
@@ -641,8 +641,8 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
     button(head, new RegExp(`^Un-snooze ${issue.key}`)),
     "Un-snooze",
     /Un-snoozing/,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 });
 
@@ -777,13 +777,13 @@ for (const scope of [
       `${scope} scope`,
       /Creating token/,
       "POST",
-      /\/api\/v1\/me\/agent-tokens$/,
+      /\/api\/v2\/me\/agent-tokens$/,
       { busyIn: button(dialog, "Creating token…") }
     );
   });
 }
 
-const mints = /\/api\/v1\/me\/agent-tokens$/;
+const mints = /\/api\/v2\/me\/agent-tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
@@ -866,7 +866,7 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
     "Edit token Save",
     /Saving/,
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 });
 
