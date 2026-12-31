@@ -2,6 +2,7 @@ package rolescenarios
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -160,6 +163,34 @@ func TestAMissedMessageComesBack(t *testing.T) {
 	pass(5 * time.Minute)
 	if n := pushes.Load(); n != 3 {
 		t.Errorf("five minutes after the gap there are %d pushes more", n-3)
+	}
+}
+
+// Every replica loses the connection that it pushes on, and keeps the one of its stores.
+func TestWithoutAPushTheMailStaysAndAStoppedAgentIsWoken(t *testing.T) {
+	t.Parallel()
+	l := newRig(t).twoRoles()
+	for _, p := range l.replicas {
+		p.pushes.Close()
+	}
+	woken := l.wakes(l.stopped.role)
+	for a, want := range map[*agent]string{l.running: rolelease.SendDelivered, l.stopped: rolelease.SendStored} {
+		if got := l.send(l.sender, a.role, "sent to "+a.role.Name, "sent to "+a.role.Name); got.Outcome != want {
+			t.Errorf("the send to %s hears %+v, want %s", a.role.Name, got, want)
+		}
+	}
+	if got := l.wakes(l.stopped.role); got <= woken {
+		t.Errorf("the stopped agent has %d wakes after the send, and had %d before it", got, woken)
+	}
+	for _, p := range l.replicas {
+		if err := p.engine.Pass(testwait.Context(t)); !errors.Is(err, nats.ErrConnectionClosed) {
+			t.Errorf("a pass says %v, want %v", err, nats.ErrConnectionClosed)
+		}
+	}
+	for _, a := range []*agent{l.running, l.stopped} {
+		if got := a.handles(); !slices.Equal(got, []string{"waits for " + a.role.Name, "sent to " + a.role.Name}) {
+			t.Errorf("%s handles %q", a.by.identity, got)
+		}
 	}
 }
 

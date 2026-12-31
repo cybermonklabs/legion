@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -392,6 +393,55 @@ func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 				}
 				require.Equal(t, row.reaches, hub.receives(t, conn, subject, "", probe), "a plain subscription to %s", subject)
 			}
+		})
+	}
+}
+
+// TestAPushReachesTheSessionFromTheLoginForCallsAlone runs on a hub of one account, and on one that names each
+// step of the account layout, where the stores' login has an account of its own and nothing crosses out of it.
+func TestAPushReachesTheSessionFromTheLoginForCallsAlone(t *testing.T) {
+	t.Parallel()
+	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
+	live, err := native.SessionLiveSubject(a.id, roleContextID(t, a))
+	require.NoError(t, err)
+	services, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
+	require.NoError(t, err)
+	for _, row := range []struct{ name, tag, clients, stores string }{
+		{"one-account", "", config.GlobalNATSAccount, config.GlobalNATSAccount},
+		{"first-hold", firstHoldTag, "CLIENTS", natslayout.RoleAccount},
+		{"containment", containmentTag, "CLIENTS", natslayout.RoleAccount},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			hub := testnats.CalloutConfig(keys)
+			if row.tag != "" {
+				hub = fmt.Sprintf("server_tags: [%q]\n", row.tag) + testnats.CalloutAccountsConfig(keys, testnats.CalloutAccounts{JetStream: row.stores, Clients: row.clients})
+			}
+			_, url := testnats.StartConfig(t, withHubTimeout(t, hub, patientTimeout(t)), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+			settings := serviceSettings(t, url, keys)
+			settings.Services, settings.Account = services, config.GlobalNATSAccount
+			startServiceWith(t, settings, Deps{Introspect: introspector(a), ServiceToken: readUnsignedToken}, Decide)
+
+			callsLogin, _ := natscred.RoleService(hourLong(roleServiceAccount))
+			calls := connectWith(t, url, callsLogin, natsgrant.RoleServiceInbox).Conn
+			storesLogin, _ := natscred.RoleStorage(hourLong(roleServiceAccount))
+			stores := connectWith(t, url, storesLogin, natsgrant.RoleStorageInbox).Conn
+			session, err := connectSession(t, url, a, nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{row.clients, row.stores, row.clients},
+				[]string{testnats.ConnAccount(t, calls), testnats.ConnAccount(t, stores), testnats.ConnAccount(t, session)})
+
+			heard, err := session.SubscribeSync(live)
+			require.NoError(t, err)
+			flushed(t, session)
+			require.NoError(t, stores.Publish(live, []byte("from the stores")))
+			flushed(t, stores)
+			require.ErrorContains(t, stores.LastError(), `Permissions Violation for Publish to "`+live+`"`)
+			require.NoError(t, calls.Publish(live, []byte("from the calls")))
+			push, err := heard.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err)
+			require.Equal(t, "from the calls", string(push.Data))
 		})
 	}
 }

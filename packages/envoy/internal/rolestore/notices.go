@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-type notices struct{ js jetstream.JetStream }
+type notices struct {
+	js    jetstream.JetStream
+	calls *nats.Conn
+}
 
 // Store names the stream that has to take the message. Without that, a stream that keeps it for a shorter
 // time could acknowledge it.
@@ -29,5 +32,5 @@ func (n notices) Store(ctx context.Context, subject, id string, body []byte) err
 }
 
 func (n notices) Push(_ context.Context, subject string, body []byte) error {
-	return n.js.Conn().Publish(subject, body)
+	return n.calls.Publish(subject, body)
 }

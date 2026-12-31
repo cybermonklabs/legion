@@ -322,7 +322,7 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	}
 	seen := rolestore.NewSeen(time.Now)
 	follow := func() roleservice.HeldLeases {
-		stores, end, err := rolestore.Open(testwait.Context(t), client, seen, nil, slog.New(slog.DiscardHandler))
+		stores, end, err := rolestore.Open(testwait.Context(t), client, r.calls, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

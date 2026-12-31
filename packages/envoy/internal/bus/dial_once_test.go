@@ -34,6 +34,7 @@ func TestDialOnceKeepsTheINFOOfItsServerAndNeverConnectsAgain(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("the connection did not end at its loss")
 	}
+	require.ErrorIs(t, conn.Publish("late", nil), nats.ErrConnectionClosed)
 }
 
 func TestDialOnceEndsATLSHandshakeThatNobodyAnswersAndLeavesNoConnection(t *testing.T) {

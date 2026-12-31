@@ -58,8 +58,6 @@ func engineSubjects(t *testing.T) []string {
 	require.NoError(t, err)
 	private, err := listenerwire.ProjectWakeSubject("ACME", true)
 	require.NoError(t, err)
-	push, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))
-	require.NoError(t, err)
 	copyID := rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerDispatch}, "m1", plainRole)
 	for n := range topology.RoleMailStreams {
 		subjects = append(subjects, "$JS.API.STREAM.INFO."+n.Name(), "$JS.API.STREAM.MSG.GET."+n.Name(), "$JS.API.STREAM.PURGE."+n.Name(),
@@ -82,7 +80,6 @@ func engineSubjects(t *testing.T) []string {
 		contracts.LegionNoticeTopicPrefix + "wake",
 		shared,
 		private,
-		push,
 		"$SYS.REQ.USER.INFO",
 	})
 }
@@ -136,6 +133,7 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 		"notifications.envoy.deadletter.r.ACME.reviewer",
 		"notifications.agent.ses_a",
 		"envoy.roles.v1.send.session.ses_a.c",
+		"envoy.live.session.ses_a.c",
 		"_INBOX_envoy.session.ses_a.c.roles.x",
 	)
 	const leases = "KV_" + bus.RoleLeasesBucket

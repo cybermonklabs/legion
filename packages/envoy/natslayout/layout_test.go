@@ -1218,9 +1218,9 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 // At each step ROLE imports exactly what the storage identity's grant sends: each request and key
 // write from the account that holds the store it names, the notices and wakes from the notification
 // stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
-// crosses. Two entries of the grant reach no store: the push to a session, and the connection's
-// request about its own login, which the server answers in every account. No other account but the
-// readers and, at the first hold, CLIENTS imports a request of the role service's own stores.
+// crosses. One entry of the grant reaches no store: the connection's request about its own login,
+// which the server answers in every account. No other account but the readers and, at the first
+// hold, CLIENTS imports a request of the role service's own stores.
 func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
@@ -1277,7 +1277,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			require.Equal(t, []StreamImport{{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")}}, role.StreamImports)
 			for _, entry := range natsgrant.RoleStorage().Publish {
 				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
-				require.Equal(t, entry != "envoy.live.session.*.*" && entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
+				require.Equal(t, entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
 			}
 			for _, a := range l.Accounts {
 				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {
