@@ -21,10 +21,10 @@ go packages/envoy/internal/cistore ^TestAnUpdateWithNoAppOfAKeptVerificationRunI
 go packages/envoy/internal/cistore ^TestAPendingMarkedVerificationRunHoldsNoSettlement$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestANewConclusionOfAnAppsVerificationRunSettlesAgain$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnUnfinishedMarkedVerificationRunHoldsNoReader$ packages/envoy/internal/cistore/verification_run_test.go
-go packages/envoy/internal/cistore ^TestADropIsLoggedOnlyForAWriteThatLanded$ packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/verification_run_hooks_test.go
-go packages/envoy/internal/cistore ^TestACallerThatLeavesABatchLogsNoDrop$ packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/verification_run_hooks_test.go
+go packages/envoy/internal/cistore ^TestADropIsLoggedOnlyForAWriteThatLanded$ packages/envoy/internal/cistore/verification_run_hooks_test.go packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/burst_test.go
+go packages/envoy/internal/cistore ^TestACallerThatLeavesABatchLogsNoDrop$ packages/envoy/internal/cistore/verification_run_hooks_test.go packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/burst_test.go
 go packages/envoy/internal/cistore ^TestACallerCancelledInAHandedOverBatchSharesNothingWithIt$ packages/envoy/internal/cistore/verification_run_test.go
-go packages/envoy/internal/cistore ^TestAHeldDeliveryLogsEachDropThatLanded$ packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/verification_run_hooks_test.go
+go packages/envoy/internal/cistore ^TestAHeldDeliveryLogsEachDropThatLanded$ packages/envoy/internal/cistore/verification_run_hooks_test.go packages/envoy/internal/cistore/verification_run_test.go packages/envoy/internal/cistore/burst_test.go
 go packages/envoy/internal/cistore ^TestAMarkedRunOfAnAppTheWriterDoesNotListStaysByApp$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestMergeStatesKeepsEachAppsNewestRunInAnyOrder$ packages/envoy/internal/cistore/record_apps_test.go
 go packages/envoy/internal/webhook ^TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt$ packages/envoy/internal/webhook/github_held_line_test.go
