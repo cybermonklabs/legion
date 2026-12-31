@@ -35,6 +35,13 @@ func TestAnOutageCountsEachDeliveryThatNobodyTook(t *testing.T) {
 		if want := rec.Deliveries + rec.Dropped - rec.Answered["200"]; got.Refused != want || got.RefusedBefore != 0 {
 			t.Errorf("%d refused and %d before the deletion, want %d and none", got.Refused, got.RefusedBefore, want)
 		}
+		named := map[string]bool{}
+		for _, refused := range run.outage.refused {
+			named[refused.Delivery] = true
+		}
+		if len(run.outage.refused) != got.Refused || len(named) != got.Refused {
+			t.Errorf("the record names %d refusals of %d deliveries, want %d of as many", len(run.outage.refused), len(named), got.Refused)
+		}
 		within := func(what string, v *float64, least, most float64) {
 			t.Helper()
 			if v == nil || *v < least || *v > most {
@@ -53,10 +60,13 @@ func TestAnAnswerAfterTenSecondsIsARefusal(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	r := newOutageRecord(start, start.Add(10*time.Second))
-	r.answered(start, "200", outageAnswerWithin)
-	r.answered(start.Add(time.Second), "200", outageAnswerWithin+time.Millisecond)
-	r.answered(start.Add(2*time.Second), "503", time.Millisecond)
-	r.answered(start.Add(3*time.Second), "error", time.Millisecond)
+	due := func(second int64) webhookDraw {
+		return webhookDraw{event: "check_run", action: "completed", at: start.Add(time.Duration(second) * time.Second), run: 1, seq: second}
+	}
+	r.answered(due(0), "200", outageAnswerWithin)
+	r.answered(due(1), "200", outageAnswerWithin+time.Millisecond)
+	r.answered(due(2), "503", time.Millisecond)
+	r.answered(due(3), "error", time.Millisecond)
 	if got := r.report("listener", start); got.Refused != 3 || got.Due != 4 {
 		t.Errorf("%d of %d refused, want 3 of 4", got.Refused, got.Due)
 	}

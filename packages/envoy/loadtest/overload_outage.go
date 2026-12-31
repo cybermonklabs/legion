@@ -29,10 +29,28 @@ type outageSecond struct {
 	LeftOut int       `json:"left_out_at_the_cap"`
 }
 
+// outageRefusal names one delivery that got no 2xx in time: its X-GitHub-Delivery, when it was due, and
+// the answer it got, or that the sender left it out.
+type outageRefusal struct {
+	Due      time.Time `json:"due"`
+	Delivery string    `json:"delivery"`
+	Event    string    `json:"event"`
+	Answer   string    `json:"answer"`
+	Ms       int64     `json:"ms"`
+}
+
+const outageLeftOut = "left out at the sender's cap"
+
+type outageFile struct {
+	Seconds []outageSecond  `json:"seconds"`
+	Refused []outageRefusal `json:"refused"`
+}
+
 type outageRecord struct {
 	mu      sync.Mutex
 	from    time.Time
 	seconds []outageSecond
+	refused []outageRefusal
 }
 
 func newOutageRecord(from, to time.Time) *outageRecord {
@@ -48,44 +66,50 @@ func (r *outageRecord) second(due time.Time) *outageSecond {
 	return &r.seconds[min(max(i, 0), len(r.seconds)-1)]
 }
 
-func (r *outageRecord) leftOut(due time.Time, n int) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s := r.second(due)
-	s.Due, s.Refused, s.LeftOut = s.Due+n, s.Refused+n, s.LeftOut+n
+func (r *outageRecord) refuse(d webhookDraw, answer string, took time.Duration) {
+	r.refused = append(r.refused, outageRefusal{Due: d.at.UTC(), Delivery: d.guid(), Event: d.event + " " + d.action, Answer: answer, Ms: took.Milliseconds()})
 }
 
-func (r *outageRecord) answered(due time.Time, answer string, took time.Duration) {
+func (r *outageRecord) leftOut(d webhookDraw) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s := r.second(due)
+	s := r.second(d.at)
+	s.Due, s.Refused, s.LeftOut = s.Due+1, s.Refused+1, s.LeftOut+1
+	r.refuse(d, outageLeftOut, 0)
+}
+
+func (r *outageRecord) answered(d webhookDraw, answer string, took time.Duration) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.second(d.at)
 	s.Due, s.Sent = s.Due+1, s.Sent+1
 	if len(answer) == 3 && answer[0] == '2' && took <= outageAnswerWithin {
 		s.OK++
-	} else {
-		s.Refused++
+		return
 	}
+	s.Refused++
+	r.refuse(d, answer, took)
 }
 
 // outageReport is what the loss of one receiver costs GitHub's deliveries.
 type outageReport struct {
-	Target        string         `json:"target"`
-	DeletedAt     time.Time      `json:"deleted_at"`
-	Due           int            `json:"due"`
-	RefusedBefore int            `json:"refused_before"`
-	Refused       int            `json:"refused"`
-	LeftOut       int            `json:"left_out_at_the_cap"`
-	FirstAnswerS  *float64       `json:"seconds_to_the_first_2xx"`
-	LastRefusalS  *float64       `json:"seconds_to_the_last_refusal"`
-	QuietS        float64        `json:"seconds_without_a_refusal_at_the_end"`
-	HoursToReplay float64        `json:"hours_to_make_them_good"`
-	Seconds       []outageSecond `json:"seconds"`
+	Target        string    `json:"target"`
+	DeletedAt     time.Time `json:"deleted_at"`
+	Due           int       `json:"due"`
+	RefusedBefore int       `json:"refused_before"`
+	Refused       int       `json:"refused"`
+	LeftOut       int       `json:"left_out_at_the_cap"`
+	OneIn         float64   `json:"one_refused_in"`
+	FirstAnswerS  *float64  `json:"seconds_to_the_first_2xx"`
+	LastRefusalS  *float64  `json:"seconds_to_the_last_refusal"`
+	QuietS        float64   `json:"seconds_without_a_refusal_at_the_end"`
+	HoursToReplay float64   `json:"hours_to_make_them_good"`
 }
 
 // report counts from the second of the deletion on. The first 2xx is that of a second after the first
@@ -93,7 +117,7 @@ type outageReport struct {
 func (r *outageRecord) report(target string, deleted time.Time) outageReport {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := outageReport{Target: target, DeletedAt: deleted.UTC(), Seconds: r.seconds}
+	out := outageReport{Target: target, DeletedAt: deleted.UTC()}
 	since := func(s outageSecond) *float64 { return new(max(0, s.At.Sub(deleted).Seconds())) }
 	begun := false
 	last := deleted
@@ -117,6 +141,9 @@ func (r *outageRecord) report(target string, deleted time.Time) outageReport {
 	}
 	out.QuietS = r.seconds[len(r.seconds)-1].At.Sub(last).Seconds()
 	out.HoursToReplay = float64(out.Refused) / outageReplayRate / 60
+	if out.Refused > 0 {
+		out.OneIn = float64(out.Due) / float64(out.Refused)
+	}
 	return out
 }
 
@@ -127,14 +154,14 @@ func (r outageReport) text() string {
 		}
 		return strconv.FormatFloat(*v, 'f', 0, 64) + " s"
 	}
-	return fmt.Sprintf("%s deleted at %s: first 2xx after %s, last refusal after %s, %d refused (%d of them left out at the sender's cap) of %d due, %.1f hours to make them good at %d a minute; %d were refused before; %.0f s without a refusal at the end",
-		r.Target, r.DeletedAt.Format(time.TimeOnly), number(r.FirstAnswerS), number(r.LastRefusalS), r.Refused, r.LeftOut, r.Due, r.HoursToReplay, outageReplayRate, r.RefusedBefore, r.QuietS)
+	return fmt.Sprintf("%s deleted at %s: first 2xx after %s, last refusal after %s, %d refused (%d of them left out at the sender's cap) of %d due, 1 in %.0f, %.1f hours to make them good at %d a minute; %d were refused before; %.0f s without a refusal at the end",
+		r.Target, r.DeletedAt.Format(time.TimeOnly), number(r.FirstAnswerS), number(r.LastRefusalS), r.Refused, r.LeftOut, r.Due, r.OneIn, r.HoursToReplay, outageReplayRate, r.RefusedBefore, r.QuietS)
 }
 
 func (r *outageRecord) write(path string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	raw, err := json.Marshal(r.seconds)
+	raw, err := json.Marshal(outageFile{Seconds: r.seconds, Refused: r.refused})
 	if err != nil {
 		return err
 	}
@@ -159,10 +186,11 @@ func runOutageReport(args []string) error {
 	if err != nil {
 		return fmt.Errorf("-deleted-at: %w", err)
 	}
-	r := &outageRecord{}
-	if err := readJSONFile(*seconds, &r.seconds); err != nil {
+	var file outageFile
+	if err := readJSONFile(*seconds, &file); err != nil {
 		return err
 	}
+	r := &outageRecord{seconds: file.Seconds, refused: file.Refused}
 	if len(r.seconds) == 0 {
 		return fmt.Errorf("%s holds no second", *seconds)
 	}

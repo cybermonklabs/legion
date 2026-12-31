@@ -9,6 +9,7 @@
 #   overload.sh search|four|burst|overload|stalls|live [base|head]
 #                                  one part of the check
 #   overload.sh all                every part, in the check's order
+#   overload.sh listener           what the loss of the listener costs GitHub's deliveries
 #   overload.sh report             one page of every verdict so far
 #   overload.sh stop               stop everything
 #
@@ -26,6 +27,9 @@
 #   OVERLOAD_FIRST_RATE    the search's first rate (default 4)
 #   OVERLOAD_PG_MEMORY     directory in memory that holds Postgres's data and log (default /dev/shm/overload-pg)
 #   OVERLOAD_PG_BUFFERS    shared_buffers (default 16GB)
+#   OVERLOAD_DELIVERIES    GitHub's deliveries a second in the listener part (default 117: a tenth of
+#                          the 4.2 million an hour of the test at ten times)
+#   OVERLOAD_LISTENER_GONE seconds between the listener's end and its next start (default 0)
 #   OVERLOAD_LEFT_OUT      entries of the mix named before the first run, as judge -left-out takes them
 set -euo pipefail
 
@@ -116,7 +120,7 @@ pin() {
 # stack.sh looks for free ports first, so what this script put on them ends before it starts.
 start_parts() {
   local name
-  for name in proxy broker; do end_background "$name"; done
+  for name in proxy broker listener; do end_background "$name"; done
   "$here/stack.sh" start
   for name in nats listener issuer; do
     pin "${CPU_LIST[rest]}" "$(cat "$ROOT/run/$name.pid")"
@@ -173,7 +177,10 @@ EOF
   build_server base "$OVERLOAD_BASE_SRC"
   build_server head "$OVERLOAD_HEAD_SRC"
   start_parts
-  "$here/stack.sh" seed
+  # The pass that packs stored document versions stays off: the copy cannot repeat a packed version,
+  # and on the copied rows the pass would keep the background busy for hours, on both builds.
+  printf '%s\n' DISPATCH_VERSION_PASS=off >"$OV/seed.env"
+  LOADTEST_DISPATCH_ENV=$OV/seed.env "$here/stack.sh" seed
   taken=$(jq -er .created_at "$ROOT/seed.meta.json")
   note "copying the seed ${OVERLOAD_MULTIPLE:-14} times"
   taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-copy -stack "$STACK" -database dispatch_seed -multiple "${OVERLOAD_MULTIPLE:-14}" -recovery-point "$taken" -out "$OV"
@@ -187,7 +194,7 @@ EOF
     printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)" >"$OV/secrets/pg"
   )
   "$LOADGEN" overload-credentials -stack "$STACK" -database dispatch_seed -copy "$OV/copy.json" -out "$OV/secrets" -lifetime 168h
-  printf '%s\n' "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:$(port envoy_proxy)" "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$OV/secrets/broker-account-token" >"$OV/broker.env"
+  printf '%s\n' DISPATCH_VERSION_PASS=off "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:$(port envoy_proxy)" "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$OV/secrets/broker-account-token" >"$OV/broker.env"
   pg postgres -c 'drop database if exists dispatch' -c 'alter database dispatch_seed rename to dispatch'
   start_parts
   write_server_env
@@ -409,6 +416,58 @@ cmd_live() {
   held "live-$1" "$(mean_rate)" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
 }
 
+start_listener_for_github() {
+  local -a env
+  mapfile -t env <"$OV/listener.env"
+  background listener "${CPU_LIST[rest]}" "$OV/listener.log" env -i "${env[@]}" "$BIN/envoy-listener"
+}
+listener_health() { curl -fsS --max-time 2 "http://127.0.0.1:$(port listener)/healthz" 2>/dev/null; }
+wait_listener() {
+  local i
+  for i in $(seq 1 300); do
+    ! listener_health | jq -e '.role == "active"' >/dev/null 2>&1 || return 0
+    sleep 0.2
+  done
+  die "the listener was not active within a minute; log $OV/listener.log"
+}
+
+# cmd_listener: 2 minutes of deliveries, then the listener's process ends without a warning and starts
+# again, and 13 minutes more. One process holds the listener's place here; a cluster also has to
+# schedule a new pod (replay-mix --kill listener).
+cmd_listener() {
+  local dir=$RUNS/listener deleted secret var day
+  cmd_install head
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  secret=$(openssl rand -hex 24)
+  (
+    umask 077
+    printf '%s\n' "$secret" >"$OV/secrets/webhook-secret"
+    {
+      while IFS= read -r -d '' var; do printf '%s\n' "$var"; done <"/proc/$(cat "$ROOT/run/listener.pid")/environ"
+      printf '%s\n' ENVOY_WEBHOOKS=github "ENVOY_GITHUB_WEBHOOK_SECRET=$secret" ENVOY_REVIEWER_APP_ID=5341243 ENVOY_VERDICT_APP_ID=5341240 ENVOY_MERGE_WINDOW_APP_ID=5341305
+    } >"$OV/listener.env"
+  )
+  "$here/stack.sh" stop listener
+  start_listener_for_github
+  wait_listener
+  "$LOADGEN" pr-heads -pg-file "$OV/secrets/pg" -copy "$OV/copy.json" -out "$dir/heads.json" -seed-repos example/loadtest
+  day=$(jq -c '{from: .source.from, to: .source.to}' "$MIX")
+  jq -n --argjson day "$day" --argjson n "${OVERLOAD_DELIVERIES:-117}" 'def rate($event; $action; $share): ($n * $share * 3600 | floor) as $h | {event: $event, action: $action, count: ($h * 24), hours: [range(24) | $h]};
+    $day + {source: "overload.sh: one flat rate, made up", lines: 0, deliveries: [rate("check_run"; "completed"; 0.6), rate("check_run"; "created"; 0.3), rate("pull_request"; "synchronize"; 0.1)]}' >"$dir/rates.json"
+  background webhooks "${CPU_LIST[generator]}" "$dir/webhooks.log" "$LOADGEN" webhooks -listener "http://127.0.0.1:$(port listener)/webhook/github" -secret-file "$OV/secrets/webhook-secret" \
+    -rates "$dir/rates.json" -mix "$MIX" -heads "$dir/heads.json" -copy "$OV/copy.json" -hour day -duration "${OVERLOAD_LISTENER_WINDOW:-15m}" -outage-out "$dir/outage-seconds.json" -out "$dir/webhooks.json"
+  sleep 120
+  deleted=$(date -u +%FT%T.%NZ)
+  kill -9 "$(cat "$OV/listener.pid")"
+  sleep "${OVERLOAD_LISTENER_GONE:-0}"
+  start_listener_for_github
+  note "listener: ended at $deleted and started again"
+  while kill -0 "$(cat "$OV/webhooks.pid")" 2>/dev/null; do sleep 2; done
+  tail -n 3 "$dir/webhooks.log" >&2
+  "$LOADGEN" outage-report -seconds "$dir/outage-seconds.json" -deleted-at "$deleted" -target listener -out "$dir" | tee "$dir/outage.txt" >&2
+}
+
 cmd_report() {
   local f
   {
@@ -418,6 +477,7 @@ cmd_report() {
     for f in $(ls -tr "$RUNS"/*/verdict.json); do
       jq -r '"| \(.run) | \(.build) | \(.rate) | \(if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails" end) | \([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) |"' "$f"
     done
+    [ ! -f "$RUNS/listener/outage.txt" ] || printf '\n## The loss of the listener\n\n%s\n' "$(cat "$RUNS/listener/outage.txt")"
     for f in $(ls -tr "$RUNS"/*/overload-judge.md); do
       printf '\n'
       sed 's/^#/##/' "$f"
@@ -428,7 +488,7 @@ cmd_report() {
 
 cmd_stop() {
   local name
-  for name in pods sampler broker proxy; do end_background "$name"; done
+  for name in pods sampler webhooks listener broker proxy; do end_background "$name"; done
   "$here/stack.sh" stop
 }
 
@@ -457,6 +517,7 @@ case $1 in
     cmd_live head
     cmd_report
     ;;
+  listener) cmd_listener ;;
   report) cmd_report ;;
   stop) cmd_stop ;;
   *) usage ;;

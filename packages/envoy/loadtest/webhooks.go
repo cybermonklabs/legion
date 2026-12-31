@@ -628,7 +628,9 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 			rec.mu.Lock()
 			rec.Dropped += w.copies
 			rec.mu.Unlock()
-			w.outage.leftOut(at, w.copies)
+			for k := range w.copies {
+				w.outage.leftOut(webhookDraw{event: planned.event, action: planned.action, at: at, run: w.run, seq: seq + int64(k)})
+			}
 			seq += int64(w.copies)
 			continue
 		}
@@ -657,7 +659,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 				defer inflight.Add(-1)
 				answer, sent, took := postWithin(ctx, w.poster, d, w.outage != nil)
 				rec.add(d.event, d.action, answer, sent)
-				w.outage.answered(at, answer, took)
+				w.outage.answered(d, answer, took)
 			})
 		}
 	}
@@ -679,7 +681,7 @@ func runWebhooks(args []string) error {
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	out := fs.String("out", "", "where the record is written (required)")
-	outageOut := fs.String("outage-out", "", "for a window in which a receiver is taken away: write the deliveries due, answered 2xx and refused in each second to this file, and give each "+outageAnswerWithin.String()+" for its answer")
+	outageOut := fs.String("outage-out", "", "for a window in which a receiver is taken away: write the deliveries due, answered 2xx and refused in each second, and each refused one with its id and time, to this file, and give each "+outageAnswerWithin.String()+" for its answer")
 	probePath := fs.String("phase-probe", "", "serve causal phase event snapshots on this Unix socket until all deliveries finish")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")

@@ -22,7 +22,7 @@ keep() {
   cp "$ov"/*.log "$LOADTEST_ROOT"/logs/*.out "$out/" 2>/dev/null || true
   for dir in "$ov"/runs/*/; do
     mkdir -p "$out/runs/$(basename "$dir")"
-    cp "$dir"/{verdict.json,overload-judge.md,overload-steps.json,overload-stalls.json,overload-reconnect.json,summary.json,run.log,loadgen.log,judge.log} "$out/runs/$(basename "$dir")/" 2>/dev/null || true
+    cp "$dir"/{verdict.json,overload-judge.md,overload-steps.json,overload-stalls.json,overload-reconnect.json,summary.json,run.log,loadgen.log,judge.log,outage.json,outage.txt,webhooks.json,webhooks.log} "$out/runs/$(basename "$dir")/" 2>/dev/null || true
     [ "${OVERLOAD_KEEP_ATTEMPTS:-0}" != 1 ] || gzip -c "$dir/attempts.tsv" >"$out/runs/$(basename "$dir")/attempts.tsv.gz" 2>/dev/null || true
   done
   for dir in "$ov"/servers-*/; do
@@ -51,7 +51,10 @@ OVERLOAD_HEAD_SRC=$OVERLOAD_BASE_SRC
 [ "${OVERLOAD_HEAD_COMMIT:?}" = "$OVERLOAD_BASE_COMMIT" ] || OVERLOAD_HEAD_SRC=$(tree head "$OVERLOAD_HEAD_COMMIT")
 export OVERLOAD_BASE_SRC OVERLOAD_HEAD_SRC
 
+failed=""
 for part in ${OVERLOAD_PARTS:-all}; do
   echo "== $part from $(date -u +%FT%TZ)"
-  "$here/overload.sh" ${part//:/ }
+  "$here/overload.sh" ${part//:/ } || failed+=" $part"
+  [ -z "$failed" ] || [ "$part" != prepare ] || break
 done
+[ -z "$failed" ] || { echo "== parts that failed:$failed"; exit 1; }

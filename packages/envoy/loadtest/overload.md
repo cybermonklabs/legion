@@ -28,6 +28,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `overload` | Sends twice the highest load for three minutes between two steps at the reference load, and more until 5 % of the answers are refusals. |
 | `stalls` | Stalls the commits for 60 s, then freezes the way to Postgres for 90 s, without live pages. |
 | `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
+| `listener` | Ends the listener without a warning two minutes into a steady rate of GitHub's deliveries, starts it again, and reports how long and how many deliveries were refused. `all` leaves it out: it belongs to the test at ten times. |
 
 ## The overload step against another installation
 
@@ -52,6 +53,8 @@ On a cluster, the pods' events and the readings come from its own records, in th
 - **A void run** is named with its reason, kept beside the others and made again once.
 
 ## What stands in for production
+
+- **The pass that packs stored versions** is off on both builds. The copy cannot repeat a packed version, and the pass would keep the background busy for hours.
 
 - **Kubernetes:** `loadgen pods` asks production's three probes, takes a server that is not ready out of the address, and starts one again that is not alive, has ended or uses more memory than its limit.
 - **The front door:** while no server is ready, the address answers 503 at once.
