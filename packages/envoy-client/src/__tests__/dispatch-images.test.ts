@@ -1177,9 +1177,7 @@ describe("asks check their pictures before any upload", () => {
 
     expect((await check("q".repeat(fill))).problems).toEqual([]);
     expect((await check("q".repeat(fill + 1))).problems).toEqual([
-      expect.stringStartingWith(
-        `CAP_EXCEEDED: The question and options are ${DISPATCH_EVENT_BODY_MAX + 1} UTF-16 units.`
-      ),
+      `CAP_EXCEEDED: The question and options are ${DISPATCH_EVENT_BODY_MAX + 1} UTF-16 units. Shorten them to ${DISPATCH_EVENT_BODY_MAX} or fewer.`,
     ]);
   });
 
