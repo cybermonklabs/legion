@@ -63,6 +63,10 @@ type ConsumerSpec struct {
 
 	AckWait time.Duration
 
+	// OwnerFaultsFile names the file read by a legion_stagefault build for hold-wake.
+	OwnerFaultsFile string
+	holds           *wakeHolds
+
 	NakDelay    time.Duration
 	NakDelayCap time.Duration
 
@@ -151,6 +155,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, err
 	}
+	spec.holds = newWakeHolds(spec)
 	remade := &remadeFailures{}
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
@@ -276,6 +281,7 @@ func (c *Consumers) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stopDispatch()
+	c.spec.holds.close()
 }
 
 func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig, fromStart bool) (jetstream.Consumer, error) {
@@ -1053,11 +1059,9 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 	names := &issueNames{}
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
-	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &time.Time{}, warned: c.warned}
+	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &time.Time{}, warned: c.warned, progress: progress}
 	handle := func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-		if consumeMessage(ctx, message, metadata, run, handlers) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		consumeMessage(ctx, message, metadata, run, handlers)
 	}
 	type delivery struct {
 		message  jetstream.Msg
@@ -1068,17 +1072,18 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		rank = make(chan delivery, consumerFetchBatch)
 	}
 	reading, err := consumeOwn(consumer, c.js, c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+		if metadata.NumDelivered > 1 && c.spec.holds.holds(metadata) {
+			return
+		}
 		lag.observe(message, metadata)
 		progress.hold(metadata)
 		subject := message.Subject()
 		inFilter := !c.spec.Scoped || metadata.NumDelivered < 2 || filterTakes(filter, subject)
 		if !inFilter || !c.wantsDelivery(subject) {
-			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
-				progress.settle(metadata, c.spec.Clock.Now())
-			}
+			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 			return
 		}
-		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run, progress) {
+		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run) {
 			return
 		}
 		if rank == nil {
@@ -1474,13 +1479,17 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 }
 
 func acknowledged(message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed bool) bool {
-	if !ackMessage(run.spec.Logger, message, metadata) {
-		return false
+	ack := func() bool {
+		if !ackMessage(run.spec.Logger, message, metadata) {
+			return false
+		}
+		if mayHaveFailed {
+			run.remade.forget(metadata.Consumer, metadata.Sequence.Stream)
+		}
+		run.settle(metadata)
+		return true
 	}
-	if mayHaveFailed {
-		run.remade.forget(metadata.Consumer, metadata.Sequence.Stream)
-	}
-	return true
+	return run.spec.holds.acknowledge(message, metadata, ack)
 }
 
 type outcomeKind int

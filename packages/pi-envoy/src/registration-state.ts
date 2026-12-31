@@ -136,7 +136,8 @@ export interface TaskHandle {
   readonly unregisterTopics: UnregisterTopics;
 
   readonly connect: () => Promise<SessionInbound>;
-  readonly onRedial: (watcher: () => void) => void;
+  readonly onStartReleased: (watcher: () => void) => void;
+  readonly releaseStart: () => boolean;
   readonly subscribe: (topic: string) => Promise<boolean>;
 }
 
@@ -568,13 +569,17 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return { decided: true, regain: "reclaimed" };
     };
 
-    let redialed: (() => void) | undefined;
+    let startReleased: (() => void) | undefined;
+    const releaseStart = (): boolean => {
+      startReleased?.();
+      return startReleased !== undefined;
+    };
     const dial = async (): Promise<SessionInbound> => {
       guard();
       const dialled = await deps.dial({
         deadlineAt,
         stopped: () => !acting(),
-        redialed: () => redialed?.(),
+        redialed: releaseStart,
       });
       if (!acting()) {
         await dialled.close().catch(() => {});
@@ -663,9 +668,10 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       },
       ...listenerReads,
       connect,
-      onRedial: (watcher) => {
-        redialed = watcher;
+      onStartReleased: (watcher) => {
+        startReleased = watcher;
       },
+      releaseStart,
       subscribe: async (topic) => {
         guard();
         const opened = await deps.subscribeTopic(topic, connect);

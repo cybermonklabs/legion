@@ -791,7 +791,7 @@ const (
 )
 
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
-	if _, asks := updateRoundOf(p.ID); asks {
+	if p.UpdateAsk() {
 		return dropUpdateAsk, nil
 	}
 	if p.Relaunch() && !m.claim.EndedWork.Tells() {

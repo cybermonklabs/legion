@@ -782,6 +782,7 @@ go_test(
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
+        "github_rate_hour_cells_test.go",
         "github_rate_parts_test.go",
         "github_rate_test.go",
         "github_repository_ids_test.go",
