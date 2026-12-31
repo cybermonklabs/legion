@@ -39,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -483,7 +484,7 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 			baseURL = "http://127.0.0.1:" + strconv.Itoa(port)
 		}
 		logged, _ := os.ReadFile(logPath)
-		if !bytes.Contains(logged, []byte(`msg="dispatch: listening"`)) {
+		if !saysListening(string(logged)) {
 			return false, nil
 		}
 		request, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
@@ -506,6 +507,12 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 		return serverProcess{}, err
 	}
 	return process, nil
+}
+
+func saysListening(output string) bool {
+	return slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
+		return line.Message == "dispatch: listening"
+	})
 }
 
 // errNotWithin is await's bound running out.
