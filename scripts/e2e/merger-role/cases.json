@@ -4,7 +4,25 @@
   "cutover-held": {
     "rules": "bot.json",
     "claimed": true,
-    "checks": { "merge-window": { "conclusion": "FAILURE", "title": "Held by #987650" } },
+    "held": true,
+    "checks": { "Legion merge order": { "conclusion": "FAILURE", "title": "Held by #987650" } },
+    "expect": "bot"
+  },
+  "cutover-old-run": {
+    "rules": "bot.json",
+    "claimed": true,
+    "held": true,
+    "checks": {
+      "Legion merge order": null,
+      "merge-window": { "conclusion": "FAILURE", "title": "Held by #987650" }
+    },
+    "expect": "bot"
+  },
+  "cutover-no-run": {
+    "rules": "bot.json",
+    "claimed": true,
+    "held": true,
+    "checks": { "Legion merge order": null, "merge-window": null },
     "expect": "bot"
   },
   "way-back": {
