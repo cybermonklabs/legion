@@ -26,9 +26,9 @@ import (
 // TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs l-v-dispatch-lines: Dispatch's
 // server, a test build of it (eventLinesCommand), on a NATS server and a Postgres database of the
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
-// and makes it answer a message on each of its three service durables and hand two back until the
-// head-write cap, where it keeps one for reconcile and gives the other up; its outbox works out the
-// six of the eleven role routes it settles with no back-off or read again, each staged by a
+// and makes it answer a message on each of its two service durables, hand one back until the
+// head-write cap, where it keeps it for reconcile, and give another up at its first delivery; its
+// outbox works out the six of the eleven role routes it settles with no back-off or read again, each staged by a
 // subtest; and its held durables' first lookups, its CI notification lane's first read on the fresh
 // server and its github_rate pass's first read of ClickHouse's durable get 10014, and each read of
 // its CI copy and receipt lanes, of the durable and of the stream itself, gets 10059, the server
