@@ -334,6 +334,21 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	if afterReads := workspaceReads(); afterReads != baseline {
 		t.Fatalf("the production launch read the reviewer workspace: before %v, after %v", baseline, afterReads)
 	}
+	if !nativeSlot {
+		return
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("offer the started task's wake again: %v", err)
+	}
+	again, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || again.TaskLaunch != launch.TaskLaunch || again.ProcessGeneration != launch.ProcessGeneration ||
+		!reflect.DeepEqual(again.ProcessLocator, launch.ProcessLocator) {
+		t.Fatalf("the repeated wake changed the started launch: before %+v, after %+v, err=%v", launch, again, err)
+	}
+	if repeated := m.View().Claim; repeated.Generation != current.Generation || !reflect.DeepEqual(repeated.Locator, current.Locator) ||
+		len(r.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("the repeated wake started the tester again: claim %+v, spawns %+v", repeated, r.rt.CallsOf("Spawn"))
+	}
 }
 
 type productionClaimWriteFault struct {
