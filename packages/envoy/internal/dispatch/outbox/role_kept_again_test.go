@@ -256,8 +256,8 @@ func TestALargeEventIsKeptAgainWithItsPayloadLeftOut(t *testing.T) {
 		t.Fatalf("event %d's expiries are %+v, want its one settled %s", event.ID, rows, expiryKept)
 	}
 	lane = keptLane(t, rig.client, role)
-	if len(lane) != 2 || string(lane[1].Data) != string(lane[0].Data) {
-		t.Fatalf("role %s's kept lane holds %d copies, want a second one equal to the first, its payload left out", role, len(lane))
+	if len(lane) != 2 || string(lane[1].Data) != string(lane[0].Data) || lane[1].Keep.Attempt != 2 {
+		t.Fatalf("role %s's kept lane holds %d copies, the newest with attempt %d in its header; want a second one equal to the first, its payload left out, with attempt 2", role, len(lane), lane[len(lane)-1].Keep.Attempt)
 	}
 	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
 		t.Fatalf("the outbox wrote %+v about an event it kept again, want no comment", comments)

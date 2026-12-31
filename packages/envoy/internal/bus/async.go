@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -89,7 +90,7 @@ type Sender interface {
 	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
 	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
-	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
+	PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep Keep) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
 	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
@@ -173,11 +174,11 @@ type RequestOptions struct {
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
 // headers included: the client's limit until the window pins its connection, then the limit the
 // window read on that connection, to which it holds the send that pinned it and each later one
-// (window.pinFitting). A copy for
-// one session or for a role's kept lane, in a fast batch too, must leave
-// native.OriginHeaderRoomBytes of that limit free, unless it is a later copy
-// (RequestOptions.LaterCopy). A message refused there once the pinned connection has ended answers
-// that loss instead: the limit read may be the next connection's.
+// (window.pinFitting). A copy for one session or for a role's kept lane, in a fast batch too, must
+// leave native.OriginHeaderRoomBytes of that limit free, unless it is a later copy
+// (RequestOptions.LaterCopy). A kept copy that fits only without its KeptAttemptHeader goes without
+// it, where its message id names the attempt too. A message refused there once the pinned
+// connection has ended answers that loss instead: the limit read may be the next connection's.
 // Its first send waits for a connection no later than the deadline, and every send checks it again
 // once pinned, the last act before the write; a send that finds it passed at any of these answers
 // ErrWindowDeadline, in the channel when the send returns, and sends nothing. A nil deadline is
@@ -238,11 +239,11 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return w.answered(w.send(item.Topic, item, StoredMsgID(item)))
+	return w.answered(w.send(item.Topic, item, StoredMsgID(item), Keep{}))
 }
 
-func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return w.answered(w.send(subject, item, msgID))
+func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep Keep) <-chan error {
+	return w.answered(w.send(subject, item, msgID, keep))
 }
 
 // Stop ends the window: every send asked after it is refused with ErrUnsent wrapping
@@ -305,18 +306,18 @@ func unsentBy(cause error) error {
 	return fmt.Errorf("%w: %w", ErrUnsent, cause)
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
-	msg, err := w.sendMessage(subject, item, msgID)
+func (w *window) send(subject string, item contracts.Envelope, msgID string, keep Keep) (func() error, error) {
+	msg, err := w.sendMessage(subject, item, msgID, keep)
 	if err != nil {
 		return nil, err
 	}
-	if err := w.pinFitting(msg, false); err != nil {
+	if err := w.pinFitting(msg, item.DedupeKey, false); err != nil {
 		return nil, err
 	}
 	return w.writeMessage(msg)
 }
 
-func (w *window) sendMessage(subject string, item contracts.Envelope, msgID string) (*nats.Msg, error) {
+func (w *window) sendMessage(subject string, item contracts.Envelope, msgID string, keep Keep) (*nats.Msg, error) {
 	if w.answers.isStopped() {
 		return nil, unsentBy(ErrWindowStopped)
 	}
@@ -336,7 +337,9 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	if err != nil {
 		return nil, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
+	header := windowHeader(msgID)
+	maps.Copy(header, keep.header())
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := w.client.lineFits(msg, asyncReply); err != nil {
 		return nil, err
 	}
@@ -576,7 +579,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := w.client.lineFits(msg, inboxReply); err != nil {
 		return nil, err
 	}
-	if err := w.pinFitting(msg, opts.LaterCopy); err != nil {
+	if err := w.pinFitting(msg, item.DedupeKey, opts.LaterCopy); err != nil {
 		return nil, err
 	}
 	ended := w.lifeEnded()

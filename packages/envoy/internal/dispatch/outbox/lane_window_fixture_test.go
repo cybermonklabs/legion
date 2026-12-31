@@ -197,9 +197,9 @@ func (s laneRecordingSender) PublishAsync(item contracts.Envelope) <-chan error 
 	return s.plain(item, func() <-chan error { return s.Sender.PublishAsync(item) })
 }
 
-func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep bus.Keep) <-chan error {
 	item.Topic = subject
-	return s.plain(item, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID) })
+	return s.plain(item, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID, keep) })
 }
 
 func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {

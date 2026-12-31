@@ -128,29 +128,33 @@ func (w *window) payloadLimit() int64 {
 	return limit
 }
 
-func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
+func (w *window) pinFitting(msg *nats.Msg, dedupeKey string, laterCopy bool) error {
 	limit := w.payloadLimit()
-	if err := w.checkSend(msg, laterCopy, limit); err != nil {
+	header, err := w.fittedHeader(msg, dedupeKey, laterCopy, limit)
+	if err != nil {
 		return err
 	}
 	if err := w.pinToSend(); err != nil {
 		return unsentBy(err)
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
-		return w.checkSend(msg, laterCopy, pinned)
+		if header, err = w.fittedHeader(msg, dedupeKey, laterCopy, pinned); err != nil {
+			return err
+		}
 	}
+	msg.Header = header
 	return nil
 }
 
-func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
-	refused := windowSendTooLarge(msg, laterCopy, limit)
+func (w *window) fittedHeader(msg *nats.Msg, dedupeKey string, laterCopy bool, limit int64) (nats.Header, error) {
+	header, refused := headerWithin(msg, dedupeKey, laterCopy, limit)
 	if refused == nil {
-		return nil
+		return header, nil
 	}
 	if lost := w.pinLost(); lost != nil {
-		return unsentBy(lost)
+		return nil, unsentBy(lost)
 	}
-	return refused
+	return nil, refused
 }
 
 func batchMessage(item contracts.Envelope) (*nats.Msg, error) {

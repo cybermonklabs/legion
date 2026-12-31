@@ -48,7 +48,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 		if err != nil {
 			return failedAnswer(err)
 		}
-		publicationID = envoybus.KeptAttemptMsgID(item.DedupeKey, claim.Key, f.keepAttempt)
+		publicationID = envoybus.RolePublicationID(item.DedupeKey, claim.Key, f.keepAttempt)
 	}
 	answer := make(chan error, 1)
 	go func() {

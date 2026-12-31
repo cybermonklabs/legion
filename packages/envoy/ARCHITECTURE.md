@@ -1360,7 +1360,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the stream answers a forward's id with a copy it has, the drain reads that copy and compares it with the kept message, at the first id and again at each id after it.
   A message whose publisher names it by its key (`publisherNamesMessage`) is the same message by that key, so a copy of it that can be read is not compared.
   Past a withdrawn forward of the same message to the same role it goes on under `<the last id>:past-withdrawn:<sequence>`, as the publish route does.
-  Past any other copy it goes on under `<the first id>:past-other:<sequence>`: one that holds another message, one of this message that another role withdrew, one on another subject, one that the listener refuses (`copyrules.ReadStoredFrame`) or cannot decode, and one that the stream proves gone.
+  Past any other copy it goes on under `<the first id>:past-other:<sequence>`: one that holds another message, one of this message that another role withdrew, one on another subject, one that the listener refuses (`copyrules.ReadStoredFrame`) or cannot decode, one whose source `ENVOY_LISTENER_SOURCE_CHECK` refuses (`refuseForgedCopy`), and one that the stream proves gone.
   So a repeat, under an ordinary key, of a message that the holder read and that somebody then deleted from the stream arrives once more: the drain never waits for a copy that cannot come back.
   The two marks differ so that no message stands where the publish route looks for another one, and the second counts from the first id so that the id does not grow with the number of messages under one key.
   A key that the host deduplicates by its minted-looking form goes past a copy under another key alone.
@@ -1385,6 +1385,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - With the source check on, the listener never writes its own letter to an agent subject: a missing stored notice lane leaves a kept letter or pending handover notice owed, an unkept letter ends with one ERROR, and a session name with no notice subject cannot hold back the role.
   The [operator's conditions](infra/docs/gcp-dispatch-inputs.md#nats-routing-replicas-and-consumers) must hold before the check changes.
+
+- `Envoy-Keep-Attempt` (`bus.Keep.Attempt`) names the attempt that a role's kept copy was stored for, from 2 up, and a first attempt's copy has no such header.
+  The outbox and the listener write it, and the walk that ends the copy names that attempt in the expiry notice (`bus.KeptCopyAttempt`).
+  A copy without the header names its attempt in its clear message id, as a release that wrote no such header stored it, so the walk still reads that text when the header is absent.
+  Where the header takes a copy past the size limit or would cost its origin header, the sender leaves it out only if the clear stored id names that same attempt.
+  An attempt header is left out before an origin header, because an origin can protect private-project visibility; a stored id that cannot recover the attempt permits no omission.
+  A change that replaces clear stored ids must preserve an independently readable attempt before removing that fallback.
+  A copy that is handed to a holder has no such header.
+
+- A role send's publication id is clear text that `bus.RolePublicationID` makes, and a kept copy's message id is what `bus.KeptAttemptMsgID` makes.
+  The role service and the listener read a publication id with `bus.RolePublicationAttempt` alone, which takes a later attempt's id with or without the `attempt` beside it and refuses an `attempt` that the id does not name.
+  So a sender that states no `attempt` keeps working, and the form of a stored id can change without a change to either check.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under (`copyrules.LaneMessageRefusal`).
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
