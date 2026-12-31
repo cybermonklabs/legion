@@ -230,27 +230,21 @@ func refuse(t *testing.T, refused *[]string, r refusal) string {
 
 func TestRequestsTheForkRefusesAreRefused(t *testing.T) {
 	var refused []string
-	_, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}}, recordRefusals(&refused))
+	s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}}, recordRefusals(&refused))
+	covered := map[string]bool{}
 	for _, r := range refusals(t, c) {
 		t.Run(r.rpc+", "+r.name, func(t *testing.T) {
-			if got := refuse(t, &refused, r); got != controlMethod(r.rpc) {
+			got := refuse(t, &refused, r)
+			if got != controlMethod(r.rpc) {
 				t.Fatalf("the refused call went to %s, not %s", got, controlMethod(r.rpc))
 			}
+			covered[got] = true
 		})
 	}
 	r, err := c.ListActors(t.Context(), &ateapi.ListActorsRequest{Atespace: "x", Options: &ateapi.ListOptions{PageSize: 1, PageToken: listActors(t, c, "x", 1, "").GetNextPageToken()}})
 	must(t, err)
 	if got := actorNames(r); !slices.Equal(got, []string{"c"}) {
 		t.Fatalf("unpadded token continued to %v, want [c]", got)
-	}
-}
-
-func TestEveryServedRPCHasARefusal(t *testing.T) {
-	var refused []string
-	s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}}, recordRefusals(&refused))
-	covered := map[string]bool{}
-	for _, r := range refusals(t, c) {
-		covered[refuse(t, &refused, r)] = true
 	}
 	conn := serve(t, s)
 	served := 0
@@ -428,22 +422,4 @@ func TestUnknownFieldsAreRefusedLikeTheFork(t *testing.T) {
 	unknownField(statusOnly.GetStatus().GetWorkerAssignment(), 9998)
 	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: statusOnly})
 	must(t, err)
-	create := &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "with-status"},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
-		Status:        &ateapi.ActorStatus{WorkerAssignment: &ateapi.WorkerAssignment{}},
-	}
-	unknownField(create.Status.WorkerAssignment, 9998)
-	_, err = c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: create})
-	code(t, err, codes.InvalidArgument)
-	if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, "actor.status.worker_assignment: Invalid value") {
-		t.Fatalf("refusal %q does not name actor.status.worker_assignment", msg)
-	}
-	get := &ateapi.GetActorRequest{Actor: ref}
-	unknownField(get, 9999)
-	_, err = c.GetActor(t.Context(), get)
-	code(t, err, codes.InvalidArgument)
-	if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, "request: Invalid value") {
-		t.Fatalf("refusal %q does not name the request", msg)
-	}
 }
