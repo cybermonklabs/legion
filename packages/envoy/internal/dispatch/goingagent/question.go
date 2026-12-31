@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -143,6 +144,70 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 		read.step, read.call, read.shown = step, 1, true
 	}
 	answer, refusal := w.readAnswer(ctx, path)
+	return w.answered(ctx, read, answer, refusal)
+}
+
+const readsAtOnce = 4
+
+// GetEach reads the paths side by side, at most four at a time, and saves and shows each read as
+// Get does, in the order of paths.
+func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]question.Read, error) {
+	reads := make([]question.Read, len(paths))
+	if w.holding || len(paths) < 2 {
+		for at, path := range paths {
+			read, err := w.Get(ctx, labels[at], path)
+			if err != nil {
+				return nil, err
+			}
+			reads[at] = read
+		}
+		return reads, nil
+	}
+	held := make([]heldRead, len(paths))
+	for at, path := range paths {
+		arguments, refused := readCall(path)
+		if refused != nil {
+			return nil, refused
+		}
+		held[at] = heldRead{label: labels[at], tool: agentwire.ToolDispatch, arguments: arguments}
+	}
+	if err := w.saveSources(ctx); err != nil {
+		return nil, err
+	}
+	for at := range held {
+		held[at].step, held[at].call, held[at].shown = w.step+1+at, 1, true
+		if err := w.Show(ctx, question.FrameStep, question.StepData{Label: held[at].label, Step: held[at].step, Call: 1, State: question.StepRunning}); err != nil {
+			return nil, err
+		}
+	}
+	answers := make([]agentwire.CallAnswer, len(paths))
+	refusals := make([]*agentwire.Error, len(paths))
+	slots := make(chan struct{}, readsAtOnce)
+	var reading sync.WaitGroup
+	for at, path := range paths {
+		reading.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			answers[at], refusals[at] = w.readAnswer(ctx, path)
+		})
+	}
+	reading.Wait()
+	for at := range held {
+		read, err := w.answered(ctx, held[at], answers[at], refusals[at])
+		if err != nil {
+			for _, left := range held[at+1:] {
+				if _, shown := w.ended(ctx, left, nil); shown != nil {
+					return nil, shown
+				}
+			}
+			return nil, err
+		}
+		reads[at] = read
+	}
+	return reads, nil
+}
+
+func (w questionWork) answered(ctx context.Context, read heldRead, answer agentwire.CallAnswer, refusal *agentwire.Error) (question.Read, error) {
 	switch {
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
