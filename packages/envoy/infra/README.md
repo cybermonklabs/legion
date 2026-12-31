@@ -36,6 +36,55 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 
 ## Install
 
+### Start the message server, listener and Dispatch in one update
+
+On Amazon, define `aws:NatsService` with `authorization`.
+Give `configPath` a writable path such as `/tmp/nats-server.conf` and give `configHeader` a line such as `Managed by Pulumi`.
+Configure the server's Tailscale OAuth client in `tailnetClientSecretArn` with permission to register a node with the specified `tailnetTags`.
+Put the message server, listener, and Dispatch in the same Virtual Private Cloud (VPC).
+Allow the listener and Dispatch task security groups to connect to port 4222 on the message server.
+Give each caller its own NATS user and grant.
+Register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
+Pass the operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn` and the listener's separate seed ARN in `seedSecretArn`.
+When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
+Give the listener the explicit `aws` and `command` providers.
+Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs, and take `natsUrls` from its `internalUrl`.
+Run Pulumi on a machine with Bash, the AWS CLI, and standard shell utilities.
+The AWS CLI uses its own credentials. It needs `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`, `ecs:RunTask`, and `iam:PassRole` for the services and roles involved.
+Give the AWS CLI credentials enough lifetime for the bucket provisioning command, which can take up to 115 minutes.
+The command waits up to 100 minutes for the current NATS task definition to have a healthy primary deployment in Amazon Elastic Container Service (ECS).
+The provisioning task connects to the first address in `natsUrls`.
+The listener's one-off task creates missing copied buckets at the listener's replica count before its service starts.
+The update fails before starting the listener if an existing bucket has a different replica count or configuration.
+
+Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
+Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
+The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
+For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
+Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
+Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+The static bucket grant is for hubs without `privateProjects`.
+For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
+Include the Dispatch namespace in the hub's `clientNamespaces`.
+If the stack creates the Secret, make the hub depend on it.
+The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.
+On an existing hub, the Job can retry for up to ten minutes while the running servers reload the operator's grant.
+For in-cluster Dispatch, set `natsInCluster: true` and use the hub's `serviceUrl` as `natsUrl`.
+Pass the hub component in Dispatch's Pulumi `dependsOn` option so the bucket Job and listener finish starting first.
+Set `natsReplicas: 3` and give each listener and Dispatch its own credential.
+
+Use an Envoy image that includes `envoy-infra` for the listener and the provisioning task.
+Apply the components and their credentials with one `pulumi up`.
+On upgrades, check the preview for replacement of a database, disk or store before applying.
+Before upgrading an existing Amazon deployment, check whether its message server already enforces authorization.
+Plan for the Amazon message server to be unavailable during its first restart after the upgrade while it loads the existing store.
+Configure a credential for every caller before applying the upgrade to a server that currently accepts anonymous traffic.
+If the server has an anonymous fallback, make each publish and subscribe allow start with a literal subject token.
+Keep JetStream administration on authenticated users.
+
 ### The AWS provider for `aws:NatsService`
 
 #### The consumer contract
