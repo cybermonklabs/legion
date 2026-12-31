@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedConfirmedPasskey(t *testing.T, pool *store.Pool, email string, handleByte byte, at *time.Time, listed, hasKey bool) {
@@ -29,10 +30,7 @@ func seedConfirmedPasskey(t *testing.T, pool *store.Pool, email string, handleBy
 	}
 	exec(`insert into people (email, member_kind) values ($1, 'restricted')`, email)
 	if listed {
-		exec(`insert into people (email) values ('admin@example.com') on conflict do nothing`)
-		exec(`insert into projects (key, name, default_assignee) values ('PASSKEY', 'Passkey project', 'admin@example.com') on conflict (key) do nothing`)
-		exec(`insert into project_access (project_key, principal_kind, principal, added_by)
-			values ('PASSKEY', 'person', $1, '{"kind":"user","id":"admin@example.com"}')`, email)
+		listPasskeyPerson(t, pool, email)
 	}
 	exec(`insert into passkey_accounts (email, user_handle, signed_in_at, confirmed_at) values ($1, $2, now() - interval '2 hours', $3)`, email, handle, at)
 	if hasKey {
@@ -44,6 +42,21 @@ func seedConfirmedPasskey(t *testing.T, pool *store.Pool, email string, handleBy
 	if _, err := store.EnsureSessionIn(t.Context(), pool, email); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// listPasskeyPerson lists email directly on a project's access list, as an admin does.
+func listPasskeyPerson(t *testing.T, pool *store.Pool, email string) {
+	t.Helper()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into people (email) values ('admin@example.com') on conflict do nothing`)
+	exec(`insert into projects (key, name, default_assignee) values ('PASSKEY', 'Passkey project', 'admin@example.com') on conflict (key) do nothing`)
+	exec(`insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('PASSKEY', 'person', $1, '{"kind":"user","id":"admin@example.com"}')`, email)
 }
 
 func removePasskeyListing(t *testing.T, pool *store.Pool, email string) {
@@ -365,6 +378,105 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 	}
 	if generation, found, err := store.CurrentSessionGeneration(t.Context(), pool, email); err != nil || !found || generation != 1 {
 		t.Fatalf("generation after removal: %d, found %t, error %v; want 1, true, nil", generation, found, err)
+	}
+}
+
+// TestASignInRefusalEndsNothingARelistingRestored: a passkey sign-in refused because its person
+// was no longer listed ends their passkey sign-in in a transaction of its own (Passkeys.end). An
+// admin who listed them again and made them a new link before that end keeps the link, and their
+// passkey and session stay: the end reads the listing again.
+func TestASignInRefusalEndsNothingARelistingRestored(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const email = "relisted@outside.example"
+	now := time.Now()
+	seedConfirmedPasskey(t, pool, email, 1, &now, true, true)
+	removePasskeyListing(t, pool, email)
+	listPasskeyPerson(t, pool, email)
+	_, fresh, err := NewLinkToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, _, err := store.MakeLinkTx(t.Context(), tx, fresh, email, "admin@example.com")
+		return err
+	}); err != nil {
+		t.Fatalf("make the new link: %v", err)
+	}
+	before := passkeyState(t, pool, email)
+	if err := confirmationPasskeys(t, pool).end(t.Context(), email); err != nil {
+		t.Fatalf("end the refused sign-in: %v", err)
+	}
+	if after := passkeyState(t, pool, email); after != before {
+		t.Fatalf("the end of a refusal that a relisting overtook changed the person's passkey state:\nbefore %s\nafter %s", before, after)
+	}
+}
+
+// TestASignInRefusalEndsBeforeALinkMintedAfterItsListingRead: the end of a refused sign-in reads
+// the listing under the email's link lock, which a link's mint takes before its own listing read
+// (store.MakeLinkTx). A relisting that commits after the end's listing read, and a link minted
+// after it, wait for the end, so the end removes only what it read as unlisted and the new link
+// outlives it.
+func TestASignInRefusalEndsBeforeALinkMintedAfterItsListingRead(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const email = "minted-late@outside.example"
+	now := time.Now()
+	seedConfirmedPasskey(t, pool, email, 1, &now, true, true)
+	removePasskeyListing(t, pool, email)
+	_, fresh, err := NewLinkToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	minter, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer minter.Release()
+	mintPID := minter.Conn().PgConn().PID()
+	minted := make(chan error, 1)
+	p := confirmationPasskeys(t, pool)
+	listed := p.invited
+	reads := 0
+	p.invited = func(ctx context.Context, q store.Queryer, login string) (bool, error) {
+		reads++
+		admitted, err := listed(ctx, q, login)
+		if err != nil || admitted {
+			return admitted, err
+		}
+		holder, ok := q.(pgx.Tx)
+		if !ok {
+			t.Fatal("the end read the listing outside its transaction")
+		}
+		listPasskeyPerson(t, pool, email)
+		go func() {
+			minted <- pgx.BeginFunc(context.Background(), minter, func(tx pgx.Tx) error {
+				_, _, err := store.MakeLinkTx(context.Background(), tx, fresh, email, "admin@example.com")
+				return err
+			})
+		}()
+		if answer, early := storetest.WaitForQueuedBehind(t, holder, mintPID, minted); early {
+			minted <- answer
+		}
+		return false, nil
+	}
+	if err := p.end(t.Context(), email); err != nil {
+		t.Fatalf("end the refused sign-in: %v", err)
+	}
+	if reads != 1 {
+		t.Fatalf("the end read the listing %d times, want once", reads)
+	}
+	if err := testwait.Receive(t, "the link minted after the relisting to commit", minted); err != nil {
+		t.Fatalf("mint the link after the relisting: %v", err)
+	}
+	var links, keys int
+	if err := pool.QueryRow(t.Context(), `select
+		(select count(*) from passkey_links where token_sha256 = $1 and email = $2 and used_at is null and not withdrawn),
+		(select count(*) from passkeys where email = $2)`, fresh[:], email).Scan(&links, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if links != 1 || keys != 0 {
+		t.Fatalf("after the end and the later mint: %d unused new links and %d passkeys, want 1 and 0: the end removed a link minted after its listing read", links, keys)
 	}
 }
 
