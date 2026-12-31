@@ -107,7 +107,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(worker[1], selected)
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
-                                 "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
+                                 "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(worker))
                 self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
                 stamped = ("worker_image_test",) if missing else ("worker_image_test", "dist_build")
                 self.assertEqual(sorted(row[1] for row in run.ledger("contract-stamp")), sorted(stamped))
@@ -120,13 +120,13 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     self.assertEqual(dist[1:3], (selected, selected))
                     self.assertIn(f"LEGION_REVISION={selected}", dist)
                     self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
                     self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
                 else:
                     self.assertEqual(run.ledger("dist-input", "dist-archive"), [])
                 self.assertEqual(run.ledger("notices"), notices)
                 planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
-                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion")})
+                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion", "pi_dispatch")})
                 rows, images = run.ledger(), run.ledger("image-input")
                 for row in images:
                     self.assertEqual(row[2:4], (selected, selected))

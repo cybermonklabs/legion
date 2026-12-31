@@ -688,31 +688,24 @@ jobs:
           >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-bun
         if: github.event_name == 'workflow_dispatch'
-      - name: Plan the test image's plugin versions
-        id: plugins
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SOURCE_ROOT: ${{ github.workspace }}/.release-source
-        run: |
-          resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
-          pi_envoy=$("$resolve" --resolved pi_envoy pi-envoy-v packages/pi-envoy)
-          pi_legion=$("$resolve" --resolved pi_legion pi-legion-v packages/pi-legion)
-          pi_dispatch=$("$resolve" --resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch)
-          printf 'pi_envoy=%s\npi_legion=%s\npi_dispatch=%s\n' "$pi_envoy" "$pi_legion" "$pi_dispatch" >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image
         env:
           VERSION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion.version || steps.version.outputs.version }}
-          PI_LEGION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || steps.plugins.outputs.pi_legion }}
-          PI_ENVOY: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || steps.plugins.outputs.pi_envoy }}
-          PI_DISPATCH: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || steps.plugins.outputs.pi_dispatch }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_ROOT: ${{ github.workspace }}/.release-source
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
           printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
-          printf 'pi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" >> "$GITHUB_OUTPUT"
+          resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
+          for f in pi_envoy:pi-envoy-v:packages/pi-envoy pi_legion:pi-legion-v:packages/pi-legion pi_dispatch:pi-dispatch-v:plugins/pi-dispatch; do
+            IFS=: read -r family prefix dir <<< "$f"
+            v=$(jq -er --arg f "$family" '.[$f].resolved_version // empty' <<< "$RELEASE_PLAN" 2>/dev/null) ||
+              v=$("$resolve" --resolved "$family" "$prefix" "$dir")
+            printf '%s=%s\n' "$family" "$v"
+          done >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
         if: github.event_name == 'workflow_dispatch'

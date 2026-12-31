@@ -39,7 +39,7 @@ class ReleaseWorkflowDeferredStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
             ("pi-legion-deferred", dict(deferred=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("claude-deferred", dict(deferred=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("codex-deferred", dict(deferred=["codex_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
             ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
@@ -129,7 +129,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, *rest)),
             ("codex-build", dict(failures=["codex_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *rest)),
-            ("pi-dispatch-build", dict(failures=["pi_dispatch_build"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *rest)),
+            ("pi-dispatch-build", dict(failures=["pi_dispatch_build"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
             ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
             ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),
@@ -144,6 +144,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
             ("claude-npm", dict(failures=["publish:claude"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *rest)),
             ("pi-legion-names", dict(failures=["publish:pi_legion_names"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
+            ("pi-dispatch-publish", dict(failures=["publish:pi_dispatch"]), ("pi_envoy", "pi_legion", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *rest)),
             ("worker-attest", dict(failures=["publish_worker:worker_attest"]), (*PLUGIN_GROUPS, *rest)),
             ("worker-digest", dict(plant={"worker-oci": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
             ("legion-archive", dict(plant={"legion-assets-1": lambda _: {}}), (*PLUGIN_GROUPS, "worker", *rest)),
@@ -185,3 +186,5 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 if name == "infra-smoke":
                     infra_targets = json.loads((WORKFLOWS.parent / "envoy-infra-targets.json").read_text())["envoy-infra"]
                     self.assertNotIn(f"envoy-infra-assets-{infra_targets.index('linux/amd64')}", run.artifacts)
+                if name == "pi-dispatch-publish":
+                    self.assertEqual(run.results["publish"]["result"], "failure")
