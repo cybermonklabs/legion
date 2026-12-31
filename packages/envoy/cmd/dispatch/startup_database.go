@@ -341,7 +341,7 @@ const (
 )
 
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
-	if lock <= 0 {
+	if lock < 0 {
 		lock = searchFillTableLockTimeout
 	}
 	statement := lock + searchFillTableStatementMargin
