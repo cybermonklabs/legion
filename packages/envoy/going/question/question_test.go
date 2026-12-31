@@ -249,15 +249,13 @@ func TestANumberNoItemHoldsIsRefusedAndTheAnswerWrittenAgain(t *testing.T) {
 	}
 }
 
-func TestSayingDispatchHoldsNoAnswerWithoutTheClosestItemsIsRefused(t *testing.T) {
-	run := ferryRun(NoAnswer+".", NoAnswer+". I looked.")
+func TestANoAnswerThatNoItemBearsOnIsOneSentence(t *testing.T) {
+	const written = NoAnswer + ": nothing in it mentions a ferry cafe."
+	run := ferryRun(written)
 	run.reads["/api/v2/search-results?limit=10&q=who+runs+the+ferry+cafe"] = `{"items":[{"kind":"issue","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress"},"id":"FERRY-7","snippet":"Ferry timetable","href":"/issues/FERRY-7"}]}`
 	outcome := ask(t, run, "who runs the ferry cafe")
-	if !strings.HasPrefix(outcome.Answer, NoAnswer) || !strings.Contains(outcome.Answer, "](dispatch://FERRY-7)") {
-		t.Fatalf("the answer is %q, want the no-answer that links the closest item", outcome.Answer)
-	}
-	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "links none of the closest items") {
-		t.Fatalf("the model was asked %d times, want a second time with the refusal", len(run.inputs))
+	if outcome.Answer != written || len(run.inputs) != 1 {
+		t.Fatalf("the answer is %q after %d drafts, want the one sentence kept from the first draft", outcome.Answer, len(run.inputs))
 	}
 }
 

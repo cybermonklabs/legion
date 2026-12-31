@@ -25,19 +25,47 @@ export interface RunControlsModel {
 interface LevelBound {
   readonly calls: number;
   readonly effort: string;
+  readonly gives: string;
   readonly label: string;
   readonly level: RunLevel;
 }
 
 export const LEVEL_BOUNDS: readonly [LevelBound, LevelBound, LevelBound] = [
-  { calls: 6, effort: "low", label: "Fast", level: "fast" },
-  { calls: 24, effort: "medium", label: "Standard", level: "standard" },
-  { calls: 80, effort: "high", label: "Deep", level: "deep" },
+  {
+    calls: 6,
+    effort: "low",
+    gives: "a quick answer from a few reads",
+    label: "Fast",
+    level: "fast",
+  },
+  {
+    calls: 24,
+    effort: "medium",
+    gives: "reads more before it answers",
+    label: "Standard",
+    level: "standard",
+  },
+  {
+    calls: 80,
+    effort: "high",
+    gives: "reads the most and thinks longest, for hard questions",
+    label: "Deep",
+    level: "deep",
+  },
 ];
 
+function boundOf(level: RunLevel): LevelBound {
+  return LEVEL_BOUNDS.find((one) => one.level === level) ?? LEVEL_BOUNDS[1];
+}
+
 export function levelWords(level: RunLevel): string {
-  const bound = LEVEL_BOUNDS.find((one) => one.level === level) ?? LEVEL_BOUNDS[1];
-  return `${bound.label}: up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
+  const bound = boundOf(level);
+  return `${bound.label}: ${bound.gives}.`;
+}
+
+export function levelBounds(level: RunLevel): string {
+  const bound = boundOf(level);
+  return `Up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
 }
 
 const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
@@ -146,7 +174,11 @@ export function RunControls({
         />
         {end === undefined ? null : <div className="ml-auto">{end}</div>}
       </div>
-      <p className={`mt-1 text-xs ${textMutedOnSurface}`} data-testid="run-level-words">
+      <p
+        className={`mt-1 text-xs ${textMutedOnSurface}`}
+        data-testid="run-level-words"
+        title={levelBounds(controls.level)}
+      >
         {levelWords(controls.level)}
       </p>
     </div>
