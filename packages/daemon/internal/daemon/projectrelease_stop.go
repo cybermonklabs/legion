@@ -539,8 +539,12 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return forecast, nil
 	}
 	slices.Sort(keys)
-	rootArchitects := map[claim.Token]record.Issue{}
-	routes := map[claim.Token]releasedArchitectRoute{}
+	type releasedRoot struct {
+		issue    record.Issue
+		released *record.RoleClaim
+		route    releasedArchitectRoute
+	}
+	roots := map[claim.Token]releasedRoot{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
@@ -565,7 +569,8 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 				forecast.leaves[c.Token] = true
 			case record.InWorkflow(issue) && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 				// The decision the message wait makes too (releasedArchitectStartComes).
-				route, err := releasedArchitectRouteTx(ctx, tx, issue, runs, c.Token, releasedAsTheReleaseLeavesIt(held[c.Token]), false)
+				released := releasedAsTheReleaseLeavesIt(held[c.Token])
+				route, err := releasedArchitectRouteTx(ctx, tx, issue, runs, c.Token, released, false)
 				if err != nil {
 					return err
 				}
@@ -573,8 +578,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 					forecast.leaves[c.Token] = true
 					continue
 				}
-				routes[c.Token] = route
-				rootArchitects[c.Token] = issue
+				roots[c.Token] = releasedRoot{issue: issue, released: released, route: route}
 			case record.InWorkflow(issue):
 				if !runs {
 					forecast.leaves[c.Token] = true
@@ -597,8 +601,8 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	}); err != nil {
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
-	for token, issue := range rootArchitects {
-		starts, unknown, err := r.releasedArchitectStarts(ctx, issue, token, routes[token])
+	for token, root := range roots {
+		starts, unknown, err := r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
 		if err != nil {
 			return bootForecast{}, err
 		}
@@ -621,11 +625,12 @@ func releasedAsTheReleaseLeavesIt(c *record.RoleClaim) *record.RoleClaim {
 	return &left
 }
 
-// nativeArchitectBootStarts forecasts whether the task roster starts the root architect native custody holds: a task
-// the roster launches runs on its claim, as selectedTaskWorkerOf resolves it. When only Dispatch can tell the worker
-// of a ready task, or only admission can tell when the issue gets the slot the roster needs, it reports why instead
-// of a start.
-func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token) (bool, string, error) {
+// nativeArchitectBootStarts forecasts whether the task roster starts the root architect native custody holds, its
+// claim as released: a task the roster launches runs on its claim, as selectedTaskWorkerOf resolves it, where no stop
+// of a person or the controller holds the start. When only Dispatch can tell the worker of a ready task, or only
+// admission can tell when the issue gets the slot the roster needs, it reports why instead of a start.
+func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token,
+	released *record.RoleClaim) (bool, string, error) {
 	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok || r.taskStore == nil {
 		return false, "", fmt.Errorf("read native task custody of %s for release prediction: task workflow is unavailable", issue.Key)
@@ -697,7 +702,15 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if err != nil {
 			return false, "", err
 		}
-		if chosen.claim == token {
+		if chosen.claim != token {
+			continue
+		}
+		held, err := chosen.stopHeld(ctx, st, issue.Key, slot, attempt,
+			supervise.Claim{LastStartRow: released.LastStartRow, StoppedStartRow: released.StoppedStartRow})
+		if err != nil {
+			return false, "", err
+		}
+		if !held {
 			return starts()
 		}
 	}
