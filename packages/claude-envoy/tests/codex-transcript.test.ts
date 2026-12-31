@@ -24,10 +24,12 @@ import {
 import { settled, until } from "@legion/test-fixtures/wait"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
+  type CodexDeliveries,
   type CodexInboxItem,
   inboxContext,
   inboxDeliveries,
   putInbox,
+  recordFollowing,
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
@@ -161,18 +163,76 @@ describe("transcriptReader", () => {
     ])
   })
 
-  test("a completed turn ends completed, and failed when it records an error", () => {
-    const ended = (error?: object): string =>
+  test("a completed turn ends completed, and a turn that records an error shows Codex's own error words in a notice before it ends failed", () => {
+    const ended = (error?: object, ordinal?: number): string =>
       JSON.stringify({
+        ...(ordinal === undefined ? {} : { ordinal }),
         payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
         type: "event_msg",
       })
     expect(transcriptEvents(ended())).toEqual([
       { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
     ])
-    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+    const failed = ended({ codex_error_info: "other", message: '{"error":"refused"}' }, 11)
+    const failure = {
+      at: 0,
+      content: '{"error":"refused"}',
+      eventKind: "notice",
+      id: "codex-line-11",
+      kind: "event",
+      origin: "Codex reply failed",
+    } as const
+    expect(transcriptEvents(failed)).toEqual([
+      failure,
       { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
+    expect(transcriptEvents(failed)).toEqual(transcriptEvents(failed))
+    expect(transcriptEvents(ended({ codex_error_info: "other" }, 12))).toEqual([
+      {
+        at: 0,
+        eventKind: "notice",
+        id: "codex-line-12",
+        kind: "event",
+        origin: "Codex reply failed",
+      },
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
+    ])
+  })
+
+  test("the failed turn of a real Codex rollout shows one failure notice, and a turn the person interrupted shows none", () => {
+    const failedChild = eventsOf(
+      join(
+        import.meta.dir,
+        "fixtures/codex/work-0.174.0-failed-child/01a2befc-5624-7361-8b04-fcd052a1b7b6.jsonl",
+      ),
+    )
+    expect(
+      failedChild.flatMap((event) =>
+        event.kind === "event" && event.origin === "Codex reply failed" ? [event] : [],
+      ),
+    ).toEqual([
+      {
+        at: Date.parse("2026-12-28T23:28:57.983Z"),
+        content:
+          '{"error":{"message":"stand-in refuses the child","type":"invalid_request_error"}}',
+        eventKind: "notice",
+        id: "codex-line-11",
+        kind: "event",
+        origin: "Codex reply failed",
+      },
+    ])
+    const interrupted = eventsOf(
+      join(
+        import.meta.dir,
+        "fixtures/codex/work-0.174.0-interrupt/01a2bf85-075c-7732-97b5-63ebf535d035.jsonl",
+      ),
+    )
+    expect(interrupted.some((event) => event.kind === "turn-ended")).toBe(true)
+    expect(
+      interrupted.filter(
+        (event) => event.kind === "event" && event.origin === "Codex reply failed",
+      ),
+    ).toEqual([])
   })
 
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
@@ -210,6 +270,66 @@ describe("transcriptReader", () => {
       type: "response_item",
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
+
+  test("words Codex holds with no record of who sent them name who could have sent them and claim no kind: a queued input, a hook's context and a developer item that Codex does not classify", () => {
+    const userMessage = (clientId: string) =>
+      JSON.stringify({
+        payload: {
+          item: {
+            client_id: clientId,
+            content: [{ text: "Words with no record.", text_elements: [], type: "text" }],
+            id: "queued",
+            type: "UserMessage",
+          },
+          type: "item_completed",
+        },
+        timestamp: "2026-11-14T00:00:00.000Z",
+        type: "event_msg",
+      })
+    const unrecorded = (id: string, content: string, origin: string): CodexTranscriptEvent[] => [
+      { at, content, id, kind: "event", origin },
+    ]
+    expect(transcriptEvents(userMessage("01a1d759-0000-7000-8000-000000000001"))).toEqual(
+      unrecorded(
+        "queued",
+        "Words with no record.",
+        "sender not recorded: a person, another session, Dispatch or a notice",
+      ),
+    )
+    expect(transcriptEvents(userMessage("8b73ada1-99dd-4315-9f41-a8da79cae2a5"))).toMatchObject([
+      { at, id: "queued", kind: "user", text: "Words with no record." },
+    ])
+    expect(
+      transcriptEvents(contextLine("developer", "Hook words.", ["hooks.additional_context"])),
+    ).toEqual(
+      unrecorded(
+        "long",
+        "Hook words.",
+        "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+      ),
+    )
+    for (const kinds of [undefined, ["unknown"]]) {
+      expect(transcriptEvents(contextLine("developer", "Unclassified words.", kinds))).toEqual(
+        unrecorded(
+          "long",
+          "Unclassified words.",
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        ),
+      )
+    }
+    expect(
+      transcriptEvents(contextLine("developer", "Ask first.", ["permissions.instructions"])),
+    ).toEqual([
+      {
+        at,
+        content: "Ask first.",
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex instructions",
+      },
+    ])
+  })
 
   // If this test fails because it is brittle, delete it.
   test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
@@ -497,7 +617,7 @@ describe("transcriptReader", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
+  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row whose senders are not recorded, read within 1,000 ms", () => {
     const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
     expect(context).toHaveLength(1_320_142)
     const line = contextLine("developer", context, ["hooks.additional_context"])
@@ -510,10 +630,9 @@ describe("transcriptReader", () => {
       {
         at,
         content: context,
-        eventKind: "notice",
         id: "long",
         kind: "event",
-        origin: "Codex hook",
+        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       },
     ])
     expect(took).toBeLessThan(1_000)
@@ -564,6 +683,7 @@ describe("transcriptReader", () => {
       {
         ...times,
         item: {
+          call: undefined,
           failed: false,
           prompt: "Check the notes",
           receivers: [{ id: "child", nickname: "Russell", role: "explorer" }],
@@ -678,14 +798,12 @@ function userMessageLine(id: string, words: string, clientId?: string): string {
 describe("the sender of a row this plugin delivered", () => {
   const inboxes = temporaryDirectories("codex-transcript-inbox")
   const at = Date.parse("2026-11-14T00:00:00.000Z")
-  const hookLine = (words: string): string =>
+  const hookLine = (words: string, kind = "hooks.additional_context"): string =>
     JSON.stringify({
       payload: {
         content: [{ text: words, type: "input_text" }],
         id: "hook",
-        internal_chat_message_metadata_passthrough: {
-          content_item_kinds: ["hooks.additional_context"],
-        },
+        internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
         role: "developer",
         type: "message",
       },
@@ -706,13 +824,72 @@ describe("the sender of a row this plugin delivered", () => {
       {
         at,
         content: context,
-        eventKind: "notice",
         id: "hook",
         kind: "event",
-        origin: "Codex hook",
+        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       },
     ])
   })
+
+  test("a developer item that Codex marks unknown and that repeats a delivered hook's words keeps its own words and takes no Dispatch tag", async () => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [{ content: "Ship it.", dispatchMessageId: "send-1" }])
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(hookLine(context))).toEqual([
+      { at, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+    ])
+    expect(read(hookLine(context, "unknown"))).toEqual([
+      {
+        at,
+        content: context,
+        id: "hook",
+        kind: "event",
+        origin:
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+      },
+    ])
+  })
+
+  test.each([
+    [
+      "model_switch.instructions",
+      "<model_switch>",
+      "\nThe user was previously using a different model. Please continue the conversation according to the following instructions:\n\nSYSTEM_PROMPT_PRIVATE\n</model_switch>",
+    ],
+    [
+      "personality.spec_instructions",
+      "<personality_spec>",
+      " The user has requested a new communication style. Future messages should adhere to the following personality: \nSYSTEM_PROMPT_PRIVATE </personality_spec>",
+    ],
+  ])(
+    "a prompt of kind %s that a fork took from an older Codex and marked unknown stays a notice without words, and other text that opens with %s keeps its words",
+    (kind, tag, prompt) => {
+      const read = transcriptReader(inboxDeliveries(inboxes()))
+      const changed = [
+        {
+          at,
+          eventKind: "notice",
+          id: "hook",
+          kind: "event",
+          origin: "Codex instructions changed",
+        },
+      ]
+      expect<unknown>(read(hookLine(`${tag}${prompt}`, kind))).toEqual(changed)
+      expect<unknown>(read(hookLine(`${tag}${prompt}`, "unknown"))).toEqual(changed)
+      const words = `${tag}These words stay in view.`
+      expect(read(hookLine(words, "unknown"))).toEqual([
+        {
+          at,
+          content: words,
+          id: "hook",
+          kind: "event",
+          origin:
+            "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        },
+      ])
+    },
+  )
 
   test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
     const inbox = inboxes()
@@ -739,6 +916,135 @@ describe("the sender of a row this plugin delivered", () => {
       ["typed", undefined],
     ])
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
+  })
+
+  const QUEUED_WITH_NO_RECORD =
+    "sender not recorded: a person, another session, Dispatch or a notice"
+  const sendersOf = (deliveries: CodexDeliveries, ...clientIds: string[]): unknown[] =>
+    clientIds
+      .flatMap((clientId) =>
+        transcriptReader(deliveries)(userMessageLine("line", "Ship it.", clientId)),
+      )
+      .map((event) =>
+        event.kind === "event" ? event.origin : [event.kind, "dispatchMessageId" in event],
+      )
+  const person = ["user", false]
+
+  test("an input codex queue took with no delivery record is the person's while a record shows the plugin following the session, and names no sender before, after and between", () => {
+    const inbox = inboxes()
+    recordQueued(inbox, "Ship it.", { content: "Ship it.", dispatchMessageId: "s" }, QUEUED_AT)
+    const send = queueClientId(QUEUED_AT + 40)
+    const early = queueClientId(QUEUED_AT - 5_000)
+    const late = queueClientId(QUEUED_AT + 60_000)
+    expect(sendersOf(inboxDeliveries(inbox), early, send, late)).toEqual([
+      QUEUED_WITH_NO_RECORD,
+      ["user", true],
+      QUEUED_WITH_NO_RECORD,
+    ])
+
+    const now = spyOn(Date, "now")
+    try {
+      now.mockReturnValue(QUEUED_AT - 6_000)
+      const end = recordFollowing(inbox)
+      const during = inboxDeliveries(inbox)
+      const start = queueClientId(QUEUED_AT - 6_000)
+      expect(sendersOf(during, start, early, send, late)).toEqual([
+        QUEUED_WITH_NO_RECORD,
+        person,
+        ["user", true],
+        person,
+      ])
+      now.mockReturnValue(QUEUED_AT + 50_000)
+      end()
+      const stop = queueClientId(QUEUED_AT + 50_000)
+      for (const read of [during, inboxDeliveries(inbox)]) {
+        expect(sendersOf(read, start, early, send, stop, late)).toEqual([
+          QUEUED_WITH_NO_RECORD,
+          person,
+          ["user", true],
+          QUEUED_WITH_NO_RECORD,
+          QUEUED_WITH_NO_RECORD,
+        ])
+      }
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  test("a reminder that Legion queued is Legion's by its id alone, also while the plugin follows the session; a person's equal words are the person's", () => {
+    const inbox = inboxes()
+    const reminder = queueClientId(QUEUED_AT + 40)
+    const typed = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+    const equal = queueClientId(QUEUED_AT + 41)
+    const read = () => inboxDeliveries(inbox, (clientId) => clientId === reminder)
+    expect(sendersOf(read(), reminder, equal, typed)).toEqual([
+      "Legion",
+      QUEUED_WITH_NO_RECORD,
+      person,
+    ])
+    const now = spyOn(Date, "now")
+    try {
+      now.mockReturnValue(QUEUED_AT)
+      recordFollowing(inbox)
+    } finally {
+      now.mockRestore()
+    }
+    expect(sendersOf(read(), reminder, equal, typed)).toEqual(["Legion", person, person])
+    expect(sendersOf(inboxDeliveries(inbox), reminder)).toEqual([person])
+  })
+
+  test("a reminder takes no delivery record that an older plugin kept for the same words with no id; the delivered line keeps it", () => {
+    const inbox = inboxes()
+    recordQueued(
+      inbox,
+      "Ship it.",
+      { content: "Ship it.", dispatchMessageId: "earlier-send" },
+      QUEUED_AT,
+    )
+    const reminder = queueClientId(QUEUED_AT + 40)
+    const delivered = queueClientId(QUEUED_AT + 41)
+    const read = () => inboxDeliveries(inbox, (clientId) => clientId === reminder)
+    expect(sendersOf(read(), reminder, delivered)).toEqual(["Legion", ["user", true]])
+    expect(sendersOf(read(), delivered, reminder)).toEqual([["user", true], "Legion"])
+  })
+
+  test("a record of following that a stopped process left open, or that cannot be read, names no person", () => {
+    const inbox = inboxes()
+    mkdirSync(join(inbox, "following"), { recursive: true })
+    writeFileSync(join(inbox, "following", "stopped.json"), JSON.stringify({ from: QUEUED_AT }))
+    writeFileSync(join(inbox, "following", "damaged.json"), "{")
+    writeFileSync(join(inbox, "following", "empty.json"), "{}")
+    expect(sendersOf(inboxDeliveries(inbox), queueClientId(QUEUED_AT + 40))).toEqual([
+      QUEUED_WITH_NO_RECORD,
+    ])
+  })
+
+  test("an end of following writes only into its own record, so state made anew at the same path keeps no time from before it", () => {
+    const inbox = inboxes()
+    const early = queueClientId(QUEUED_AT + 5_000)
+    const late = queueClientId(QUEUED_AT + 25_000)
+    const now = spyOn(Date, "now")
+    try {
+      now.mockReturnValue(QUEUED_AT)
+      const endFirst = recordFollowing(inbox)
+      rmSync(inbox, { recursive: true })
+      now.mockReturnValue(QUEUED_AT + 20_000)
+      const endSecond = recordFollowing(inbox)
+      now.mockReturnValue(QUEUED_AT + 30_000)
+      endFirst()
+      expect(sendersOf(inboxDeliveries(inbox), early, late)).toEqual([
+        QUEUED_WITH_NO_RECORD,
+        person,
+      ])
+      endSecond()
+      expect(sendersOf(inboxDeliveries(inbox), early, late)).toEqual([
+        QUEUED_WITH_NO_RECORD,
+        person,
+      ])
+      expect(readdirSync(join(inbox, "following"))).toHaveLength(1)
+    } finally {
+      now.mockRestore()
+    }
   })
 
   const sendCard =
@@ -1012,7 +1318,12 @@ describe("the sender of a row this plugin delivered", () => {
   test.each([
     ["of no recorded sender in an interactive session", "cli", undefined, unrecorded],
     ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
-    ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
+    [
+      "of a sender not recorded, handed to codex queue with no record",
+      "vscode",
+      queueClientId(QUEUED_AT),
+      "sender not recorded: a person, another session, Dispatch or a notice",
+    ],
     ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
     ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],
   ] as const)(

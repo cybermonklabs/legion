@@ -124,6 +124,10 @@ func (m *sessionRelays) judgeStop(ctx context.Context, readEntry sessionEntryRea
 		return false, nil, err
 	}
 	read := evidence.judgement(look)
+	first := look.answer.Position.Start
+	if !read.Proof.At.IsZero() {
+		first = read.Proof.From
+	}
 	walk, _ := m.expiryWalkOf(read.StreamID)
 	err = m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		_, err := readEntry(ctx, sessionID)
@@ -142,7 +146,7 @@ func (m *sessionRelays) judgeStop(ctx context.Context, readEntry sessionEntryRea
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
 		record.Expiry.Reconcile(m.writtenExpiry(sessionID, read))
-		record.Expiry.KeepSettled(session.ExpirySettled{StreamID: read.StreamID, FirstSequence: max(look.stream.First, walk.Through+1), Sequence: look.answer.Position.Floor})
+		record.Expiry.KeepSettled(session.ExpirySettled{StreamID: read.StreamID, FirstSequence: max(look.stream.First, walk.Through+1, first), Sequence: look.answer.Position.Floor})
 		record.Expiry.Stop()
 		return nil
 	})

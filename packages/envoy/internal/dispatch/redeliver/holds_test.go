@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -87,14 +88,15 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
-	limits := ratelimit.New(h.database.Pool, ratelimit.SetBy("dispatch-holds/1"))
+	limits := ratelimit.New(h.database.Pool)
+	limits.SetBy = "dispatch-holds/1"
 	app := &auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}
 	calls, err := githubapp.New(app, installationsGitHub(t), githubapp.WithLimits(limits), githubapp.WithRateCounter(counter))
 	if err != nil {
 		t.Fatalf("the installations' client: %v", err)
 	}
 	sweeps, err := githubapp.New(app, h.webhook.URL(), githubapp.WithLimits(limits), githubapp.WithRateCounter(counter),
-		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("the sweep's client: %v", err)
 	}
@@ -257,10 +259,11 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
-	limits := ratelimit.New(h.database.Pool, ratelimit.SetBy("dispatch-backoff/1"))
+	limits := ratelimit.New(h.database.Pool)
+	limits.SetBy = "dispatch-backoff/1"
 	sweeps, err := githubapp.New(&auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
 		githubapp.WithLimits(limits), githubapp.WithRateCounter(counter),
-		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("the sweep's client: %v", err)
 	}

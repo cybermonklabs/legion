@@ -159,7 +159,7 @@ func doneCancelReconcile(t *testing.T, w *workflowRuntime, tc doneCancelCase, pa
 	t.Helper()
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Revision: tc.listed, Status: record.DoneStatus, Parent: parent}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

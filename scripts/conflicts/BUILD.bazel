@@ -13,6 +13,7 @@ bun_test(
         "git.ts",
         "github.ts",
         "measure.ts",
+        "overlap-map.ts",
         "render.ts",
         "summary.ts",
         "types.ts",

@@ -2,6 +2,27 @@
 set -euo pipefail
 
 
+daemon_go_inventory() {
+  jq -ces '
+    [.[] | select(.Action == "start") | .Package] as $packages |
+    [.[] | select(.Action == "output" and (.Output | type) == "string")
+      | {package: .Package, text: (.Output | rtrimstr("\n"))}] as $output |
+    [$output[] | select(.text | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
+    "legion-testwait-skip-child: " as $prefix |
+    [$output[] | select(.text | startswith($prefix)) | .text |= ltrimstr($prefix)] as $children |
+    ($listed | map(.text)) as $names |
+    if ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
+       any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
+    elif any($children[]; .package != $packages[0] or (.text | test("^Test[\\p{L}\\p{Nd}_]*$") | not))
+      then error("Go reported an invalid child test declaration")
+    elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
+    else
+      ($names - ($children | map(.text)) | sort) as $runnable |
+      if ($runnable | length) == 0 then error("Go listed no tests to run")
+      else {package: $packages[0], names: $runnable} end
+    end'
+}
+
 daemon_go_results() {
   local log=$1 names=$2 package=${3:-} count_skips=${4:-true}
   local ci_only=${5:-'{}'} paths=${6:-'{}'}
@@ -275,6 +296,7 @@ daemon_go_nats_server() {
 
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from owner=packages/envoy
+  local -a stamp=()
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   while [ ! -f "$owner/go.mod" ]; do
     case $owner in
@@ -293,7 +315,9 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build -modfile="$copy/go.mod" \
+    { [ -n "$older" ] || [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] ||
+      mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh); } &&
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build "${stamp[@]}" -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
@@ -651,7 +675,7 @@ daemon_go_step_record() {
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product go_tags packages status port nats_pid='' server postgresql
   local database_kind database_from
-  local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
+  local -a race=() stamp=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
   source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
@@ -749,7 +773,8 @@ daemon_go_main() {
     to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
   step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${caller_env[@]}")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
+  [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh)
+  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" "${stamp[@]}")
   : >"$scratch/step-records.ndjson"
   : >"$scratch/subtest-skips.tsv"
   : >"$scratch/verdict-rows.tsv"
@@ -827,22 +852,13 @@ daemon_go_main() {
       step_status=0
       if [ "$whole" = true ]; then
         if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
-          ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+          LEGION_TEST_WAIT_LIST_CHILDREN=1 ${database_from:+"$database_from"} "${runfiles[@]}" \
+          "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
           return 3
         fi
-        if ! inventory=$(jq -ces '
-          [.[] | select(.Action == "start") | .Package] as $packages |
-          [.[] | select(.Action == "output" and (.Output | type) == "string")
-            | {package: .Package, name: (.Output | rtrimstr("\n"))}
-            | select(.name | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
-          ($listed | map(.name)) as $names |
-          if ($names | length) == 0 then error("Go listed no tests")
-          elif ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
-               any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
-          elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
-          else {package: $packages[0], names: ($names | sort)} end' <<<"$listing"); then
+        if ! inventory=$(daemon_go_inventory <<<"$listing"); then
           echo "step $n: invalid Go test inventory for ${packages[0]}" >&2
           return 3
         fi

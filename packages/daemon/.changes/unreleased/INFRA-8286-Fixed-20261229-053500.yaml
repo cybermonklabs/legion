@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The daemon writes an `envoy.jetstream_api_error` line where NATS refuses its read of the deleted
-  sequences of `ENVOY_NOTIFICATIONS`, as it does for each other JetStream API error its intake
-  handles. The line's caller is `readDeletedSequences`.
-time: 2026-12-29T05:35:00Z
-custom:
-    Issue: INFRA-8286

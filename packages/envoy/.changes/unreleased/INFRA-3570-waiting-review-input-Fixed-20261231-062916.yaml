@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A task attempt whose decision waits, such as a review pass that waits for CI, holds its task only while the inputs it read still stand. Before, a waiting review pass on an input that was sent back and replaced held the review task for good, so the review could not run again and the merge could not pass.
+time: 2026-12-31T06:29:16Z
+custom:
+  Issue: INFRA-3570

@@ -407,8 +407,8 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 		err     error
 	)
 	if kv.owner != nil && kv.owner.streamMessageReads {
-		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-			return kv.newestMessage(key, opt)
+		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(ctx context.Context) (*nats.RawStreamMsg, error) {
+			return kv.newestMessage(key, nats.Context(ctx))
 		})
 	} else {
 		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()))
@@ -570,9 +570,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 		}
 	}
 	return boundedBeside(ctx, client.log, watchBefore(client, client.Connection()), func() connWatch {
-		if client.jetStreamWatchTaken != nil {
-			client.jetStreamWatchTaken()
-		}
+		client.jetStreamWatchTakenForTest()
 		return client.watchConnection()
 	}, call)
 }
@@ -708,9 +706,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // waiting within ctx while the connection's status record still reports it up.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if client.jetStreamWatchTaken != nil {
-		client.jetStreamWatchTaken()
-	}
+	client.jetStreamWatchTakenForTest()
 	held := client.lockHeld(ctx)
 	watch, err := client.watchConnectionWithin(ctx)
 	if err != nil {
@@ -719,9 +715,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if watch.conn == nil {
 		return request(ctx)
 	}
-	if client.beforeRequestSend != nil {
-		client.beforeRequestSend()
-	}
+	client.beforeRequestSendForTest()
 	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx, watch.conn))
@@ -789,9 +783,7 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 	if owner == nil {
 		return connWatch{}, false
 	}
-	if owner.jetStreamWatchTaken != nil {
-		owner.jetStreamWatchTaken()
-	}
+	owner.jetStreamWatchTakenForTest()
 	watch := owner.watchConnection()
 	if watch.conn != conn {
 		return connWatch{}, false
@@ -1360,14 +1352,15 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 }
 
 type StreamState struct {
-	Name       string
-	FirstSeq   uint64
-	LastSeq    uint64
-	Msgs       uint64
-	LastTime   time.Time
-	Created    time.Time
-	MaxAge     time.Duration
-	FromLeader bool
+	Name             string
+	FirstSeq         uint64
+	LastSeq          uint64
+	Msgs             uint64
+	LastTime         time.Time
+	Created          time.Time
+	MaxAge           time.Duration
+	FromLeader       bool
+	OneMessagePerKey bool
 }
 
 func (s StreamState) Unchanged(other StreamState) bool {
@@ -1401,6 +1394,9 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
 		FromLeader: answeredByLeader(info.Cluster, info.Config.Replicas) == nil,
+		OneMessagePerKey: info.State.Msgs == info.State.NumSubjects && info.Config.MaxMsgsPerSubject == 1 &&
+			len(info.Config.Subjects) == 1 && info.Config.Subjects[0] == subjectsPrefix(kv.Bucket())+">" &&
+			info.Config.Mirror == nil && len(info.Config.Sources) == 0 && info.Config.SubjectTransform == nil,
 	}, nil
 }
 

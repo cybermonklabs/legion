@@ -23,13 +23,15 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -361,7 +363,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	response := read(targetSince, cut)
 	expectOmitted(response.Header(), response.Body.Bytes(), created)
 	partial := read(target+"?max_chars=1", cut)
-	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-api.SessionAnswersWindowForTest))
+	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-conversations.SessionAnswersWindowForTest))
 	token := rig.CutCaller(t, cut)
 	answered := rig.Read(t, token, testserver.WithAsOf(t, targetSince, atPublication), false)
 	if answered.Status != http.StatusOK || answered.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
@@ -773,7 +775,7 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 	comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
 	f.PublishOutbox(t)
 	topics := f.Destinations(t, "comment.created", comment)
-	if !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
+	if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
 		t.Fatalf("the comment reached %v, want the role's topic", topics)
 	}
 	for _, topic := range topics {
@@ -883,7 +885,7 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if err != nil || putBack.RowsAffected() != 1 {
 		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
 	}
-	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, core.EventsChannel); err != nil {
+	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
 		t.Fatalf("wake the outbox for the event put back: %v", err)
 	}
 	f.PublishOutbox(t)
@@ -1184,7 +1186,7 @@ func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ e
 	return p.PublishAsync(item)
 }
 
-func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(item)
 }
 

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 # keep
 ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 
@@ -11,6 +13,7 @@ go_library(
         "flight.go",
         "importer.go",
         "push.go",
+        "testhooks.go",
         "ticker.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
@@ -19,6 +22,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/duty",

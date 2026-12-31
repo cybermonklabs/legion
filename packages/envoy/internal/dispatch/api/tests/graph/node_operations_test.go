@@ -19,15 +19,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type nodeOperationsRig struct {
@@ -253,7 +255,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		}
 		written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/constraints", body, "alice")
 		apitest.WantStatus(t, "write a constraint", written, http.StatusCreated)
-		return apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address
+		return apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address
 	}
 	takes("a constraint every reader sees", constraint(rig.issue, nil))
 	needs("a constraint its author alone sees", constraint(rig.issue, map[string]any{"visibility": graphstore.VisibilityAuthor}))
@@ -288,16 +290,22 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 	}
 }
 
+func issueReadsOfConversationNodes(issue string) []string {
+	return []string{"/api/v1/issues/" + issue, "/api/v2/issues/" + issue + "?exclude=artifacts&include=conversation_nodes"}
+}
+
 func TestTheIssueReadSaysWhetherTheConversationHoldsARequirementOrACheck(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	other := apitest.CreateInteractionIssue(t, rig.handler, "SIDE", "Another conversation tree", "A spec.\n").Key
 	holds := func(when, issue string, want bool) {
 		t.Helper()
-		response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "bob"), http.StatusOK)
-		read := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-		if wanted, _ := json.Marshal(want); string(read["conversation_nodes"]) != string(wanted) {
-			t.Fatalf("%s, the read of %s answers conversation_nodes %q, want %s", when, issue, read["conversation_nodes"], wanted)
+		for _, target := range issueReadsOfConversationNodes(issue) {
+			response := apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "bob"), http.StatusOK)
+			read := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+			if wanted, _ := json.Marshal(want); string(read["conversation_nodes"]) != string(wanted) {
+				t.Fatalf("%s, GET %s answers conversation_nodes %q, want %s", when, target, read["conversation_nodes"], wanted)
+			}
 		}
 	}
 
@@ -390,9 +398,11 @@ func TestConversationNodesIsWhetherTheReadersConversationListsARequirementOrAChe
 			if lists != reader.want {
 				t.Errorf("%s: %s's conversation read lists a requirement or a check: %t, want %t", row.name, reader.login, lists, reader.want)
 			}
-			response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, reader.login), http.StatusOK)
-			if field := apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]; string(field) != strconv.FormatBool(lists) {
-				t.Errorf("%s: %s's issue read answers conversation_nodes %s, and the conversation read lists a node: %t", row.name, reader.login, field, lists)
+			for _, target := range issueReadsOfConversationNodes(issue) {
+				response := apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, reader.login), http.StatusOK)
+				if field := apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]; string(field) != strconv.FormatBool(lists) {
+					t.Errorf("%s: %s's GET %s answers conversation_nodes %s, and the conversation read lists a node: %t", row.name, reader.login, target, field, lists)
+				}
 			}
 		}
 	}
@@ -438,6 +448,39 @@ func TestOnlyACredentialThatHoldsApproveSettlesARequirement(t *testing.T) {
 	gone := rig.write("alice deletes it", "alice", nodeOp("delete", unsettled))[0]
 	rig.refused("unsettle a gone requirement", rig.send("alice", nodeOp("unsettle", gone)), http.StatusConflict, "NODE_GONE")
 	rig.refused("edit a gone requirement", rig.send("alice", nodeOp("text", gone, "text", "Changed.")), http.StatusConflict, "NODE_GONE")
+}
+
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push a statement past.
+func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
+	rig := newNodeOperationsRig(t)
+	requirement := rig.requirement("alice", rig.source())
+	id := requirement.Address[len(requirement.Address)-36:]
+	comment := rig.comment("alice", map[string]any{"body": "A thought of its own."})
+	storetest.RequireLockWaitsPastTheRolesDefault(t, rig.database, []storetest.LockWait{{
+		Name: "the node an operation changes (conversationnodes.Apply)",
+		Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, graphstore.NodeRowLockSQL, graphstore.KindRequirement, id)
+			return err
+		},
+		Wait: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
+				{Op: conversationnodes.OpText, Node: requirement.Address, Text: "Writes keep the order they came in."},
+			})
+			return err
+		},
+	}, {
+		Name: "the comment that a move places (conversationnodes.Apply)",
+		Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, graphstore.NodeRowLockSQL, graphstore.KindComment, comment[len(comment)-36:])
+			return err
+		},
+		Wait: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
+				{Op: conversationnodes.OpMove, Node: comment, Under: requirement.Address},
+			})
+			return err
+		},
+	}})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -723,6 +766,45 @@ func TestARefusedOpWritesNothingAndAClosedIssueTakesNoWrite(t *testing.T) {
 	apitest.CloseIssue(t, rig.handler, rig.issue)
 	rig.refused("a write to a closed issue", rig.send("alice", nodeOp("text", requirement, "text", "After the close.")),
 		http.StatusConflict, "ISSUE_CLOSED")
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestACheckNodeIsJudgedUnderTheBlockSchemaItsWriteCommitsWith(t *testing.T) {
+	for _, step := range []struct {
+		name, surface string
+		commits       int
+	}{
+		{"a value the installed schema keeps", "browser", 2},
+		{"a value the installed schema drops", "api", 1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			apitest.UseServedBlockSchema(t)
+			rig := newNodeOperationsRig(t)
+			requirement := rig.requirement("alice", rig.source())
+			nodes, tuples := rig.storedNodes()
+			commits := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "surface", func(surface *pmdoc.BlockAttribute) {
+				surface.Choices = []string{"browser", "cli"}
+			}))
+			response := rig.send("alice", map[string]any{
+				"op": "create", "kind": "check", "text": "Runs before merge.", "serves": []string{requirement.Address},
+				"fields": map[string]string{"surface": step.surface, "negative_control": "Reverse the order and watch it fail."},
+			})
+			if *commits != step.commits {
+				t.Fatalf("the write reached %d commits, want %d: status=%d body=%s", *commits, step.commits, response.Code, response.Body.String())
+			}
+			afterNodes, afterTuples := rig.storedNodes()
+			if step.surface == "api" {
+				rig.refused("a check whose surface the installed schema drops", response, http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE")
+				if afterNodes != nodes || afterTuples != tuples {
+					t.Fatalf("the refused check left %d nodes and %d tuples, want %d and %d", afterNodes, afterTuples, nodes, tuples)
+				}
+				return
+			}
+			if response.Code != http.StatusOK || afterNodes != nodes+1 {
+				t.Fatalf("the overtaken write answered %d %s and left %d nodes, want 200 and %d", response.Code, response.Body.String(), afterNodes, nodes+1)
+			}
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1200,6 +1282,25 @@ func (r nodeOperationsRig) informedBy(node nodeOperationAnswer) []string {
 	return named
 }
 
+func (r nodeOperationsRig) newestOut(node nodeOperationAnswer, kind string) []string {
+	r.t.Helper()
+	parts := strings.Split(node.Address, "/")
+	rows, err := r.database.Pool.Query(context.Background(), `
+		select 'dispatch://' || kind || '/' || id from (
+			select distinct on (to_kind, to_id) to_kind as kind, to_id as id, asserted from graph_tuples
+			where from_kind = $1 and from_id = $2 and kind = $3
+			order by to_kind, to_id, seq desc
+		) newest where asserted order by 1`, parts[len(parts)-2], parts[len(parts)-1], kind)
+	if err != nil {
+		r.t.Fatalf("read the %s of %s: %v", kind, node.Address, err)
+	}
+	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the %s of %s: %v", kind, node.Address, err)
+	}
+	return named
+}
+
 func informedItem(address string) string {
 	parts := strings.Split(address, "/")
 	return parts[len(parts)-2] + "/" + parts[len(parts)-1]
@@ -1238,7 +1339,7 @@ func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
 		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	apitest.WantStatus(t, "alice writes a constraint she alone reads", authorOnly, http.StatusCreated)
-	private := apitest.DecodeBody[api.ConstraintReadForTest](t, authorOnly).Address
+	private := apitest.DecodeBody[issues.ConstraintReadForTest](t, authorOnly).Address
 	rig.refused("an agent names a constraint it does not read", created("unreadable", nodeOperationsAgent, private),
 		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
 	apitest.WantStatus(t, "alice names the constraint she reads", created("readable", "alice", private), http.StatusOK)
@@ -1374,7 +1475,7 @@ func TestARequirementStandsUnderAndIsInformedByOnlyAConstraintItsWriterMayName(t
 		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	apitest.WantStatus(t, "alice writes a constraint she alone reads", written, http.StatusCreated)
-	private := apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address
+	private := apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address
 	ids := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	missing := ids.ReplaceAllString(private, uuid.NewString())
 	source := rig.source()
@@ -1405,4 +1506,77 @@ func TestARequirementStandsUnderAndIsInformedByOnlyAConstraintItsWriterMayName(t
 	}
 	rig.refused("alice writes a requirement under her own constraint", rig.send("alice", create(private)),
 		http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+}
+
+func TestOneWriteProposesARequirementAndTheCheckThatServesIt(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	written := rig.write("an agent proposes a requirement and its check", nodeOperationsAgent,
+		map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": rig.source()},
+		map[string]any{
+			"op": "create", "kind": "check", "text": "Two writes read back in order.", "serves": []string{"op:1"},
+			"fields": map[string]string{"negative_control": "Swap the two writes: the check must fail."},
+		})
+	if len(written) != 2 || !strings.HasPrefix(written[0].Address, "dispatch://requirement/") ||
+		!strings.HasPrefix(written[1].Address, "dispatch://check/") || written[1].State != graphstore.StateProposed {
+		t.Fatalf("the write answers %+v, want the requirement, then the proposed check", written)
+	}
+	for _, kind := range []string{graphstore.TupleServes, graphstore.TuplePartOf} {
+		if got := rig.newestOut(written[1], kind); !slices.Equal(got, []string{written[0].Address}) {
+			t.Fatalf("the check's %s is %v, want [%s]", kind, got, written[0].Address)
+		}
+	}
+
+	placed := rig.write("a check of a new requirement stands under that requirement", nodeOperationsAgent,
+		map[string]any{"op": "create", "kind": "requirement", "text": "Reads see the newest write.", "under": rig.source()},
+		map[string]any{
+			"op": "create", "kind": "check", "text": "A read after a write sees it.", "serves": []string{written[0].Address, "op:1"},
+			"under": "op:1", "fields": map[string]string{"when": "after_merge"},
+		})
+	if got := rig.newestOut(placed[1], graphstore.TuplePartOf); !slices.Equal(got, []string{placed[0].Address}) {
+		t.Fatalf("the check stands under %v, want [%s]", got, placed[0].Address)
+	}
+}
+
+func TestAnOpNamesOnlyANodeAnEarlierCreateOfItsWriteMade(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	existing := rig.requirement(nodeOperationsAgent, source)
+	requirement := map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source}
+	check := func(serves ...string) map[string]any {
+		return map[string]any{
+			"op": "create", "kind": "check", "text": "Two writes read back in order.", "serves": serves,
+			"fields": map[string]string{"when": "after_merge"},
+		}
+	}
+	nodes, tuples := rig.storedNodes()
+	for _, refused := range []struct {
+		name, code, says string
+		ops              []map[string]any
+	}{
+		{"op:0", "NODE_OPERATION_INPUT", "counting from 1", []map[string]any{requirement, check("op:0")}},
+		{"op:01", "NODE_OPERATION_INPUT", "counting from 1", []map[string]any{requirement, check("op:01")}},
+		{"an op that names itself", "NODE_OPERATION_INPUT", "this op or a later one", []map[string]any{requirement, check("op:2")}},
+		{"an op that names a later one", "NODE_OPERATION_INPUT", "this op or a later one", []map[string]any{check("op:2"), requirement}},
+		{"an op that names one that made no node", "NODE_OPERATION_INPUT", "makes no node", []map[string]any{
+			nodeOp("text", existing, "text", "Writes keep the order they were sent in."), check("op:1"),
+		}},
+		{"serves that names a check", "NODE_OPERATION_INPUT", "takes only a requirement", []map[string]any{check(existing.Address), check("op:1")}},
+		{"a later op that removes the new requirement", "NODE_OPERATION_INPUT", "is no address of a requirement or a check", []map[string]any{
+			requirement, check("op:1"), {"op": "delete", "node": "op:1"},
+		}},
+		{"a check its write refuses", "NEGATIVE_CONTROL_REQUIRED", "negative_control", []map[string]any{requirement, {
+			"op": "create", "kind": "check", "text": "Two writes read back in order.", "serves": []string{"op:1"},
+		}}},
+	} {
+		response := rig.send(nodeOperationsAgent, refused.ops...)
+		rig.refused(refused.name, response, http.StatusBadRequest, refused.code)
+		if !strings.Contains(response.Body.String(), refused.says) {
+			t.Fatalf("%s is refused with %s, want words that say %q", refused.name, response.Body.String(), refused.says)
+		}
+		if afterNodes, afterTuples := rig.storedNodes(); afterNodes != nodes || afterTuples != tuples {
+			t.Fatalf("%s left %d nodes and %d tuples, want the %d and %d before it", refused.name, afterNodes, afterTuples, nodes, tuples)
+		}
+	}
 }
