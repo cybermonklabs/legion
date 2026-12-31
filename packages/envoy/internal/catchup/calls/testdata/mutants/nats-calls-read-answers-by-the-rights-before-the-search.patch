@@ -7,8 +7,8 @@
  	if page.OtherLog {
  		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusOtherLog}}, cleanup, nil
  	}
--	answer, err := r.answer(r.viewer(ctx), page)
+-	answer, err := r.answer(c.viewer(ctx, conn, store, caller), page)
 +	answer, err := r.answer(viewer, page)
+ 	answer.Texts = page.Texts
  	return answer, cleanup, err
  }
- 

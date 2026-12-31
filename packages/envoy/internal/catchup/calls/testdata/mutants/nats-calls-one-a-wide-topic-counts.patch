@@ -1,0 +1,14 @@
+# nats-calls-one-a-wide-topic-counts: a follow of a whole repository brings its CI events, which only a topic that names them does.
+# package: ./internal/catchup/calls/
+# must fail: TestWhoMayReadACIEventByItsNumber
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -130,7 +130,7 @@
+ 
+ func follows(own lists.State, subject string) bool {
+ 	return !own.NoList && slices.ContainsFunc(own.NewestList.Topics, func(topic string) bool {
+-		return contracts.NamesGithubNamedOnlyKind(topic) && bus.SubjectContains(topic, subject)
++		return bus.SubjectContains(topic, subject)
+ 	})
+ }
+ 

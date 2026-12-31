@@ -1,0 +1,14 @@
+# nats-calls-one-right-is-not-asked: a session gets a CI event that its rights withhold.
+# package: ./internal/catchup/calls/
+# must fail: TestWhoMayReadACIEventByItsNumber
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -207,7 +207,7 @@
+ 	case visible.NotNow:
+ 		return nil, &lists.TryAgain{Why: "the right to a CI event is unread", Err: verdict.Err}
+ 	}
+-	return nil, nil
++	return text, nil
+ }
+ 
+ func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found reference) (*native.SessionMailCopy, string, error) {

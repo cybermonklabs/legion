@@ -4,7 +4,7 @@
 # must fail: TestHowAPageBehindAPlaceEnds/ten_seconds_are_over
 --- a/packages/envoy/internal/catchup/search/run.go
 +++ b/packages/envoy/internal/catchup/search/run.go
-@@ -20,7 +20,7 @@
+@@ -18,7 +18,7 @@
  const (
  	pageFor    = 15 * time.Second
  	workFor    = 13 * time.Second

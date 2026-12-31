@@ -1,0 +1,14 @@
+# nats-calls-one-old-mailbox-counts: a number of the mailboxes from before a loss is looked up in those of now.
+# package: ./internal/catchup/calls/
+# must fail: TestWhoMayReadACIEventByItsNumber
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -100,7 +100,7 @@
+ 	if o.asked.MailboxID == "" {
+ 		return "", false, nil
+ 	}
+-	if o.asked.MailboxID != own.Mailboxes.Name {
++	if o.asked.MailboxID == "-" {
+ 		return "", false, &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
+ 	}
+ 	at, reads, err := o.mailboxOf(ctx, o.store, own, o.asked.Session)

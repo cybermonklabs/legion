@@ -4,7 +4,7 @@
 # must fail: TestHowAPageBehindAPlaceEnds/the_right_to_the_first_entry_cannot_be_read
 --- a/packages/envoy/internal/catchup/search/run.go
 +++ b/packages/envoy/internal/catchup/search/run.go
-@@ -384,7 +384,7 @@
+@@ -377,7 +377,7 @@
  	page.Reached = math.MaxUint64
  	page = page.Before(r.reached + 1)
  	page.More = r.early || r.reached < r.last

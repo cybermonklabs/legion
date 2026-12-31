@@ -33,6 +33,7 @@ func requireEnds(t testing.TB, w *world, q Question, want ends) {
 	require.NotNil(t, cleanup)
 	if want.err != nil {
 		require.ErrorIs(t, err, want.err)
+		page.Texts = nil
 		require.Zero(t, page)
 		return
 	}
@@ -375,7 +376,7 @@ func TestAFirstPageCountsEachFilterApart(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
 				w := newWorld(t, 3, 1, 2, 3, 4)
 				row.change(w)
-				page, _, err := w.searcher().pageOf(t.Context(), w.question(50), []string{a, b})
+				page, _, err := w.searcher().filtered(t.Context(), w.question(50), a, b)
 				require.NoError(t, err)
 				require.Equal(t, row.want, ends{numbersOf(page), page.Reached, page.More, page.Unreadable, page.Expired, page.Withheld, len(w.opened), time.Since(w.began), nil})
 				require.Equal(t, []string{a, b}, w.opened[0].filters)

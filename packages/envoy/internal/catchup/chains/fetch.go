@@ -95,6 +95,10 @@ func (w *Walker) get(ctx context.Context, from leader, session string, seq uint6
 func (w *Walker) once(ctx context.Context, from leader, seq uint64) (bus.StreamValue, error) {
 	ctx, cancel := w.Clock.WithTimeout(ctx, getWithin)
 	defer cancel()
+	if w.Took != nil {
+		began := w.Clock.Now()
+		defer func() { w.Took(w.Clock.Now().Sub(began)) }()
+	}
 	return from.read(ctx, seq)
 }
 

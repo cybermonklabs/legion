@@ -4,8 +4,8 @@
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
 @@ -69,7 +69,7 @@
- 	r := &readCall{Calls: c, store: store, conn: conn, caller: caller, request: request}
- 	viewer := r.viewer(ctx)
+ 	r := &readCall{Calls: c, caller: caller, request: request}
+ 	viewer := c.viewer(ctx, conn, store, caller)
  	verdict := topics.Judge(caller.Session, caller.Scope, c.settings.MayFollow, viewer.Private, []string{request.Topic})[0]
 -	if strings.HasPrefix(request.Topic, envoyLanes) {
 +	if request.Topic == envoyLanes {

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/search"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,32 +22,22 @@ import (
 )
 
 type searcherWith struct {
-	*search.Searcher
+	Searcher
 	before, after func()
 }
 
-func (s searcherWith) Page(ctx context.Context, q search.Question) (search.Page, search.Cleanup, error) {
+func (s searcherWith) Page(ctx context.Context, conn *nats.Conn, log search.Log, q search.Question) (search.Page, search.Cleanup, error) {
 	if s.before != nil {
 		s.before()
 	}
-	page, cleanup, err := s.Searcher.Page(ctx, q)
+	page, cleanup, err := s.Searcher.Page(ctx, conn, log, q)
 	if s.after != nil {
 		s.after()
 	}
 	return page, cleanup, err
 }
 
-func (r *rig) searcher() *search.Searcher {
-	r.t.Helper()
-	conn, err := testnats.AwaitConnectSeed(r.t, r.cluster.URL(), "", nats.ReconnectBufSize(-1))
-	require.NoError(r.t, err)
-	r.t.Cleanup(conn.Close)
-	log, err := stores.New(conn, stores.NewPlaces(), stores.TopicRead)
-	require.NoError(r.t, err)
-	s, err := search.New(conn, log, slog.New(slog.DiscardHandler), clock.Real())
-	require.NoError(r.t, err)
-	return s
-}
+func newSearcher() Searcher { return search.New(slog.New(slog.DiscardHandler), clock.Real()) }
 
 func (r *rig) readPage(s Searcher, session string, request native.SessionReadRequest) (StoredPage, error) {
 	r.t.Helper()
@@ -87,7 +76,7 @@ func numbersIn(page StoredPage) (numbers []uint64) {
 
 func TestAWildcardBringsNoLaneOfAnother(t *testing.T) {
 	r := startRig(t)
-	s := r.searcher()
+	s := newSearcher()
 	r.listsPrivate("PRIV")
 	stranger, own := "notifications.agent.ses_b", "notifications.agent."+readerOf
 	putAs := func(subject, first string, text []byte) uint64 {
@@ -112,7 +101,7 @@ func TestAWildcardBringsNoLaneOfAnother(t *testing.T) {
 
 func TestAReaderGetsWhatItMaySeeOfATopic(t *testing.T) {
 	r := startRig(t)
-	s := r.searcher()
+	s := newSearcher()
 	all := native.SessionReadRequest{Topic: readTopic}
 	r.refusesPage(s, readerOf, "the private projects are unread", native.SessionReadRequest{Topic: "notifications.dispatch.issue.BETA.>"})
 	r.listsPrivate("PRIV")

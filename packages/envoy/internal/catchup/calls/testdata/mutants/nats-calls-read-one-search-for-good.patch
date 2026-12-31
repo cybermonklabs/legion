@@ -3,7 +3,7 @@
 # must fail: TestAReaderGetsWhatItMaySeeOfATopic
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -112,7 +112,7 @@
+@@ -113,7 +113,7 @@
  func (c *Calls) endSearch(session string) {
  	c.mu.Lock()
  	defer c.mu.Unlock()

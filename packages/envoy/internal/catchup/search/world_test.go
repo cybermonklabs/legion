@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/topology"
 )
+
+func readerName(at int) string { return topology.CatchupTopicDurables()[at] }
 
 const (
 	logNow = "log-a.1"
@@ -298,7 +302,22 @@ func (p *played) pull(ctx context.Context, most int, wait time.Duration) ([]entr
 	return out, nil
 }
 
-func (w *world) searcher() *Searcher { return newSearcher(w, w, clock.Real()) }
+type worldSearcher struct {
+	*Searcher
+	in *world
+}
+
+func (w *world) searcher() worldSearcher {
+	return worldSearcher{Searcher: New(slog.New(slog.DiscardHandler), clock.Real()), in: w}
+}
+
+func (s worldSearcher) Page(ctx context.Context, q Question) (Page, Cleanup, error) {
+	return s.filtered(ctx, q, q.Topic)
+}
+
+func (s worldSearcher) filtered(ctx context.Context, q Question, filters ...string) (Page, Cleanup, error) {
+	return s.pageOf(ctx, s.in, s.in, q, filters)
+}
 
 func (w *world) question(limit int) Question {
 	return Question{Topic: wanted, Limit: limit, Bytes: 1 << 20, Judge: func(context.Context, string) Verdict { return Open }}

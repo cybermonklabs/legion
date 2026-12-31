@@ -1,0 +1,201 @@
+//go:build natslive
+
+package calls
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	ciSubject = "notifications.github.acme.widgets.ci.workflow_job.completed"
+	ciStore   = "ENVOY_CI_COPIES"
+)
+
+type ciRig struct{ *stocked }
+
+func startCIRig(t *testing.T) ciRig {
+	t.Helper()
+	r := startRig(t)
+	r.createStream(streamOf(ciStore, "envoy.ci.copies.>", "ci-a"))
+	s := ciRig{stock(r)}
+	s.listsPrivate()
+	forFullMembers(s.calls)
+	return s
+}
+
+func forFullMembers(c *Calls) {
+	c.member, c.settings.Clock = visible.FullMember, c.settings.Walker.Clock
+}
+
+func (s ciRig) stores(delivery, note string) (body string, raw uint64, reference contracts.Envelope) {
+	s.t.Helper()
+	body = `{"action":"completed","note":"` + note + `","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, EventID: "event-" + delivery, TraceID: "trace-1"}
+	require.NoError(s.t, json.Unmarshal([]byte(body), &input.Body))
+	event, is := contracts.GithubCICopy(input, []byte(body))
+	require.True(s.t, is)
+	stored := event
+	stored.Topic = contracts.GitHubCICopyReferenceStreamSubject(event.Topic)
+	text, err := json.Marshal(stored)
+	require.NoError(s.t, err)
+	raw = s.put(stored.Topic, text)
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, raw, 1)
+	require.NoError(s.t, err)
+	return body, raw, contracts.GitHubCICopyReference(event, receipt)
+}
+
+func (s ciRig) owes(session string, reference contracts.Envelope) native.SessionReadOne {
+	s.t.Helper()
+	text, err := json.Marshal(reference)
+	require.NoError(s.t, err)
+	place := s.holdsOf(session, reference.Topic, "", string(text), nil)
+	return native.SessionReadOne{
+		SessionLogPlace: native.SessionLogPlace{LogID: place.LogID, LogSeq: place.LogSeq}, MailboxID: mailIdentity, Session: session, Seq: place.Seq,
+	}
+}
+
+func byList(asked native.SessionReadOne) native.SessionReadOne {
+	return native.SessionReadOne{SessionLogPlace: asked.SessionLogPlace}
+}
+
+func (s ciRig) one(p *replica, session string, asked native.SessionReadOne) (native.SessionReadOneResult, error) {
+	s.t.Helper()
+	got, err := p.calls.ReadOne(s.context(), p.conn, callerOf(s.t, session, fullScope), asked)
+	return got.Result, err
+}
+
+func (s ciRig) says(status, session string, asked native.SessionReadOne) *native.SessionMailCopy {
+	s.t.Helper()
+	got, err := s.one(s.replica, session, asked)
+	require.NoError(s.t, err)
+	require.Equal(s.t, status, got.Status)
+	require.Equal(s.t, status == "message", got.Message != nil)
+	return got.Message
+}
+
+func (s ciRig) follows(session, topic string) {
+	s.t.Helper()
+	s.plant(session, listentry.List{
+		ContextID: callerOf(s.t, session, fullScope).ContextID, Scope: textOf(s.t, fullScope), Owner: fullScope.Owner,
+		ListID: newID(), Topics: []string{topic}, TakenOff: map[string][]string{},
+	})
+}
+
+func TestWhoMayReadACIEventByItsNumber(t *testing.T) {
+	s := startCIRig(t)
+	const owed, follower, wide, stranger = "ses_a", "ses_b", "ses_w", "ses_x"
+	s.follows(wide, "notifications.github.acme.widgets.>")
+	s.signIn(owed, ownTopic)
+	s.signIn(stranger, ownTopic)
+	s.follows(follower, "notifications.github.acme.widgets.ci.>")
+	body, _, reference := s.stores("delivery-1", "one")
+	asked := s.owes(owed, reference)
+
+	message := s.says("message", owed, asked)
+	require.Equal(t, asked.LogSeq, message.LogSeq)
+	require.Equal(t, "message", message.Kind)
+	require.Equal(t, "github", message.Publisher)
+	require.Equal(t, ciSubject, message.OriginSubject)
+	require.Len(t, message.MessageID, 64)
+	var event contracts.Envelope
+	require.NoError(t, json.Unmarshal([]byte(message.Body), &event))
+	require.Equal(t, body, event.Payload)
+	require.Equal(t, ciSubject, event.Topic)
+	require.Equal(t, "github", event.Source)
+	require.Equal(t, message, s.says("message", follower, byList(asked)))
+
+	s.says("not_for_you", owed, byList(asked))
+	s.says("not_for_you", wide, byList(asked))
+	s.says("not_for_you", stranger, asked)
+	wrongCopy := asked
+	wrongCopy.Session = stranger
+	s.says("not_for_you", stranger, wrongCopy)
+	s.says("not_for_you", owed, wrongCopy)
+	push := s.holdsOf(owed, "notifications.github.acme.widgets.push", "", string(textFrom(t, "github", "notifications.github.acme.widgets.push", "{}")), nil)
+	ordinary := asked
+	ordinary.LogSeq, ordinary.Seq = push.LogSeq, push.Seq
+	s.says("not_for_you", owed, ordinary)
+	s.says("not_for_you", follower, byList(ordinary))
+	otherNumber := asked
+	otherNumber.LogSeq = push.LogSeq
+	s.says("not_for_you", owed, otherNumber)
+
+	otherMailbox := asked
+	otherMailbox.MailboxID = "mail-b." + lossValue
+	_, err := s.one(s.replica, owed, otherMailbox)
+	require.Equal(t, &Refused{Code: "other_mailbox", MailboxID: mailIdentity}, err)
+
+	const next = "ses_n"
+	s.signIn(next, ownTopic)
+	s.says("not_for_you", next, asked)
+	s.replaces(next, owed)
+	s.says("message", next, asked)
+
+	s.calls.member = visible.LimitedMember
+	s.says("not_for_you", next, asked)
+	s.says("not_for_you", follower, byList(asked))
+}
+
+func TestWhatIsLeftOfACIEvent(t *testing.T) {
+	s := startCIRig(t)
+	const owed, follower = "ses_a", "ses_b"
+	s.signIn(owed, ownTopic)
+	s.follows(follower, "notifications.github.acme.widgets.ci.>")
+
+	_, _, reference := s.stores("delivery-large", strings.Repeat("x", 1_010_000))
+	large := s.owes(owed, reference)
+	s.says("too_large", owed, large)
+
+	_, raw, reference := s.stores("delivery-gone", "gone")
+	gone := s.owes(owed, reference)
+	silent := s.losing("$JS.API.STREAM.MSG.GET." + ciStore)
+	forFullMembers(silent.calls)
+	_, err := s.one(silent, owed, gone)
+	var again *lists.TryAgain
+	require.ErrorAs(t, err, &again)
+	require.Equal(t, "the CI event is unread in its store", again.Why)
+	require.NoError(t, s.js.DeleteMsg(ciStore, raw))
+	s.says("ended", owed, gone)
+	s.says("ended", follower, byList(gone))
+
+	_, _, reference = s.stores("delivery-lost", "lost")
+	lost := s.owes(owed, reference)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, lost.LogSeq))
+	s.says("ended", owed, lost)
+	s.says("not_for_you", follower, byList(lost))
+	otherLog := lost
+	otherLog.LogID = "log-b." + lossValue
+	s.says("not_for_you", owed, otherLog)
+
+	_, _, reference = s.stores("delivery-former", "former")
+	reference.Topic = "notifications.github.acme.old-widgets.ci.workflow_job.completed"
+	former := s.owes(owed, reference)
+	_, err = s.one(s.replica, owed, former)
+	require.ErrorAs(t, err, &again)
+	require.Equal(t, "the settings do not know the former name of a repository", again.Why)
+	s.calls.settings.Renames, err = ghrename.Parse("acme/old-widgets=acme/widgets")
+	require.NoError(t, err)
+	require.Equal(t, "notifications.github.acme.old-widgets.ci.workflow_job.completed", s.says("message", owed, former).OriginSubject)
+
+	kept := s.holds(owed, nil)
+	require.NoError(t, s.js.PurgeStream(native.MailboxStream, &nats.StreamPurgeRequest{Sequence: kept.Seq}))
+	_, err = s.one(s.replica, owed, former)
+	require.ErrorAs(t, err, &again)
+	require.Equal(t, "the copy that names the event is unread", again.Why)
+	s.advance(endedAfter + time.Second)
+	s.says("ended", owed, former)
+}

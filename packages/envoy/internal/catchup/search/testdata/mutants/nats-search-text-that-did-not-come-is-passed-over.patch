@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/catchup/search/run.go
 @@ -308,8 +308,6 @@
  			r.size += sizeOf(m)
- 		case nothingThere(err):
+ 		case bus.NothingStored(err):
  			numbers, r.lacked = append(numbers, one.Seq), r.clock.Now()
 -		default:
 -			r.endBefore(one.Seq)

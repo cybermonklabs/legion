@@ -19,12 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-const (
-	readerNames = 12
-	textsAtOnce = 1
-)
+const textsAtOnce = 1
 
-// ErrBusy means that each of the twelve names of a reader is in use.
+// ErrBusy means that no further search can begin now, since each of the names of topology.CatchupTopicDurables is in
+// use, or since its session has one under way.
 var ErrBusy = errors.New("search: every reader is in use")
 
 // ErrNotMoved means that the page could not look at a single number, so the same question would begin the same search.
@@ -36,28 +34,20 @@ type Log interface {
 	ReadLogIdentity(ctx context.Context) (stores.Identity, error)
 }
 
-// Searcher makes the pages of one copy of the service. Between them they read one text at a time.
+// Searcher makes the pages of one copy of the service. Between them they read one text at a time, also where they run
+// on more than one connection.
 type Searcher struct {
-	log     Log
-	readers readers
-	clock   clock.Clock
-	turn    chan struct{}
+	logger *slog.Logger
+	clock  clock.Clock
+	turn   chan struct{}
 
 	mu    sync.Mutex
-	inUse [readerNames]bool
+	inUse map[string]bool
 }
 
-// New pulls from its readers on conn and asks the log's leader through log.
-func New(conn *nats.Conn, log Log, logger *slog.Logger, c clock.Clock) (*Searcher, error) {
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return nil, fmt.Errorf("search: use JetStream: %w", err)
-	}
-	return newSearcher(log, natsReaders{conn: conn, js: js, logger: logger, clock: c}, c), nil
-}
-
-func newSearcher(log Log, from readers, c clock.Clock) *Searcher {
-	return &Searcher{log: log, readers: from, clock: c, turn: make(chan struct{}, textsAtOnce)}
+// New makes a searcher that has read nothing yet.
+func New(logger *slog.Logger, c clock.Clock) *Searcher {
+	return &Searcher{logger: logger, clock: c, turn: make(chan struct{}, textsAtOnce), inUse: map[string]bool{}}
 }
 
 // Place is a number of the log under the identity that gave it.
@@ -115,7 +105,7 @@ type Page struct {
 	Expired *Range
 	// Withheld are the numbers of the topic's messages that Judge closed.
 	Withheld []uint64
-	// Texts has how long each read of one number took.
+	// Texts has how long each read of one number took. It stands beside an error too.
 	Texts []time.Duration
 }
 
@@ -157,16 +147,24 @@ func ranges(numbers []uint64) []Range {
 // server has let them go by itself. The caller runs it once its answer has gone out, also after an error.
 type Cleanup func(ctx context.Context)
 
-// Page looks for the messages that q asks for. Its Cleanup is never nil.
-func (s *Searcher) Page(ctx context.Context, q Question) (Page, Cleanup, error) {
-	return s.pageOf(ctx, q, []string{q.Topic})
+// Page looks for the messages that q asks for. It pulls from its readers on conn and asks the log's leader through log.
+// Its Cleanup is never nil.
+func (s *Searcher) Page(ctx context.Context, conn *nats.Conn, log Log, q Question) (Page, Cleanup, error) {
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return Page{}, func(context.Context) {}, fmt.Errorf("search: use JetStream: %w", err)
+	}
+	return s.pageOf(ctx, log, natsReaders{conn: conn, js: js, logger: s.logger, clock: s.clock}, q, []string{q.Topic})
 }
 
-func (s *Searcher) pageOf(ctx context.Context, q Question, filters []string) (Page, Cleanup, error) {
-	r := &run{Searcher: s, question: q, filters: filters, began: s.clock.Now(), asks: asksMost}
+func (s *Searcher) pageOf(ctx context.Context, log Log, from readers, q Question, filters []string) (Page, Cleanup, error) {
+	r := &run{Searcher: s, log: log, readers: from, question: q, filters: filters, began: s.clock.Now(), asks: asksMost}
 	r.searchEnd = r.began.Add(searchFor)
 	ctx, cancel := s.clock.WithDeadline(ctx, r.began.Add(pageFor))
 	defer cancel()
 	page, err := r.page(ctx)
+	if err != nil {
+		page = Page{Texts: r.texts}
+	}
 	return page, r.cleanup, err
 }

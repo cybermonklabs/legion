@@ -4,18 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(msg.Subject)
-	subject := contracts.GitHubCICopyReferenceStreamSubject(canonical)
-	if subject == "" {
+	if contracts.GitHubCICopyReferenceStreamSubject(canonical) == "" {
 		return msg, true, nil
 	}
 	var envelope contracts.Envelope
@@ -44,18 +43,12 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return msg, false, err
 	}
-	// A sequence can be reused after the copy stream is recreated.
-	if raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
-		json.Unmarshal(raw.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject ||
-		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
+	event, ok := cicopy.Event(reference, canonical, msg.StoredAt, bus.StreamValue{Subject: raw.Subject, Seq: raw.Sequence, Data: raw.Data, StoredAt: raw.Time})
+	if !ok {
 		return msg, false, nil
 	}
-	repo, named, err := ciFrameRepository([]byte(envelope.Payload))
-	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
-		return msg, false, nil
-	}
-	envelope.Topic = msg.Subject
-	msg.Data, err = json.Marshal(envelope)
+	event.Topic = msg.Subject
+	msg.Data, err = json.Marshal(event)
 	if err != nil {
 		return msg, false, err
 	}

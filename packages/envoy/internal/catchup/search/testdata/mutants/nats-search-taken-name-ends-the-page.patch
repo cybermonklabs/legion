@@ -3,12 +3,12 @@
 # must fail: TestTheNamesOfTheReaders/a_name_that_is_in_use_is_passed_over
 --- a/packages/envoy/internal/catchup/search/reader.go
 +++ b/packages/envoy/internal/catchup/search/reader.go
-@@ -82,7 +82,7 @@
- 		made, err := r.readers.open(ctx, readerName(at), from, filters)
+@@ -81,7 +81,7 @@
+ 		made, err := r.readers.open(ctx, name, from, filters)
  		if errors.Is(err, jetstream.ErrConsumerExists) {
- 			r.free(at)
+ 			r.free(name)
 -			continue
 +			return nil, ErrBusy
  		}
- 		r.made = append(r.made, at)
+ 		r.made = append(r.made, name)
  		if err != nil {

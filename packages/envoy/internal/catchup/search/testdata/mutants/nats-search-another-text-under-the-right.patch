@@ -11,4 +11,4 @@
 +		case err == nil:
  			r.found = append(r.found, found{Message: m, read: true})
  			r.size += sizeOf(m)
- 		case nothingThere(err):
+ 		case bus.NothingStored(err):

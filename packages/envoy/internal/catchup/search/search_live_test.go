@@ -81,7 +81,17 @@ func (h *hub) uses(admin *nats.Conn) {
 	require.NoError(h.t, err)
 }
 
-func (h *hub) searcher(url string) *Searcher {
+type hubSearcher struct {
+	*Searcher
+	conn  *nats.Conn
+	store *stores.Store
+}
+
+func (s hubSearcher) Page(ctx context.Context, q Question) (Page, Cleanup, error) {
+	return s.Searcher.Page(ctx, s.conn, s.store, q)
+}
+
+func (h *hub) searcher(url string) hubSearcher {
 	h.t.Helper()
 	conn, err := testnats.AwaitConnectSeed(h.t, url, "", nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond),
 		func(options *nats.Options) error { options.AllowReconnect = true; return nil })
@@ -89,9 +99,7 @@ func (h *hub) searcher(url string) *Searcher {
 	h.t.Cleanup(conn.Close)
 	store, err := stores.New(conn, stores.NewPlaces(), stores.TopicRead)
 	require.NoError(h.t, err)
-	s, err := New(conn, store, slog.New(slog.DiscardHandler), clock.Real())
-	require.NoError(h.t, err)
-	return s
+	return hubSearcher{Searcher: New(slog.New(slog.DiscardHandler), clock.Real()), conn: conn, store: store}
 }
 
 func asks(limit int) Question {
@@ -103,7 +111,7 @@ func (h *hub) after(q Question, seq uint64) Question {
 	return q
 }
 
-func (h *hub) page(s *Searcher, q Question) Page {
+func (h *hub) page(s hubSearcher, q Question) Page {
 	h.t.Helper()
 	page, cleanup, err := s.Page(testnats.Context(h.t), q)
 	cleanup(testnats.Context(h.t))

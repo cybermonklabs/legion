@@ -56,7 +56,7 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	if c.request.MailboxID != own.Mailboxes.Name {
 		return "", &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
 	}
-	at, reads, err := c.mailbox(ctx, own.State)
+	at, reads, err := c.mailboxOf(ctx, c.store, own.State, c.request.Session)
 	if err != nil {
 		return "", err
 	}
@@ -125,43 +125,49 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	return native.SessionRefuseStatusRefused, nil
 }
 
-func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.State, reads bool, err error) {
+func (c *Calls) mailboxOf(ctx context.Context, store *stores.Store, own lists.State, session string) (at lists.State, reads bool, err error) {
 	at, reads = own, readsItsOwn(own)
-	if c.request.Session != c.caller.Session {
-		if !slices.Contains(own.Record.Unfinished, c.request.Session) {
+	if session != own.Session {
+		if !slices.Contains(own.Record.Unfinished, session) {
 			return own, false, nil
 		}
-		found, err := c.readReplaced(ctx, c.store, own, c.request.Session)
+		found, err := c.readReplaced(ctx, store, own, session)
 		if err != nil {
 			return own, false, err
 		}
 		at, reads = found.At.State, found.Here
 	}
 	if reads && at.RecordAt.Value.Data != nil && at.Record.MailboxID != at.Mailboxes.Name {
-		at, err = c.settings.Keeper.Cut(ctx, c.store, at, nil, nil)
+		at, err = c.settings.Keeper.Cut(ctx, store, at, nil, nil)
 	}
 	return at, reads, err
 }
 
-func (c *refuseCall) look(ctx context.Context, own, at lists.State, facts *mailrules.RefusalFacts) (copies.Entry, error) {
-	page := c.store.OpenMailboxPage(own.Mailboxes)
-	entry, found := c.settings.Walker.One(ctx, page, at.Session, c.request.Seq)
+func (c *Calls) copyAt(ctx context.Context, store *stores.Store, own, at lists.State, seq uint64) (entry copies.Entry, found chains.Found, ended bool, err error) {
+	page := store.OpenMailboxPage(own.Mailboxes)
+	entry, found = c.settings.Walker.One(ctx, page, at.Session, seq)
 	closed, err := page.Close(ctx)
 	if errors.Is(err, bus.ErrStreamIdentityChanged) {
 		err = fmt.Errorf("%w: %w", lists.ErrChanged, err)
 	}
+	if err == nil && found == chains.Below {
+		ended, _ = hasEnded(c.settings.Clock.Now().UnixMilli(), seq, chains.Index(at.Row, at.Mailboxes), at.Row, closed.Info)
+	}
+	return entry, found, ended, err
+}
+
+func (c *refuseCall) look(ctx context.Context, own, at lists.State, facts *mailrules.RefusalFacts) (copies.Entry, error) {
+	entry, found, ended, err := c.copyAt(ctx, c.store, own, at, c.request.Seq)
 	if err != nil {
 		return entry, err
 	}
 	facts.CopyState = ""
-	switch found {
-	case chains.Foreign:
+	switch {
+	case ended:
+		facts.CopyState = "ended"
+	case found == chains.Foreign:
 		facts.CopyState = "present"
-	case chains.Below:
-		if ended, _ := hasEnded(c.settings.Clock.Now().UnixMilli(), c.request.Seq, chains.Index(at.Row, at.Mailboxes), at.Row, closed.Info); ended {
-			facts.CopyState = "ended"
-		}
-	case chains.Here:
+	case found == chains.Here:
 		facts.CopyState, facts.CopySession = "present", entry.Session
 		facts.Visibility, err = c.visibility(ctx, own, at, entry)
 	}

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -275,7 +276,7 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 	var repo string
 	ci := contracts.IsGithubCIKindSubject(subject)
 	if ci {
-		repo, named, err = ciFrameRepository(payload)
+		repo, named, err = cicopy.Repository(payload)
 	} else {
 		repo, named, err = roleframe.JSONString(payload, "repo")
 	}
@@ -294,35 +295,6 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 		}
 	}
 	return owner, name, true, nil
-}
-
-func ciFrameRepository(payload []byte) (string, bool, error) {
-	repository, found, err := roleframe.JSONField(payload, "repository")
-	if err != nil || !found {
-		return "", false, err
-	}
-	var markerRepo string
-	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
-		_, marker, err := roleframe.JSONString(payload, "body_omitted")
-		return markerRepo, marker, err
-	}
-	fullName, found, err := roleframe.JSONString(repository, "full_name")
-	if err != nil || found {
-		return fullName, found, err
-	}
-	holder, found, err := roleframe.JSONField(repository, "owner")
-	if err != nil || !found {
-		return "", false, err
-	}
-	owner, found, err := roleframe.JSONString(holder, "login")
-	if err != nil || !found {
-		return "", false, err
-	}
-	name, found, err := roleframe.JSONString(repository, "name")
-	if err != nil || !found {
-		return "", false, err
-	}
-	return owner + "/" + name, true, nil
 }
 
 func repositoryNamed(repositories []string, owner, name string) bool {

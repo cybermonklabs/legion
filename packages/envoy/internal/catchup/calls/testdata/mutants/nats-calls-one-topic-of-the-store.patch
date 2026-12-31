@@ -1,0 +1,13 @@
+# nats-calls-one-topic-of-the-store: the event names the lane of its store, which no session follows.
+# package: ./internal/catchup/calls/
+# must fail: TestWhoMayReadACIEventByItsNumber
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -219,7 +219,6 @@
+ 	if !stands || !is {
+ 		return nil, native.SessionReadOneStatusEnded, nil
+ 	}
+-	event.Topic = stored.Subject
+ 	text, err := json.Marshal(event)
+ 	if err != nil {
+ 		return nil, "", err

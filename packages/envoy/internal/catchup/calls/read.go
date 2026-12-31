@@ -26,7 +26,7 @@ const envoyLanes = "notifications.envoy."
 
 // Searcher looks through the log. *search.Searcher is one.
 type Searcher interface {
-	Page(ctx context.Context, q search.Question) (search.Page, search.Cleanup, error)
+	Page(ctx context.Context, conn *nats.Conn, log search.Log, q search.Question) (search.Page, search.Cleanup, error)
 }
 
 // LeftOut is why a message of the topic is not in a page.
@@ -42,7 +42,7 @@ const (
 )
 
 // StoredPage is the answer to a request for stored messages. LeftOut counts the messages of the topic up to Reached
-// that are not in it, and Texts has how long each read of a text took.
+// that are not in it, and Texts has how long each read of a text took, also where the call has failed.
 type StoredPage struct {
 	Result  native.SessionReadPageResult
 	LeftOut map[LeftOut]int
@@ -59,15 +59,15 @@ type StoredPage struct {
 func (c *Calls) ReadPage(ctx context.Context, conn *nats.Conn, searcher Searcher, caller Caller, request native.SessionReadRequest) (StoredPage, search.Cleanup, error) {
 	nothing := func(context.Context) {}
 	if !c.beginSearch(caller.Session) {
-		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way"}
+		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: search.ErrBusy}
 	}
 	defer c.endSearch(caller.Session)
 	store, err := stores.New(conn, c.settings.Places, stores.TopicRead)
 	if err != nil {
 		return StoredPage{}, nothing, err
 	}
-	r := &readCall{Calls: c, store: store, conn: conn, caller: caller, request: request}
-	viewer := r.viewer(ctx)
+	r := &readCall{Calls: c, caller: caller, request: request}
+	viewer := c.viewer(ctx, conn, store, caller)
 	verdict := topics.Judge(caller.Session, caller.Scope, c.settings.MayFollow, viewer.Private, []string{request.Topic})[0]
 	if strings.HasPrefix(request.Topic, envoyLanes) {
 		verdict.Reason = native.SessionTopicReasonPrivateLane
@@ -88,14 +88,15 @@ func (c *Calls) ReadPage(ctx context.Context, conn *nats.Conn, searcher Searcher
 	if request.Since != 0 {
 		question.Since = time.UnixMilli(int64(request.Since))
 	}
-	page, cleanup, err := searcher.Page(ctx, question)
+	page, cleanup, err := searcher.Page(ctx, conn, store, question)
 	if err != nil {
-		return StoredPage{}, cleanup, &lists.TryAgain{Why: "the search has not moved", Err: err}
+		return StoredPage{Texts: page.Texts}, cleanup, &lists.TryAgain{Why: "the search has not moved", Err: err}
 	}
 	if page.OtherLog {
 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusOtherLog}}, cleanup, nil
 	}
-	answer, err := r.answer(r.viewer(ctx), page)
+	answer, err := r.answer(c.viewer(ctx, conn, store, caller), page)
+	answer.Texts = page.Texts
 	return answer, cleanup, err
 }
 
@@ -117,16 +118,14 @@ func (c *Calls) endSearch(session string) {
 
 type readCall struct {
 	*Calls
-	store   *stores.Store
-	conn    *nats.Conn
 	caller  Caller
 	request native.SessionReadRequest
 }
 
-func (r *readCall) viewer(ctx context.Context) copies.Viewer {
-	private, channels := r.settings.Private.Look(ctx, r.conn, r.store)
-	reader := visible.ReaderOf(r.caller.Session, r.caller.Scope, visible.LimitedMember)
-	return copies.Viewer{Reader: reader, Private: private, Channels: channels, MayFollow: r.settings.MayFollow}
+func (c *Calls) viewer(ctx context.Context, conn *nats.Conn, store *stores.Store, caller Caller) copies.Viewer {
+	private, channels := c.settings.Private.Look(ctx, conn, store)
+	reader := visible.ReaderOf(caller.Session, caller.Scope, c.member)
+	return copies.Viewer{Reader: reader, Private: private, Channels: channels, MayFollow: c.settings.MayFollow}
 }
 
 func (r *readCall) judgeSubject(viewer copies.Viewer, subject string) search.Verdict {
@@ -186,9 +185,7 @@ func storedMessageFor(viewer copies.Viewer, logID string, message search.Message
 		got.left = LeftForged
 		return got, true
 	}
-	verdict := viewer.Sees(copies.Entry{
-		Header: native.CopyHeader{Kind: native.CopyKindMessage}, Body: &native.CopyBody{OriginSubject: message.Subject, Body: string(message.Data)},
-	}, first)
+	verdict := textFor(viewer, message.Subject, first, message.Data)
 	var made copyform.Copy
 	switch verdict.Answer {
 	case visible.NotNow:
@@ -205,12 +202,22 @@ func storedMessageFor(viewer copies.Viewer, logID string, message search.Message
 		got.left = LeftUnreadable
 		return got, true
 	}
-	got.copied = native.SessionMailCopy{
-		LogSeq: message.Seq, Kind: made.Kind, MessageID: form.ID(), FirstAt: made.Body.FirstAt, PublicationDigest: made.Body.PublicationDigest,
+	got.copied = shown(message.Seq, form.ID(), made)
+	return got, true
+}
+
+func textFor(viewer copies.Viewer, subject, first string, text []byte) visible.Verdict {
+	return viewer.Sees(copies.Entry{
+		Header: native.CopyHeader{Kind: native.CopyKindMessage}, Body: &native.CopyBody{OriginSubject: subject, Body: string(text)},
+	}, first)
+}
+
+func shown(seq uint64, id string, made copyform.Copy) native.SessionMailCopy {
+	return native.SessionMailCopy{
+		LogSeq: seq, Kind: made.Kind, MessageID: id, FirstAt: made.Body.FirstAt, PublicationDigest: made.Body.PublicationDigest,
 		Publisher: made.Body.Publisher, MentionDedupeKeys: made.Body.MentionDedupeKeys, OriginSubject: made.Body.OriginSubject,
 		OriginProject: made.Body.OriginProject, Body: made.Body.Body,
 	}
-	return got, true
 }
 
 func (r *readCall) answer(viewer copies.Viewer, page search.Page) (StoredPage, error) {
@@ -263,7 +270,6 @@ func storedPage(page search.Page, messages []storedMessage, leaves []string) Sto
 	answer := StoredPage{
 		Result:  native.SessionReadPageResult{Status: native.SessionReadPageStatusPage, LogID: page.LogID, Reached: page.Reached, More: page.More, LeavesOut: leaves},
 		LeftOut: map[LeftOut]int{},
-		Texts:   page.Texts,
 	}
 	if page.Expired != nil {
 		answer.Result.Expired = &native.SessionLogRange{From: page.Expired.From, To: page.Expired.To}

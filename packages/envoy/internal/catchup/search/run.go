@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -37,6 +35,8 @@ type found struct {
 
 type run struct {
 	*Searcher
+	log              Log
+	readers          readers
 	question         Question
 	filters          []string
 	began, searchEnd time.Time
@@ -54,7 +54,7 @@ type run struct {
 	lacking []uint64
 	lacked  time.Time
 	texts   []time.Duration
-	made    []int
+	made    []string
 }
 
 func (r *run) api() bus.JetStreamAPI { return bus.JetStreamAPI{Requests: r.log} }
@@ -130,7 +130,7 @@ func (r *run) since(ctx context.Context, first uint64) error {
 	}
 	for back := 0; begins > first && back < asksMost; back++ {
 		before, err := r.read(ctx, begins-1)
-		if err != nil && !nothingThere(err) {
+		if err != nil && !bus.NothingStored(err) {
 			return err
 		}
 		if err == nil && before.StoredAt.Before(r.question.Since) {
@@ -224,7 +224,7 @@ func (r *run) gap(ctx context.Context, to uint64) {
 		switch {
 		case err == nil:
 			r.meet(ctx, m, true)
-		case nothingThere(err):
+		case bus.NothingStored(err):
 			r.lacks(seq)
 			r.reached = seq
 		default:
@@ -250,7 +250,7 @@ func (r *run) tail(ctx context.Context) {
 	}
 	var numbers []uint64
 	for seq := r.reached + 1; seq <= r.last; seq++ {
-		if _, err := r.read(ctx, seq); !nothingThere(err) {
+		if _, err := r.read(ctx, seq); !bus.NothingStored(err) {
 			return
 		}
 		numbers = append(numbers, seq)
@@ -275,7 +275,7 @@ func (r *run) again(ctx context.Context, numbers []uint64) {
 		}
 		m, err := r.read(ctx, seq)
 		switch {
-		case nothingThere(err):
+		case bus.NothingStored(err):
 			r.missing = append(r.missing, seq)
 		case err != nil || !r.judge(ctx, m, true):
 			r.endBefore(seq)
@@ -306,7 +306,7 @@ func (r *run) fetch(ctx context.Context) {
 		case err == nil && m.Subject == one.Subject:
 			r.found = append(r.found, found{Message: m, read: true})
 			r.size += sizeOf(m)
-		case nothingThere(err):
+		case bus.NothingStored(err):
 			numbers, r.lacked = append(numbers, one.Seq), r.clock.Now()
 		default:
 			r.endBefore(one.Seq)
@@ -341,13 +341,6 @@ func (r *run) read(ctx context.Context, seq uint64) (Message, error) {
 		}
 	}
 	return m, nil
-}
-
-func nothingThere(err error) bool {
-	const generalError = jetstream.ErrorCode(10051)
-	var refused *jetstream.APIError
-	return errors.Is(err, bus.ErrNoMessage) ||
-		errors.As(err, &refused) && refused.ErrorCode == generalError && strings.HasPrefix(refused.Description, "malformed or corrupt message")
 }
 
 func sizeOf(m Message) int {

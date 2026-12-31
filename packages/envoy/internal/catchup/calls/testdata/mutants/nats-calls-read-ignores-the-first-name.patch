@@ -3,12 +3,12 @@
 # must fail: TestWhatBecomesOfEachStoredMessage/own_mail_with_a_first_name_of_a_hidden_project
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -188,7 +188,7 @@
+@@ -185,7 +185,7 @@
+ 		got.left = LeftForged
+ 		return got, true
  	}
- 	verdict := viewer.Sees(copies.Entry{
- 		Header: native.CopyHeader{Kind: native.CopyKindMessage}, Body: &native.CopyBody{OriginSubject: message.Subject, Body: string(message.Data)},
--	}, first)
-+	}, message.Subject)
+-	verdict := textFor(viewer, message.Subject, first, message.Data)
++	verdict := textFor(viewer, message.Subject, message.Subject, message.Data)
  	var made copyform.Copy
  	switch verdict.Answer {
  	case visible.NotNow:

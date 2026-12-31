@@ -71,6 +71,8 @@ type Walker struct {
 	Clock clock.Clock
 	// Old may be nil. Then all that the replica does not give out by itself waits.
 	Old Old
+	// Took hears how long each read of one number took, and may be nil.
+	Took func(time.Duration)
 }
 
 // Walk reads on from s.After. What it returns counts only once page.Close has agreed.

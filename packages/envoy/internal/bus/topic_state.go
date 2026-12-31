@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -56,4 +57,13 @@ func FirstValueSince(ctx context.Context, api JetStreamAPI, stream string, since
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's first message since %s: %w", stream, since, err)
 	}
 	return stored, nil
+}
+
+// NothingStored reports whether err is the leader's answer that a number has no message to give: it was deleted, it has
+// expired or it is damaged. One such answer proves nothing, as ErrNoMessage says.
+func NothingStored(err error) bool {
+	const generalError = jetstream.ErrorCode(10051)
+	var refused *jetstream.APIError
+	return errors.Is(err, ErrNoMessage) ||
+		errors.As(err, &refused) && refused.ErrorCode == generalError && strings.HasPrefix(refused.Description, "malformed or corrupt message")
 }

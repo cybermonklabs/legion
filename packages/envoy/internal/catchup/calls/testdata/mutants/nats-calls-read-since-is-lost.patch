@@ -10,5 +10,5 @@
 -		question.Since = time.UnixMilli(int64(request.Since))
 +		question.Since = time.Time{}
  	}
- 	page, cleanup, err := searcher.Page(ctx, question)
+ 	page, cleanup, err := searcher.Page(ctx, conn, store, question)
  	if err != nil {

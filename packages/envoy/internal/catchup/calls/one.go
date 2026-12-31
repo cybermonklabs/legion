@@ -1,0 +1,250 @@
+package calls
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
+	"github.com/sjawhar/envoy/internal/catchup/copies"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/cicopy"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyform"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const goneAgain = time.Second
+
+// StoredOne is the answer to a request for one stored message. Texts has how long each read of a text took, also where
+// the call has failed.
+type StoredOne struct {
+	Result native.SessionReadOneResult
+	Texts  []time.Duration
+}
+
+// ReadOne answers the call read for one CI event, by the number of its reference in the log. The caller may have it if
+// a copy in a mailbox that it reads names that number, so that the end of a follow takes away no event that was owed,
+// or if its list follows the CI events of the repository. Of what stands at any other number it says nothing.
+//
+// A text counts as ended only once the leader has said twice, a second apart, that its number holds none, since one that
+// has just taken over can lack it for a moment.
+func (c *Calls) ReadOne(ctx context.Context, conn *nats.Conn, caller Caller, asked native.SessionReadOne) (StoredOne, error) {
+	store, err := stores.New(conn, c.settings.Places, stores.TopicRead)
+	if err != nil {
+		return StoredOne{}, err
+	}
+	call := &oneCall{Calls: c, store: store, conn: conn, caller: caller, asked: asked}
+	result, err := readAnew(func() (native.SessionReadOneResult, error) {
+		message, status, err := call.try(ctx)
+		return native.SessionReadOneResult{Status: status, Message: message}, err
+	})
+	return StoredOne{Result: result, Texts: call.texts}, err
+}
+
+type oneCall struct {
+	*Calls
+	store  *stores.Store
+	conn   *nats.Conn
+	caller Caller
+	asked  native.SessionReadOne
+	texts  []time.Duration
+}
+
+func (o *oneCall) try(ctx context.Context) (*native.SessionMailCopy, string, error) {
+	own, err := o.settings.Keeper.Finished(ctx, o.store, o.caller.Session, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	viewer := o.viewer(ctx, o.conn, o.store, o.caller)
+	owed, ended, err := o.owed(ctx, own.State, viewer)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case ended:
+		return nil, native.SessionReadOneStatusEnded, nil
+	}
+	nothing := native.SessionReadOneStatusNotForYou
+	if owed != "" {
+		nothing = native.SessionReadOneStatusEnded
+	}
+	stored, stands, err := o.inLog(ctx, own.Log)
+	if err != nil {
+		return nil, "", err
+	}
+	if !stands || owed == "" && !follows(own.State, stored.Subject) {
+		return nil, nothing, nil
+	}
+	found, is, err := o.referenceIn(stored.Subject, stored.Data)
+	if err != nil {
+		return nil, "", err
+	}
+	if !is || owed != "" && found.eventID != owed {
+		return nil, nothing, nil
+	}
+	if sees, err := o.sees(viewer, found.subject, stored.Data); err != nil || sees == nil {
+		return nil, native.SessionReadOneStatusNotForYou, err
+	}
+	return o.event(ctx, viewer, stored, found)
+}
+
+func (o *oneCall) owed(ctx context.Context, own lists.State, viewer copies.Viewer) (eventID string, ended bool, err error) {
+	if o.asked.MailboxID == "" {
+		return "", false, nil
+	}
+	if o.asked.MailboxID != own.Mailboxes.Name {
+		return "", false, &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
+	}
+	at, reads, err := o.mailboxOf(ctx, o.store, own, o.asked.Session)
+	if err != nil || !reads {
+		return "", false, err
+	}
+	entry, found, ended, err := o.copyAt(ctx, o.store, own, at, o.asked.Seq)
+	switch {
+	case err != nil || ended:
+		return "", ended, err
+	case found == chains.Foreign:
+		return "", false, nil
+	case found != chains.Here:
+		return "", false, &lists.TryAgain{Why: "the copy that names the event is unread"}
+	case entry.Body == nil || entry.Header.LogID != o.asked.LogID || entry.Header.LogSeq != o.asked.LogSeq:
+		return "", false, nil
+	}
+	reference, is, err := o.referenceIn(entry.Body.OriginSubject, []byte(entry.Body.Body))
+	if err != nil || !is {
+		return "", false, err
+	}
+	if sees, err := o.sees(viewer, reference.subject, []byte(entry.Body.Body)); err != nil || sees == nil {
+		return "", false, err
+	}
+	return reference.eventID, false, nil
+}
+
+func follows(own lists.State, subject string) bool {
+	return !own.NoList && slices.ContainsFunc(own.NewestList.Topics, func(topic string) bool {
+		return contracts.NamesGithubNamedOnlyKind(topic) && bus.SubjectContains(topic, subject)
+	})
+}
+
+func (o *oneCall) inLog(ctx context.Context, log stores.Identity) (bus.StreamValue, bool, error) {
+	if o.asked.LogID != log.Name {
+		return bus.StreamValue{}, false, nil
+	}
+	return o.twice(ctx, "the reference is unread in the log", func() (bus.StreamValue, error) {
+		got, err := o.store.ReadLog(ctx, o.asked.LogSeq)
+		if got.Info.ID != "" && got.Info.ID != log.Info.ID {
+			return bus.StreamValue{}, lists.ErrChanged
+		}
+		return got.Value, err
+	})
+}
+
+func (o *oneCall) twice(ctx context.Context, unread string, read func() (bus.StreamValue, error)) (bus.StreamValue, bool, error) {
+	timed := func() (bus.StreamValue, error) {
+		began := o.settings.Clock.Now()
+		defer func() { o.texts = append(o.texts, o.settings.Clock.Now().Sub(began)) }()
+		return read()
+	}
+	value, err := timed()
+	if bus.NothingStored(err) {
+		if err = o.settings.Clock.Sleep(ctx, goneAgain); err == nil {
+			value, err = timed()
+		}
+	}
+	switch {
+	case bus.NothingStored(err):
+		return bus.StreamValue{}, false, nil
+	case errors.Is(err, lists.ErrChanged):
+		return bus.StreamValue{}, false, err
+	case err != nil:
+		return bus.StreamValue{}, false, &lists.TryAgain{Why: unread, Err: err}
+	}
+	return value, true, nil
+}
+
+type reference struct {
+	contracts.GitHubCIReceipt
+	eventID string
+	subject string
+}
+
+func (o *oneCall) referenceIn(subject string, data []byte) (reference, bool, error) {
+	var envelope contracts.Envelope
+	present := o.settings.Renames.CanonicalTopic(subject)
+	if contracts.GitHubCICopyReferenceStreamSubject(present) == "" || json.Unmarshal(data, &envelope) != nil || envelope.Topic != subject {
+		return reference{}, false, nil
+	}
+	envelope.Topic = present
+	if receipt, is := contracts.DecodeGitHubCICopyReference(present, envelope); is {
+		return reference{GitHubCIReceipt: receipt, eventID: envelope.EventID, subject: present}, true, nil
+	}
+	var receipt contracts.GitHubCIReceipt
+	if json.Unmarshal([]byte(envelope.Payload), &receipt) != nil {
+		return reference{}, false, nil
+	}
+	owner, name, _ := strings.Cut(receipt.Repository.FullName, "/")
+	envelope.Topic = contracts.GithubSubject(owner, name, strings.SplitN(present, ".", 5)[4])
+	if _, is := contracts.DecodeGitHubCICopyReference(envelope.Topic, envelope); is {
+		return reference{}, false, &lists.TryAgain{Why: "the settings do not know the former name of a repository"}
+	}
+	return reference{}, false, nil
+}
+
+func (o *oneCall) sees(viewer copies.Viewer, subject string, text []byte) ([]byte, error) {
+	switch verdict := textFor(viewer, subject, subject, text); verdict.Answer {
+	case visible.Whole:
+		return text, nil
+	case visible.Cut:
+		return verdict.Data, nil
+	case visible.NotNow:
+		return nil, &lists.TryAgain{Why: "the right to a CI event is unread", Err: verdict.Err}
+	}
+	return nil, nil
+}
+
+func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found reference) (*native.SessionMailCopy, string, error) {
+	raw, stands, err := o.twice(ctx, "the CI event is unread in its store", func() (bus.StreamValue, error) { return o.store.ReadCIEvent(ctx, found.RawSequence) })
+	if err != nil {
+		return nil, "", err
+	}
+	event, is := cicopy.Event(found.GitHubCIReceipt, found.subject, stored.StoredAt, raw)
+	if !stands || !is {
+		return nil, native.SessionReadOneStatusEnded, nil
+	}
+	event.Topic = stored.Subject
+	text, err := json.Marshal(event)
+	if err != nil {
+		return nil, "", err
+	}
+	if text, err = o.sees(viewer, found.subject, text); err != nil || text == nil {
+		return nil, native.SessionReadOneStatusNotForYou, err
+	}
+	var header nats.Header
+	if len(stored.Header) > 0 {
+		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
+			return nil, native.SessionReadOneStatusEnded, nil
+		}
+	}
+	form, err := copyform.Read(copyform.Message{
+		LogID: o.asked.LogID, Seq: stored.Seq, StoredAt: stored.StoredAt.UnixNano(), Subject: stored.Subject, Header: header, Data: stored.Data,
+	}, stored.Subject)
+	if err != nil {
+		return nil, native.SessionReadOneStatusEnded, nil
+	}
+	made, err := form.Cut(text)
+	switch {
+	case err != nil:
+		return nil, native.SessionReadOneStatusEnded, nil
+	case made.Kind == native.CopyKindTooLarge:
+		return nil, native.SessionReadOneStatusTooLarge, nil
+	}
+	return new(shown(stored.Seq, form.ID(), made)), native.SessionReadOneStatusMessage, nil
+}

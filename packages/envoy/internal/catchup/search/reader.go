@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -42,51 +43,49 @@ type entry struct {
 	pending uint64
 }
 
-func readerName(at int) string { return fmt.Sprintf("catchup-topic-%d", at+1) }
-
-func (s *Searcher) take(at int) bool {
+func (s *Searcher) take(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	free := !s.inUse[at]
-	s.inUse[at] = true
+	free := !s.inUse[name]
+	s.inUse[name] = true
 	return free
 }
 
-func (s *Searcher) free(at int) {
+func (s *Searcher) free(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inUse[at] = false
+	delete(s.inUse, name)
 }
 
-func (s *Searcher) removed(ctx context.Context, at int) bool {
-	ctx, cancel := s.clock.WithTimeout(ctx, removeWithin)
+func (r *run) removed(ctx context.Context, name string) bool {
+	ctx, cancel := r.clock.WithTimeout(ctx, removeWithin)
 	defer cancel()
-	err := s.readers.remove(ctx, readerName(at))
+	err := r.readers.remove(ctx, name)
 	return err == nil || errors.Is(err, jetstream.ErrConsumerNotFound)
 }
 
 func (r *run) open(ctx context.Context, from uint64, filters []string) (reader, error) {
-	r.made = slices.DeleteFunc(r.made, func(at int) bool {
-		gone := r.removed(ctx, at)
+	r.made = slices.DeleteFunc(r.made, func(name string) bool {
+		gone := r.removed(ctx, name)
 		if gone {
-			r.free(at)
+			r.free(name)
 		}
 		return gone
 	})
 	ctx, cancel := r.clock.WithTimeout(ctx, makeWithin)
 	defer cancel()
-	for at := range readerNames {
-		if !r.take(at) {
+	for _, name := range topology.CatchupTopicDurables() {
+		if !r.take(name) {
 			continue
 		}
-		made, err := r.readers.open(ctx, readerName(at), from, filters)
+		made, err := r.readers.open(ctx, name, from, filters)
 		if errors.Is(err, jetstream.ErrConsumerExists) {
-			r.free(at)
+			r.free(name)
 			continue
 		}
-		r.made = append(r.made, at)
+		r.made = append(r.made, name)
 		if err != nil {
-			return nil, fmt.Errorf("search: make the reader %s: %w", readerName(at), err)
+			return nil, fmt.Errorf("search: make the reader %s: %w", name, err)
 		}
 		return made, nil
 	}
@@ -96,10 +95,10 @@ func (r *run) open(ctx context.Context, from uint64, filters []string) (reader, 
 func (r *run) cleanup(ctx context.Context) {
 	ctx, cancel := r.clock.WithTimeout(ctx, readerLasts)
 	defer cancel()
-	for _, at := range r.made {
-		for !r.removed(ctx, at) && r.clock.Sleep(ctx, removeAgain) == nil {
+	for _, name := range r.made {
+		for !r.removed(ctx, name) && r.clock.Sleep(ctx, removeAgain) == nil {
 		}
-		r.free(at)
+		r.free(name)
 	}
 }
 

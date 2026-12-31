@@ -1,0 +1,14 @@
+# nats-calls-one-word-for-the-text: the session gets the word that an event is too large as if it were the event.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -243,7 +243,7 @@
+ 	switch {
+ 	case err != nil:
+ 		return nil, native.SessionReadOneStatusEnded, nil
+-	case made.Kind == native.CopyKindTooLarge:
++	case made.Kind == "-":
+ 		return nil, native.SessionReadOneStatusTooLarge, nil
+ 	}
+ 	return new(shown(stored.Seq, form.ID(), made)), native.SessionReadOneStatusMessage, nil

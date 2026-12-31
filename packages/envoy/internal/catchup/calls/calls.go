@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -54,8 +56,10 @@ type Settings struct {
 	Private *topics.Private
 	// MayFollow holds the patterns of what a program may follow.
 	MayFollow []string
-	Found     func(c lists.Case, session string)
-	Walker    *chains.Walker
+	// Renames are the former names of GitHub's repositories, under which references to CI events can still lie.
+	Renames ghrename.Renames
+	Found   func(c lists.Case, session string)
+	Walker  *chains.Walker
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
 }
@@ -73,6 +77,7 @@ const (
 type Calls struct {
 	settings Settings
 	moves    func(ctx context.Context, store *stores.Store, session string) moveRecord
+	member   visible.Member
 
 	mu        sync.Mutex
 	taken     map[takenEntry]int64
@@ -80,7 +85,7 @@ type Calls struct {
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}, searching: map[string]bool{}}
+	return &Calls{settings: s, moves: readMove, member: visible.LimitedMember, taken: map[takenEntry]int64{}, searching: map[string]bool{}}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

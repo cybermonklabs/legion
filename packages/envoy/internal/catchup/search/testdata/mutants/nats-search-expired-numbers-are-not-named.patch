@@ -4,7 +4,7 @@
 # must fail: TestHowAPageBehindAPlaceEnds/messages_expire_while_the_page_begins
 --- a/packages/envoy/internal/catchup/search/run.go
 +++ b/packages/envoy/internal/catchup/search/run.go
-@@ -374,7 +374,7 @@
+@@ -367,7 +367,7 @@
  	}
  	page := Page{LogID: r.at.Name, Unreadable: ranges(missing), Withheld: r.withheld, Texts: r.texts}
  	if r.question.After != nil {

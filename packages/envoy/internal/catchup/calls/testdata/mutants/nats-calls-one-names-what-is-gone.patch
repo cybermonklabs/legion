@@ -1,0 +1,14 @@
+# nats-calls-one-names-what-is-gone: a session that is owed nothing hears that something stood at the number.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -72,7 +72,7 @@
+ 	case ended:
+ 		return nil, native.SessionReadOneStatusEnded, nil
+ 	}
+-	nothing := native.SessionReadOneStatusNotForYou
++	nothing := native.SessionReadOneStatusEnded
+ 	if owed != "" {
+ 		nothing = native.SessionReadOneStatusEnded
+ 	}

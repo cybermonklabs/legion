@@ -3,13 +3,13 @@
 # must fail: TestTheNamesOfTheReaders/a_page_holds_its_name_until_its_reader_is_gone
 --- a/packages/envoy/internal/catchup/search/reader.go
 +++ b/packages/envoy/internal/catchup/search/reader.go
-@@ -97,8 +97,7 @@
+@@ -96,8 +96,7 @@
  	ctx, cancel := r.clock.WithTimeout(ctx, readerLasts)
  	defer cancel()
- 	for _, at := range r.made {
--		for !r.removed(ctx, at) && r.clock.Sleep(ctx, removeAgain) == nil {
+ 	for _, name := range r.made {
+-		for !r.removed(ctx, name) && r.clock.Sleep(ctx, removeAgain) == nil {
 -		}
-+		r.removed(ctx, at)
- 		r.free(at)
++		r.removed(ctx, name)
+ 		r.free(name)
  	}
  }

@@ -6,7 +6,7 @@
 @@ -307,7 +307,6 @@
  			r.found = append(r.found, found{Message: m, read: true})
  			r.size += sizeOf(m)
- 		case nothingThere(err):
+ 		case bus.NothingStored(err):
 -			numbers, r.lacked = append(numbers, one.Seq), r.clock.Now()
  		default:
  			r.endBefore(one.Seq)

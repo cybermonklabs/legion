@@ -3,12 +3,12 @@
 # must fail: TestTwoPagesReadOneTextAtATime
 --- a/packages/envoy/internal/catchup/search/search.go
 +++ b/packages/envoy/internal/catchup/search/search.go
-@@ -21,7 +21,7 @@
- 
- const (
- 	readerNames = 12
--	textsAtOnce = 1
-+	textsAtOnce = 2
+@@ -19,7 +19,7 @@
+ 	"github.com/sjawhar/envoy/internal/catchup/stores"
  )
  
- // ErrBusy means that each of the twelve names of a reader is in use.
+-const textsAtOnce = 1
++const textsAtOnce = 2
+ 
+ // ErrBusy means that each of the names of topology.CatchupTopicDurables is in use.
+ var ErrBusy = errors.New("search: every reader is in use")

@@ -1,0 +1,14 @@
+# nats-calls-one-the-list-is-not-asked: a session without a follow of the CI events gets one by its number.
+# package: ./internal/catchup/calls/
+# must fail: TestWhoMayReadACIEventByItsNumber
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -80,7 +80,7 @@
+ 	if err != nil {
+ 		return nil, "", err
+ 	}
+-	if !stands || owed == "" && !follows(own.State, stored.Subject) {
++	if !stands || owed == "-" {
+ 		return nil, nothing, nil
+ 	}
+ 	found, is, err := o.referenceIn(stored.Subject, stored.Data)

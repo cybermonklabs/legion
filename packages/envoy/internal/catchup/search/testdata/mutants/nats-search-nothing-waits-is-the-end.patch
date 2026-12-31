@@ -8,8 +8,8 @@
  	}
  	var numbers []uint64
  	for seq := r.reached + 1; seq <= r.last; seq++ {
--		if _, err := r.read(ctx, seq); !nothingThere(err) {
-+		if _, err := r.read(ctx, seq); err != nil && !nothingThere(err) {
+-		if _, err := r.read(ctx, seq); !bus.NothingStored(err) {
++		if _, err := r.read(ctx, seq); err != nil && !bus.NothingStored(err) {
  			return
  		}
  		numbers = append(numbers, seq)

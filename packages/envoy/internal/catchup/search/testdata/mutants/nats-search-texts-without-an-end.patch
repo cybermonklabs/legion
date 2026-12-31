@@ -3,7 +3,7 @@
 # must fail: TestAPageEndsWithinFifteenSeconds
 --- a/packages/envoy/internal/catchup/search/run.go
 +++ b/packages/envoy/internal/catchup/search/run.go
-@@ -19,7 +19,7 @@
+@@ -17,7 +17,7 @@
  
  const (
  	pageFor    = 15 * time.Second
