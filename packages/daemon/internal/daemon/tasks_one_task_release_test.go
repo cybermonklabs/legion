@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -95,7 +96,11 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r.resumedInItsSession(claim.RoleArchitect)
 			r.meet(tc.left.role())
 			r.resumedInItsSession(tc.left.role())
-			r.nextStep("the first resumed step of " + r.key)
+			_, step := r.nextStep("the first resumed step of " + r.key)
+			if tc.left.role() == claim.RoleReviewer &&
+				(strings.Contains(step.text, "\n\nAssigned pull request:") || strings.Contains(step.text, "#0")) {
+				t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
+			}
 			r.wentOnFromItsStep()
 		})
 	}
