@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
 import typing
@@ -1884,6 +1885,129 @@ def starts(): threading.Thread(target=waits, daemon=True).start()
     stage(tables.use)
     goes, is_over = tables.goes, tables.is_over
     assert stage(lambda: (goes.set(), is_over.wait()))["files"] == ["table.txt"]
+
+
+def test_what_two_threads_do_at_once_counts_for_the_later_stages(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second one runs the same code while the first is still about to ask what that gets at."""
+    tables, look_at = load(WAYS["a dictionary"]), _things.Things.look_at
+    is_at_it, goes_on = threading.Event(), threading.Event()
+    first, second = (threading.Thread(target=tables.use) for _ in range(2))
+
+    def waits(*given: Any) -> Any:
+        if threading.current_thread() is first and not is_at_it.is_set():
+            is_at_it.set()
+            goes_on.wait(10)
+        return look_at(*given)
+
+    def work() -> None:
+        first.start()
+        assert is_at_it.wait(10)
+        second.start()
+        second.join(0.3)
+        goes_on.set()
+        first.join()
+        second.join()
+
+    monkeypatch.setattr(_things.Things, "look_at", waits)
+    assert stage(work)["files"] == ["table.txt"]
+    assert stage(tables.use)["files"] == ["table.txt"]
+
+
+def test_a_stage_begins_while_a_thread_runs_other_code_of_the_project(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other thread runs between two looks at the names for which somebody asked already."""
+    tables = load("""
+        import threading
+        waits_now, goes, is_over = (threading.Event() for _ in range(3))
+        def gets_all(): return globals()
+        def waits():
+            waits_now.set()
+            goes.wait()
+            gets_all()
+            is_over.set()
+            return globals()
+    """)
+    host = """
+        import threading
+        from incremental_watch import _reach
+        class Names(set):
+            def __contains__(self, name):
+                if threading.current_thread() is not thread and not tables.goes.is_set():
+                    tables.goes.set()
+                    tables.is_over.wait(0.3)
+                return super().__contains__(name)
+        class Asked(_reach._Asked):
+            def __init__(self, space):
+                super().__init__(space)
+                self.names = Names()
+        thread = threading.Thread(target=tables.waits)
+    """
+    source = "import tables\n" + textwrap.dedent(host)
+    helps = load(source, "helps", str(root / "host" / "helps.py"))
+    monkeypatch.setattr(_reach, "_Asked", helps.Asked)
+    helps.thread.start()
+    assert tables.waits_now.wait(10)
+    try:
+        assert stage(lambda: None)["missed"] == []
+        assert tables.goes.is_set()
+    finally:
+        tables.goes.set()
+        helps.thread.join()
+
+
+@pytest.fixture
+def never_ends() -> Iterator[None]:
+    """A thread that is at what the stage gets at, and stays there."""
+    turn = _stage._kept._reach._turn
+    is_at_it, goes = threading.Event(), threading.Event()
+
+    def stays() -> None:
+        with turn:
+            is_at_it.set()
+            goes.wait()
+
+    thread = threading.Thread(target=stays)
+    thread.start()
+    assert is_at_it.wait(10)
+    yield
+    goes.set()
+    thread.join()
+
+
+def test_no_stage_waits_for_good_for_a_thread_that_stays(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Nobody knows then what it changed, and so it counts for each later one."""
+    tables = load(WAYS["a dictionary"])
+    monkeypatch.setattr(_reach, "_LONGEST_WAIT", 0.05)
+    request.getfixturevalue("never_ends")
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert stage(read_own)["files"] == ["own.txt", "table.txt"]
+
+
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*:DeprecationWarning")
+def test_a_fork_does_not_wait_for_a_thread_that_it_has_not(
+    stage: Finish, request: pytest.FixtureRequest
+) -> None:
+    request.getfixturevalue("never_ends")
+    ends = list[int]()
+
+    def forks() -> None:
+        if not (child := os.fork()):
+            os._exit(not _stage._kept._reach._turn.acquire(blocking=False))
+        ends.append(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+
+    stage(forks)
+    assert ends == [0]
 
 
 def test_a_part_of_an_array_has_what_was_put_into_the_whole(
