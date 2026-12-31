@@ -40,7 +40,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 
 func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>]))",
+		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
@@ -68,6 +68,10 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
 	metadataAccount := flags.String("metadata-service-account", "", "Google service account email for the pod-local metadata endpoint to impersonate")
+	actor := flags.Bool(launcher.ActorFlag, false, "PID 1 of an Agent Substrate actor, with --roles-dir: it reads the actor's name and UID from --"+launcher.ActorMetadataFlag+" in place of --sandbox and --pod-uid, says hello with the actor token from --"+launcher.ActorTokenURLFlag+", takes its roles and workspace from the daemon's adoption, and reports SIGTERM to the daemon as a drain while its roles keep running; SIGINT stops it")
+	actorMetadata := flags.String(launcher.ActorMetadataFlag, launcher.DefaultActorMetadataDir, "with --"+launcher.ActorFlag+": the directory of the actor's SystemInfo files (actor-name, atespace, actor-uid, activation-uid)")
+	actorTokenURL := flags.String(launcher.ActorTokenURLFlag, "", "with --"+launcher.ActorFlag+": the https origin of the token route, whose "+launcher.ActorTokenPath+" answers the actor token for the launcher audience")
+	actorTokenCAFile := flags.String(launcher.ActorTokenCAFileFlag, "", "with --"+launcher.ActorFlag+": the PEM bundle the token route's TLS is trusted by (the system's roots when unset)")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
@@ -85,6 +89,27 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 		}
 		if *metadataPool != "" || *metadataProvider != "" || *metadataAccount != "" {
 			cfg.Metadata = &launcher.MetadataConfig{WorkloadPool: *metadataPool, IdentityProvider: *metadataProvider, ServiceAccount: *metadataAccount}
+		}
+		if *actor {
+			for _, name := range []string{"sandbox", "pod-uid", "token-file", "private-dir", "role", launcher.PoolFlag, launcher.WorkspaceFlag, shimwire.ReapOrphansFlag} {
+				if flags.Changed(name) {
+					fmt.Fprintf(stderr, "launcher: --%s is not an actor's: an actor's launcher reads its name and UID from --%s, and the daemon's adoption names its roles and workspace\n", name, launcher.ActorMetadataFlag)
+					return 2
+				}
+			}
+			if *rolesDir == "" {
+				fmt.Fprintln(stderr, "launcher: --"+launcher.ActorFlag+" runs the roles-dir form: it needs --roles-dir")
+				return 2
+			}
+			cfg.Sandbox, cfg.PodUID = "", ""
+			cfg.Actor, cfg.ActorMetadata, cfg.ActorTokenURL, cfg.ActorTokenCAFile = true, *actorMetadata, *actorTokenURL, *actorTokenCAFile
+		} else {
+			for _, name := range []string{launcher.ActorMetadataFlag, launcher.ActorTokenURLFlag, launcher.ActorTokenCAFileFlag} {
+				if flags.Changed(name) {
+					fmt.Fprintf(stderr, "launcher: --%s is an actor's: it needs --%s\n", name, launcher.ActorFlag)
+					return 2
+				}
+			}
 		}
 		if *rolesDir != "" {
 			cfg.RolesDir, cfg.Roles, cfg.TestPostgres = *rolesDir, *roles, *testPostgres
@@ -139,6 +164,34 @@ func paneDispatch() (*dispatch.HTTPClient, error) {
 		return nil, err
 	}
 	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
+}
+
+// stopSignals are the signals that end a command: SIGINT and SIGTERM, but for an actor's launcher
+// (`legion launcher --actor`) SIGINT alone. Agent Substrate sends PID 1 of an actor SIGTERM when it
+// drains the actor's worker, which the launcher catches itself and reports to the daemon while its
+// roles keep running (launcher.Config.Actor).
+func stopSignals(args []string) []os.Signal {
+	if actorLauncher(args) {
+		return []os.Signal{os.Interrupt}
+	}
+	return []os.Signal{os.Interrupt, syscall.SIGTERM}
+}
+
+// actorLauncher is whether args, the command line after the program's name, run `legion launcher
+// --actor`: the launcher itself, not one of its subcommands, with --actor before any `--`.
+func actorLauncher(args []string) bool {
+	if len(args) < 2 || args[0] != "launcher" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		switch arg {
+		case "--":
+			return false
+		case "--" + launcher.ActorFlag, "--" + launcher.ActorFlag + "=true":
+			return true
+		}
+	}
+	return false
 }
 
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> -- <shim argv…>"

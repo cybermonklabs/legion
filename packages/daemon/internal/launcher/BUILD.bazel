@@ -32,6 +32,7 @@ TASK_COPY_TESTS = [
 go_library(
     name = "launcher",
     srcs = [
+        "actor.go",
         "agentbeside.go",
         "agentdispatch.go",
         "agentlogin.go",
@@ -40,6 +41,7 @@ go_library(
         "claude.go",
         "claude_save.go",
         "claude_sources.go",
+        "drain.go",
         "gitlocks.go",
         "gitpack.go",
         "homelayers.go",
@@ -169,6 +171,7 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
+        "actor_test.go",
         "agent_last_try_test.go",
         "agentanswer_test.go",
         "agentbeside_test.go",
@@ -205,6 +208,7 @@ go_test(
         "daemonend_stray_test.go",
         "daemonend_test.go",
         "drain_running_held_test.go",
+        "drain_test.go",
         "gitlocks_jj_test.go",
         "gitlocks_test.go",
         "gitpack_test.go",

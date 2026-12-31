@@ -1,0 +1,27 @@
+package api
+
+// 20261231042618 actor-launcher: the launcher's side of an Agent Substrate actor. `legion launcher
+// --actor` is PID 1 of an actor in the roles-dir form with no role: it reads the actor's name and
+// UID from its SystemInfo files, gets the actor token from the egress gateway's token route
+// (GET <origin>/v1/actor-token), and says hello with it, `actor: true`, the actor's name as its
+// sandbox and its UID as its pod UID, and no role (`shimwire.LauncherHello.Actor`). The daemon
+// answers with `launcher_adopt` marked `actor: true` (`shimwire.LauncherAdopt.Actor`), whose
+// Validate differs in three rules: it may carry no provision file, a role that carries a launcher
+// token is refused, and a controller actor's adoption, whose one role is the controller, may name
+// no repository, and then no default branch or provision command. The launcher takes its roles
+// from that adoption, writes each role's gh files and no launcher token, and each role says hello
+// with the actor token. `launcher_hello_ack` gains `actorFrames` (`LauncherHelloAck.ActorFrames`):
+// a daemon that sets it takes the new `launcher_saved_list_result` and `launcher_drain` on the
+// actor link, and sends `launcher_saved_list`. On SIGTERM an actor's launcher sends
+// `launcher_drain{reason: "sigterm", activeTurns}` and keeps every role running; SIGINT stops it.
+//
+// The floor does not rise: no daemon of this release runs actors yet (`runtime: actors` refuses to
+// start), and every pod's command lines, frames and environment are unchanged. An older daemon
+// refuses an actor hello, since no Sandbox has the actor's name; a launcher whose ack lacks
+// `actorFrames` sends neither new frame, since an unknown frame ends the connection. No HTTP shape
+// moves.
+const actorLauncherContract = 20261231042618
+
+func init() {
+	registerEntry(contractEntry{id: actorLauncherContract, slug: "actor-launcher"})
+}

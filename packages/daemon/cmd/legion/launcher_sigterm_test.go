@@ -2,7 +2,13 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -195,6 +202,184 @@ func testLauncherEnd(t *testing.T, network string, end syscall.Signal) {
 	}
 	if standInRuns(pid, script) {
 		t.Errorf("the stand-in shim (pid %d) still runs after the launcher exited: the launcher did not wait for its role to end", pid)
+	}
+}
+
+// An actor's launcher, `legion launcher --actor`, takes SIGTERM, which Agent Substrate sends PID 1
+// of an actor when it drains the actor's worker, as a drain to report: it sends launcher_drain on
+// its actor link, whose daemon takes the actor's frames, stays up, and its role's connection still
+// answers a command; SIGINT then stops it, exit 0. The control is a build whose main cancels the
+// command on SIGTERM in actor mode as it does for a pod: the launcher stops its roles and exits,
+// and this test fails. A role's agent child cannot start here, since a role of the roles-dir form
+// starts under role-init in namespaces of its own, which need the container's paths; so this test
+// holds the role at its connection. TestTheDrainCountsTheRolesWhoseAgentRunsAndLeavesThemRunning
+// (internal/launcher) holds that a drain leaves a role's child running, and l5-suspend's
+// v-no-restart-release test holds the real child, with the real launcher as PID 1 of an atefake
+// actor.
+func TestTheActorLauncherSendsDrainOnSIGTERMAndKeepsItsRoles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	metadata, rolesDir, workspace := filepath.Join(dir, "ate"), filepath.Join(dir, "roles"), filepath.Join(dir, "workspace")
+	for _, made := range []string{metadata, rolesDir, workspace} {
+		if err := os.Mkdir(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const actorName, actorUID = "legion-acme-controller-7f3a", "uid-actor-7f3a"
+	for name, value := range map[string]string{"actor-name": actorName, "atespace": "legion-acme", "actor-uid": actorUID, "activation-uid": "activation-1"} {
+		if err := os.WriteFile(filepath.Join(metadata, name), []byte(value+"\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enc := base64.RawURLEncoding
+	tokens := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != launcher.ActorTokenPath {
+			http.NotFound(w, r)
+			return
+		}
+		now := time.Now()
+		_, _ = io.WriteString(w, enc.EncodeToString([]byte(`{"alg":"ES256"}`))+"."+
+			enc.EncodeToString(fmt.Appendf(nil, `{"iat":%d,"exp":%d}`, now.Unix(), now.Add(600*time.Second).Unix()))+".no-signature\n")
+	}))
+	t.Cleanup(tokens.Close)
+	caFile := filepath.Join(dir, "token-route-ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tokens.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	deadline := time.Now().Add(testwait.Remaining(t))
+	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	logFile, err := os.Create(filepath.Join(dir, "launcher.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logFile.Close() })
+	logged := func() string {
+		written, _ := os.ReadFile(logFile.Name())
+		return string(written)
+	}
+	cmd := exec.Command(legionCopy(t), "launcher", "--connect", "tcp://"+listener.Addr().String(), "--"+launcher.ActorFlag,
+		"--"+launcher.ActorMetadataFlag, metadata, "--"+launcher.ActorTokenURLFlag, tokens.URL, "--"+launcher.ActorTokenCAFileFlag, caFile,
+		"--roles-dir", rolesDir, "--stop-grace", "10s")
+	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+		_ = listener.Close()
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-exited:
+		default:
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	})
+	accept := func(what string) (func(string) shimwire.Frame, *shimwire.Writer) {
+		t.Helper()
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatalf("accept %s: %v; the launcher wrote: %s", what, err, logged())
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(conn)
+		return func(what string) shimwire.Frame {
+			t.Helper()
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read %s: %v; the launcher wrote: %s", what, err, logged())
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				t.Fatalf("read %s: %v", what, err)
+			}
+			return frame
+		}, shimwire.NewWriter(conn)
+	}
+
+	nextActor, actorWriter := accept("the actor link")
+	hello, ok := nextActor("the actor hello").(shimwire.LauncherHello)
+	if !ok || !hello.Actor || hello.Role != "" || hello.Sandbox != actorName || hello.PodUID != actorUID || !strings.Contains(hello.Token, ".") {
+		t.Fatalf("the launcher's first hello = %#v, want the actor hello with the token route's token, naming the actor", hello)
+	}
+	adoption := shimwire.LauncherAdopt{ID: "adopt-controller", Issue: "ACME", Workspace: workspace, Actor: true,
+		Roles: map[string]shimwire.LauncherAdoptRole{"controller": {GH: map[string]string{"acme/hosts.yml": "gh-controller"}}}}
+	for _, frame := range []shimwire.Frame{shimwire.LauncherHelloAck{ActorFrames: true}, adoption} {
+		if err := actorWriter.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if answer, ok := nextActor("the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer = %#v, want OK; the launcher wrote: %s", answer, logged())
+	}
+	nextRole, roleWriter := accept("the controller's connection")
+	if frame := nextRole("the controller's hello"); !isHelloOf(frame, "controller", hello.Token) {
+		t.Fatalf("the controller's hello = %#v, want the controller's with the actor token", frame)
+	}
+	if err := roleWriter.WriteFrame(shimwire.LauncherHelloAck{}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("the launcher's SigCgt holds SIGTERM", func(t *testing.T) {
+		testkernel.RequireSignalMasks(t, "SigCgt")
+		status, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "status"))
+		if err != nil {
+			t.Fatalf("read the signal masks of the launcher (pid %d): %v", cmd.Process.Pid, err)
+		}
+		caught, ok := statusSignalMask(t, status, "SigCgt")
+		switch {
+		case !ok:
+			t.Fatalf("the status of the launcher (pid %d) lacks SigCgt, which this kernel's probe found in a shell's:\n%s", cmd.Process.Pid, status)
+		case caught&(uint64(1)<<(syscall.SIGTERM-1)) == 0:
+			t.Fatalf("the launcher holds no handler for SIGTERM (SigCgt %#x)", caught)
+		}
+	})
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM to the launcher: %v", err)
+	}
+	if frame := nextActor("the drain after SIGTERM"); frame != (shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM}) {
+		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{reason: sigterm, activeTurns: 0}; the launcher wrote: %s", frame, logged())
+	}
+	if err := roleWriter.WriteFrame(shimwire.LauncherRefreshGitHub{ID: "refresh-after-sigterm", GH: map[string]string{"acme/hosts.yml": "gh-after"}}); err != nil {
+		t.Fatalf("the controller's connection after SIGTERM: %v", err)
+	}
+	for {
+		frame := nextRole("the controller's answer after SIGTERM")
+		if result, ok := frame.(shimwire.LauncherRefreshGitHubResult); ok {
+			if !result.OK {
+				t.Fatalf("the controller answered %#v after SIGTERM, want OK", result)
+			}
+			break
+		}
+	}
+	select {
+	case <-exited:
+		t.Fatalf("the launcher exited after SIGTERM (%v), want it up with its roles; it wrote: %s", cmd.ProcessState, logged())
+	default:
+	}
+
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("send SIGINT to the launcher: %v", err)
+	}
+	testwait.Receive(t, "the launcher's exit after its SIGINT", exited)
+	if state := cmd.ProcessState; !state.Exited() || state.ExitCode() != 0 {
+		t.Errorf("the launcher ended with %v after its SIGINT, want its own exit, status 0; it wrote: %s", state, logged())
 	}
 }
 

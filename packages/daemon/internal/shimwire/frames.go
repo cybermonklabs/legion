@@ -61,6 +61,9 @@ const (
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
 	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
 	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
+	TypeLauncherSavedList            = "launcher_saved_list"
+	TypeLauncherSavedListResult      = "launcher_saved_list_result"
+	TypeLauncherDrain                = "launcher_drain"
 	TypeTurnEndAck                   = "turn_end_ack"
 )
 
@@ -128,21 +131,27 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string   `json:"token"`
-	Sandbox            string   `json:"sandbox"`
-	Role               string   `json:"role"`
-	PodUID             string   `json:"podUid"`
-	LauncherID         string   `json:"launcherId"`
-	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
-	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
-	CredentialWait     bool     `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool     `json:"pool,omitempty"`
-	NestedFiles        bool     `json:"nestedFiles,omitempty"`
-	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	Token              string `json:"token"`
+	Sandbox            string `json:"sandbox"`
+	Role               string `json:"role"`
+	PodUID             string `json:"podUid"`
+	LauncherID         string `json:"launcherId"`
+	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
+	TaskWorktrees      bool   `json:"taskWorktrees,omitempty"`
+	CredentialWait     bool   `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool   `json:"pool,omitempty"`
+	NestedFiles        bool   `json:"nestedFiles,omitempty"`
+	// Actor says that this hello opens the actor link of `legion launcher --actor`, PID 1 of an
+	// Agent Substrate actor: it names no role, Sandbox is the actor's name, PodUID the actor's UID,
+	// and Token the actor token for the launcher audience. The daemon answers it with
+	// launcher_adopt, which names the roles the actor runs; each of those roles then says hello on
+	// a connection of its own with the same actor token in place of a launcher token of its own.
+	Actor         bool     `json:"actor,omitempty"`
+	AgentPrograms []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
@@ -161,6 +170,12 @@ type LauncherHello struct {
 // launcher already adopted for Issue writes the files anew and runs no provision again once one
 // succeeded, and one adopted for another issue refuses it, writing nothing. Every member is the
 // daemon's, so Validate's refusals are bugs of the daemon's, which the refusal names.
+//
+// Actor marks the adoption of an actor's launcher (LauncherHello.Actor), which the daemon sends on
+// the actor link. Its roles take their names from it rather than from the launcher's command line,
+// and carry no launcher token, since each role says hello with the actor token. It may carry no
+// provision file, and a controller actor's adoption, whose one role is the controller, may name no
+// repository, default branch or provision command: such an actor provisions no workspace.
 type LauncherAdopt struct {
 	ID            string                       `json:"id"`
 	Issue         string                       `json:"issue"`
@@ -171,6 +186,7 @@ type LauncherAdopt struct {
 	InitEnv       []string                     `json:"initEnv"`
 	Provision     map[string]string            `json:"provision"`
 	Roles         map[string]LauncherAdoptRole `json:"roles"`
+	Actor         bool                         `json:"actor,omitempty"`
 }
 
 // LauncherAdoptRole is one role's part of LauncherAdopt: the launcher token its own connection
@@ -213,6 +229,52 @@ type LauncherHelloAck struct {
 	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
 	// keeps each one and the runner goes on with the ends of its turns.
 	DeclaredWaits bool `json:"declaredWaits,omitempty"`
+	// ActorFrames says that this daemon takes launcher_saved_list_result and launcher_drain on an
+	// actor link. A launcher sends neither without it, because an unknown frame ends the connection.
+	ActorFrames bool `json:"actorFrames,omitempty"`
+}
+
+// LauncherSavedList asks an actor's launcher, on its actor link, for the saved reports of its roles
+// that have no final answer: the requests each role's agent run saved under its state directory,
+// whose answer file does not exist. The launcher answers launcher_saved_list_result of the same ID.
+type LauncherSavedList struct {
+	ID string `json:"id"`
+}
+
+// LauncherSavedHold is one saved report with no final answer: the slot of the role whose agent run
+// saved it, its key (the request's file name less `.json`), and the clock at its save.
+type LauncherSavedHold struct {
+	Slot    string    `json:"slot"`
+	Key     string    `json:"key"`
+	SavedAt time.Time `json:"savedAt"`
+}
+
+// MaxSavedListEntries bounds each list of launcher_saved_list_result, so that a result fits a
+// frame. A launcher that finds more sends the first of them and an Error that counts the rest:
+// any hold, unread file or error keeps the actor and its volume.
+const MaxSavedListEntries = 512
+
+// LauncherSavedListResult answers LauncherSavedList of the same ID. Holds are the saved reports
+// with no final answer; Unread names each request file the launcher could not read or decode, which
+// counts as a hold, since it may be one; Error says why the list may be incomplete.
+type LauncherSavedListResult struct {
+	ID     string              `json:"id"`
+	Holds  []LauncherSavedHold `json:"holds,omitempty"`
+	Unread []string            `json:"unread,omitempty"`
+	Error  string              `json:"error,omitempty"`
+}
+
+// LauncherDrainSIGTERM is the reason of the drain an actor's launcher sends when it gets SIGTERM,
+// which Agent Substrate sends PID 1 when it drains or ends the actor's worker.
+const LauncherDrainSIGTERM = "sigterm"
+
+// LauncherDrain is an actor's launcher telling its owner, on the actor link, that the actor is about
+// to lose its worker, so that the owner can save the actor before it goes. The launcher keeps every
+// role running. Reason is one lowercase word, such as LauncherDrainSIGTERM. ActiveTurns counts the
+// roles whose agent child ran when the drain was sent.
+type LauncherDrain struct {
+	Reason      string `json:"reason"`
+	ActiveTurns int    `json:"activeTurns"`
 }
 
 type LauncherMemoryGuard struct {
@@ -678,6 +740,9 @@ func (LauncherAdopt) FrameType() string                { return TypeLauncherAdop
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
 func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
 func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefreshGitHubResult }
+func (LauncherSavedList) FrameType() string            { return TypeLauncherSavedList }
+func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
+func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -885,6 +950,72 @@ func (f LauncherRefreshGitHub) MarshalJSON() ([]byte, error) {
 func (f LauncherRefreshGitHubResult) MarshalJSON() ([]byte, error) {
 	type plain LauncherRefreshGitHubResult
 	return marshalFrame(TypeLauncherRefreshGitHubResult, plain(f))
+}
+
+func (f LauncherSavedList) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedList
+	return marshalFrame(TypeLauncherSavedList, plain(f))
+}
+
+func (f LauncherSavedListResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedListResult
+	return marshalFrame(TypeLauncherSavedListResult, plain(f))
+}
+
+func (f LauncherDrain) MarshalJSON() ([]byte, error) {
+	type plain LauncherDrain
+	return marshalFrame(TypeLauncherDrain, plain(f))
+}
+
+func (f LauncherSavedList) Validate() error {
+	if f.ID == "" {
+		return fmt.Errorf("%w: launcher_saved_list carries no id", ErrMalformedFrame)
+	}
+	return nil
+}
+
+// Validate refuses a result with no id, a list longer than MaxSavedListEntries, a hold whose slot
+// is not a role's directory name (a plain path element not starting with `.`), whose key is not a
+// plain file name or whose save time is missing, and an unread entry that names nothing.
+func (f LauncherSavedListResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_saved_list_result carries no id", ErrMalformedFrame)
+	case len(f.Holds) > MaxSavedListEntries:
+		return fmt.Errorf("%w: launcher_saved_list_result holds %d entries, limit %d", ErrMalformedFrame, len(f.Holds), MaxSavedListEntries)
+	case len(f.Unread) > MaxSavedListEntries:
+		return fmt.Errorf("%w: launcher_saved_list_result names %d unread files, limit %d", ErrMalformedFrame, len(f.Unread), MaxSavedListEntries)
+	}
+	for i, hold := range f.Holds {
+		switch {
+		case !plainName(hold.Slot) || strings.HasPrefix(hold.Slot, "."):
+			return fmt.Errorf("%w: launcher_saved_list_result hold %d names slot %q, which is no role's directory", ErrMalformedFrame, i, redact.Runes(hold.Slot, 80))
+		case !plainName(hold.Key):
+			return fmt.Errorf("%w: launcher_saved_list_result hold %d key %q is not a plain file name", ErrMalformedFrame, i, redact.Runes(hold.Key, 80))
+		case hold.SavedAt.IsZero():
+			return fmt.Errorf("%w: launcher_saved_list_result hold %d carries no savedAt", ErrMalformedFrame, i)
+		}
+	}
+	for i, file := range f.Unread {
+		if file == "" {
+			return fmt.Errorf("%w: launcher_saved_list_result unread entry %d names no file", ErrMalformedFrame, i)
+		}
+	}
+	return nil
+}
+
+// launcherDrainReasonShape is one lowercase word. A daemon takes a reason it does not know, so a
+// newer launcher's reason does not end an older daemon's actor link.
+var launcherDrainReasonShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+func (f LauncherDrain) Validate() error {
+	switch {
+	case !launcherDrainReasonShape.MatchString(f.Reason):
+		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
+	case f.ActiveTurns < 0:
+		return fmt.Errorf("%w: launcher_drain counts %d active turns", ErrMalformedFrame, f.ActiveTurns)
+	}
+	return nil
 }
 
 func (f Hello) Validate() error {
@@ -1118,10 +1249,14 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello carries no token", ErrMalformedFrame)
 	case f.Sandbox == "":
 		return fmt.Errorf("%w: launcher_hello carries no sandbox", ErrMalformedFrame)
-	case f.Role == "" && !f.Pool:
+	case f.Role == "" && !f.Pool && !f.Actor:
 		return fmt.Errorf("%w: launcher_hello carries no role", ErrMalformedFrame)
 	case f.Role != "" && f.Pool:
 		return fmt.Errorf("%w: a pool launcher_hello names role %q", ErrMalformedFrame, f.Role)
+	case f.Role != "" && f.Actor:
+		return fmt.Errorf("%w: an actor launcher_hello names role %q: each role says hello on a connection of its own", ErrMalformedFrame, f.Role)
+	case f.Actor && f.Pool:
+		return fmt.Errorf("%w: a launcher_hello is both an actor's and a warm pod's", ErrMalformedFrame)
 	case f.PodUID == "":
 		return fmt.Errorf("%w: launcher_hello carries no podUid", ErrMalformedFrame)
 	case f.LauncherID == "":
@@ -1184,17 +1319,27 @@ func (f LauncherStart) Validate() error {
 // not a plain path element or starts with `.`, where the pod keeps directories that are no
 // role's; a role with no launcher token; and a gh path that is empty, absolute, climbs out of the
 // role's gh directory or is not in its clean form (path.Clean).
+//
+// An actor's adoption (Actor) differs in three rules: it may carry no provision file; a role that
+// carries a launcher token is refused, since every role says hello with the actor token; and an
+// adoption whose one role is the controller may name no repository, and then names no default
+// branch and no provision command either, since there is no workspace to provision.
 func (f LauncherAdopt) Validate() error {
+	bare := f.Actor && f.Repo == ""
 	switch {
-	case f.Repo == "":
+	case bare && !f.controllerOnly():
+		return fmt.Errorf("%w: an actor's launcher_adopt carries no repo, which only a controller actor's adoption may leave out", ErrMalformedFrame)
+	case f.Repo == "" && !bare:
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
-	case f.DefaultBranch == "":
+	case bare && (f.DefaultBranch != "" || len(f.InitArgv) != 0):
+		return fmt.Errorf("%w: an actor's launcher_adopt carries no repo and still names a defaultBranch or an initArgv", ErrMalformedFrame)
+	case f.DefaultBranch == "" && !bare:
 		return fmt.Errorf("%w: launcher_adopt carries no defaultBranch", ErrMalformedFrame)
 	case !filepath.IsAbs(f.Workspace) || filepath.Clean(f.Workspace) != f.Workspace:
 		return fmt.Errorf("%w: launcher_adopt workspace %q is not an absolute clean path", ErrMalformedFrame, f.Workspace)
-	case len(f.InitArgv) == 0:
+	case len(f.InitArgv) == 0 && !bare:
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
-	case len(f.Provision) == 0:
+	case len(f.Provision) == 0 && !f.Actor:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
@@ -1214,8 +1359,11 @@ func (f LauncherAdopt) Validate() error {
 		if !plainName(role) || strings.HasPrefix(role, ".") {
 			return fmt.Errorf("%w: launcher_adopt role %q is not a plain path element", ErrMalformedFrame, role)
 		}
-		if files.LauncherToken == "" {
+		if files.LauncherToken == "" && !f.Actor {
 			return fmt.Errorf("%w: launcher_adopt role %s carries no launcherToken", ErrMalformedFrame, role)
+		}
+		if files.LauncherToken != "" && f.Actor {
+			return fmt.Errorf("%w: an actor's launcher_adopt role %s carries a launcherToken: each role says hello with the actor token", ErrMalformedFrame, role)
 		}
 		for name := range files.GH {
 			if strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
@@ -1224,6 +1372,12 @@ func (f LauncherAdopt) Validate() error {
 		}
 	}
 	return nil
+}
+
+// controllerOnly is whether the adoption's one role is the controller.
+func (f LauncherAdopt) controllerOnly() bool {
+	_, controller := f.Roles[string(claim.RoleController)]
+	return len(f.Roles) == 1 && controller
 }
 
 // plainName is whether name is one path element: not empty, not `.` or `..`, and holding no `/`
@@ -1412,6 +1566,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherRefreshGitHub](trimmed)
 	case TypeLauncherRefreshGitHubResult:
 		return decodeInto[LauncherRefreshGitHubResult](trimmed)
+	case TypeLauncherSavedList:
+		return decodeInto[LauncherSavedList](trimmed)
+	case TypeLauncherSavedListResult:
+		return decodeInto[LauncherSavedListResult](trimmed)
+	case TypeLauncherDrain:
+		return decodeInto[LauncherDrain](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:
