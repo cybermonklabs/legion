@@ -233,21 +233,21 @@ A `-file` flag reads at most 1,048,576 bytes from a file or from stdin. Two flag
 `api --body-file` reads at most 27,262,976 bytes (25 MiB and 1 MiB), the most an upload route
 takes, because `dispatch api` can reach those routes. A longer input, such as
 `--body-file /dev/zero`, exits 2 before any request, and the refusal names the flag and its bound.
-The bound counts the bytes read, not the bytes sent. So the command refuses an input padded with
-white space past the bound even where the value it would send is short: a JSON file whose JSON is
-short, a `plans --since-file` of only white space that the command trims to no `--since`, an
-`issues --project-file` that the command trims to the key, an `artifact --name-file` whose name
-Dispatch trims, and a `result --observed-file` log even though `result --project` keeps only 2,000
-characters of it. `artifact --summary-file` keeps the 1,048,576-byte bound. `--help` still prints
-the help in place of any refusal. `artifact --path` and `--image` keep their own bounds.
+The bound applies to the file before the command trims or re-encodes a value.
+For example, it applies to padded JSON, to whitespace in `plans --since-file`, and to padded values in `issues --project-file` or `requirement --under-file`.
+It also applies to values that Dispatch trims after it receives them, such as an `artifact --name-file` name or an `issues --parent-file` query value.
+`result --project` keeps 2,000 characters from the start and end of observed text after the file read.
+`artifact --summary-file` uses the 1,048,576-byte bound.
+`--help` still prints the help in place of any refusal.
+`artifact --path` and `--image` keep their own bounds.
 
-A file or stdin that a `-file` flag reads exits 1 before any request when it holds a NUL character
-or a byte that is not UTF-8, and the refusal names the field and the character. Two flags differ.
-`result --observed-file` reads each NUL and each sequence that is not UTF-8 as U+FFFD, because a CI
-job pipes a test's raw output to it, after the read bound and before `result --project` keeps the
-start and the end of the text; an inline `--observed` reads each NUL as U+FFFD too.
-`api --body-file` sends its bytes unchanged, a NUL included, and still refuses a byte that is not
-UTF-8.
+The command exits 1 before any request when stored text from a file or stdin contains a NUL character or invalid UTF-8.
+The refusal names the field and the character.
+`result --observed-file` reads each NUL and each invalid UTF-8 sequence as U+FFFD after checking the read bound.
+This preserves the rest of the output that a continuous integration job pipes to the flag.
+`result --project` then keeps the start and end of the text.
+Inline `--observed` also reads each NUL as U+FFFD.
+`api --body-file` sends valid UTF-8 byte for byte, including NUL, and refuses invalid UTF-8.
 
 ## Reading delivery rank
 
