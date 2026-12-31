@@ -20,3 +20,11 @@ func syncDirectoryFile(file *os.File) error {
 	}
 	return file.Sync()
 }
+
+var retirementEntryOpened func(fd int)
+
+func reachRetirementEntryOpened(fd int) {
+	if retirementEntryOpened != nil {
+		retirementEntryOpened(fd)
+	}
+}

@@ -24,13 +24,19 @@ import (
 
 func retireFixture(t *testing.T) (Consumer, string, string, string) {
 	t.Helper()
-	checkout, err := os.MkdirTemp("", "retire-checkout-")
+	parent, err := os.MkdirTemp("", "retire-parent-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(checkout) })
-	if err := os.Chmod(checkout, 0755); err != nil {
+	t.Cleanup(func() { os.RemoveAll(parent) })
+	checkout, err := os.MkdirTemp(parent, "retire-checkout-")
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, dir := range []string{parent, checkout} {
+		if err := os.Chmod(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	checkout, err = filepath.EvalSymlinks(checkout)
 	if err != nil {

@@ -101,6 +101,7 @@ go_test(
         "recovery_audit_test.go",
         "registration_contract_test.go",
         "repair_durability_test.go",
+        "retire_alias_race_test.go",
         "retire_descriptor_test.go",
         "retire_identity_test.go",
         "retire_matrix_test.go",

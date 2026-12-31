@@ -289,6 +289,7 @@ func inspectRetirementDirectoryTokenFile(dir int, syncFile bool) (string, string
 	}
 	file := os.NewFile(uintptr(fd), retirementDirectoryToken)
 	defer file.Close()
+	reachRetirementEntryOpened(fd)
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil {
 		return "", "", err
@@ -431,6 +432,7 @@ func observeRetirementDirectory(path string) (observedRetirementDirectory, error
 		return observedRetirementDirectory{}, err
 	}
 	defer unix.Close(dir)
+	reachRetirementEntryOpened(dir)
 	identity, err := openIndexIdentity(unix.AT_FDCWD, canonical, dir, unix.S_IFDIR)
 	if err != nil {
 		return observedRetirementDirectory{}, err
@@ -465,6 +467,12 @@ func retirementDirectorySymlinkLoop(path string, err error) bool {
 	return errors.Is(unix.Stat(path, &stat), unix.ELOOP)
 }
 
+func retirementCandidateHoldsNoToken(path string) bool {
+	var stat unix.Stat_t
+	err := unix.Lstat(filepath.Join(path, retirementDirectoryToken), &stat)
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || err == nil && stat.Nlink == 0
+}
+
 // A match is unique only among the live directories in this view. Aliases
 // resolving to the same live device and inode are one directory.
 func matchRetirementDirectory(token string, paths []string) (observedRetirementDirectory, error) {
@@ -483,7 +491,7 @@ func matchRetirementDirectory(token string, paths []string) (observedRetirementD
 			continue
 		}
 		if err != nil {
-			if retirementDirectorySymlinkLoop(path, err) {
+			if retirementDirectorySymlinkLoop(path, err) || retirementCandidateHoldsNoToken(path) {
 				continue
 			}
 			return observedRetirementDirectory{}, fmt.Errorf("%w: inspect possible directory alias (%s): %w",
