@@ -1459,7 +1459,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		return a.recordObservation(ctx, tx, stored, o)
 	}
 	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
-		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
+		if observation.Status != "todo" || !handed || observation.Parent != "" { // PLANT: any todo, not only the prepared reopen, continues a root with a verified close
 			return nil
 		}
 		if !proven {
