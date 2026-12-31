@@ -1,9 +1,10 @@
 //go:build testhooks
 
-package conversations_test
+package events
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,30 +12,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	t.Parallel()
-	logs, logger := apitest.ServerLog()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue", "A spec")
-	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
-	awaitNoSettlementPending(t, database)
-
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	(*core.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond
-	testserver.SubscribeRelay(t, relay)
+	database := openRelayLog(t)
+	relay, logs := newLoggedRelay(t, database)
+	relay.lagEvery = time.Nanosecond
+	subscribeRelay(t, relay)
 
 	before := len(relayLagLines(logs))
 	holdStart := time.Now()
-	low, high, commitLow := apitest.AppendOutOfOrder(t, database, events.NewBroker(), issue.Key, other.Key)
+	low, high, commitLow := appendOutOfOrder(t, database)
 	held, heldAt := waitForRelayLine(t, logs, before, "a held writer below the head makes the relay's lag positive", func(line relayLagLine) bool {
 		return line.lagIDs > 0
 	})
@@ -54,20 +47,19 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	t.Parallel()
-	logs, logger := apitest.ServerLog()
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	(*core.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond
+	database := storetest.Open(t)
+	relay, logs := newLoggedRelay(t, database)
+	relay.lagEvery = time.Nanosecond
 	var armed atomic.Bool
 	entered, release := make(chan time.Time, 1), make(chan struct{})
-	(*core.EventStreamRelayAroundPageForTest(relay)) = func() func() {
+	relay.aroundPage = func() func() {
 		if armed.CompareAndSwap(true, false) {
 			entered <- time.Now()
 			<-release
 		}
 		return nil
 	}
-	testserver.SubscribeRelay(t, relay)
+	subscribeRelay(t, relay)
 
 	before := len(relayLagLines(logs))
 	armed.Store(true)
@@ -89,28 +81,35 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 
 func TestEventStreamRelayLagIsLoggedAtMostOnceASecond(t *testing.T) {
 	t.Parallel()
-	logs, logger := apitest.ServerLog()
-	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	g := &core.RelayGenerationForTest{}
+	relay, logs := newLoggedRelay(t, storetest.Open(t))
+	g := &relayGeneration{}
 	now := time.Now()
 	for _, move := range []time.Duration{0, 0, 999 * time.Millisecond, time.Millisecond} {
 		now = now.Add(move)
-		core.EventStreamRelayMeasureLagForTest(relay, g, now, 0)
+		relay.measureLag(g, now, 0)
 	}
-	if got := strings.Count(logs.String(), core.RelayLagMeasurement); got != 2 {
+	if got := strings.Count(logs.String(), RelayLagMeasurement); got != 2 {
 		t.Fatalf("four measurements at +0, +0, +999 ms and +1 s logged %d lag lines, want 2:\n%s", got, logs.String())
 	}
+}
+
+func newLoggedRelay(t *testing.T, database *store.Store) (*EventStreamRelay, *storetest.LockedLog) {
+	t.Helper()
+	logged := &storetest.LockedLog{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	deps := newRelayDeps(t, database)
+	deps.Log = func() *slog.Logger { return logger }
+	return NewEventStreamRelay(deps, t.Context()), logged
 }
 
 type relayLagLine struct{ lagMs, lagIDs, readMs, cursor, newest int64 }
 
 var relayLagField = regexp.MustCompile(`\b(lag_ms|lag_ids|read_ms|cursor|newest)=(-?\d+)`)
 
-func relayLagLines(logged *apitest.LogBuffer) []relayLagLine {
+func relayLagLines(logged *storetest.LockedLog) []relayLagLine {
 	var lines []relayLagLine
 	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if !strings.Contains(text, core.RelayLagMeasurement) {
+		if !strings.Contains(text, RelayLagMeasurement) {
 			continue
 		}
 		var line relayLagLine
@@ -134,7 +133,7 @@ func relayLagLines(logged *apitest.LogBuffer) []relayLagLine {
 	return lines
 }
 
-func waitForRelayLine(t *testing.T, logged *apitest.LogBuffer, after int, what string, accept func(relayLagLine) bool) (relayLagLine, int) {
+func waitForRelayLine(t *testing.T, logged *storetest.LockedLog, after int, what string, accept func(relayLagLine) bool) (relayLagLine, int) {
 	t.Helper()
 	var found relayLagLine
 	at := -1
