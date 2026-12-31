@@ -382,31 +382,33 @@ func TestATurnThatOhMyPiStartsItself(t *testing.T) {
 	}
 }
 
-func TestABackgroundJobRunsUntilItsCallSaysHowItEnded(t *testing.T) {
-	t.Parallel()
-	program, _ := inTheDatabase(t, nil)
-	says := func(kind, more string) {
-		program.Update(acpclient.Update{SessionID: conversation, Kind: kind, Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"` + kind + `","toolCallId":"call_1",` + more + `}}`)})
+// A job's ID starts again with each process of Oh My Pi, so the time of its start is part of what names it.
+func TestTheBackgroundJobsAreThoseOfOhMyPisNewestList(t *testing.T) {
+	program := prepare(t)
+	lists := func(jobs string) []agentrun.Job {
+		program.Extension("_omp/jobs", json.RawMessage(`{"sessionId":"`+conversation+`","jobs":[`+jobs+`]}`))
+		return program.Background()
 	}
-	starts := func() {
-		says("tool_call", `"title":"sleep 300","status":"pending"`)
-		says("tool_call_update", `"status":"completed","rawOutput":{"content":[],"details":{"async":{"state":"running","jobId":"bg_1","type":"bash"}}}`)
-	}
-	starts()
+	const (
+		command  = `{"id":"sleep-1","type":"bash","label":"sleep 300","startedAt":1767142800000}`
+		again    = `{"id":"sleep-1","type":"bash","label":"sleep 300","startedAt":1767142900000}`
+		subagent = `{"id":"Reader","type":"task","label":"Read the file","startedAt":1767142801000}`
+	)
 	if got := program.Background(); len(got) != 0 {
-		t.Errorf("the replay of an old conversation shows the jobs %+v", got)
+		t.Errorf("before the first list the jobs are %+v", got)
 	}
-	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
-	if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), ""); err != nil {
-		t.Fatal(err)
+	first := lists(command + "," + subagent)
+	if len(first) != 2 || first[0].Name != "sleep-1 (sleep 300)" || first[1].Name != "Reader (Read the file)" {
+		t.Fatalf("the jobs are %+v, want the command and the subagent", first)
 	}
-	starts()
-	if got := program.Background(); len(got) != 1 || got[0].ID != "job:bg_1" || got[0].Name != "bg_1 (sleep 300)" {
-		t.Errorf("the jobs are %+v, want the command", got)
+	if got := lists(subagent); len(got) != 1 || got[0].ID != first[1].ID {
+		t.Errorf("after the command ended the jobs are %+v, want the subagent", got)
 	}
-	says("tool_call_update", `"status":"failed","rawOutput":{"content":[],"details":{"async":{"state":"cancelled","jobId":"bg_1","type":"bash"}}}`)
-	if got := program.Background(); len(got) != 0 {
-		t.Errorf("after its end the jobs are %+v", got)
+	if got := lists(again); len(got) != 1 || got[0].ID == first[0].ID {
+		t.Errorf("the job %+v of a later process has the ID of an earlier one, %q", got, first[0].ID)
+	}
+	if got := lists(""); len(got) != 0 {
+		t.Errorf("after an empty list the jobs are %+v", got)
 	}
 }
 
