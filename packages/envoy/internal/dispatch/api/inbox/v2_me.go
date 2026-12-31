@@ -217,9 +217,7 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
-	stop := core.AuthTimeOf(r.Context()).Span()
 	held, err := core.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
-	stop()
 	if err == nil && !held {
 		err = missing
 	}
