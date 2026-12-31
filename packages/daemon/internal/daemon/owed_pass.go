@@ -185,7 +185,14 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 		return intake.Result{}, err
 	}
 	if work.Settle {
-		if err := store.TransactScoped(ctx, w.pool, "settle retained tree work for admission", treelock.Exclusive(), w.admission.ReconcileRetainedTrees); err != nil {
+		err := store.TransactScoped(ctx, w.pool, "settle retained tree work for admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			ctx, settle := intake.OpenSettlers(ctx, w.admission)
+			if err := w.admission.ReconcileRetainedTrees(ctx, tx); err != nil {
+				return err
+			}
+			return settle(ctx, tx)
+		})
+		if err != nil {
 			return intake.Result{}, err
 		}
 		ctx, err = w.readOwedTaskAdmission(ctx)

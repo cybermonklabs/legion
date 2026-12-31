@@ -51,13 +51,14 @@ func mergedTopics(topics, more []string) []string {
 }
 
 func exactTopics(topics []string, subjects ...EventSubject) []string {
+	var whole []string
+	for _, subject := range subjects {
+		every := subject.everyEvent()
+		whole = append(whole, every, strings.TrimSuffix(every, ".>"))
+	}
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
-			return slices.ContainsFunc(subjects, func(subject EventSubject) bool {
-				return strings.TrimSuffix(form, ".>") == strings.TrimSuffix(subject.everyEvent(), ".>")
-			})
-		}) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(whole, form) }) {
 			exact = append(exact, topic)
 		}
 	}
@@ -263,7 +264,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
 		if err == nil {
-			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+			err = PathSessionPersonRefusal(r.Context(), s.Database(), acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -355,7 +356,7 @@ func (s *Server) recordUnsubscribeRequest(
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
 		return model.Event{}, err
 	}
 	requests, err := UnsubscribeRequests(ctx, tx, column, value)
@@ -371,7 +372,7 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event(actor), actor,
 		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
@@ -473,4 +474,11 @@ const EnvoyRefillingRetryAfter = "5"
 func WriteEnvoyRefilling(w http.ResponseWriter, r *http.Request, retryAfter string) {
 	w.Header().Set("Retry-After", cmp.Or(retryAfter, EnvoyRefillingRetryAfter))
 	WriteError(w, r, apicode.EnvoyRefilling, "The agent list is refilling. Try again in a moment.")
+}
+
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own Owner, subjects ...EventSubject) ([]Subscriber, bool) {
+	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
+		visibility, err := s.AgentRosterVisibility(ctx, ids, false)
+		return visibility.Seen, err
+	}, subjects...)
 }

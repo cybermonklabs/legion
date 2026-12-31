@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,7 +16,7 @@ import (
 func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	answers := map[string][]natsgrant.Permissions{}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		if kind != config.NATSOperator {
 			answers[string(kind)] = admittedServiceGrants(t, kind, nil)
 			continue
@@ -24,9 +25,7 @@ func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase})
 		}
 	}
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	answers["session"] = []natsgrant.Permissions{session}
+	answers["session"] = []natsgrant.Permissions{sessionAnswer(t, newSession(t, "ses_a", time.Hour))}
 	answers["clickhouse"] = []natsgrant.Permissions{natsgrant.ClickHouse()}
 	grants := map[string]natsgrant.Permissions{}
 	for name, answer := range answers {

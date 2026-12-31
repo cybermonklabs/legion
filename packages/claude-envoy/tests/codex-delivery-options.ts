@@ -9,7 +9,12 @@ import type { CodexHostRecords } from "../src/codex/codex-host-records"
 import { retryHookTake, takenBy } from "../src/codex/codex-inbox"
 import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
 import { decideEntry, type SessionStanding } from "../src/codex/codex-take-rule"
-import { type CodexTakeOptions, type CodexTakes, codexTakes } from "../src/codex/codex-takes"
+import {
+  type CodexTakeOptions,
+  type CodexTakes,
+  codexAdds,
+  codexTakes,
+} from "../src/codex/codex-takes"
 
 export const takenIsShownIn =
   (standing: () => SessionStanding): CodexDeliveryOptions["entry"] =>
@@ -64,6 +69,7 @@ export function takesOf(
   given: Pick<CodexTakeOptions, NeededByTakes> & Partial<CodexTakeOptions>,
 ): CodexTakes {
   return codexTakes({
+    adds: codexAdds(),
     warn: () => undefined,
     sessionOf: (thread) => thread,
     before: codexSessionsBefore(given.stateDirectory),
@@ -71,7 +77,11 @@ export function takesOf(
     hold: () => undefined,
     process: () => ({ pid: process.pid }),
     standing: () => ({ isPod: false, role: "none" }),
-    outage: { waits: () => undefined, refused: () => undefined, answered: () => undefined },
+    outageOf: () => ({
+      waits: () => undefined,
+      refused: () => undefined,
+      answered: () => undefined,
+    }),
     signal: new AbortController().signal,
     ...given,
   })
