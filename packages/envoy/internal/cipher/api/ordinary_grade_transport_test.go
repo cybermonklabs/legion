@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -603,6 +606,47 @@ func TestOrdinaryGradeTransportIgnoresUnverifiedRateHeaders(t *testing.T) {
 				t.Fatalf("unverified rate header produced rate evidence or stopped forwarding: %v, remaining %d", err, remaining)
 			}
 			f.observe(p, answer)
+		})
+	}
+}
+
+// GitHub's own answer to a forwarded read is GitHub's, not a refusal of the broker: the 404 of a
+// deleted ref and the 410 of an expired archive are counted served under their HTTP status and
+// reach the writer as GitHub gave them, so they raise no alert on the broker's refusals. The
+// broker's own refusal on the same route is still counted refused.
+func TestOrdinaryGradeForwardCountsGitHubsAnswerAsServed(t *testing.T) {
+	t.Parallel()
+	forward := ordinaryGradeWriterRoutes()[3]
+	for _, tc := range []struct {
+		name    string
+		status  int
+		err     error
+		counted string
+	}{
+		{"GitHub's 404", http.StatusNotFound, nil, `broker_answers_total{outcome="served",code="HTTP_404"`},
+		{"GitHub's 410", http.StatusGone, nil, `broker_answers_total{outcome="served",code="HTTP_410"`},
+		{"the broker's own refusal", http.StatusForbidden, ordinarygrade.ErrForwardDenied, `broker_answers_total{outcome="refused",code="install_unverified"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			probe := newOrdinaryGradeBackendProbe()
+			probe.forward, probe.err = ordinarygrade.ForwardResponse{Status: tc.status}, tc.err
+			s, writer := ordinaryGradeProbeServer(probe)
+			registry := metrics.New()
+			handler := answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				forward.serve(s, w, r, writer)
+			}), answer.NewAnswers(registry))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, forward.request())
+			if w.Code != tc.status || tc.err == nil && w.Body.Len() != 0 {
+				t.Fatalf("the forward answered %d %q; want %d as GitHub gave it", w.Code, w.Body, tc.status)
+			}
+			scrape := httptest.NewRecorder()
+			registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			answers := scrape.Body.String()
+			if !strings.Contains(answers, tc.counted) || strings.Count(answers, "broker_answers_total{") != 1 {
+				t.Fatalf("the answer was counted\n%s\nwant it counted %s alone", answers, tc.counted)
+			}
 		})
 	}
 }
