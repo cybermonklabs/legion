@@ -282,6 +282,7 @@ func StoreWriteCallSites() map[string]string {
 		"asks/settle.go#Queue":                      "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"outbox/late_copies.go#nameSessions":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The publisher's record of a batch, which splices the store's arms into its statement.
 		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the

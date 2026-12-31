@@ -197,6 +197,7 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
+	late    *lateCopies
 	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
@@ -508,6 +509,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
+		defer func() {
+			if !done.holds {
+				deps.late.keep(settled)
+			}
+		}()
 		for _, event := range owned {
 			if !event.due {
 				outcomes = append(outcomes, outcome{

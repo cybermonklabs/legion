@@ -197,8 +197,9 @@ const (
 // settles (sendChains): state, and the facts the batch reads back - fenced, the send refused for
 // the publisher hold's deadline (bus.ErrWindowDeadline), connection, the send failed for the
 // connection, lost to it (bus.ErrUnavailable) or not acknowledged on it (bus.ErrNotAcknowledged),
-// and handedOff, a fast batch of the pass handed the send to NATS, which the send's own answer from
-// that batch says (busHandedOff).
+// and handedOff, the send went or may have gone though its state does not say so: a fast batch of the
+// pass handed it to NATS, which the send's own answer from that batch says (busHandedOff), or its
+// relay, launched ahead of a chain that was then held back, answered so (answerSaysSent).
 type chainSend struct {
 	event              *batchEvent
 	dest               destination
@@ -258,11 +259,15 @@ func (s *chainSend) envelope() contracts.Envelope {
 // transaction at a time, and never while it waits for its turn.
 const chainRelayWindow = 4
 
+func answerSaysSent(err error) bool {
+	return busHandedOff(err) && !errors.Is(err, errIntentSettledUnsent) && !errors.Is(err, model.ErrRelayUnsent)
+}
+
 func (s *chainSend) sent() bool {
 	if s.handedOff {
 		return true
 	}
-	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) || errors.Is(s.err, model.ErrRelayUnsent) {
+	if !answerSaysSent(s.err) {
 		return false
 	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
@@ -749,12 +754,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// send, or it sends and settles, or ctx's end ends it. One the stop found still running was
 	// waited for there. Each is read here, so no relay launched ahead outlives the batch, and the
 	// owner whose early settle it held off (settleOwner, in publishBatch) is settled at the batch's
-	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, and changes
-	// no state: its chain was held back, so the loop settles nothing from it.
+	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, with whether
+	// it went (handedOff), and changes no state: its chain was held back, so the loop settles nothing
+	// from it.
 	for _, c := range chains {
 		for _, send := range c.sends {
 			if send.launchedAhead {
 				send.err = <-send.answer
+				send.handedOff = answerSaysSent(send.err)
 				send.launchedAhead = false
 			}
 		}

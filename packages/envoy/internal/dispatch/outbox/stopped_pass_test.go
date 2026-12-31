@@ -730,6 +730,19 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			sent:   []int64{1, 2},
 		},
 		{
+			name: "a relay launched ahead that sent, held behind one that failed its settle",
+			chains: func(p *stoppedPass) []*chain {
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			before: func(_ *testing.T, p *stoppedPass) {
+				p.relays["first"] <- errors.New("settle the intent: the database refused the write")
+				close(p.relays["second"])
+			},
+			want:    [][]sendState{{failed, held}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2},
+		},
+		{
 			name: "a relay that failed its first read before its turn, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.failsBeforeTurn = map[string]error{"first": failedRead}
