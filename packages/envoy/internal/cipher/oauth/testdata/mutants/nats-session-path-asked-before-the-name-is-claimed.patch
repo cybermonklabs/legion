@@ -13,7 +13,7 @@
 +			return
 +		}
 +	}
- 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
+ 	taken, fixed, err := p.claimSession(txCtx, session, decided, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
  	if err != nil {
  		p.writeError(ctx, w, request, err)
 @@ -511,10 +517,6 @@

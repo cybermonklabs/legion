@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/callerrecord"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -511,11 +512,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
-		if writesMarks && err == nil {
+		var callers *callerrecord.Keeper
+		if err == nil {
+			callers, err = callerRecordsOf(cfg, s.runtime, st, plan.callerRecords, log)
+		}
+		if (writesMarks || callers != nil) && err == nil {
 			lane, endLane := context.WithCancel(ctx)
 			defer endLane()
 			context.AfterFunc(s.stopping, endLane)
-			err = workflow.startGatewayClassLane(lane, marks)
+			err = workflow.startGatewayClassLane(lane, marks, callers)
 		}
 		if err == nil {
 			bound := o.admissionReconcileBound

@@ -106,14 +106,14 @@ export function tableWarnings(read: string, now: Date, rows: number, estimated: 
     warnings.push(
       `e2e/shard-weights.json was read ${Number.isNaN(days) ? "at no date it names" : `${days.toFixed(1)} days ago`} ` +
         `(${read}), past the ${tableDaysAtMost} days of drift the browser step's hang guard allows for; ` +
-        "read it again from packages/dispatch: bun e2e/tools/shard-weights.ts --main 17"
+        "read it again from packages/dispatch: bun e2e/tools/shard-weights.ts --main 10"
     );
   }
   if (rows > 0 && estimated / rows >= estimatedShareAtMost) {
     warnings.push(
       `${estimated} of this leg's ${rows} rows are in files e2e/shard-weights.json has no entry for, ` +
         `at least ${estimatedShareAtMost * 100}% of them; read it again from packages/dispatch: ` +
-        "bun e2e/tools/shard-weights.ts --main 17"
+        "bun e2e/tools/shard-weights.ts --main 10"
     );
   }
   return warnings;
