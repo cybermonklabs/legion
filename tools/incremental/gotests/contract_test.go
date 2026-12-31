@@ -102,7 +102,8 @@ func withCompiler(c *madeCompiler, version, word string) func(*host) {
 }
 
 // Number 34: the compiler behind CC is another program, and the text of CC is the same.
-func TestDoubtAnotherCompilerBehindTheSameName(t *testing.T) {
+func anotherCompilerBehindTheSameName(t *testing.T, rows share) {
+	t.Helper()
 	needsCompiler(t)
 	var cc madeCompiler
 	doubt{
@@ -113,11 +114,20 @@ func TestDoubtAnotherCompilerBehindTheSameName(t *testing.T) {
 		again: true,
 		sees:  editing("p_test.go", "want = 2", "want = 1 << 20"),
 		miss:  func(h *host) { madeCompiler{cc.file, "1.1", "1"}.put(h, cc.file, "") },
-	}.run(t)
+	}.runs(t, rows)
+}
+
+func TestDoubtAnotherCompilerBehindTheSameNameSees(t *testing.T) {
+	anotherCompilerBehindTheSameName(t, share{0, 2})
+}
+
+func TestDoubtAnotherCompilerBehindTheSameNameMisses(t *testing.T) {
+	anotherCompilerBehindTheSameName(t, share{1, 2})
 }
 
 // The same where only Go's own packages hold C: the analysis then rests on a list of files that is complete.
-func TestDoubtACompilerOfGosOwnPackagesThatFails(t *testing.T) {
+func aCompilerOfGosOwnPackagesThatFails(t *testing.T, rows share) {
+	t.Helper()
 	needsCompiler(t)
 	var cc madeCompiler
 	doubt{
@@ -127,7 +137,15 @@ func TestDoubtACompilerOfGosOwnPackagesThatFails(t *testing.T) {
 		test:  "TestForeign",
 		sees:  editing("p_test.go", "== nil", "!= nil"),
 		miss:  func(h *host) { h.program(cc.file, "#!/bin/sh\necho broken >&2\nexit 1\n") },
-	}.run(t)
+	}.runs(t, rows)
+}
+
+func TestDoubtACompilerOfGosOwnPackagesThatFailsSees(t *testing.T) {
+	aCompilerOfGosOwnPackagesThatFails(t, share{0, 2})
+}
+
+func TestDoubtACompilerOfGosOwnPackagesThatFailsMisses(t *testing.T) {
+	aCompilerOfGosOwnPackagesThatFails(t, share{1, 2})
 }
 
 // Where CGO_ENABLED and CC are not set, the go command compiles C if it finds a compiler.
@@ -174,7 +192,7 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	w := watch(t, foreign)
 	// A cache of its own: Go knows a compiler by its version alone, so in the one that all tests share, what go test says
 	// below would depend on which test compiled first.
-	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+ownCache(t))
 	withCompiler(&cc, "1.2", "2")(w.host)
 	w.settled()
 	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
@@ -182,7 +200,7 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 		t.Errorf("the test fails with another compiler that says the same version, and the engine says %q", lines)
 	}
 	was := w.goTest("TestForeign")
-	w.env = append(w.env, "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "GOCACHE="+ownCache(t))
 	if now := w.goTest("TestForeign"); was != "PASS" || now != "FAIL" {
 		t.Errorf("go test says %s, and %s from an empty cache; want PASS and FAIL", was, now)
 	}
@@ -200,7 +218,7 @@ func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
 	}
 	header("2")
 	w := watch(t, foreign)
-	w.env = append(w.env, "CGO_ENABLED=1", "CPATH="+dir, "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "CGO_ENABLED=1", "CPATH="+dir, "GOCACHE="+ownCache(t))
 	withC("#include <count.h>\nstatic int count(void) { return COUNT; }\n")(w.host)
 	w.settled()
 	header("1")
@@ -208,7 +226,7 @@ func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
 		t.Errorf("the test fails with another header, and the engine says %q", lines)
 	}
 	was := w.goTest("TestForeign")
-	w.env = append(w.env, "GOCACHE="+t.TempDir())
+	w.env = append(w.env, "GOCACHE="+ownCache(t))
 	if now := w.goTest("TestForeign"); was != "PASS" || now != "FAIL" {
 		t.Errorf("go test says %s, and %s from an empty cache; want PASS and FAIL", was, now)
 	}
@@ -335,7 +353,8 @@ func TestDoubtAFileThatIsMissingForAnotherReason(t *testing.T) {
 
 // Number 44: the test reads by a whole path that a file gives it. In a second checkout with the same store that path
 // still leads into the first one, whose file is another by now.
-func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
+func doubtAWholePathIntoAnotherCheckout(t *testing.T, rows share) {
+	t.Helper()
 	const raw = `path, here := append(at, 0), -100
 	n, _, _ := syscall.Syscall6(syscall.SYS_OPENAT, uintptr(here), uintptr(unsafe.Pointer(&path[0])), 0, 0, 0, 0)
 	fd := int(n)`
@@ -343,7 +362,7 @@ func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
 	data := make([]byte, 9)
 	size, err := syscall.Read(fd, data)
 	data = data[:max(size, 0)]`
-	for _, way := range []struct{ name, imports, read string }{
+	for row, way := range []struct{ name, imports, read string }{
 		{"os", "", `data, err := os.ReadFile(string(at))`},
 		{"link", "", `data, err := os.ReadFile(string(at))`},
 		{"syscall", `"syscall"`, `fd, _ := syscall.Open(string(at), syscall.O_RDONLY, 0)` + read},
@@ -351,6 +370,9 @@ func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
 		{"program", `"os/exec"`, `data, err := exec.Command("cat", string(at)).Output()`},
 		{"script", `"os/exec"`, `data, err := exec.Command("sh", "-c", "cat $(cat where.txt)", string(at[:0])).Output()`},
 	} {
+		if !rows.has(row) {
+			continue
+		}
 		t.Run(way.name, func(t *testing.T) {
 			doubt{
 				files: map[string]string{
@@ -381,6 +403,18 @@ func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
 			}.run(t)
 		})
 	}
+}
+
+func TestDoubtAWholePathIntoAnotherCheckoutFirst(t *testing.T) {
+	doubtAWholePathIntoAnotherCheckout(t, share{0, 3})
+}
+
+func TestDoubtAWholePathIntoAnotherCheckoutSecond(t *testing.T) {
+	doubtAWholePathIntoAnotherCheckout(t, share{1, 3})
+}
+
+func TestDoubtAWholePathIntoAnotherCheckoutThird(t *testing.T) {
+	doubtAWholePathIntoAnotherCheckout(t, share{2, 3})
 }
 
 // meanwhile makes a script run once in the next build, after the analysis of the test binary and before it is compiled:

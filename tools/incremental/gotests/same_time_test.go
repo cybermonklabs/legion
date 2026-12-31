@@ -88,7 +88,8 @@ func (r records) at(t *testing.T, ms uint64) (out records, was uint64) {
 // took way A in one and way B in the other. Nobody can say which was the later run, so where one of them is among the last
 // runs that count, both are, and an edit of either way runs the test. The engine once took the one whose file has the later
 // name, so that in about half of all cases the edit ran nothing.
-func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
+func anEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T, rows share) {
+	t.Helper()
 	engine := program(t)
 	here := only(t, ways)
 	there := *here
@@ -181,6 +182,9 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 			continue
 		}
 		seen[order] = true
+		if row := map[bool]int{false: 0, true: 1}[order]; !rows.has(row) {
+			continue
+		}
 		if tests := after("B", 0, oldest); len(tests) != 1 {
 			t.Errorf("the run that took way B has the millisecond of the last run that counts (its name comes first: %v), and an edit of B ran nothing", !order)
 		}
@@ -188,8 +192,23 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 			t.Errorf("after an edit of what no run used these ran: %v", tests)
 		}
 	}
+	if !rows.has(2) {
+		return
+	}
 	// One millisecond earlier it is no run that counts. So it is the millisecond that decides above.
 	if tests := after("B", 1, hour); len(tests) != 0 {
 		t.Errorf("only a run before the last ones took way B, and an edit of it ran %v", tests)
 	}
+}
+
+func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTestFirst(t *testing.T) {
+	anEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t, share{0, 3})
+}
+
+func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTestSecond(t *testing.T) {
+	anEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t, share{1, 3})
+}
+
+func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTestThird(t *testing.T) {
+	anEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t, share{2, 3})
 }

@@ -126,7 +126,8 @@ func source(pkg, body string) string {
 	return head + "\n" + body
 }
 
-func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
+func anEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T, rows share) {
+	t.Helper()
 	h := newHost(t)
 	put := func(g grain, name, body string) {
 		if strings.HasSuffix(name, ".go") {
@@ -134,7 +135,13 @@ func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
 		}
 		h.write("grains/"+g.name+"/"+name, body)
 	}
-	for _, g := range grains {
+	var mine []grain
+	for row, g := range grains {
+		if rows.has(row) {
+			mine = append(mine, g)
+		}
+	}
+	for _, g := range mine {
 		for name, body := range g.files {
 			put(g, name, body)
 		}
@@ -145,7 +152,7 @@ func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
 	if again := h.settleAll(); len(again) != 0 {
 		t.Fatalf("with no edit %v ran", again)
 	}
-	for _, g := range grains {
+	for _, g := range mine {
 		if g.from == "" {
 			put(g, g.file, g.to)
 		} else {
@@ -153,9 +160,17 @@ func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
 		}
 	}
 	ran := h.settleAll()
-	for _, g := range grains {
+	for _, g := range mine {
 		if _, got := ran[unitOf(g)]; got != g.runs {
 			t.Errorf("%s: the test ran: %t, want %t", g.name, got, g.runs)
 		}
 	}
+}
+
+func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTestFirst(t *testing.T) {
+	anEditThatChangesNoFunctionThatRanStillRunsTheTest(t, share{0, 2})
+}
+
+func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTestSecond(t *testing.T) {
+	anEditThatChangesNoFunctionThatRanStillRunsTheTest(t, share{1, 2})
 }

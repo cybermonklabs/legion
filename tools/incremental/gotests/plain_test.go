@@ -210,10 +210,11 @@ func howEnded(lines []string) []string {
 
 // go test says of a package that it does not build, and goes on with the others. So does the engine, whether it records or not. What it
 // recorded before that edit holds again once the edit is taken back.
-func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
+func aPackageThatDoesNotBuildFailsAlone(t *testing.T, rows share) {
+	t.Helper()
 	engine := program(t)
 	const a, b, other, none = " example.com/project/a TestStep", " example.com/project/b TestStep", " example.com/project/c TestStep", " example.com/project/d [setup"
-	for _, c := range []struct{ what, file, text, says, fails string }{
+	for row, c := range []struct{ what, file, text, says, fails string }{
 		{"a value of another type", "b/p.go", "package b\n\nimport \"example.com/project/step\"\n\nvar text string = step.Size()\n", "cannot use step.Size()", b},
 		{"a file that is no Go", "b/p.go", "package b\n\nfunc {\n", "p.go:3", b},
 		{"a test file that is no Go", "b/x_test.go", "package b\n\nfunc {\n", "x_test.go:3", b},
@@ -223,6 +224,9 @@ func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 		{"a file to embed that is not there", "b/p.go", "package b\n\nimport _ \"embed\"\n\n//go:embed nothing.txt\nvar text string\n", "nothing.txt", b},
 		{"a package of which nobody can say the tests", "d/x_test.go", "package d\n\nfunc {\n", "x_test.go:3", none},
 	} {
+		if !rows.has(row) {
+			continue
+		}
 		for _, recorded := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/recorded=%t", c.what, recorded), func(t *testing.T) {
 				h, store := packages(t, "a", "b", "c"), t.TempDir()
@@ -271,6 +275,22 @@ func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAPackageThatDoesNotBuildFailsAloneFirst(t *testing.T) {
+	aPackageThatDoesNotBuildFailsAlone(t, share{0, 4})
+}
+
+func TestAPackageThatDoesNotBuildFailsAloneSecond(t *testing.T) {
+	aPackageThatDoesNotBuildFailsAlone(t, share{1, 4})
+}
+
+func TestAPackageThatDoesNotBuildFailsAloneThird(t *testing.T) {
+	aPackageThatDoesNotBuildFailsAlone(t, share{2, 4})
+}
+
+func TestAPackageThatDoesNotBuildFailsAloneFourth(t *testing.T) {
+	aPackageThatDoesNotBuildFailsAlone(t, share{3, 4})
 }
 
 // An edit can make a binary one that the analysis can't follow, in code that no test uses. Nobody can say then what a test ran, so each has to

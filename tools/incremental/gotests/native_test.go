@@ -68,9 +68,10 @@ func TestDoubtACodeOfCThatCountsTheProcessors(t *testing.T) {
 }
 
 // The C of Go's own packages asks for no processors, and the race detector is C code too.
-func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
+func onlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T, rows share) {
+	t.Helper()
 	plain := map[string]string{"p_test.go": "package project\n\nimport (\n\t\"net\"\n\t\"testing\"\n)\n\nfunc TestForeign(t *testing.T) { t.Log(net.ParseIP(\"::1\")) }\n"}
-	for _, way := range []struct {
+	for row, way := range []struct {
 		name  string
 		files map[string]string
 		make  func(*host)
@@ -81,6 +82,9 @@ func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
 		{name: "the race detector", files: plain, args: []string{"-race"}, want: true},
 		{name: "somebody's C", files: foreign, make: withC(processorsOfC), want: true},
 	} {
+		if !rows.has(row) {
+			continue
+		}
 		t.Run(way.name, func(t *testing.T) {
 			h := only(t, way.files)
 			h.env, h.args = append(h.env, "CGO_ENABLED=1"), append(way.args, h.args...)
@@ -110,6 +114,18 @@ func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachineFirst(t *testing.T) {
+	onlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t, share{0, 3})
+}
+
+func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachineSecond(t *testing.T) {
+	onlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t, share{1, 3})
+}
+
+func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachineThird(t *testing.T) {
+	onlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t, share{2, 3})
 }
 
 func TestATestIsNotKeptWhereCodeOfCRunsBeforeGo(t *testing.T) {

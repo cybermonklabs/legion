@@ -328,7 +328,8 @@ func (w *watching) record(test string) string {
 }
 
 // The compiler refuses more than go/types does. Then go test runs nothing at all.
-func TestDoubtAFileThatOnlyTheCompilerRefuses(t *testing.T) {
+func aFileThatOnlyTheCompilerRefuses(t *testing.T, rows share) {
+	t.Helper()
 	for name, text := range map[string]string{
 		"an embedded file without the package embed": "//go:embed words.txt\nvar words string\n",
 		"a function with no body":                    "func Later() int\n",
@@ -342,9 +343,17 @@ func TestDoubtAFileThatOnlyTheCompilerRefuses(t *testing.T) {
 				test:   "TestAnswer",
 				sees:   writing("q.go", "package project\n\nvar words int = \"one\"\n"),
 				miss:   writing("q.go", "package project\n\n"+text),
-			}.run(t)
+			}.runs(t, rows)
 		})
 	}
+}
+
+func TestDoubtAFileThatOnlyTheCompilerRefusesSees(t *testing.T) {
+	aFileThatOnlyTheCompilerRefuses(t, share{0, 2})
+}
+
+func TestDoubtAFileThatOnlyTheCompilerRefusesMisses(t *testing.T) {
+	aFileThatOnlyTheCompilerRefuses(t, share{1, 2})
 }
 
 // The go command says where a package is, and another directory can hold the same package with other files beside it.

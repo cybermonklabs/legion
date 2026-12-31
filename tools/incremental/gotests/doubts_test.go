@@ -64,11 +64,18 @@ func only(t *testing.T, files map[string]string) *host {
 	return h
 }
 
-func (d doubt) run(t *testing.T) {
-	for _, way := range []struct {
+func (d doubt) run(t *testing.T) { d.runs(t, share{0, 1}) }
+
+// runs runs the half that a test takes of a doubt whose two take too long for one.
+func (d doubt) runs(t *testing.T, rows share) {
+	t.Helper()
+	for row, way := range []struct {
 		name string
 		edit func(*host)
 	}{{"sees", d.sees}, {"misses", d.miss}} {
+		if !rows.has(row) {
+			continue
+		}
 		t.Run(way.name, func(t *testing.T) {
 			h := only(t, d.files)
 			h.args, h.env = append(h.args, d.args...), append(h.env, d.env...)
@@ -342,7 +349,8 @@ func TestDoubtTheEnvironmentThatAnotherTestSets(t *testing.T) {
 }
 
 // A variable of the standard library is no variable of the analysis.
-func TestDoubtAStateOfTheStandardLibraryThatAnotherTestSets(t *testing.T) {
+func aStateOfTheStandardLibraryThatAnotherTestSets(t *testing.T, rows share) {
+	t.Helper()
 	doubt{
 		files: map[string]string{
 			"prefix.go":      "package project\n\nimport \"log\"\n\nfunc Setup() { log.SetPrefix(\"one\") }\n\nfunc Prefix() string { return log.Prefix() }\n",
@@ -352,7 +360,15 @@ func TestDoubtAStateOfTheStandardLibraryThatAnotherTestSets(t *testing.T) {
 		test:  "TestSecond",
 		sees:  editing("prefix.go", "return log", "return \"not \" + log"),
 		miss:  editing("prefix.go", "\"one\"", "\"two\""),
-	}.run(t)
+	}.runs(t, rows)
+}
+
+func TestDoubtAStateOfTheStandardLibraryThatAnotherTestSetsSees(t *testing.T) {
+	aStateOfTheStandardLibraryThatAnotherTestSets(t, share{0, 2})
+}
+
+func TestDoubtAStateOfTheStandardLibraryThatAnotherTestSetsMisses(t *testing.T) {
+	aStateOfTheStandardLibraryThatAnotherTestSets(t, share{1, 2})
 }
 
 func TestDoubtTheDirectoryThatAnotherTestChangesTo(t *testing.T) {
@@ -676,7 +692,7 @@ func TestDoubtAHeaderOfAModuleThatSomebodyEditedInTheCache(t *testing.T) {
 		files: foreign,
 		env:   []string{"CGO_ENABLED=1"},
 		make: func(h *host) {
-			h.env = append(h.env, "GOCACHE="+filepath.Join(h.t.TempDir(), "cache"))
+			h.env = append(h.env, "GOCACHE="+ownCache(h.t))
 			h.proxy("example.com/foreign", "v1.0.0", map[string]string{
 				"go.mod": "module example.com/foreign\n\ngo 1.24\n", "c/include/count.h": "#define COUNT 2\n",
 				"foreign.go": "package foreign\n\n/*\n#cgo CFLAGS: -I${SRCDIR}/c/include\n#include <count.h>\nstatic int count(void) { return COUNT; }\n*/\nimport \"C\"\n\nfunc Count() int { return int(C.count()) }\n",
@@ -692,9 +708,7 @@ func TestDoubtAHeaderOfAModuleThatSomebodyEditedInTheCache(t *testing.T) {
 				h.t.Fatal(err)
 			}
 			replaced(h.t, file, "COUNT 2", "COUNT 1")
-			if err := os.RemoveAll(h.variable("GOCACHE")); err != nil {
-				h.t.Fatal(err)
-			}
+			asNew(h.t, h.variable("GOCACHE"))
 		},
 	}.run(t)
 }
@@ -984,7 +998,8 @@ func TestAFailureStaysUnderANameThatPassesLaterInASharedProcess(t *testing.T) {
 // ---------------------------------------------------------------------------------------------------------------
 // What held. Each edit changes what one test sees, by a way that its own source does not show.
 
-func TestDoubtTheseEditsAreSeen(t *testing.T) {
+func doubtTheseEditsAreSeen(t *testing.T, rows share) {
+	t.Helper()
 	h := only(t, map[string]string{
 		"kit/kit.go": "package kit\n\ntype Color int\n\nconst (\n\tRed Color = iota\n\tGreen\n\tBlue\n)\n\ntype Base struct{ n int }\n\ntype Box struct {\n\tBase\n\tLabel string `json:\"label\"`\n}\n\nfunc New() any { return Box{Label: \"x\"} }\n\n" +
 			"type Inner struct{ A int32 }\n\ntype Outer struct{ In Inner }\n\nvar Limit = 1\n\nvar Twice = Limit * 2\n\nvar Table = map[string]int{\"a\": 1}\n\nvar Start = \"one\"\n\nvar Ptr = &Start\n\ntype Alias = Inner\n\nfunc Zero[T any]() (z T) { return z }\n\nconst Untyped = 7\n\n" +
@@ -1010,7 +1025,7 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 		}
 		return false
 	}
-	for _, one := range []struct {
+	for row, one := range []struct {
 		what, test string
 		edit       func(*host)
 	}{
@@ -1036,6 +1051,10 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 		{"another seed", "FuzzSeeds", writing("testdata/fuzz/FuzzSeeds/six", "go test fuzz v1\nint(6)\n")},
 		{"an embedded file of the external test package", "TestEmbedded", writing("words.txt", "two")},
 	} {
+		if !rows.has(row) {
+			one.edit(h) // Later ones edit what it left.
+			continue
+		}
 		if !settled(one.test) {
 			t.Errorf("before the edit to %s %s is never kept", one.what, one.test)
 			continue
@@ -1045,6 +1064,26 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 			t.Errorf("WRONG KEEP: %s is kept after an edit to %s", one.test, one.what)
 		}
 	}
+}
+
+func TestDoubtTheseEditsAreSeenFirst(t *testing.T) {
+	doubtTheseEditsAreSeen(t, share{0, 5})
+}
+
+func TestDoubtTheseEditsAreSeenSecond(t *testing.T) {
+	doubtTheseEditsAreSeen(t, share{1, 5})
+}
+
+func TestDoubtTheseEditsAreSeenThird(t *testing.T) {
+	doubtTheseEditsAreSeen(t, share{2, 5})
+}
+
+func TestDoubtTheseEditsAreSeenFourth(t *testing.T) {
+	doubtTheseEditsAreSeen(t, share{3, 5})
+}
+
+func TestDoubtTheseEditsAreSeenFifth(t *testing.T) {
+	doubtTheseEditsAreSeen(t, share{4, 5})
 }
 
 // The standard library keeps what it read for the life of a process too, and there no variable of the project shows it.
