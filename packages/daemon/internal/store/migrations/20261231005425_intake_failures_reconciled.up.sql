@@ -1,4 +1,4 @@
--- 20261230195015_intake_failures_reconciled.up.sql — a replay that reconciles a project issue's
+-- 20261231005425_intake_failures_reconciled.up.sql — a replay that reconciles a project issue's
 -- give-up from current facts (dispatch://INFRA-9179).
 --
 -- Under native custody the issue worker takes a project issue from Dispatch's current facts, and
@@ -19,7 +19,7 @@
 --   (closed_at is null and closed_how is null)
 --   or (closed_at is not null and closed_how is not null
 --     and closed_how in ('applied', 'already applied', 'no fact', 'discarded')));
--- delete from schema_version where version = 20261230195015;
+-- delete from schema_version where version = 20261231005425;
 -- commit;
 alter table intake_failures drop constraint intake_failures_closed_how;
 alter table intake_failures add constraint intake_failures_closed_how check (
