@@ -136,7 +136,7 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 		DefaultUriDisabled: pulumi.Bool(true),
 		DeletionProtection: pulumi.Bool(false),
 		Scaling: &cloudrunv2.ServiceScalingArgs{
-			MinInstanceCount: pulumi.Int(1), MaxInstanceCount: pulumi.Int(1),
+			ScalingMode: pulumi.String("MANUAL"), ManualInstanceCount: pulumi.Int(1),
 		},
 		Template: &cloudrunv2.ServiceTemplateArgs{
 			ServiceAccount: email,
