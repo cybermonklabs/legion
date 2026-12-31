@@ -265,18 +265,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
+		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if boot.RoomOutageRenewalOff != want {
+				t.Errorf("%s=%q: RoomOutageRenewalOff = %t, want %t", name, raw, boot.RoomOutageRenewalOff, want)
+			}
+		}
+		for _, invalid := range []string{"1", "false", "Off"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
-		for raw, want := range map[string][]string{
-			"": nil,
-			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
-		} {
+		for raw, want := range map[string][]string{"": nil, " dispatch_doc_awareness ": {"dispatch_doc_awareness"}} {
 			boot := resolveWith(t, map[string]string{name: raw})
 			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.DropLegacy; !slices.Equal(got, want) {
 				t.Errorf("%s=%q: the document service's RoomFaults.DropLegacy = %q, want %q", name, raw, got, want)
 			}
 		}
-		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {
+		for _, invalid := range []string{
+			"dispatch_events", "dispatch_doc_awareness,",
+			"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed",
+			"dispatch_doc_query", "dispatch_doc_answer", "dispatch_issue_open_changed",
+		} {
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
 		}
 	},
@@ -823,12 +837,12 @@ func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
 	}
 }
 
-// The document service main builds carries its test hooks switched on in dispatchd-test, whatever
-// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func init() {
 	taggedIntegerSettingCases["DISPATCH_TEST_LARGE_TABLE_BYTES"] = integerSettingCase{digits: "4096"}
 }
 
+// The document service main builds carries its test hooks switched on in dispatchd-test, whatever
+// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	t.Parallel()
 	for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {

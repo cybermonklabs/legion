@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
@@ -163,6 +164,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 			}
 			broker := b.restarted(t, row.now...)
 
+			b.dispatch.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
 			b.dispatch.hold(otherPerson)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
@@ -170,7 +172,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 			token := accessTokenOf(t, status, body)
 			b.requireHolder(t)
 			broker.requireHeld(t, token, false)
-			requireMember(t, body, nil)
+			requireMember(t, body, "limited")
 
 			b.dispatch.hold(person)
 			broker.requireHeld(t, token, true)
