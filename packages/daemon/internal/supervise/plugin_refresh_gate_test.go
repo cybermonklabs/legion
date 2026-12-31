@@ -326,7 +326,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateWorking)
-	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
 
 	h.mustRefreshPass(gate, "sweep")
 	if h.m.staleRelaunch == nil {
@@ -334,12 +334,14 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 	}
 
 	h.oweNextTask()
+	sent := len(h.prompts())
 	gate.refusing(true)
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	h.wantStarts(h.token, 1)
 	h.wantCalls("Resume", 0)
+	h.wantPrompts(sent)
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim whose relaunch the gate refused names wake %+v, want none", held)
 	}
