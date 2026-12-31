@@ -1,6 +1,9 @@
 package logform
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const document = "5d1c1f1e-7c55-4c31-9d1c-0c1a2b3c4d5e"
 
@@ -29,6 +32,13 @@ func TestAPathShowsNoNameOfItsRoute(t *testing.T) {
 		if got := Path(row.pattern, row.path); got != row.want {
 			t.Errorf("%s: %s of %s is logged as %s, want %s", name, row.path, row.pattern, got, row.want)
 		}
+	}
+}
+
+func TestAPathIsFormedNoFurtherThanALineHolds(t *testing.T) {
+	t.Parallel()
+	if got := new(Words).Path(strings.Repeat("/a", 1<<20)); len(got) < 256 || len(got) > 2048 {
+		t.Errorf("a path of 2 MiB is formed to %d bytes, want more than the 256 of a line's field and not much more", len(got))
 	}
 }
 

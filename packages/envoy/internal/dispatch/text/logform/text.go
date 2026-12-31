@@ -22,7 +22,7 @@ const (
 var (
 	documentTopic   = regexp.MustCompile(`(\bdispatch\.document\.[^.\s]+\.)[^\s"'` + "`" + `\\,;:)\].*>]+`)
 	documentPath    = regexp.MustCompile(`(\b(?:artifacts?|documents)` + separator + `)(` + segment + `)`)
-	documentAddress = regexp.MustCompile(`((?:\b(issues|projects)` + separator + `|\b|%2[Ff])` + owner + separator + `)(` + segment + `)(/\w[\w-]*)?`)
+	documentAddress = regexp.MustCompile(`((?:\b(issues|projects)` + separator + `|\b|%2[Ff])` + owner + separator + `)(` + segment + `)(/[\w{][\w-]*)?`)
 
 	version = regexp.MustCompile(`^\d+(?:\.\d+)+$`)
 )
@@ -43,7 +43,7 @@ func Text(s string) string {
 		before, route, held, after := part[1], part[2], part[3], part[4]
 		switch {
 		case route != "", before == "HTTP/", isPlaceholder(held), version.MatchString(held), isID(strings.TrimPrefix(after, "/")),
-			held == "artifact" || held == "artifacts" || held == "documents":
+			after != "" && (held == "artifact" || held == "artifacts" || held == "documents"):
 			return found
 		}
 		return before + slug + after

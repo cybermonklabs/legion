@@ -19,7 +19,7 @@ import {
   referenceRouteFromHref,
 } from "./routes";
 
-export const DASHBOARD_PAGES_FILE = new URL(
+const DASHBOARD_PAGES_FILE = new URL(
   "../../../../../contracts/src/dashboard-pages.json",
   import.meta.url
 );

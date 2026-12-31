@@ -15,6 +15,8 @@ import (
 const (
 	name = "{name}"
 	rest = "{path}"
+
+	pathBytes = 1 << 10
 )
 
 // Words are the fixed words of a set of routes, and which of them a name follows.
@@ -43,29 +45,34 @@ func WordsOf(patterns ...string) *Words {
 }
 
 // Path is the form of a path whose route is not known, such as an address that no route serves.
-// After the first segment that no route explains it shows no word: that word can be a name too.
+// After the first segment that no route explains it shows no word: that word can be a name too. It
+// ends after pathBytes.
 func (v *Words) Path(path string) string {
-	segments := strings.Split(path, "/")
-	shown := make([]string, len(segments))
-	named, lost := false, false
-	for i, segment := range segments {
+	var shown strings.Builder
+	named, lost, before := false, false, ""
+	for segment := range strings.SplitSeq(path, "/") {
+		shown.WriteString(before)
 		switch {
 		case segment == "", uuid.Validate(segment) == nil, !named && !lost && (v.words[segment] || isKeyOrID(segment)):
-			shown[i] = segment
+			shown.WriteString(segment)
 		default:
-			shown[i], lost = name, lost || !named
+			shown.WriteString(name)
+			lost = lost || !named
 		}
-		named = v.naming[segment]
+		if shown.Len() > pathBytes {
+			break
+		}
+		named, before = v.naming[segment], "/"
 	}
-	return strings.Join(shown, "/")
+	return shown.String()
 }
 
 // Path is the form of a path that the route of pattern served. A value stands as it was sent only
 // where shownAs names its parameter as an id or a key: every other parameter can hold a name. Of a
 // path that pattern does not serve, it shows keys and ids alone.
 func Path(pattern, path string) string {
-	route, segments := strings.Split(pattern, "/"), strings.Split(path, "/")
-	last := len(route) - 1
+	route := strings.Split(pattern, "/")
+	segments, last := strings.SplitN(path, "/", len(route)+1), len(route)-1
 	subtree := last > 0 && route[last] == "" || strings.HasSuffix(route[last], "...}")
 	if !strings.HasPrefix(pattern, "/") || len(segments) < len(route) || len(segments) > len(route) && !subtree {
 		return new(Words).Path(path)
@@ -78,7 +85,7 @@ func Path(pattern, path string) string {
 			shown[i] = segments[i]
 		}
 	}
-	if subtree && strings.Join(segments[last:], "") != "" {
+	if subtree && strings.Trim(strings.Join(segments[last:], "/"), "/") != "" {
 		shown[last] = rest
 	}
 	return strings.Join(shown, "/")

@@ -297,9 +297,15 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 	for name, tc := range map[string]struct {
-		files map[string]string
-		want  string
+		files      map[string]string
+		blobStatus int
+		want       string
 	}{
+		"GitHub refuses one note": {
+			files:      map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			blobStatus: http.StatusUnprocessableEntity,
+			want:       "/git/blobs/{sha}: status 422",
+		},
 		"another source holds the component": {
 			files: map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
 			want:  "the component notes are refused: component_of_another_source",
@@ -320,12 +326,13 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 				t.Fatalf("first sync: %v", err)
 			}
 			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files
+			fake.repos[infraRepo].blobStatus = tc.blobStatus
 			logged := capturePushLogs(t)
 			if err := importer.Pushed(ctx, infraRepo, "main"); err != nil {
 				t.Fatalf("Pushed answered %v; want nil", err)
 			}
 			waitForPushWorkers(t, importer)
-			line := logged.Lines(importAfterPushFailedMessage)
+			line := strings.ReplaceAll(logged.Lines(importAfterPushFailedMessage), "blob-zebra-plan.md", "{sha}")
 			if !strings.Contains(line, tc.want) || strings.Contains(strings.ToLower(line), "zebra") {
 				t.Fatalf("the failed import logged %q; want %q and no component's id", line, tc.want)
 			}

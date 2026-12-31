@@ -31,6 +31,8 @@ func TestATextShowsNoSlugOfADocument(t *testing.T) {
 		"read /api/v1/issues/ACME-1/artifacts/quillwort: timeout":                 "read /api/v1/issues/ACME-1/artifacts/{slug}: timeout",
 		"/projects/ACME/documents/quillwort?ask=7":                                "/projects/ACME/documents/{slug}?ask=7",
 		"ACME-1/2026": "ACME-1/{slug}",
+		"ACME-1/documents#gone, ACME-1/artifact and ACME-2/artifacts": "ACME-1/{slug}#gone, ACME-1/{slug} and ACME-2/{slug}",
+		"dispatch://ACME-1/artifact/{slug}@v2":                        "dispatch://ACME-1/artifact/{slug}@v2",
 		"write graph node artifact/ACME-1/quillwort in project ACME":  "write graph node artifact/ACME-1/{slug} in project ACME",
 		"node block/ACME-1/quillwort#b-7: no row":                     "node block/ACME-1/{slug}#b-7: no row",
 		"node artifact/agent/planner-1/quillwort, block/agent/s/q#b1": "node artifact/{slug}/planner-1/{slug}, block/agent/s/{slug}#b1",

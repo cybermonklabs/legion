@@ -308,5 +308,8 @@ func loggedFailure(err error) error {
 		}
 		return errors.New("the component notes are refused: " + cause)
 	}
+	if file, unread := errors.AsType[*githubapp.FileError](err); unread {
+		return errors.New(file.Unnamed())
+	}
 	return err
 }
