@@ -28,7 +28,7 @@ Where no release with #6846 serves, this rule forbids none of these builds.
 Do not deploy a release from `legion-envoy-v64.7.0` on that lacks `pmdoc.AsServed`, `legion-envoy-v65.5.0` and each release before it included, and do not roll back to one on a database that `20261229064000_graph_supertags_linked_images` has raised.
 Such a build creates an element from the store's number alone, and the store holds at 26 the elements that builds with `pmdoc.AsServed` hold back until block schema 27, so it would write what they do not.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the deployment's dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
@@ -42,7 +42,7 @@ A restart of a step-on process without `worker`, such as an `api` pod, repairs n
 
 A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
-Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
+Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conversations/messages.go`, enforced in `api/conversations/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
@@ -62,7 +62,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
-  If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
+  A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
+  If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
+  Otherwise the join starts again from the beginning.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -78,7 +80,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
   A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
-  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
+  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/core/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - These times, which one process writes and another compares, come from the database's clock:
@@ -144,7 +146,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   Every login that can connect to the database can `LISTEN` to these channels.
   So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
   An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
-  Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
+  The build before also finds the live processes by the names of their listener connections, so this build keeps those names.
 
 Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
@@ -182,6 +184,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
+A process with the `api` role also refuses to start where `DISPATCH_MEANING_SLOTS` gives it more [meaning slots](/legion/dispatch/server/search/#meaning-slots) than its shared pool has connections for; with that setting unset, such a process starts and logs a warning.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 When clients leave while their requests' statements run, a process can hold more sessions than that until those statements end ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
@@ -232,6 +235,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
+  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
+  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
+  While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
+  Once only the new build serves, the next ask shows the notice of a newer build.
+  `GET /api/v1/dashboard/builds` cannot go this way: a page of an earlier build that does not yet ask `GET /api/v2/dashboard-builds` reads it for the notice itself.
+  `packages/dispatch/e2e/two-builds.multiprocess.e2e.ts` excuses the content of such a visit alone, and only in an earlier release's page.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
 
 - **Verified close.**
@@ -334,7 +344,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
 - **Stored documents: the room-state row.**
-  The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; this build's readers then read the stored history (`docs.ReadRoomHead` answers `Recorded` false).
+  The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; a reader must then read the stored history (`docs.ReadRoomHead`, which only a build with the tag `testhooks` holds, answers `Recorded` false).
   Keep the bounds rule (`historyReplaced`) beside the generation while such a build serves: it catches that build's rebuilds and history deletes, and its prunes while the head stays below a room's.
   One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell.
   `docs.ReadRoomHead` then answers `Recorded` true with the generation from before that prune, until this build prunes, rebuilds or deletes the history.
@@ -381,6 +391,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **Writes of the wait graph.**
+  This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
+  An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
+  Two builds that serve together therefore commit no ring of waits together, and writes on unrelated trees stop waiting for each other's dependency locks once no process of an earlier build is left.
+  Keep the shared take while a build that takes the lock exclusive can still serve, a rollback included; the database functions that confirm or fence a rollout take it exclusive too.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.

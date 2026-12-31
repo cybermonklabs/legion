@@ -187,11 +187,11 @@ func TestAClaimWithNoAnswerEndsAtItsLimitAndCountsNoAttempt(t *testing.T) {
 	claimed := make(chan error, 1)
 	go func() { claimed <- api.ServerResumeDefinitionForTest(served, t.Context(), id, "alice") }()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	limit := fake.Now().Add(api.DefinitionClaimWaitForTest)
+	limit := fake.Now().Add(core.DefinitionClaimWaitForTest)
 	if armed := fake.Armed(); !slices.ContainsFunc(armed, limit.Equal) {
 		t.Fatalf("a claim that waits for the database has the limits %v, want one at %v", armed, limit)
 	}
-	fake.Advance(api.DefinitionClaimWaitForTest)
+	fake.Advance(core.DefinitionClaimWaitForTest)
 	if err := testwait.Receive(t, "the claim to end at its limit", claimed); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the claim at its limit answered %v, want an error that wraps context.DeadlineExceeded", err)
 	}
@@ -231,7 +231,7 @@ func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
 			t.Fatalf("stop the run once the stream has sent its draft: %v", err)
 		}
 	}}
-	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v1/definitions/"+id+"/stream", nil)
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.Handler.ServeHTTP(stream, request)
 
@@ -243,6 +243,76 @@ func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
 	}
 	if read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest}); read.State != core.DefinitionDefinedForTest {
 		t.Fatalf("the definition after the open stream ended = %+v, want defined", read)
+	}
+}
+
+// The claim's failure is held back until another process has the run live again, and the stream has
+// read it so. A stream that takes its claim's result only at a read of a stopped run goes on then,
+// and ends at that old failure once the run stops again, with no claim of the run it stopped at.
+func TestADefinitionStreamEndsAtItsClaimsFailureWhileTheRunIsLiveAgain(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	failing := apitest.NewHeldStatement(t, "update definitions d set heartbeat_at = now()")
+	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), Tracer: failing, Logger: logger})
+	id := rig.StoppedDefinition()
+	holder := rig.HeldDefinition(id)
+	signIn := &endableSignIn{Identity: api.ServerDepsForTest(rig.Served).Identity, asking: func() {}}
+	api.ServerDepsForTest(rig.Served).Identity = signIn
+	reads := func(what string, want int64) {
+		t.Helper()
+		asked := signIn.asked.Load()
+		apitest.WaitUntil(t, what, func() bool { return signIn.asked.Load() >= asked+want })
+	}
+
+	failing.Armed.Store(true)
+	stream, ended := httptest.NewRecorder(), make(chan struct{})
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id+"/stream", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	go func() {
+		defer close(ended)
+		rig.Handler.ServeHTTP(stream, request)
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	var cancelled int
+	if err := holder.QueryRow(t.Context(), `
+		select count(*) filter (where pg_cancel_backend(pid)) from (
+			select distinct pid from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) claim`).
+		Scan(&cancelled); err != nil || cancelled != 1 {
+		t.Fatalf("cancel the stream's claim: %d cancelled, %v", cancelled, err)
+	}
+	testwait.Receive(t, "the stream's claim to fail", failing.Reached)
+	if _, err := holder.Exec(t.Context(), `update definitions set heartbeat_at = now() + interval '1 hour' where id = $1::uuid`, id); err != nil {
+		t.Fatalf("give the run a live heartbeat: %v", err)
+	}
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatalf("let the stream read the live run: %v", err)
+	}
+	reads("a read of the live run, between two questions", 2)
+	failing.Let()
+	testwait.Returns(t, "the claim to give its failure", api.ServerDetachedForTest(rig.Served).Wait)
+
+	asked := signIn.asked.Load()
+	apitest.WaitUntil(t, "the stream to end, or to read the live run three times more", func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+			return signIn.asked.Load() >= asked+3
+		}
+	})
+	select {
+	case <-ended:
+	default:
+		t.Fatal("the stream goes on past its claim's failure while the run is live")
+	}
+	if sent := stream.Body.String(); sent != "" {
+		t.Errorf("the stream sent %q, want nothing of a run that goes on elsewhere", sent)
+	}
+	if attempts := rig.DefinitionAttempts(id); attempts != 1 {
+		t.Errorf("the failed claim counted attempt %d", attempts)
+	}
+	if lines := strings.Count(logged.String(), "resume a stopped Define"); lines != 1 {
+		t.Errorf("the log has %d lines of the failed claim, want 1:\n%s", lines, logged.String())
 	}
 }
 
@@ -258,7 +328,7 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 		}}},
 	})
 	body := map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}
-	const route, key = "/api/v1/definitions", "define-repeated-at-a-stop"
+	const route, key = "/api/v2/definitions", "define-repeated-at-a-stop"
 	created := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, route, body, "alice", key)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)

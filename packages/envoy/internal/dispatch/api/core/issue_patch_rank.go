@@ -30,7 +30,8 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	ctx = MarkDependencyWrites(ctx)
+	ctx, ended := MarkDependencyWrites(ctx)
+	defer ended()
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
@@ -149,7 +150,7 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event(actor), actor, payload))
 		if err != nil {
 			return nil, err
 		}

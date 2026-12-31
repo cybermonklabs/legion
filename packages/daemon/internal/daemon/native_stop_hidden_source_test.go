@@ -116,7 +116,7 @@ func newHiddenStopRig(t *testing.T) *hiddenStopRig {
 	board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: snapshot}
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
 		repositories: repos, defaultBranches: branches, dispatch: board, dispatchProject: "CAPTURE", bootID: "hidden-stop-boot", log: logger, now: time.Now}
-	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

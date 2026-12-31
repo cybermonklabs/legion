@@ -84,3 +84,22 @@ func TestStoppingAServerSucceedsOnlyWhereSIGTERMEndedIt(t *testing.T) {
 		}
 	})
 }
+
+func TestTheListeningLineIsReadInTheCloudFormAlone(t *testing.T) {
+	t.Parallel()
+	const cloud = `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17491","since_start_ms":10740}` + "\n"
+	for _, row := range []struct {
+		what, output string
+		want         bool
+	}{
+		{"the Cloud form's line behind another line", "gc 52 @0.554s 28%\n" + cloud, true},
+		{"slog's text line", `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431` + "\n", false},
+		{"slog's JSON line", `{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:17431"}` + "\n", false},
+		{"a longer message", strings.Replace(cloud, "dispatch: listening", "dispatch: listening elsewhere", 1), false},
+		{"a line still being written", strings.TrimSuffix(cloud, "\n"), false},
+	} {
+		if got := saysListening(row.output); got != row.want {
+			t.Errorf("%s: saysListening = %t, want %t", row.what, got, row.want)
+		}
+	}
+}

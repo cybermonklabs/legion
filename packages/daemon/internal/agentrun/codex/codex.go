@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
@@ -54,7 +56,12 @@ type Codex struct {
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Codex, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
@@ -173,7 +180,8 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 	return signal
 }
 
-// Background gives the commands and subagents that run.
+// Background gives the commands and subagents that run. After the death of Codex, it gives those that nobody
+// was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
