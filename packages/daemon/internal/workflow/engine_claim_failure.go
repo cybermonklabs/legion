@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -56,6 +57,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
 		}
+		if restart == ownerElsewhere {
+			told, err := e.tellTaskWorkersTheOwner(ctx, tx, *issue, fact)
+			if err != nil || told {
+				return intake.Result{}, err
+			}
+		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
@@ -90,37 +97,29 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	if named {
 		look := fact.PendingLook
-		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
-			fact.Role, look.Look, look.OpenedAt.UTC().Format(time.RFC3339Nano), issue.Key)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
-			Failure: noticeFailure(fact), Reason: reason})
+		e.logOnCommit(ctx, "workflow: a claim failed with a production check look that is not a current look it works on; the failure ends no look and holds no phase",
+			append(failedClaimFields(*issue, fact), "look", look.Look, "look_opened", look.OpenedAt.UTC().Format(time.RFC3339Nano))...)
+		return intake.Result{}, nil
 	}
 	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	working := s.standsAt()
-	failure := noticeFailure(fact)
 	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !works {
-		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
-			Reason: reason})
+		e.logOnCommit(ctx, failedClaimHeldNothing, append(failedClaimFields(*issue, fact), "phase", s.at())...)
+		return intake.Result{}, nil
 	}
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
 			return intake.Result{}, err
 		}
-		failed, err := claimOf(*issue, fact.Role, fact.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", failed, fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
-			Reason: reason})
+		e.logOnCommit(ctx, failedClaimHeldNothing, append(failedClaimFields(*issue, fact), "phase", s.at())...)
+		return intake.Result{}, nil
 	}
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
@@ -134,8 +133,49 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || lost.Duplicate {
 		return intake.Result{}, err
 	}
+	failure := noticeFailure(fact)
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// tellTaskWorkersTheOwner tells each live worker of an open task of the child whose own architect failed who answers
+// for that architect until it runs again. It reports false where no such worker runs: the architect above is told then.
+func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.ClaimFailed) (bool, error) {
+	workers, err := record.LiveTaskWorkers(ctx, tx, child.Key)
+	if err != nil || len(workers) == 0 {
+		return false, err
+	}
+	project, err := claim.ProjectToken(child.Project)
+	if err != nil {
+		return false, err
+	}
+	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, child.Tree)
+	if err != nil {
+		return false, err
+	}
+	owner, err := walk.Architect(child, true)
+	if err != nil {
+		return false, fmt.Errorf("the architect above %s: %w", child.Key, err)
+	}
+	for _, worker := range workers {
+		if err := e.enqueue(ctx, tx, child.Key, record.RoleMessage{Role: string(worker), Body: ownerFailedMessage(child.Key, owner)}); err != nil {
+			return false, err
+		}
+	}
+	e.logOnCommit(ctx, "workflow: a child's own architect failed; the workers of its open tasks are told who answers for it",
+		append(failedClaimFields(child, fact), "workers", workers, "owner", owner)...)
+	return true, nil
+}
+
+func ownerFailedMessage(child string, owner claim.Token) string {
+	return fmt.Sprintf("%s's own architect failed. Until it runs again, send what you would ask it to %s%s.", child, core.RoleTopicPrefix, owner)
+}
+
+const failedClaimHeldNothing = "workflow: a claim that does not work the issue's phase failed; nothing is held"
+
+func failedClaimFields(issue record.Issue, fact intake.ClaimFailed) []any {
+	return []any{"issue", issue.Key, "tree", issue.Tree, "role", fact.Role, "claim", fact.Claim, "cause", fact.Cause, "reason", fact.Reason,
+		"pod_end", fact.PodEnd, "death", fact.Death}
 }
 
 func workerLostKey(issue string, worker claim.Token, startRow int64) string {

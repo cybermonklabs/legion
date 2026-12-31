@@ -272,6 +272,25 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	return claims, nil
 }
 
+// LiveTaskWorkers reads the workers that hold an open task of issue in a session that runs now. A worker that starts,
+// ended or failed is none of them, because a message to its role finds no holder.
+func LiveTaskWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
+	rows, err := tx.Query(ctx, `select distinct c.token from task_agent_launches l join claims c on c.token = l.claim_token
+		where l.issue = $1 and l.ended_at is null and l.process_generation = c.generation
+			and c.role <> $2 and c.session <> '' and c.state = any($3)
+			and c.process_ended_generation is distinct from c.generation
+		order by c.token`, issue, string(claim.RoleArchitect),
+		[]string{string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateWorking)})
+	if err != nil {
+		return nil, fmt.Errorf("read the live workers of %s's open tasks: %w", issue, err)
+	}
+	workers, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
+	if err != nil {
+		return nil, fmt.Errorf("read the live workers of %s's open tasks: %w", issue, err)
+	}
+	return workers, nil
+}
+
 func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {

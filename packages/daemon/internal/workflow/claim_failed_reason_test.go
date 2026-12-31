@@ -500,26 +500,6 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 	}
 }
 
-func TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "tester-failed",
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: budgetRanOut, PodEnd: evictedPodEnd},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
-	}
-	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
-	}
-	if !strings.Contains(notices[0].Reason, "does not work LEGION-208's phase implementing") {
-		t.Fatalf("the notice of a role that works no phase reads %q, want the reason that path builds", notices[0].Reason)
-	}
-}
-
 func TestAProductionCheckLooksWorkerDiedReasonIsOneBoundedLine(t *testing.T) {
 	t.Parallel()
 	const forged = "forged: the role is fine"

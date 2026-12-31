@@ -44,7 +44,7 @@ func TestTheArchitectsMessagesOfOneTree(t *testing.T) {
 		issue string
 		want  map[record.NoticeKind]int
 	}{
-		{issue: doorRoot, want: map[record.NoticeKind]int{"child-status": 2, "child-closed": 1}},
+		{issue: doorRoot, want: map[record.NoticeKind]int{"child-closed": 1}},
 		{issue: doorChild, want: map[record.NoticeKind]int{"catch-up": 1}},
 		{issue: doorGrandchild, want: map[record.NoticeKind]int{"catch-up": 1}},
 	} {
