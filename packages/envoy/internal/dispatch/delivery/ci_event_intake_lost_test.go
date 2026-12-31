@@ -184,7 +184,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, laterSeq); err != nil {
 			t.Fatalf("the retention keeper's message %d is not in the stream: %v", laterSeq, err)
 		}
-		r.awaitExpired(laterSeq)
+		awaitExpired(t, r.js, laterSeq)
 		r.awaitFetches(2)
 		if gaps := r.gapRows(); len(gaps) != 0 {
 			t.Errorf("parked message produced gaps %+v", gaps)
@@ -364,7 +364,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	})
 	stop()
 	p, _ := r.position()
-	r.awaitExpired(seq)
+	awaitExpired(t, r.js, seq)
 	r.start()
 	gap := r.awaitGaps(1)[0]
 	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 {
@@ -423,7 +423,8 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+	const seesTimersWithin = 2 * time.Second
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: seesTimersWithin})
 	const label = "test"
 	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
@@ -432,7 +433,7 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	blocked := r.publishDelivery(ciTestKind, "blocked", `{}`)
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	watched := r.watches.Load()
-	r.awaitExpired(blocked)
+	awaitExpired(t, r.js, blocked)
 	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
 	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
 	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })

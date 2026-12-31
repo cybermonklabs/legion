@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -134,10 +133,7 @@ func TestCIReceiptBeyondReceiptRetentionDoesNotInventAnObject(t *testing.T) {
 	raw := publishTTLCheck(t, rig, run, "whole-window-lost", "2s")
 	receipt := publishTTLReceiptFor(t, rig, contracts.GithubCheckRun, raw, "5s")
 	for _, seq := range []uint64{raw, receipt} {
-		testwait.Until(t, fmt.Sprintf("the broker to drop sequence %d", seq), func() (error, bool) {
-			_, err := rig.js.GetMsg(testnatsstream.NotificationsStream, seq)
-			return err, errors.Is(err, natsgo.ErrMsgNotFound)
-		})
+		awaitExpired(t, rig.js, seq)
 		if seq == raw {
 			if _, err := rig.js.GetMsg(testnatsstream.NotificationsStream, receipt); err != nil {
 				t.Fatalf("the receipt must outlive the raw copy: %v", err)

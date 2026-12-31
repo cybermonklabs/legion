@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -114,10 +113,7 @@ func (r *stepFRig) waitExpired() {
 		r.t.Fatal("no missed copies published")
 	}
 	for _, seq := range r.lost {
-		testwait.Until(r.t, fmt.Sprintf("stock NATS to expire copy %d", seq), func() (error, bool) {
-			_, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
-			return err, errors.Is(err, natsgo.ErrMsgNotFound)
-		})
+		awaitExpired(r.t, r.js, seq)
 	}
 }
 
@@ -558,10 +554,7 @@ func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 	for i := range 4 {
 		unrelated = append(unrelated, r.publish(stepFPush(fmt.Sprintf("step-f-stale-unrelated-%d", i))))
 	}
-	testwait.Until(t, "broker to expire the saved checkpoint", func() (error, bool) {
-		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, r.floor)
-		return err, errors.Is(err, natsgo.ErrMsgNotFound)
-	})
+	awaitExpired(t, r.js, r.floor)
 	_, stop := r.start()
 	defer stop()
 	r.awaitBound()

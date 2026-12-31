@@ -261,10 +261,10 @@ func (r *ciRig) publish(item contracts.Envelope) uint64 {
 	return ack.Sequence
 }
 
-func (r *ciRig) awaitExpired(seq uint64) {
-	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("message %d to expire", seq), func() (error, bool) {
-		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
+func awaitExpired(t *testing.T, js natsgo.JetStreamContext, seq uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("message %d to expire", seq), func() (error, bool) {
+		_, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		return err, errors.Is(err, natsgo.ErrMsgNotFound)
 	})
 }
