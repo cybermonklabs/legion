@@ -1161,7 +1161,7 @@ While the input is false, a proven daemon may omit the field only under the name
 
 `forwardMergeManualResults`, `false` by default, renders `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on` on the Dispatch container when true.
 While it is false, the merge gate counts a manual check's pass at the commit before a merge of `main` for the merge commit.
-While it is true, such a check has no result at the merge commit until its decider records a new result or a carry.
+While it is true, such a check has no result at the merge commit until its decider records a new result or a carry, and the merge bot does not waive it there, also where it names no branch.
 `clusterOnly` refuses the input because that mode runs no Dispatch.
 
 ### Pod priority and disruption budgets
