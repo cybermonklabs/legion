@@ -3,6 +3,7 @@ title: Dispatch search
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-documents: build
@@ -16,6 +17,7 @@ depends_on:
   dispatch-refs: build
   dispatch-store: build
   dispatch-text: build
+  dispatch-textversions: build
   dispatch-versions: build
   envoy: build
   envoy-listener: build

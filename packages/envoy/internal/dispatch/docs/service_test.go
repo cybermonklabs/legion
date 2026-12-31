@@ -5598,6 +5598,13 @@ func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room strin
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *failingOnceVersionedStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.loads.Add(1) == 1 {
+		return LoadedDocument{}, errors.New("transient load failure")
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 type failingVersionedStore struct {
 	VersionedStore
 	loadErr        error
@@ -5679,6 +5686,20 @@ func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (L
 		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, nil
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s failingVersionedStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.respectContext && ctx.Err() != nil {
+		return LoadedDocument{}, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return LoadedDocument{}, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		doc, err := editDocument(ctx, memoryUpdates([][]byte{s.loadUpdate}), client, maxUpdateItems)
+		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, err
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
 }
 
 func (s failingVersionedStore) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
@@ -5817,7 +5838,10 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 }
 
 func joinedWrite(service *Service, write func(ctx context.Context) error) error {
-	ctx := context.Background()
+	return joinedWriteContext(context.Background(), service, write)
+}
+
+func joinedWriteContext(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the write's transaction: %w", err)
@@ -5931,14 +5955,26 @@ func joinedProjectMark(service *Service, artifactID, markID string, record MarkR
 
 func joinedAcceptSuggestion(service *Service, artifactID, id, replaceWith string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(ctx, artifactID, id, replaceWith, actor)
+		return service.AcceptSuggestion(ctx, artifactID, "", id, replaceWith, actor)
 	})
 }
 
 func joinedRejectSuggestion(service *Service, artifactID, id string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.RejectSuggestion(ctx, artifactID, id, actor)
+		return service.RejectSuggestion(ctx, artifactID, "", id, actor)
 	})
+}
+
+func quoteBlock(ctx context.Context, service *Service, artifactID, quote string) (string, error) {
+	tree, err := service.docTree(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	return pmdoc.BlockIDForRange(tree, r)
 }
 
 func namedVersion(t *testing.T, service *Service, artifactID, summary string, actor model.Actor) (VersionResult, error) {
@@ -6563,6 +6599,56 @@ func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Stor
 	}
 	if versions != wantVersions || events != wantEvents {
 		t.Fatalf("document counts = versions:%d events:%d, want versions:%d events:%d", versions, events, wantVersions, wantEvents)
+	}
+}
+
+func TestTheBlockIDBackfillAndASettlementBothFinish(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	held := anchorCommentOn(t, service, artifactID, "beta")
+
+	editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+	waitForLandedAppends(t, service, artifactID)
+
+	var both sync.WaitGroup
+	both.Add(2)
+	var reports []BlockIDBackfill
+	var backfillErr error
+	go func() {
+		defer both.Done()
+		reports, backfillErr = service.BackfillBlockIDs(context.Background())
+	}()
+	go func() {
+		defer both.Done()
+		settleNow(service, artifactID)
+	}()
+	both.Wait()
+	if backfillErr != nil {
+		t.Fatalf("run the block id backfill beside the settlement: %v", backfillErr)
+	}
+	for _, report := range reports {
+		if report.Err != nil {
+			t.Fatalf("the block id backfill beside the settlement reported %v for document %s", report.Err, report.ArtifactID)
+		}
+	}
+	requireNoSuppressedSlots(t, service, artifactID, "after the backfill and the settlement both finished")
+
+	repaired := persistedProofTree(t, service.store, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(repaired); repairs != 0 {
+		t.Fatalf("the stored document still holds %d repeated block ids", repairs)
+	}
+	if len(repaired.Children) != 3 {
+		t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(repaired.Children))
+	}
+	later := repaired.Children[1].ID()
+	if later == "" || later == held {
+		t.Fatalf("the repair left the marked half holding %q, want an id of its own", later)
+	}
+	if block, _ := anchorBlockAndClear(t, service, "comments", anchoredStageComment); block != later {
+		t.Errorf("after the backfill and the settlement the comment names the block %q, want %q, the half its mark lies in", block, later)
 	}
 }
 

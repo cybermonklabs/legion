@@ -122,9 +122,15 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		changed:  make(chan struct{}),
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
+		inserted: make(map[string]bool),
+		messages: make(map[string]*message),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
+	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.items = r.heldItems()
+	}
+	r.readWriters()
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
@@ -154,6 +160,7 @@ type runner struct {
 	session      *acpclient.Session
 	calls        calls
 	owed         string
+	wantsTask    bool
 	closing      bool
 	turn         *turn
 	queue        []*turn
@@ -163,7 +170,16 @@ type runner struct {
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
+	writers      map[part]written
+	played       part
 	untaken      map[string]bool
+	items        []*item
+	inserted     map[string]bool
+	commands     map[string]bool
+	messages     map[string]*message
+	running      []journal.Held
+	cut          []journal.Held
+	dead         bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -189,6 +205,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.tell(telling) })
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
+	work.Go(func() { r.insert(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -283,6 +300,7 @@ func (r *runner) recover(ctx context.Context) error {
 	} else {
 		r.calls = nil
 	}
+	r.wantsTask = r.journal.WantsTask()
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
@@ -318,10 +336,13 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 
+	capabilities := r.program.Capabilities()
+	capabilities.Session = &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
-		Client:  acp.Implementation{Name: "legion", Version: "1"},
-		Handler: handler{r},
-		Log:     r.log,
+		Client:       acp.Implementation{Name: "legion", Version: "1"},
+		Capabilities: capabilities,
+		Handler:      handler{r},
+		Log:          r.log,
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
@@ -335,7 +356,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
 	opened := journal.Conversation{ID: string(session.ID()), Directory: r.settings.Directory}
-	if known, _ := r.journal.Conversation(); opened != known {
+	known, _ := r.journal.Conversation()
+	opened.New = r.settings.Conversation == "" || known.New && known.ID == opened.ID
+	if opened != known {
 		if err := r.failure(r.journal.SetConversation(opened)); err != nil {
 			return err
 		}
@@ -343,7 +366,8 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
+	r.daemon.Opened(r)
+	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
 	if !r.owes() {
 		r.calls = nil
 	}
@@ -360,7 +384,7 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin("", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
@@ -421,7 +445,7 @@ func (r *runner) announce() {
 	if r.conversation == "" {
 		return
 	}
-	state := State{Conversation: r.conversation}
+	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
 		state.Turn = r.turn.id
 	}

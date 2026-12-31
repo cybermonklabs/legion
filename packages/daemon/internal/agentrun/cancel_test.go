@@ -7,10 +7,13 @@ import (
 	"net"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 type deaf struct{}
@@ -23,6 +26,39 @@ func (deaf) Permission(context.Context, acp.RequestPermissionRequest) (acp.Reque
 
 func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
 	return nil, acp.NewMethodNotFound(method)
+}
+
+func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
+	t.Parallel()
+	kept, err := journal.Open(t.TempDir(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.SetConversation(journal.Conversation{ID: "c-1"}); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.DiscardHandler)
+	r := &runner{
+		life: t.Context(), log: log, journal: kept, changed: make(chan struct{}), messages: make(map[string]*message),
+		hub: acphub.New(t.TempDir(), nil, log), commands: map[string]bool{"compact": true},
+	}
+	r.mu.Lock()
+	if err := r.begin(journal.KindWork, "m-81", []acp.ContentBlock{acp.TextBlock("/compact")}); err != nil {
+		t.Fatal(err)
+	}
+	r.messages["m-81"] = &message{turn: r.turn}
+	if err := kept.Stop(r.turn.id); err != nil {
+		t.Fatal(err)
+	}
+	r.turn.stopped = true
+	r.mu.Unlock()
+	r.prompts.Wait()
+	if r.turn.sent || r.messages["m-81"] != nil {
+		t.Error("a person stopped a turn before its prompt went out, and its message is still held: nobody can offer it again")
+	}
+	if r.ranCommand(r.turn, false) {
+		t.Error("a person stopped a turn before its prompt went out, and its command counts as run")
+	}
 }
 
 func TestLateStopReachesNoLaterTurn(t *testing.T) {

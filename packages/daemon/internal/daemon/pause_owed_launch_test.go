@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func newPauseScopeRig(t *testing.T) *pauseDaemonRig {
@@ -193,10 +194,15 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 		t.Fatal(err)
 	}
 	sup, rt := r.supervisor()
+	onTheClaimsStore(sup, r.st, false)
 	r.pauses.supervisor = sup
-	worker := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer), Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-implementer"}
-	if _, err := r.st.PutClaim(r.ctx, worker); err != nil {
+	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the unrecorded issue's tree: %v", err)
+	}
+	worker, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer),
+		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-implementer"})
+	if err != nil {
 		t.Fatalf("seed the worker's claim: %v", err)
 	}
 	if _, _, err := createPinnedForTest(t, sup, r.ctx, worker); err != nil {

@@ -14,6 +14,8 @@ work=''
 . "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 
@@ -117,7 +119,7 @@ live() {
       UNREADABLE_ROWS_READER_OUT="$work/out/$name.jsonl" \
       UNREADABLE_ROWS_INDEX_OUT="$work/out/$name-index.json" \
       TMPDIR="$work/tmp" \
-      go -C "$tree/packages/envoy" test -tags e2e,testhooks -count=1 -v -run "$run" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$tree/packages/envoy" test $(nats_server_stamp "$tree/packages/envoy") -tags e2e,testhooks -count=1 -v -run "$run" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || status=$?
   for test in "$@"; do
     [[ $test == */* ]] || tests+=("$test")
