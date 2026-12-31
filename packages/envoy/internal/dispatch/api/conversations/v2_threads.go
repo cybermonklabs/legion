@@ -258,6 +258,14 @@ func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment mode
 	})
 }
 
+func readSuggestionDecision(ctx context.Context, q core.Queryer, comment model.Comment) (suggestionDecisionRead, error) {
+	var decision suggestionDecisionRead
+	batch := new(pgx.Batch)
+	queueSuggestionDecision(batch, ctx, comment, &decision)
+	err := q.SendBatch(ctx, batch).Close()
+	return decision, err
+}
+
 func (s *Server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
@@ -423,7 +431,14 @@ func (s *Server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.GoingMutation(r.Context()) == nil && CommentStateUnchanged(comment, sent, actor) {
+	unchanged := false
+	if core.GoingMutation(r.Context()) == nil {
+		if unchanged, err = CommentStateUnchanged(r.Context(), s.Deps.Store.Pool, comment, sent, actor); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if unchanged {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
@@ -456,13 +471,25 @@ func suggestionDecided(comment model.Comment) bool {
 	return current == "accepted" || current == "rejected"
 }
 
-func CommentStateUnchanged(comment model.Comment, sent CommentStateInput, actor model.Actor) bool {
-	present := sent
-	present.State = commentStateOf(comment)
-	if sent.State == "resolved" && suggestionDecided(comment) {
-		present.State = "resolved"
+func CommentStateUnchanged(ctx context.Context, q core.Queryer, comment model.Comment, sent CommentStateInput, actor model.Actor) (bool, error) {
+	if sent.State == "open" && ReopenRefusal(comment) != nil {
+		return false, nil
 	}
-	return apiform.ChangesNothing(sent, present, commentStateSetter(comment), apiform.IdentityOf(actor))
+	present, setter := sent, commentStateSetter(comment)
+	present.State = commentStateOf(comment)
+	if suggestionDecided(comment) {
+		switch sent.State {
+		case "resolved":
+			present.State = "resolved"
+		case present.State:
+			decision, err := readSuggestionDecision(ctx, q, comment)
+			if err != nil {
+				return false, err
+			}
+			setter = apiform.SetBy(apiform.IdentityOf(decision.Actor))
+		}
+	}
+	return apiform.ChangesNothing(sent, present, setter, apiform.IdentityOf(actor)), nil
 }
 
 func CommentStateRefusal(comment model.Comment, state string) error {

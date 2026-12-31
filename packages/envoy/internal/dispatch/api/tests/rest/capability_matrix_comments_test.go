@@ -123,6 +123,42 @@ func TestCapabilityMatrixComments3(t *testing.T) {
 	runCapabilityMatrix(t, "comments")
 }
 
+func TestACheckJudgesAStateACommentHoldsAlreadyAsItsCallDoes(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "browser")
+	accepted := rig.RowID(t, matrixAcceptedID)
+	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+		apitest.SeedExec(t, twin.Database, "another person resolved the accepted suggestion's thread since",
+			`update comments set resolved_by = '{"kind":"user","id":"matrix-resolver"}' where id = $1`, accepted)
+	}
+	route := testserver.TableRoute(t, "PUT /api/v2/comments/{id}/state")
+	for _, row := range []struct {
+		name, id, state string
+		want            apitest.MatrixWant
+	}{
+		{"open on a reply that is open", rig.RowID(t, matrixAnchoredReplyID), "open", apitest.WantDenied("INVALID_COMMENT")},
+		{"open on an open comment of an ask's thread", matrixAskThreadComment, "open", apitest.WantDenied("INVALID_COMMENT")},
+		{"open on an open root", matrixOpenComment, "open", apitest.WantAllowed()},
+		{"accepted from the person who accepted it", accepted, "accepted", apitest.WantAllowed()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"state": row.state})
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+				Route: &route, Path: strings.Replace(route.Pattern, "{id}", row.id, 1), Values: core.StepPathForTest{"id": row.id}, Body: body,
+			})
+			advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step)
+			if advice.Step.Verdict != row.want.Verdict || advice.Step.Code != row.want.Code {
+				t.Errorf("the check answered %+v, want %s", *advice.Step, row.want)
+			}
+			requireAdviceMatchesCall(t, row.name, advice, testserver.ServeRawPairCall(t, rig.Call, rig.class, step))
+		})
+	}
+}
+
 func TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
