@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -139,7 +140,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 	if err != nil {
 		return err
 	}
-	if ended {
+	if ended || taskWaitScopeEnded(snapshot, taskWait) {
 		_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 		return err
 	}
@@ -180,7 +181,8 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 
 func taskWaitNotCurrent(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) error {
 	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
-	if taskWait.EndedAt != nil || !found || attempt.Report != nil || attempt.TaskKey != taskWait.Task || len(attempt.Launches) == 0 {
+	if taskWait.EndedAt != nil || !found || !attempt.Current || attempt.Report != nil || attempt.TaskKey != taskWait.Task ||
+		len(attempt.Launches) == 0 {
 		return nil
 	}
 	launch := attempt.Launches[len(attempt.Launches)-1]
@@ -189,6 +191,13 @@ func taskWaitNotCurrent(snapshot dispatch.WorkflowSnapshot, taskWait report.Task
 	}
 	return wait.Routine(wait.Errorf("task wait %s is not current while its launch %d stands; its deadline waits for it to be current again",
 		taskWait.ID, taskWait.Launch))
+}
+
+func taskWaitScopeEnded(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) bool {
+	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+	return found && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number == taskWait.Launch && launch.ScopeEndedAt != nil
+	})
 }
 
 func (r *outbox) refusedTaskWait(ctx context.Context, issue, id string, client dispatch.TaskWaitClient) error {
