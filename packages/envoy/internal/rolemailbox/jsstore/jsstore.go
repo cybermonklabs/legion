@@ -418,7 +418,7 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 		if err == nil {
 			return copyOf(a)
 		}
-		if !refusedWith(err, nats.JSErrCodeMessageNotFound) {
+		if !bus.LeaderReturnedNoMessage(err) {
 			return rolemailbox.Copy{}, err
 		}
 		listed, err := s.info(ctx, infoRequest{Subjects: subject})

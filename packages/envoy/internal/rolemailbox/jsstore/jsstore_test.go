@@ -500,6 +500,32 @@ func TestACrossedAnswerIsNoAnswer(t *testing.T) {
 	}
 }
 
+// A newer nats-server can answer the read of a message that it cannot load with its store's error, and not
+// with "no message found".
+func TestACopyThatTheStoreFailsToReadIsUnreadableAndNoOutage(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	if err := jsstore.New(direct).Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail")); err != nil {
+		t.Fatal(err)
+	}
+	failing := testnats.AnswerStoreFailure(t, direct)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+ofAB.Name())
+	store := jsstore.New(connect(t, relay.URL()))
+	for _, row := range []struct {
+		id       string
+		failures int
+		want     error
+	}{{"1", 1, nil}, {"1", 2, rolemailbox.ErrUnreadable}, {"2", 1, rolemailbox.ErrGone}} {
+		relay.Misdirect(0, row.failures, failing)
+		got, err := store.Read(testwait.Context(t), mailboxAB+"."+row.id)
+		if !errors.Is(err, row.want) || (err == nil) != (row.want == nil) || (err == nil) != (string(got.Body) == "mail") {
+			t.Errorf("after %d failed reads of %s Read = %q, %v; want the error %v", row.failures, row.id, got.Body, err, row.want)
+		}
+	}
+}
+
 func TestAListThatCountsLessThanItsStreamIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
