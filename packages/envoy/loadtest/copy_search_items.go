@@ -314,8 +314,12 @@ func (mp *copyMultiplier) pauseSearchWordCounts(ctx context.Context) error {
 	return err
 }
 
+// copySearchFileOfItem joins the uploaded file f that a row s of search_items is of.
+const copySearchFileOfItem = `artifacts f on s.kind = 'document' and f.kind = 'file' and f.id::text = s.id`
+
 // writeSearchTerms writes each project's term statistics as the server's full rebuild leaves them,
-// and its word counts, where the database keeps them, as the triggers on search_items would have.
+// and its word counts, where the database keeps them, as the triggers on search_items would have. The
+// rebuild reads no uploaded file, and the triggers count each file that has a row.
 // The server rebuilds a project with one serial statement under a time limit that a tenfold project
 // passes, and from then on takes only the changes since the snapshot it recorded.
 func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logger) error {
@@ -330,11 +334,12 @@ func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logg
 		}
 		statements := []string{
 			`set local work_mem = '1GB'`,
-			`create table ` + copyScratchSchema + `.search_terms as select s.project_key, w.word, count(*)::integer as items
-				from search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
-			`insert into search_term_stats (project_key, lexeme, ndoc) select project_key, word, items from ` + copyScratchSchema + `.search_terms order by 1, 2`,
+			`create table ` + copyScratchSchema + `.search_terms as select s.project_key, w.word, count(*)::integer as items, (count(*) filter (where f.id is null))::integer as rebuilt
+				from search_items s left join ` + copySearchFileOfItem + ` cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
+			`insert into search_term_stats (project_key, lexeme, ndoc) select project_key, word, rebuilt from ` + copyScratchSchema + `.search_terms where rebuilt > 0 order by 1, 2`,
 			`insert into search_term_totals (project_key, items, refreshed_at, snapshot, snapshot_at)
-				select p.key, (select count(*) from search_items s where s.project_key = p.key), now(), pg_current_snapshot(), now() from projects p`,
+				select p.key, coalesce(i.items, 0), now(), pg_current_snapshot(), now() from projects p left join (
+					select s.project_key, count(*) as items from search_items s left join ` + copySearchFileOfItem + ` where f.id is null group by 1) i on i.project_key = p.key`,
 		}
 		if counted {
 			statements = append(statements,
