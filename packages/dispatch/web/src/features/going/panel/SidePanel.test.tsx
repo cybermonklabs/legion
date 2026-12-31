@@ -494,3 +494,33 @@ test("no chip shows for the run the open panel shows, and the chip comes back on
     shell.restore();
   }
 });
+
+test("the panel's title is the conversation's first question, also after a follow-up and a reload", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  const title = () => within(panel()).getAllByRole("heading", { level: 2 })[0];
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    expect(title()?.textContent).toBe(ASKED);
+    await followUp(first, "which waits longest");
+    expect(title()?.textContent).toBe(ASKED);
+    expect(title()?.getAttribute("title")).toBe(ASKED);
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    tab: stored,
+  });
+  try {
+    await flush();
+    expect(title()?.textContent).toBe(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
