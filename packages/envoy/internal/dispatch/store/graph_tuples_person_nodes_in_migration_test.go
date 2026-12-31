@@ -18,6 +18,7 @@ func TestThePersonNodesInIndexBuildHoldsOffNoWriteOfGraphTuples(t *testing.T) {
 		seed: []string{
 			tie("comment-1", "delivered_to", "session", "session-1"),
 			tie("comment-1", "authored_by", "person", "alice"),
+			tie("comment-1", "alias_of", "person", "alice"),
 		},
 		older:  []string{tie("comment-2", "delivered_to", "session", "session-1")},
 		beside: tie("comment-3", "authored_by", "person", "alice"),

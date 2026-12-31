@@ -37,8 +37,6 @@ func newTiedPerson(t *testing.T, sessions, deliveries, written int) tiedPerson {
 	apitest.SeedExec(t, database, "the person", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('person', 'bob', 'person', 'project', 'live', '{}', now(), '{"kind":"user","id":"bob"}', 0) on conflict (kind, id) do nothing`)
-	apitest.SeedExec(t, database, "the sessions' owner", `
-		insert into session_owners (session_id, login) select 'tied-' || n, 'bob' from generate_series(1, $1::int) n`, sessions)
 	person := tiedPerson{handler: handler, database: database, recorder: recorder, comments: sessions*deliveries + written}
 	apitest.SeedExec(t, database, "the comments", `
 		insert into comments (id, issue_key, author, body)
@@ -115,8 +113,8 @@ func TestThePersonNodesVisitNoRepeatedTie(t *testing.T) {
 	}
 }
 
-// TestThePersonNodesReadTheirTiesFromOneIndex holds the deliveries to a person's sessions and what
-// they wrote to graph_tuples_person_nodes_in alone, with no visit to the table, in the plan
+// TestThePersonNodesReadTheirTiesFromOneIndex holds a person's sessions, the deliveries to them and
+// what the person wrote to graph_tuples_person_nodes_in alone, with no visit to the table, in the plan
 // that PostgreSQL makes under the server's own settings: a visit for each of them is most of what the
 // longest list costs from disk. Without the index each is visited, which is the test's control.
 func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
@@ -149,8 +147,8 @@ func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
 
 	readers := []string{"alice", "carol"}
 	for _, reader := range readers {
-		if indexed, visited, plans := read(reader); indexed < float64(person.comments) || visited > sessions {
-			t.Errorf("%s's list reads %.0f ties from %s and visits %.0f in the table, want each of the %d deliveries and comments from the index and at most the newest tie of each of the %d sessions from the table:%s",
+		if indexed, visited, plans := read(reader); indexed < float64(person.comments+sessions) || visited > 0 {
+			t.Errorf("%s's list reads %.0f ties from %s and visits %.0f in the table, want each of the %d deliveries and comments and the newest tie of each of the %d sessions from the index alone:%s",
 				reader, indexed, index, visited, person.comments, sessions, plans)
 		}
 	}

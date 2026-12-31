@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -18,7 +19,7 @@ import (
 func VacuumUntilAllVisible(t testing.TB, database *store.Store, table string) {
 	t.Helper()
 	testwait.Until(t, "every page of "+table+" all-visible", func() (string, bool) {
-		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) `+pgx.Identifier{table}.Sanitize()); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) `+pgx.Identifier{table}.Sanitize()); err != nil {
 			t.Fatalf("vacuum %s: %v", table, err)
 		}
 		var pages, visible int

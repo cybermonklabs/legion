@@ -1642,7 +1642,7 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 		requiredGraphIndex: requiredGraphIndex{
 			name: "graph_tuples_person_nodes_in", table: "graph_tuples",
 			keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
-			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind = 'authored_by')",
+			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
 		},
 		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
 	},

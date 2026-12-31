@@ -43,30 +43,31 @@ type PersonNodes struct {
 	Offset int          `json:"offset"`
 }
 
+var personNodeProof = `t.to_kind = '` + graphstore.KindPerson + `' and t.to_id = $1
+			  and t.kind = '` + graphstore.TupleAliasOf + `' and t.from_kind = '` + graphstore.KindSession + `'`
+
 var personNodeTies = `
-	with delivered as (
-		` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.to_id as session, t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
-			  and t.to_id = any(array(select session_id from session_owners where login = $1))`) + `
-	), strangers as (
-		select reached.session
-		from (select distinct session from delivered) reached
-		where not exists (
-			select 1 from (
-				select t.to_kind, t.to_id, t.asserted from graph_tuples t
-				where t.from_kind = '` + graphstore.KindSession + `' and t.from_id = reached.session and t.kind = '` + graphstore.TupleAliasOf + `'
-				  and t.to_kind <> '` + graphstore.KindValue + `' and (t.to_kind, t.to_id) >= ('` + graphstore.KindPerson + `', $1)
-				order by t.to_kind, t.to_id, t.seq desc limit 1
-			) newest
-			where newest.to_kind = '` + graphstore.KindPerson + `' and newest.to_id = $1 and newest.asserted)
+	with recursive sessions(session, asserted) as (
+		(select t.from_id, t.asserted from graph_tuples t
+		where ` + personNodeProof + `
+		order by t.from_id, t.seq desc limit 1)
+		union all
+		select later.from_id, later.asserted from sessions cross join lateral (
+			select t.from_id, t.asserted from graph_tuples t
+			where ` + personNodeProof + ` and t.from_id > sessions.session
+			order by t.from_id, t.seq desc limit 1
+		) later
 	), ties as (
 		select from_kind, from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation from (
 			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
 		) current where asserted
 		union all
-		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from delivered
-		where asserted and session not in (select session from strangers)
+		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
+			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
+			  and t.to_id = any(array(select session from sessions where asserted))`) + `
+		) current where asserted
 	)`
 
 const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
@@ -145,7 +146,7 @@ func personNodesShowing(hides bool) string {
 			where (coalesce(issue_key, ''), coalesce(artifact_id::text, '')) not in (
 				select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from places where listed is not true)
 			order by created_at desc, id desc
-			limit $3::bigint + $4::bigint)
+			limit $3::bigint + least($4::bigint, 9223372036854775807 - $3::bigint))
 			union all
 			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
 		) listed

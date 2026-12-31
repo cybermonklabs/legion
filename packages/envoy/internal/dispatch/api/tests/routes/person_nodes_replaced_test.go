@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -337,12 +338,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			select 'session', session, 'alias_of', 'person', 'bob', @base, @bob, 0, false from unnest(array['replaced-former', 'replaced-back']) session`},
 		{"one that is the person's again", tuples + `values ('session', 'replaced-back', 'alias_of', 'person', 'bob', @base, @bob, 0, true)`},
 		{"one that proved another person since", tuples + `values ('session', 'replaced-moved', 'alias_of', 'person', 'alice', @base, @alice, 0, true)`},
-		{"whose token each session proved, also of one that wrote nothing and of one that came back to the person", `
-			insert into session_owners (session_id, login, first_at)
-			select session, login, @base + place * interval '1 minute'
-			from (values ('replaced-one', 'bob', 1), ('replaced-two', 'bob', 1), ('replaced-former', 'bob', 1),
-				('replaced-back', 'bob', 1), ('replaced-back', 'alice', 2), ('replaced-back', 'bob', 3), ('replaced-silent', 'bob', 1),
-				('replaced-moved', 'bob', 1), ('replaced-moved', 'alice', 2), ('replaced-other', 'alice', 1), ('replaced-franks', 'frank', 1)) held (session, login, place)`},
+		{"the owner row of a session that states no tie", `insert into session_owners (session_id, login) values ('replaced-silent', 'bob')`},
 		{"the deliveries", tuples + `
 			select 'comment', (` + comment + `)::text, 'delivered_to', 'session', session, @base, @bob, 0, true
 			from @comments cross join (values ('replaced-one', 3, 0), ('replaced-two', 6, 0), ('replaced-former', 3, 1), ('replaced-back', 27, 1),
@@ -448,20 +444,19 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	}
 
 	seen := map[string]bool{}
-	compare := func(readers, persons []string) map[string]int {
+	compare := func(readers, persons []string, pages bool) map[string]int {
 		t.Helper()
 		totals := map[string]int{}
 		for _, reader := range readers {
 			for _, person := range persons {
 				lists := []string{"/api/v1/people/" + person + "/nodes?", "/api/v2/nodes?person=" + person + "&"}
-				if person == "bob" {
+				if person == "bob" && pages {
 					for _, projects := range []string{"project=" + replacedOpenProject, "project=" + replacedHiddenProject,
 						"project=" + replacedOpenProject + "&project=" + replacedHiddenProject, "project=NONE"} {
 						lists = append(lists, lists[1]+projects+"&")
 					}
 				}
 				for _, list := range lists {
-					same(reader, list+"limit=200", true)
 					whole := same(reader, list+"limit=200", false)
 					if whole.Code != http.StatusOK {
 						seen[fmt.Sprintf("%s reads %s: %d", reader, person, whole.Code)] = true
@@ -483,9 +478,20 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 						seen["on an issue"] = seen["on an issue"] || strings.HasPrefix(row.Href, "/issues/") && row.Kind == graphstore.KindComment
 						seen["edited"], seen["deleted"] = seen["edited"] || row.EditedAt != nil, seen["deleted"] || row.DeletedBy != nil
 					}
+					if !pages {
+						continue
+					}
+					same(reader, list+"limit=200", true)
 					for _, offset := range slices.Compact([]int{0, max(read.Total-1, 0), read.Total, read.Total + 1}) {
 						same(reader, fmt.Sprintf("%slimit=20&offset=%d", list, offset), false)
 					}
+				}
+			}
+		}
+		if pages {
+			for _, list := range []string{"/api/v1/people/bob/nodes?", "/api/v2/nodes?person=bob&"} {
+				if last := same("carol", fmt.Sprintf("%slimit=20&offset=%d", list, math.MaxInt), false); last.Code != http.StatusOK {
+					t.Errorf("GET %s at the largest offset: status=%d, want an empty page", list, last.Code)
 				}
 			}
 		}
@@ -494,9 +500,9 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	const bobs, daves, franks = " /api/v1/people/bob/nodes?", " /api/v1/people/dave/nodes?", " /api/v1/people/frank/nodes?"
 	readers, everyone := []string{"alice", "carol", "bob"}, []string{"bob", "dave", "erin", "frank", "nobody-at-all"}
 
-	public := compare(readers, everyone)
+	public := compare(readers, everyone, true)
 	apitest.SeedExec(t, rig.Database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, replacedHiddenProject)
-	private := compare(readers, everyone)
+	private := compare(readers, everyone, true)
 	if public["alice"+bobs] <= 20 || private["alice"+bobs] != public["alice"+bobs] || private["carol"+bobs] >= public["carol"+bobs] {
 		t.Errorf("alice and carol read %d and %d of bob's nodes while no project is private, and %d and %d once carol may not see %s; want more than one page, and fewer afterwards for carol alone",
 			public["alice"+bobs], public["carol"+bobs], private["alice"+bobs], private["carol"+bobs], replacedHiddenProject)
@@ -532,7 +538,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	proof.Person, proof.Projects = "bob", []string{replacedOpenProject}
 	rig.Broker.Says(token, proof)
 
-	before := compare(readers, []string{"bob"})
+	before := compare(readers, []string{"bob"}, false)
 	for _, write := range []struct {
 		what string
 		make func()
@@ -546,7 +552,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		}},
 	} {
 		write.make()
-		after := compare(readers, []string{"bob"})
+		after := compare(readers, []string{"bob"}, false)
 		for _, reader := range readers {
 			if after[reader+bobs] <= before[reader+bobs] {
 				t.Errorf("%s reads %d of bob's nodes after %s, as before it (%d), so the comparison does not cover that write",
