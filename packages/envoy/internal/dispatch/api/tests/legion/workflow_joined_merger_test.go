@@ -153,9 +153,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				runnerCIJob   = "runner-unit"
 				runnerCIRun   = 901
 			)
-			// GitHub's reads of Repo and of each reported pull answer the harness's ids
-			// (mergewindowtest.RepositoryID, which testPullIDs gives Repo), so the project
-			// records Repo's id and each report confirms its pull as production does.
 			for _, pull := range []int{joinPull, apiPull, runnerPull} {
 				f.ServeTaskPullIdentity(repo, pull)
 			}
@@ -275,7 +272,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			var planMarkdown, planID, planArtifact string
 			currentWorkflow := func() workflowstore.TaskWorkflow {
 				t.Helper()
-				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+				return f.HeldWorkflow(t, contract)
 			}
 			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
 			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
@@ -449,8 +446,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
 				settle("publish the pending runner check")
 				requireRunnerCI("no", core.CiCaseNotCompletedForTest)
-				// R7: applicable non-CI checks decide a testing task's pass. The runner's only check is
-				// its CI, so the tester's pass stands while that CI still runs.
 				runnerCheck = run(runnerCheckTask, f.Worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
 				f.RequireStoredDecision(t, runnerCheck.ID, "pass")
 			} else if ci != nil {
@@ -820,8 +815,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				second := recordPass("An independent rerun passed.")
 				readSink("with the replacement Verification pass", nil)
 				assertCarries("with the replacement Verification pass", joinHead, tc.wantCarries, wantReceipts)
-				// The sink's checks hold its merger until the check settler publishes them (R14). The
-				// server runs the settler on each owed mark; this fixture runs it here.
 				settle("publish the replacement Verification pass")
 				assertMergers("with the replacement Verification pass", 1)
 				clearMarks("before retracting the replacement pass")
@@ -931,8 +924,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			currentRunnerBaseComparisons := transport.Comparisons(currentBase, runnerHead)
 			switch {
 			case tc.pendingTester:
-				// The runner CI's completion leaves the tester's pass as it was (R7). Its mark
-				// publishes the CI result, and the same settlement verifies the joined sink.
 				clearMarks("before the runner CI completion")
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "completed", "success", apitest.CiRunCompletedAt)
 				if before := dueMarks(); len(before) != 1 {
@@ -972,8 +963,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 			}
 			if !settleWithoutBot && verificationArtifact != "" {
-				// The sink's Verification check holds its merger until the check settler, which the
-				// server runs on the marks the recorded pass left, publishes the pass (R14).
 				assertMergers("before the check settler publishes the Verification pass", 0)
 				settle("publish the Verification pass of the joined sink")
 			}
@@ -1319,13 +1308,14 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if want != http.StatusOK {
 						return
 					}
+					contract.Hold(t, launchConfirm, response)
 					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
 						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
 						t.Fatalf("the merger's launch %d has placement %+v, want #%d at %s", number, confirmed.Placement, pull, head)
 					}
 				}
 				if tc.relaunchMerger {
-					slots := f.Workflow(t).Tasks
+					slots := currentWorkflow().Tasks
 					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
 					if at < 0 {
 						t.Fatalf("the joined sink at %s has no ready merger: %+v", joinHead, slots)
@@ -1384,13 +1374,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					if tc.relaunchMerger {
 						settle("publish the checks of the forward merge for the merger")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
+						if !apitest.TaskSlotIn(t, currentWorkflow(), merger.ID).LaunchReady {
 							t.Fatalf("the merger cannot launch at the forward merge %s on the joined approval", next)
 						}
 						apitest.WantStatus(t, "the daemon retires the merger's launch 1 at a handoff", f.Call(t, http.MethodDelete,
 							"/runs/"+mergerAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
 						settle("retire the merger's launch 1")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
+						if !apitest.TaskSlotIn(t, currentWorkflow(), merger.ID).LaunchReady {
 							t.Fatalf("the merger cannot launch at the forward merge %s after its launch 1 retired", next)
 						}
 						launchMerger(2, joinPull, joinHead, http.StatusConflict)

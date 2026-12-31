@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/store"
@@ -46,9 +47,9 @@ type passRig struct {
 	sends    *clocktest.Fake
 }
 
-func newPassRig(t *testing.T) *passRig {
+func newPassRig(t *testing.T, options ...bus.ConnectOption) *passRig {
 	t.Helper()
-	return newPassRigOf(t, rolePassMaxInFlight)
+	return newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{connect: options})
 }
 
 func newPassRigOf(t *testing.T, slots int) *passRig {
@@ -80,6 +81,8 @@ func passSession(sessionID string, projects ...string) native.VerifiedDelegatedC
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID,
 		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: slices.Sorted(slices.Values(projects)), OnBehalfOf: "person:outside@example.com"}}
 }
+
+const passDispatchSends = "envoy.roles.v1.send.dispatch.example-dispatch"
 
 func passDispatch() native.VerifiedDelegatedCaller {
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "example-dispatch",
@@ -129,6 +132,10 @@ func (r *passRig) ask(ctx context.Context, request []byte) (passedAs, error) {
 	if err != nil {
 		return passedAs{}, err
 	}
+	return readPassAnswer(reply)
+}
+
+func readPassAnswer(reply *natsgo.Msg) (passedAs, error) {
 	answer, err := native.DecodeRolePassAnswer(reply.Data)
 	if err != nil {
 		return passedAs{}, fmt.Errorf("decode the pass answer %s: %w", reply.Data, err)
@@ -237,6 +244,13 @@ func (a passedAs) require(t *testing.T, what string, status int) passedAs {
 		t.Fatalf("%s answered %d %s, want %d", what, a.status, a.body, status)
 	}
 	return a
+}
+
+func (a passedAs) requireCode(t *testing.T, what, code string) {
+	t.Helper()
+	if a.require(t, what, http.StatusServiceUnavailable); a.refusal.Code != code || !listenerwire.IsCode(code) {
+		t.Fatalf("%s answered %d %s, want the code %s, which listenerwire knows", what, a.status, a.body, code)
+	}
 }
 
 func (a passedAs) requireOwnRepeat(t *testing.T, what, eventID string) {
@@ -427,6 +441,25 @@ func (r *passRig) released(t *testing.T, sessionID, role string) {
 	if holder, err := r.deps.registry.RoleHolder(role); err != nil || holder != "" {
 		t.Fatalf("%s is still held by %q (%v)", role, holder, err)
 	}
+}
+
+func (r *passRig) holderReads(t *testing.T) (everything func()) {
+	t.Helper()
+	startSessionStandIn(t, r.url, passHolder, answerDone)
+	return func() {
+		t.Helper()
+		sent := r.stored(t, contracts.LegacyAgentSubject(passHolder))
+		awaitAcked(t, r.deps.consumers.consumers, passHolder, sent[len(sent)-1].Sequence)
+	}
+}
+
+func (r *passRig) forgetsItsForwards(t *testing.T) {
+	t.Helper()
+	delivery := *r.deps.delivery
+	delivery.dedupeCache, delivery.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
+	t.Cleanup(delivery.dedupeCache.Stop)
+	t.Cleanup(delivery.attemptCache.Stop)
+	r.deps.delivery = &delivery
 }
 
 func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs, outcome requestOutcome, counted sendOutcome) {

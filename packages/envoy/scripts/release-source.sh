@@ -49,6 +49,8 @@ download() {
     ((status)) || return 0
     if ((status == 124 || status == 137)); then cause="its limit is ${limited[2]} s"; else cause="exit $status"; fi
     echo "dispatch_release_source: $commit: try $try of 3 ended after $((SECONDS - began)) s ($cause): $step" >&2
+    # A full disk can also swallow the cause: the Go downloader writes go's errors to a file there first.
+    echo "dispatch_release_source: its disk: $(df -Ph -- "$work" | awk 'NR == 2 { print $4 " free of " $2 " at " $6 }'), $(df -Pi -- "$work" | awk 'NR == 2 { print $5 }') of its inodes used" >&2
     ((try == 3)) || sleep "$((try * 5))"
   done
   return 1
@@ -72,8 +74,10 @@ install() {
     bun "$optional_check" "$work/src"
 }
 
+# The downloader moves its cache into goproxy, which fails on what a failed try left there.
 modules() {
-  fresh_tree && "${limited[@]}" bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
+  fresh_tree && rm -rf -- "$out/goproxy" &&
+    "${limited[@]}" bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
 }
 
 # Fetching history into the shallow repository can break Git's repack of its partial clone.
@@ -84,10 +88,14 @@ download "fetch main's history" fetch history --filter=tree:0 "$remote" refs/hea
 "$git" -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
   { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest release that a pin may name" >&2; exit 1; }
 "$git" -C "$work/repo" archive --format=tar "$commit" >"$out/source.tar"
+# Bazel's sandbox can lie on a memory disk, which holds the whole work directory until the action
+# ends: each part goes as soon as no later step reads it.
+rm -rf -- "$work/repo" "$work/history"
 
 filters=(--filter '!./packages/pi-envoy' --filter '!./plugins/pi-dispatch' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
 filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
 download "install the locked Bun packages" install
 bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
+rm -rf -- "$work/bun-cache"
 download "download the Go modules" modules
