@@ -39,8 +39,9 @@ func (b *Bot) judgedLandingAllowed(repo string) bool {
 // rulesetCutOver). The landing's guard asks it after the merge call's grant is taken and before
 // each merge-bot post and each merge (captureLandingGuard), so only a step that is about to write
 // reads the rules. Each ask reads them again: a change after the first post of a landing (a
-// cutover rolled back) stops the next post and the merge. A read GitHub answers 304 costs no rate
-// limit.
+// cutover rolled back) stops the next post and the merge. After a read that failed, an ask before
+// the retry time that failure stored takes the failure and sends no request (readRules). A read
+// GitHub answers 304 costs no rate limit.
 func (b *Bot) landingRulesCurrent(ctx context.Context, repo string, seen evaluated) bool {
 	rules, current := b.currentRules(ctx, repo, seen)
 	return current && rulesetCutOver(rules)
