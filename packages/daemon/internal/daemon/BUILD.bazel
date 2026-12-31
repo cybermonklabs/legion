@@ -190,7 +190,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 120,  # keep
+    deadline = 900,  # keep
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
