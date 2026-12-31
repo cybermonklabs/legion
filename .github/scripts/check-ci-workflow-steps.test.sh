@@ -235,7 +235,7 @@ echo "case: BUILD_SERVICE_TAILNET in the two tailnet steps passes, and anywhere 
 read_step='      - name: Read the build service'"'"'s private network
         env:
           BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
-        run: echo read'
+        run: '"'"'[[ -z $BUILD_SERVICE ]] || echo read'"'"
 join_step='      - name: Join the build service'"'"'s private network
         uses: tailscale/github-action@0
         with:
@@ -257,6 +257,14 @@ check "names ci.yaml's step" "$(contains "$out" \
   "::error::.github/workflows/ci.yaml: job ci's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
 check "names main-cache.yaml's step" "$(contains "$out" \
   "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+ungated_read_step=${read_step/"[[ -z \$BUILD_SERVICE ]] || "/}
+run_check "$(pair tailnet-ungated "${ci_joining/"$read_step"/"$ungated_read_step"}" \
+  "${cache_joining/"$read_step"/"$ungated_read_step"}")"
+check "a read step without the BUILD_SERVICE gate fails" "$(is "$status" 1)"
+check "names ci.yaml's read step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Read the build service's private network runs without the BUILD_SERVICE gate")"
+check "names main-cache.yaml's read step" "$(contains "$out" \
+  "::error::.github/workflows/main-cache.yaml: job main-cache's step Read the build service's private network runs without the BUILD_SERVICE gate")"
 lower_build_step='      - name: Build and test
         env:
           NETWORK_CONFIG: ${{ secrets.build_service_tailnet }}

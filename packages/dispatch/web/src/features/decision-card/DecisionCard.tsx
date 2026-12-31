@@ -11,12 +11,9 @@ import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   decisionUnsureText,
-  focusBorder,
   pageFailedText,
-  pageHairBorder,
   pageKindBullet,
   pageKindTag,
-  pagePaperBg,
   pageWordsText,
   primaryButton,
   textMutedOnSelectedCard,
@@ -58,7 +55,6 @@ import {
 const TONES = {
   main: {
     failed: dangerText,
-    field: undefined,
     filled: primaryButton,
     ink: textPrimaryOnSurface,
     level: decisionUnsureText,
@@ -70,7 +66,6 @@ const TONES = {
   },
   page: {
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
     filled: PAGE_LOOKS.primary,
     ink: pageInkText,
     level: pageQuietText,
@@ -563,14 +558,13 @@ function ChangeForm({
       </blockquote>
       <MentionField
         body={body}
-        fieldClassName={tones.field}
         held={change.pending}
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
         onChange={(next) => onBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {change.error === null ? null : (

@@ -23,7 +23,9 @@ CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep${{ env.LEGION_REPORT_SUFFIX }}", "bazel-bep-${{ matrix.part }}"
 TAILNET_SECRET = "BUILD_SERVICE_TAILNET"
-TAILNET_STEPS = {"Read the build service's private network", "Join the build service's private network"}
+READ_STEP, JOIN_STEP = "Read the build service's private network", "Join the build service's private network"
+TAILNET_STEPS = {READ_STEP, JOIN_STEP}
+TAILNET_GATE = "[[ -z $BUILD_SERVICE ]] || "
 
 
 def job_settings(path, job):
@@ -98,6 +100,8 @@ for path in (CI, MAIN_CACHE):
         for step in settings.get("steps") or []:
             if TAILNET_SECRET in str(step).upper() and step.get("name") not in TAILNET_STEPS:
                 problems.append(f"{path}: job {job}'s step {label(step)} names {TAILNET_SECRET}, which Bazel would publish")
+            if step.get("name") == READ_STEP and not str(step.get("run") or "").startswith(TAILNET_GATE):
+                problems.append(f"{path}: job {job}'s step {label(step)} runs without the BUILD_SERVICE gate, so a run that cannot sign in would join the private network")
         if TAILNET_SECRET in str({key: value for key, value in settings.items() if key != "steps"}).upper():
             problems.append(f"{path}: job {job} names {TAILNET_SECRET} outside its steps, which Bazel would publish")
     if TAILNET_SECRET in str({key: value for key, value in doc.items() if key != "jobs"}).upper():
