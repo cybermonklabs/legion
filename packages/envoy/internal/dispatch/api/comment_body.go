@@ -116,7 +116,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.AnswerNotModified(w, r, answer.etag()) {
+	if core.AnswerTagNotModified(w, r, answer.etag()) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

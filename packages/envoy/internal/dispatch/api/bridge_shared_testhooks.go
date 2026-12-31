@@ -821,6 +821,8 @@ func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Heartbeat
 
 var ServerHeldByTheHiddenTargetCheckForTest = (*server).heldByTheHiddenTargetCheck
 
+var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
+
 var ServerHorizonForTest = (*server).Horizon
 
 func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
