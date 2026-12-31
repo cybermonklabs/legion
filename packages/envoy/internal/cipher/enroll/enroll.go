@@ -1125,6 +1125,27 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 	return claims, nil
 }
 
+// renewHoldTimeout bounds the calls a managed Pod's renewal makes while it holds the enrollment's
+// row: they run under a context that ends this long after the row-lock SELECT returns.
+const renewHoldTimeout = 5 * time.Second
+
+// renewRowLifetime is the transaction_timeout a managed Pod's renewal sets right after its row-lock
+// SELECT returns, first setting it to 0 so that a timer a default started with the transaction is
+// replaced, not kept. PostgreSQL, from version 17, starts the timer when the setting changes inside
+// the transaction, and when it runs out ends the session, which rolls the transaction back, also
+// while the transaction waits for its client. So the row is held at most this long after that
+// statement starts the timer, plus the time before it: the rest of the row-lock SELECT and the
+// round trip of that statement, which this code does not bound. A COMMIT already begun is the one
+// exception, since COMMIT stops the timer. It is a second more than renewHoldTimeout, which leaves
+// a check that meets its context time to commit. Other renewals set no limit; cipherd refuses
+// BROKER_MANAGED_PERSON_PODS on a database older than PostgreSQL 17.
+const renewRowLifetime = renewHoldTimeout + time.Second
+
+// Renew extends the live lease of the enrollment id. For a managed Pod it makes every write the
+// renewal makes before it checks the Pod against its worker's guard, reading through the
+// renewal's own transaction, so only COMMIT follows the check that decides; a refusal rolls the
+// writes back and leaves the lease and the token ratchet as they were. For a managed Pod, the part
+// that holds the enrollment's row is bounded as renewRowLifetime says.
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
 	withToken := podToken != ""
 	var claims identity.PodClaims
@@ -1141,12 +1162,10 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		if err != nil {
 			return Renewal{}, err
 		}
-		if managed.recipient != nil {
-			_, podErr = s.checkManagedRecipient(ctx, podToken, claims, managed.issuer, managed.subject, managed.operator, managed.uid, managed.recipient)
-		} else if s.Persons.Rostered(claims.Issuer, claims.Subject) {
+		if managed.recipient == nil && s.Persons.Rostered(claims.Issuer, claims.Subject) {
 			podOwner, podErr = s.Persons.PersonOfOrdinaryPod(ctx, podToken, claims)
 			podChecked = true
-		} else {
+		} else if managed.recipient == nil {
 			podErr = s.Persons.RequireOrdinaryPod(ctx, podToken, claims)
 		}
 	}
@@ -1167,13 +1186,22 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			c.operator, c.service, c.subject, c.revoked_at is null and c.expires_at > now(), e.issuer, e.managed_recipient,
 			coalesce(e.legacy_pod_created_at, e.created_at)
 		from enrollments e join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id).
+		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for no key update of e`, id).
 		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject, &credLive, &issuer, &recipient, &existed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Renewal{}, ErrNotLive
 	}
 	if err != nil {
 		return Renewal{}, err
+	}
+	hold := ctx
+	if recipient != nil {
+		var cancel context.CancelFunc
+		hold, cancel = context.WithTimeout(ctx, renewHoldTimeout)
+		defer cancel()
+		if _, err := tx.Exec(hold, `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true)`, fmt.Sprintf("%dms", renewRowLifetime.Milliseconds())); err != nil {
+			return Renewal{}, err
+		}
 	}
 	if kind == "pod" && recipient == nil {
 		if _, err := s.legacyOwnerDeadline(issuer, cred.Service, subject, existed); err != nil {
@@ -1195,7 +1223,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	case kind == "pod" && s.podPersonLogin(cred):
 		return Renewal{}, fmt.Errorf("%w: a person's pod renews only with its token, which the broker shows the cluster", ErrPodTokenRequired)
 	case kind == "pod":
-		ratcheted, err := podTokenRatcheted(ctx, tx, renewal.RuntimeID)
+		ratcheted, err := podTokenRatcheted(hold, tx, renewal.RuntimeID)
 		if err != nil {
 			return Renewal{}, err
 		}
@@ -1211,9 +1239,6 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		if !s.matchesManagedRecipient(claims, issuer, subject, operator, renewal.RuntimeID, recipient) {
 			return Renewal{}, podperson.ErrManagedPodUnverified
 		}
-		if podErr != nil {
-			return Renewal{}, podErr
-		}
 	} else if kind == "pod" && s.podPersonLogin(cred) {
 		switch {
 		case !podChecked || (issuer != nil && claims.Issuer != s.issuerName(issuer)):
@@ -1227,12 +1252,17 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		return Renewal{}, podErr
 	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
-	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
+	if _, err := tx.Exec(hold, `update enrollments set lease_expires_at=$2,
 		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
 		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
 		return Renewal{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if recipient != nil {
+		if _, err := s.checkManagedRecipient(oauthstore.WithTx(hold, tx), podToken, claims, issuer, subject, operator, renewal.RuntimeID, recipient); err != nil {
+			return Renewal{}, err
+		}
+	}
+	if err := tx.Commit(hold); err != nil {
 		return Renewal{}, err
 	}
 	return renewal, nil

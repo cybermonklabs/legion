@@ -347,6 +347,9 @@ _MANAGED_PERSON_POD_TESTS = [
     "TestEngineeringRolePodEnrollment",
     "TestManagedPersonPodDistinguishesDirectAndPlacedLaunches",
     "TestManagedPersonPodNeedsWorkerProtection",
+    "TestManagedPersonPodSettingsNeedPostgreSQL17",
+    "TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait",
+    "TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls",
     "TestManagedPersonPodRechecksCredentialDeliveryAndRenewal",
     "TestManagedPersonPodOwnerRequiresCurrentVerifiedSignIn",
     "TestManagedPersonPodAirlockRechecksCachedAndRemintedValues",
@@ -512,6 +515,8 @@ go_test(
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
+        "//bazel/postgres:bin_postgres16",  # keep
+        "//bazel/postgres:postgres16",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
@@ -519,7 +524,10 @@ go_test(
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+        "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
+    },  # keep
     services = ["postgres"],  # keep
     shards = 12,  # keep
     tags = ["cpu:2"],  # keep

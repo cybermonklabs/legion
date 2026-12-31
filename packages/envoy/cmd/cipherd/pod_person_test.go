@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
@@ -13,14 +15,17 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -34,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -172,6 +178,426 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 		"enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir)
 	if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "MANAGED_POD_UNVERIFIED") {
 		t.Fatalf("enroll without worker protection exited %d, stdout %q, stderr %q; want MANAGED_POD_UNVERIFIED and no enrollment", code, stdout, stderr)
+	}
+}
+
+// TestManagedPersonPodSettingsNeedPostgreSQL17: with BROKER_MANAGED_PERSON_PODS set, the broker
+// must refuse to start on a PostgreSQL 16 database, naming the setting and the server_version_num
+// the database reports, and must serve on the PostgreSQL 18 test database. With that setting
+// empty, it must serve on the PostgreSQL 16 database too.
+func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		database func(t *testing.T) string
+		below17  bool
+		managed  bool
+	}{
+		{"PostgreSQL 16 with managed settings", startPostgres16, true, true},
+		{"PostgreSQL 16 without managed settings", startPostgres16, true, false},
+		{"PostgreSQL 18 with managed settings", func(t *testing.T) string { return storetest.URL(t) }, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			databaseURL := row.database(t)
+			var version int
+			if err := connectToBroker(t, databaseURL).QueryRow(t.Context(), `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
+				t.Fatalf("read the server_version_num of the %s database: %v", row.name, err)
+			}
+			if (version < 170000) != row.below17 {
+				t.Fatalf("the %s database reports server_version_num %d; want it below 170000 exactly when the row names PostgreSQL 16", row.name, version)
+			}
+			refused := row.below17 && row.managed
+			issuer := oidctest.New(t)
+			issuer.PublishKey(t, "worker-key")
+			google := startFakeGoogle(t)
+			workerAPI := podpersontest.New().Serve(t, requesterMintedToken)
+			worker := podperson.ManagedSettings{
+				API: workerAPI, Audience: personPodAudience, Namespaces: []string{"engineering"},
+				NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+				LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+			}
+			for _, name := range []string{"launch", "session", "streams"} {
+				worker.Protection = append(worker.Protection, podperson.ProtectionPin{
+					Policy:  podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 2},
+					Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 2},
+				})
+			}
+			settings, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: worker})
+			if err != nil {
+				t.Fatal(err)
+			}
+			binary, giveUp := brokerGivingUp(t)
+			env := []string{
+				giveUp,
+				"BROKER_DATABASE_URL=" + databaseURL,
+				"BROKER_LISTEN_ADDR=127.0.0.1:0",
+				"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+				"BROKER_SECRETS_STORE=memory",
+				"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
+				"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
+				"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+				"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+				"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
+				"BROKER_PERSON_POD_API=" + workerAPI,
+				"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
+				"BROKER_PERSON_DOMAIN=example.com",
+				"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
+				"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+			}
+			if row.managed {
+				env = append(env, "BROKER_MANAGED_PERSON_PODS="+string(settings))
+			} else {
+				env = append(env, "BROKER_MANAGED_PERSON_PODS=")
+			}
+			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(env, google.env()...)})
+			testwait.Until(t, "the broker to refuse its settings or begin serving", func() (string, bool) {
+				select {
+				case <-broker.Exited:
+					return broker.Log(), true
+				default:
+				}
+				return broker.Log(), len(recordsWith(broker.Log(), "broker listening", nil)) != 0
+			})
+			refusals := recordsWith(broker.Log(), "broker: fatal", nil)
+			var refusal string
+			if len(refusals) == 1 {
+				refusal, _ = refusals[0]["error"].(string)
+			}
+			select {
+			case <-broker.Exited:
+				if !refused {
+					t.Fatalf("the broker ended on a database that reports server_version_num %d, with %d refusals, the last %q; want it to serve:\n%s", version, len(refusals), refusal, broker.Log())
+				}
+				if broker.Cmd.ProcessState.Success() || !strings.Contains(refusal, "BROKER_MANAGED_PERSON_PODS") || !strings.Contains(refusal, "server_version_num "+strconv.Itoa(version)) {
+					t.Fatalf("the broker ended with %d refusals, the last %q; want one refusal of BROKER_MANAGED_PERSON_PODS naming server_version_num %d:\n%s", len(refusals), refusal, version, broker.Log())
+				}
+			default:
+				if refused {
+					t.Fatalf("the broker served on a database that reports server_version_num %d, with BROKER_MANAGED_PERSON_PODS set; want it to refuse at start, naming the setting and that version:\n%s", version, broker.Log())
+				}
+			}
+		})
+	}
+}
+
+// startPostgres16 starts, on a new data directory, the PostgreSQL 16 of //bazel/postgres that
+// LEGION_TEST_POSTGRES16 names in the test's runfiles, and answers the URL of its postgres
+// database once it accepts a connection.
+func startPostgres16(t *testing.T) string {
+	t.Helper()
+	const env = "LEGION_TEST_POSTGRES16"
+	rel, root := os.Getenv(env), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	if rel == "" || root == "" {
+		if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("%s=%q and the runfiles root %q name no PostgreSQL 16; the cipherd_test target gives its runfiles one", env, rel, root)
+		}
+		t.Skipf("%s names no PostgreSQL 16; the cipherd_test target gives its runfiles one", env)
+	}
+	postgres := filepath.Join(root, filepath.FromSlash(rel))
+	data := filepath.Join(t.TempDir(), "data")
+	initdb := exec.Command(filepath.Join(filepath.Dir(postgres), "initdb"), "--pgdata="+data, "--username=postgres", "--auth=trust",
+		"--encoding=UTF8", "--no-locale", "--no-sync", "--no-instructions")
+	initdb.Env = append(os.Environ(), "TZ=UTC")
+	if out, err := initdb.CombinedOutput(); err != nil {
+		t.Fatalf("initdb of PostgreSQL 16: %v\n%s", err, out)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := cmdtest.Start(t, "PostgreSQL 16", exec.Command(postgres, "-D", data, "-p", port,
+		"-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "dynamic_shared_memory_type=mmap"))
+	t.Cleanup(func() {
+		_ = server.Cmd.Process.Signal(os.Interrupt)
+		testwait.ReceiveInCleanup(t, "PostgreSQL 16 to stop", server.Exited)
+	})
+	databaseURL := "postgres://postgres@127.0.0.1:" + port + "/postgres?sslmode=disable"
+	testwait.Until(t, "PostgreSQL 16 to accept a connection or exit", func() (string, bool) {
+		select {
+		case <-server.Exited:
+			return server.Output.String(), true
+		default:
+		}
+		conn, err := pgx.Connect(t.Context(), databaseURL)
+		if err != nil {
+			return err.Error(), false
+		}
+		_ = conn.Close(t.Context())
+		return "", true
+	})
+	select {
+	case <-server.Exited:
+		t.Fatalf("PostgreSQL 16 exited before it accepted a connection:\n%s", server.Output.String())
+	default:
+	}
+	return databaseURL
+}
+
+// TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait: a managed Pod's renewal
+// waits behind a writer that changes nothing, while the worker's stream binding stops
+// enforcing or is deleted. The writer holds the enrollment's row, or holds the enrollments table in
+// share mode, which lets the renewal lock the row and stops its lease write. Once the writer rolls
+// back, the renewal must decide on the guard as it stands after the wait, and refuse with 403,
+// leaving the lease as it was. A renewal that waits while the worker still enforces extends the
+// lease.
+func TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, nil)
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	renewPath := "/v1/enrollments/" + pod.enrollmentID + "/renew"
+	body, err := json.Marshal(map[string]string{"pod_token": b.oldToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := connectToBroker(t, b.databaseURL)
+	monitor := connectToBroker(t, b.databaseURL)
+	type renewed struct {
+		status int
+		body   []byte
+		err    error
+	}
+	for _, hold := range []struct {
+		name, statement, blocked string
+		args                     []any
+	}{
+		{"enrollment row writer", `select 1 from enrollments where id=$1 for update`, "from enrollments", []any{pod.enrollmentID}},
+		{"enrollments table share lock", `lock table enrollments in share mode`, "update enrollments set lease_expires_at=$2", nil},
+	} {
+		t.Run(hold.name, func(t *testing.T) {
+			for _, row := range []struct {
+				name    string
+				change  func(*managedFixture)
+				refused bool
+			}{
+				{"stream binding reduced to warn", func(next *managedFixture) { next.warns = "streams-binding" }, true},
+				{"stream binding deleted", func(next *managedFixture) { next.absent = "streams-binding" }, true},
+				{"worker still enforcing", func(*managedFixture) {}, false},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					var before time.Time
+					if err := monitor.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`, pod.enrollmentID).Scan(&before); err != nil {
+						t.Fatalf("read the enrollment's lease: %v", err)
+					}
+					writer, err := db.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+					if _, err := writer.Exec(t.Context(), hold.statement, hold.args...); err != nil {
+						t.Fatalf("take the lock of the %s: %v", hold.name, err)
+					}
+					proofHeader, err := proof.Sign(pod.key, pod.enrollmentID, http.MethodPost, b.base+renewPath, time.Now())
+					if err != nil {
+						t.Fatal(err)
+					}
+					done := make(chan renewed, 1)
+					go func() {
+						request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, b.base+renewPath, bytes.NewReader(body))
+						if err != nil {
+							done <- renewed{err: err}
+							return
+						}
+						request.Header.Set("Content-Type", "application/json")
+						request.Header.Set("Proof", proofHeader)
+						answer, err := brokerHTTP.Do(request)
+						if err != nil {
+							done <- renewed{err: err}
+							return
+						}
+						defer answer.Body.Close()
+						payload, err := io.ReadAll(answer.Body)
+						done <- renewed{answer.StatusCode, payload, err}
+					}()
+					pid := int32(writer.Conn().PgConn().PID())
+					var early renewed
+					waiting := testwait.Until(t, "the renewal to wait behind the writer, or to answer", func() ([]string, bool) {
+						select {
+						case early = <-done:
+							return nil, true
+						default:
+						}
+						var queries []string
+						if err := monitor.QueryRow(t.Context(), `select coalesce(array_agg(query), '{}') from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, pid).Scan(&queries); err != nil {
+							t.Fatalf("read the backends waiting behind the writer: %v", err)
+						}
+						return queries, slices.ContainsFunc(queries, func(query string) bool { return strings.Contains(query, hold.blocked) })
+					})
+					if waiting == nil {
+						t.Fatalf("the renewal answered %d %s, error %v while the %s held its lock; want it to wait behind that writer", early.status, early.body, early.err, hold.name)
+					}
+					next := b.live
+					row.change(&next)
+					b.state.Store(&next)
+					defer b.state.Store(&b.live)
+					if err := writer.Rollback(t.Context()); err != nil {
+						t.Fatalf("roll the writer back: %v", err)
+					}
+					got := testwait.Receive(t, "the renewal that waited behind the writer", done)
+					var after time.Time
+					if err := monitor.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`, pod.enrollmentID).Scan(&after); err != nil {
+						t.Fatalf("read the enrollment's lease: %v", err)
+					}
+					if row.refused && (got.err != nil || got.status != http.StatusForbidden || !after.Equal(before)) {
+						t.Fatalf("behind the %s, the renewal with the %s during its wait answered %d %s, error %v, and moved the lease from %s to %s; want 403 and the lease unchanged",
+							hold.name, row.name, got.status, got.body, got.err, before, after)
+					}
+					if !row.refused && (got.err != nil || got.status != http.StatusOK || !after.After(before)) {
+						t.Fatalf("behind the %s, the renewal that waited while the worker still enforced answered %d %s, error %v, and moved the lease from %s to %s; want 200 and a later lease",
+							hold.name, got.status, got.body, got.err, before, after)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls: a managed Pod's renewal stalls,
+// after its lease write and before COMMIT, in a refresh of the broker's token for the worker,
+// which ignores the renewal's context. A transaction that takes the enrollment's row for share,
+// as a request's creation does, must have the row within 10s of the stall while the renewal is
+// still stalled, so the database, not the renewal, let go of the row. The renewal must then
+// answer an error, leaving the lease and the token ratchet as they were. Once the refresh no
+// longer stalls, the Pod renews again.
+func TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, nil)
+	var armed atomic.Bool
+	var stalledAt time.Time
+	stalled, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	b.google.mu.Lock()
+	b.google.expiry = func(path string) time.Time {
+		if !strings.Contains(path, podPersonClusterReader) {
+			return time.Now().Add(time.Hour)
+		}
+		if armed.CompareAndSwap(true, false) {
+			stalledAt = time.Now()
+			close(stalled)
+			<-released
+		}
+		return time.Now()
+	}
+	b.google.mu.Unlock()
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	renewPath := "/v1/enrollments/" + pod.enrollmentID + "/renew"
+	body, err := json.Marshal(map[string]string{"pod_token": b.oldToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := connectToBroker(t, b.databaseURL)
+	monitor := connectToBroker(t, b.databaseURL)
+	var timeouts []string
+	if err := monitor.QueryRow(t.Context(), `select array[current_setting('transaction_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('statement_timeout')]`).Scan(&timeouts); err != nil {
+		t.Fatalf("read the timeouts the broker's database gives a session: %v", err)
+	}
+	if !slices.Equal(timeouts, []string{"0", "0", "0"}) {
+		t.Fatalf("the broker's database gives a session the transaction, idle-in-transaction and statement timeouts %q; want none, so that only the renewal's own limit can end its session", timeouts)
+	}
+	type held struct {
+		lease   time.Time
+		ratchet *time.Time
+	}
+	read := func() held {
+		var row held
+		if err := monitor.QueryRow(t.Context(), `select lease_expires_at, pod_token_renewed_at from enrollments where id=$1`, pod.enrollmentID).Scan(&row.lease, &row.ratchet); err != nil {
+			t.Fatalf("read the enrollment's lease and token ratchet: %v", err)
+		}
+		return row
+	}
+	before := read()
+	proofHeader, err := proof.Sign(pod.key, pod.enrollmentID, http.MethodPost, b.base+renewPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	type renewed struct {
+		status int
+		body   []byte
+		err    error
+	}
+	armed.Store(true)
+	done := make(chan renewed, 1)
+	go func() {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, b.base+renewPath, bytes.NewReader(body))
+		if err != nil {
+			done <- renewed{err: err}
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Proof", proofHeader)
+		answer, err := brokerHTTP.Do(request)
+		if err != nil {
+			done <- renewed{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		payload, err := io.ReadAll(answer.Body)
+		done <- renewed{answer.StatusCode, payload, err}
+	}()
+	var early renewed
+	if !testwait.Until(t, "the renewal to stall in a refresh of the broker's token for the worker, or to answer", func() (bool, bool) {
+		select {
+		case <-stalled:
+			return true, true
+		case early = <-done:
+			return false, true
+		default:
+			return false, false
+		}
+	}) {
+		t.Fatalf("the renewal answered %d %s, error %v before it refreshed the broker's token for the worker; want it to stall in that refresh", early.status, early.body, early.err)
+	}
+	waiter, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+	if _, err := waiter.Exec(t.Context(), `select set_config('lock_timeout', '0', true), set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("lift the waiter's own timeouts: %v", err)
+	}
+	type took struct {
+		at  time.Time
+		err error
+	}
+	waited := make(chan took, 1)
+	go func() {
+		_, err := waiter.Exec(t.Context(), `select 1 from enrollments where id=$1 for share`, pod.enrollmentID)
+		waited <- took{time.Now(), err}
+	}()
+	taken, proceeded := testwait.Within(waited, time.Until(stalledAt.Add(10*time.Second)))
+	if !proceeded {
+		taken.at = time.Now()
+	}
+	if waitedFor := taken.at.Sub(stalledAt); !proceeded || waitedFor > 10*time.Second {
+		t.Fatalf("a transaction that takes the enrollment's row for share waited %s after the renewal stalled in a refresh of the broker's token for the worker, and had the row: %t; want it to have the row within 10s of the stall, the renewal's limit on holding the row plus a margin",
+			waitedFor.Round(time.Millisecond), proceeded)
+	}
+	if taken.err != nil {
+		t.Fatalf("take the enrollment's row for share: %v", taken.err)
+	}
+	select {
+	case early = <-done:
+		t.Fatalf("the renewal answered %d %s, error %v before the waiter had the row; want it still stalled in the refresh, so that the database let go of the row", early.status, early.body, early.err)
+	default:
+	}
+	if err := waiter.Rollback(t.Context()); err != nil {
+		t.Fatalf("roll the waiter back: %v", err)
+	}
+	release()
+	got := testwait.Receive(t, "the renewal that stalled", done)
+	after := read()
+	ratchetKept := (after.ratchet == nil) == (before.ratchet == nil) && (after.ratchet == nil || after.ratchet.Equal(*before.ratchet))
+	if got.err != nil || got.status == http.StatusOK || !after.lease.Equal(before.lease) || !ratchetKept {
+		t.Fatalf("the renewal that stalled answered %d %s, error %v, and moved the lease from %s to %s and the token ratchet from %v to %v; want an error answer and both unchanged",
+			got.status, got.body, got.err, before.lease, after.lease, before.ratchet, after.ratchet)
+	}
+	if status, answer := b.signed(pod, renewPath, map[string]string{"pod_token": b.oldToken}); status != http.StatusOK || !read().lease.After(before.lease) {
+		t.Fatalf("the renewal once the refresh no longer stalls answered %d %s; want 200 and a later lease", status, answer)
 	}
 }
 
@@ -692,6 +1118,7 @@ type managedPersonPodBroker struct {
 	live                       managedFixture
 	oldToken, replacementToken string
 	tokens                     *sync.Map
+	google                     *fakeGoogle
 }
 
 func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ...string) managedPersonPodBroker {
@@ -779,7 +1206,7 @@ func startManagedPersonPodBrokerWithCutover(t *testing.T, legacyCutover *time.Ti
 	return managedPersonPodBroker{
 		podBroker: podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: clusterKey, audience: personPodAudience},
 		process:   broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
-		oldToken: oldToken, replacementToken: replacementToken, tokens: tokens,
+		oldToken: oldToken, replacementToken: replacementToken, tokens: tokens, google: google,
 	}
 }
 
