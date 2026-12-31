@@ -138,7 +138,11 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	_, decisions, err := (&apiissues.Server{Server: s.Server}).DecisionEntries(r.Context(), s.RequestReader(r), key, reader)
+	readDecisions := (&apiissues.Server{Server: s.Server}).DecisionEntries
+	if query.View != "" {
+		readDecisions = (&apiissues.Server{Server: s.Server}).SpecMarkDecisions
+	}
+	entries, decisions, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -150,6 +154,9 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader.Resolve()
 	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
+	if slices.Contains(query.Include, "entries") {
+		answer.Entries = &entries
+	}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []displaymodel.AskV2{}
 		if specFound {

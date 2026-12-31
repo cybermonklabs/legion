@@ -278,13 +278,15 @@ type issueCollaboratorsV2 struct {
 
 type IssueDecisionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"open_questions"`
+	Include        []string `query:"include,comma" enum:"open_questions,entries"`
+	View           string   `query:"view" enum:"spec-marks"`
 }
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -645,8 +647,8 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[issueSubscribersV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -659,7 +661,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
