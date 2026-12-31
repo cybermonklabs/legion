@@ -184,12 +184,15 @@ func TestCodegraphEngineSettingGatesAgree(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(release.Close)
-	const unknown = "CODEGRAPH_UNKNOWN_SETTING"
 	names := codegraphbases.EngineSettings()
 	if len(names) == 0 {
 		t.Fatal("the shared gate names no engine setting")
 	}
-	for i, name := range append(names, unknown) {
+	refused := []string{"CODEGRAPH_UNKNOWN_SETTING", "CODEGRAPH_SHARED_DIR", "PATH", "HOME", "NODE_OPTIONS", "__proto__"}
+	for _, name := range names {
+		refused = append(refused, strings.ToLower(name), "../"+name, name+"/")
+	}
+	for i, name := range append(slices.Clone(names), refused...) {
 		t.Run(name, func(t *testing.T) {
 			engine := codegraphTestEngine(true)
 			engine.Engine = json.RawMessage(strings.Replace(string(engine.Engine), `"search":1,`, fmt.Sprintf(`"search":%d,`, i+1), 1))
@@ -217,7 +220,7 @@ func TestCodegraphEngineSettingGatesAgree(t *testing.T) {
 
 			reply := apitest.DispatchRequest(t, handler, "POST", "/api/v2/codegraph-engines", engine, "alice")
 
-			want := name != unknown
+			want := !slices.Contains(refused, name)
 			answers := []struct {
 				gate     string
 				accepted bool
