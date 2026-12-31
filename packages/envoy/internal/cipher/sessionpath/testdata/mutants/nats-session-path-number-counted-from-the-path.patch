@@ -3,7 +3,7 @@
 # must fail: TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange/moved-there-and-back
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -116,10 +116,10 @@
+@@ -126,10 +126,10 @@
  }
  
  func (n rowAndNewestChange) place() *int64 {
@@ -15,4 +15,4 @@
 +	return new(int64(1))
  }
  
- func (s Store) selectRowAndNewestChange() string {
+ // selectRowAndNewestChange looks up each replaced session by its name: a plan that was kept for a join while the table was small reads every path.

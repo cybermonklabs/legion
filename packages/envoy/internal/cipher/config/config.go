@@ -1579,7 +1579,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
 	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only the dedicated test broker takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
-	{"BROKER_HOLD_REQUIRES_DEADLINE", "unset it: Dispatch no longer supports Identity-Aware Proxy, the only mode that required a deadline on every not-held answer"},
+	{"BROKER_HOLD_REQUIRES_DEADLINE", "unset it: the broker honors deadlines supplied by Dispatch"},
 }
 
 var ignoredVars = []struct{ name, reason string }{
