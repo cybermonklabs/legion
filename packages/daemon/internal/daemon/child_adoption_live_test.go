@@ -617,7 +617,6 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 		if issue.Slot != nil {
 			return true
 		}
-		// Let the refresher run its scheduled retries without spending the proof's wall-clock budget.
 		r.refreshClock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
 				return now, false
