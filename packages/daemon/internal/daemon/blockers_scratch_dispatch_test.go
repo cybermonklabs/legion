@@ -378,6 +378,46 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			t.Fatalf("%s's implementer is missing or can start while it waits on %s: %+v", free, pending, view.Tasks)
 		}
 	}
+	var park, resume scratchIssue
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		records := record.NewStore()
+		err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			root, err := records.Issue(ctx, tx, free)
+			if err != nil || root == nil {
+				return fmt.Errorf("read recorded root: %+v (%v)", root, err)
+			}
+			kept, err := records.VisibleBlockers(ctx, tx, cfg.Project)
+			if err != nil {
+				return err
+			}
+			t.Logf("root at failure: issue=%s phase=%s status=%s dispatch=%s cursor=%d todo=%d generation=%d stopped=%q/%d readmitted=%d closed=%v labeled=%t blockers=%+v",
+				free, root.Phase, root.Status, root.DispatchStatus, root.LastDispatchSeq, root.TodoMoveSeq, root.Generation,
+				root.StoppedBy, root.StopSeq, root.ReadmittedSeq, root.ClosedOnChecksAt, root.HandedOver, kept[free])
+			return nil
+		})
+		if err != nil {
+			t.Logf("could not read the root's daemon record: %v", err)
+		}
+		view, err := client.WorkflowSnapshot(ctx, free)
+		t.Logf("Dispatch snapshot at failure: issue=%s status=%s revision=%d labeled=%t admission=%+v err=%v; backlog=%s/%d todo=%s/%d",
+			free, view.Status, view.Revision, view.Labeled, view.Admission, err, park.Status, park.LastSeq, resume.Status, resume.LastSeq)
+		after := shown.Revision
+		if park.LastSeq > 0 {
+			after = park.LastSeq - 1
+		}
+		events, err := client.EventsAfter(ctx, free, after)
+		if err != nil {
+			t.Logf("could not read Dispatch events after %d: %v", after, err)
+		}
+		for _, event := range events {
+			t.Logf("root event after %d: %s", after, event)
+		}
+	}()
 	checkImplementerHeld()
 	setDispatchStatus(t, baseURL, pending, "done")
 	state, body = settled(t, d, "read the ordinary close of "+pending+" while "+free+" keeps its slot", func(api.State) bool {
@@ -796,11 +836,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return mark
 	}
-	setDispatchStatus(t, baseURL, free, "backlog")
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+free, map[string]any{"status": "backlog"}, &park)
 	settled(t, d, "record the stop from "+free+" on its children", func(api.State) bool {
 		return stoppedBy(child) == free && stoppedBy(unlinked) == free
 	})
-	setDispatchStatus(t, baseURL, free, "todo")
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+free, map[string]any{"status": "todo"}, &resume)
 	state, body = settled(t, d, "take "+free+" back once a person set it to todo", func(s api.State) bool {
 		_, named := blockedOn(s, free)
 		return s.Issues[free].Generation > closedFree &&
