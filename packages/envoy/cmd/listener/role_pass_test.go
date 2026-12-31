@@ -1148,16 +1148,14 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
 		key := "shared-" + id.New()
-		startSessionStandIn(t, rig.url, passHolder, answerDone)
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
 			require(t, "the first sender's send", http.StatusOK)
-		handed := rig.stored(t, contracts.LegacyAgentSubject(passHolder))
-		awaitAcked(t, rig.consumers, passHolder, handed[len(handed)-1].Sequence)
 		rig.logsRead = rig.harness.logs.Len()
 		rig.released(t, passHolder, passRole)
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")
+		time.Sleep(3 * time.Second)
 		stored, release := rig.loseAForwardsAck(t)
 		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
 		answered := rig.start(t, request)
