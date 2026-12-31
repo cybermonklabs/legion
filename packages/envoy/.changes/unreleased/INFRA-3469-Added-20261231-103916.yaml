@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  `envoy mcp serve` serves each Envoy operation as a Model Context Protocol tool to one client on
-  stdin and stdout, for an agent without a shell: today's eleven tools, plus `envoy_broadcast`,
+  `envoy mcp serve` serves the Envoy tools over the Model Context Protocol to one client on stdin
+  and stdout, for an agent without a shell: today's eleven tools, plus `envoy_broadcast`,
   `envoy_session_get`, `envoy_config_get` and `envoy_config_check`. With `ENVOY_AGENT_SOCKET`, the
   tools act for the session the socket names and keep that session for the server's life. Without
   it, the server registers nothing, and the six tools that need the local registration refuse with

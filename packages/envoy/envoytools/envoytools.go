@@ -1,5 +1,5 @@
-// Package envoytools is Envoy's tool catalogue: one Model Context Protocol tool for each operation
-// of the envoy command, for an agent without a shell. envoy mcp serve serves it on stdin and
+// Package envoytools is Envoy's tool catalogue: the Model Context Protocol tools of Envoy's
+// messaging operations, for an agent without a shell. envoy mcp serve serves it on stdin and
 // stdout, and a harness may serve the same catalogue as its own tools.
 //
 // Tools lists the catalogue. NewServer makes an MCP server that serves it for one caller. The

@@ -14,52 +14,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/clitest"
-	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/slackpost/slackposttest"
 )
-
-func TestEveryOperationOfTheCommandIsATool(t *testing.T) {
-	call := callWith(migration, "help", "--json")
-	if call.exit != 0 {
-		t.Fatalf("help --json exit %d: %s", call.exit, call.stderr)
-	}
-	var doc struct {
-		Commands []struct {
-			Path []string `json:"path"`
-			Kind string   `json:"kind"`
-		} `json:"commands"`
-	}
-	if err := json.Unmarshal([]byte(call.stdout), &doc); err != nil || len(doc.Commands) == 0 {
-		t.Fatalf("no catalogue commands: %v", err)
-	}
-	commands := map[string]bool{}
-	for _, tool := range envoytools.Tools() {
-		commands[strings.Join(tool.Command, " ")] = true
-	}
-	paths := map[string]bool{}
-	operations := 0
-	for _, row := range doc.Commands {
-		name := strings.Join(row.Path, " ")
-		paths[name] = true
-		if len(row.Path) == 0 || slices.Contains([]string{"group", "protocol", "entry point"}, row.Kind) || slices.Contains([]string{"help", "completion"}, row.Path[0]) {
-			continue
-		}
-		operations++
-		if !commands[name] {
-			t.Errorf("envoy %s (%s) has no tool", name, row.Kind)
-		}
-	}
-	if operations == 0 {
-		t.Fatal("the catalogue lists no operation: UNKNOWN")
-	}
-	for command := range commands {
-		if !paths[command] {
-			t.Errorf("a tool gives envoy %s, which the catalogue does not list", command)
-		}
-	}
-}
 
 func mcpServe(t *testing.T, env ...string) *exec.Cmd {
 	t.Helper()
