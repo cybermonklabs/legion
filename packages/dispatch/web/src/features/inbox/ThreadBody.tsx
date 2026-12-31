@@ -726,7 +726,7 @@ function CommentThreadBody({
   const refetch = () => comments.refetch();
   const opening =
     failed?.gone === true
-      ? { failed: true, retry: () => void refetch(), retrying: comments.isFetching }
+      ? { failed: true, retry: refetch, retrying: comments.isFetching }
       : owner === undefined
         ? firstRead(comments, document)
         : firstRead(comments);
