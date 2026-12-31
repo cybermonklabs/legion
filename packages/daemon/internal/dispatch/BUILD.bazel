@@ -28,6 +28,7 @@ go_library(
         "task_wait.go",
         "task_workflow.go",
         "task_workflow_import.go",
+        "tree_waits.go",
         "types.go",
         "wire.go",
     ],
