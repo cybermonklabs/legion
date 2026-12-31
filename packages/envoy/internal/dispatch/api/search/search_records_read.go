@@ -35,6 +35,14 @@ func realCallerSQL(alias string) string {
 }
 
 func searchRecordSeenSQL(alias, viewerParam string) string {
+	return searchRecordSeenWhereSQL(alias, viewerParam, false)
+}
+
+func searchRecordOfItsMakerSeenSQL(alias, viewerParam string) string {
+	return searchRecordSeenWhereSQL(alias, viewerParam, true)
+}
+
+func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
@@ -54,9 +62,13 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
 	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
+	noFilter := open
+	if orItsMaker {
+		noFilter = `(` + open + ` or ` + own + `)`
+	}
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
-		else ` + open + ` end)
+		else ` + noFilter + ` end)
 	and (jsonb_array_length(` + kept + `) > 0 or not ` + access.ViewerFlag(viewerParam, "private") + ` or ` + everyProject + ` or ` + own + `)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)

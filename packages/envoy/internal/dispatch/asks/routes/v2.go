@@ -61,15 +61,10 @@ type AskReadV2Query struct {
 
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
+	routing.AsOfQuery
 	routing.PageQuery
 	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
-}
-
-// AsksOfIssueV2Query asks for the asks on an issue.
-type AsksOfIssueV2Query struct {
-	routing.AsOfQuery
-	IssueAsksV2Query
 }
 
 type including struct {
@@ -296,6 +291,11 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 
 // ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.
 func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Owner, query IssueAsksV2Query) {
+	if err := apiform.RefuseFormAtCut(r.Context(), owner.IssueKey == nil && slices.Contains(query.Include, marked), "include=mark",
+		"a person's mark on an ask is kept for the present only, so a list at a past time gives none"); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -323,7 +323,7 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), show.Trees))
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

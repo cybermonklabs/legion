@@ -111,6 +111,9 @@ const (
 	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
+// SharedWithInboxRow is the StillRequired of a member of a schema that the Inbox's answer holds too.
+const SharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
+
 // StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
 // where fields hold no member of that pointer, so a row that names one stands for what it leaves out.
 func StillRequiring(why string, fields []AbsentField, pointers ...string) []AbsentField {
@@ -137,15 +140,15 @@ func IssueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// EventLogFields are the fields of an event of the three event logs. A deleted post's own
+// EventLogFields are the fields of an event of an event log at prefix. A deleted post's own
 // events lose their body, as attachPostMarks marks them.
-func EventLogFields() []AbsentField {
+func EventLogFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},
-		{Pointer: "/*/payload/revision", Reason: ReasonParts},
-		{Pointer: "/*/payload/options/*/id", Reason: ReasonParts},
-		{Pointer: "/*/payload/answer/id", Reason: ReasonParts},
-		{Pointer: "/*/payload/body", Reason: reasonBody},
+		{Pointer: prefix + "/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/payload/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/body", Reason: reasonBody},
 	}
 }
 

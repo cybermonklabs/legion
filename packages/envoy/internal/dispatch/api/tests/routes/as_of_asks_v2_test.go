@@ -500,8 +500,7 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 }
 
 // TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2: an ask opened after the cut and the asks of an
-// issue made after it are the refusals of an ask and an issue that are not there. The asks of a
-// project's document take no as_of.
+// issue made after it are the refusals of an ask and an issue that are not there.
 func TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVM")
@@ -513,7 +512,6 @@ func TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 		"/api/v2/asks/" + w.late:                     {http.StatusNotFound, "ASK_NOT_FOUND"},
 		"/api/v2/asks/" + w.late + "?include=mark":   {http.StatusNotFound, "ASK_NOT_FOUND"},
 		"/api/v2/issues/" + late + "/asks":           {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-		"/api/v2/artifacts/" + w.document + "/asks":  {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 		"/api/v2/issues/" + w.issue + "/ask-threads": {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 	} {
 		if now := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice"); now.Code != http.StatusOK {

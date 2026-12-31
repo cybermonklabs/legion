@@ -33,6 +33,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AbsentFields: append(askroutes.LeftOutV2(""), asof.AbsentField{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock}),
 		Authorities:  []core.AuthorityRuleForAPI{core.AskMarkAuthority},
 		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
-		RefusalForm:  core.RefusalProblem,
 	}
 })
