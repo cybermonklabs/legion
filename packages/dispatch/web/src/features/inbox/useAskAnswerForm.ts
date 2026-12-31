@@ -98,6 +98,7 @@ import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
 import { useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
+import { heldForVersion, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
@@ -111,6 +112,7 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   onChangeEnd?: () => void;
   readThread?: boolean;
+  versionsRead?: VersionsRead | undefined;
 }
 
 interface AnswerPress extends AskPress {
@@ -172,6 +174,7 @@ export interface AskAnswerForm {
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
   readonly pickHeld: boolean;
+  readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionBackRefusal: string | null;
   readonly questionLabel: () => string;
@@ -197,6 +200,7 @@ export interface AskAnswerForm {
   readonly unsettled: string | undefined;
   readonly unsentAnswer: string;
   readonly upload: DraftUpload<string>;
+  readonly versionHold: string | null;
   readonly words: AnswerWords;
 }
 
@@ -247,6 +251,7 @@ export function useAskAnswerForm({
   onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
+  versionsRead,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
@@ -761,8 +766,14 @@ export function useAskAnswerForm({
     : holdsDraftQuestionBack
       ? refused.question_back_no_retry
       : null;
+  const versionHold =
+    heldForVersion(displayedAsk.approval, versionsRead) ??
+    heldForVersion(ask.approval, versionsRead);
   const answerRefusal =
-    questionBackRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    versionHold ??
+    questionBackRefusal ??
+    submitHint ??
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -907,9 +918,11 @@ export function useAskAnswerForm({
   const refusing = isSubmitting || awaitingRead;
   const formNow = {
     answerRefusal,
+    approveRefusal: versionHold ?? questionBackRefusal,
     choice: questionChoice,
     clarificationRefusal,
     questionBackRefusal,
+    versionHold,
   };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
   const held = refusing ? (heldForm ?? formNow) : null;
@@ -963,6 +976,7 @@ export function useAskAnswerForm({
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
+    approveRefusal: shown.approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -1019,6 +1033,7 @@ export function useAskAnswerForm({
     unsettled: inInbox ? inboxHold?.unsettled : undefined,
     unsentAnswer,
     upload,
+    versionHold: shown.versionHold,
     words,
   };
 }

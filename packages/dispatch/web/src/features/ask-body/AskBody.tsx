@@ -264,7 +264,6 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -294,7 +293,6 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
-  approvalHold = null,
   holdsFoot = false,
 
   documentLink,
@@ -319,6 +317,7 @@ export function AskBody({
     answerOut,
     answerPlaceholder,
     answerRefusal,
+    approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -341,7 +340,6 @@ export function AskBody({
     onFormAttached,
     otherSelected,
     questionBackOut,
-    questionBackRefusal,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -363,10 +361,10 @@ export function AskBody({
     threadQuery,
     unsentAnswer,
     upload,
+    versionHold,
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
-  const versionHold = approvalFoot === undefined ? null : approvalHold;
   const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
@@ -662,7 +660,7 @@ export function AskBody({
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={versionHold ?? answerRefusal}
+                refusal={answerRefusal}
                 refusalShownBy={reasonId.answer}
                 type="submit"
                 wordsMark={marks?.pageChrome}
@@ -696,7 +694,7 @@ export function AskBody({
                 held: questionBackOut || uploading,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
-                refusal: versionHold ?? questionBackRefusal,
+                refusal: approveRefusal,
                 refusalShownBy: reasonId.approve,
               })}
               {changesOption === undefined ? null : (
@@ -763,12 +761,9 @@ export function AskBody({
               : changing
                 ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
                 : {
-                    answer: menu.asksBack ? null : (versionHold ?? answerRefusal),
+                    answer: menu.asksBack ? null : answerRefusal,
                     anyway: null,
-                    approve:
-                      approvalFoot === undefined || reasonRequired
-                        ? null
-                        : (versionHold ?? questionBackRefusal),
+                    approve: approvalFoot === undefined || reasonRequired ? null : approveRefusal,
                     askBack: clarificationRefusal,
                   }
           }
@@ -1014,8 +1009,6 @@ export function AskBody({
         } else if (menu.asksBack) {
           event.preventDefault();
           sendClarification();
-        } else if (versionHold !== null) {
-          event.preventDefault();
         } else {
           submit(event, press);
         }
