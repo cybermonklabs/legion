@@ -1092,7 +1092,7 @@ func TestNoObjectIsReadLaterThanOnMain(t *testing.T) {
 	t.Run("control/a count is good for 1 minute", func(t *testing.T) {
 		t.Parallel()
 		h := outageHistory(outage, recorded, 0, 0, servingLoad)
-		short := withCountRule(theRule(), "a count is good for 1 minute", func(c *countRule) { c.life = CIRepairQuotaFresh })
+		short := withCountRule(theRule(), "a count is good for 1 minute", func(c *countRule) { c.life = CIRepairQuotaAskAfter })
 		ours, control := runRule(h, theRule()).counts.uncounted, runRule(h, short).counts.uncounted
 		if t.Logf("passes that meet an unknown count: %d, and %d where a count is good for 1 minute", ours, control); 2*ours > control {
 			t.Error("want at least twice as many with 1 minute")

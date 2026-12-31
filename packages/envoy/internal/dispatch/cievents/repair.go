@@ -24,11 +24,10 @@ const CIRepairReadsPerPass = 100
 
 // CIRepairUsedCeiling is the share of a GitHub limit of an installation, REST core or GraphQL, in
 // percent, at which the repair sends nothing more that draws on that limit: a request goes only
-// while the used count and the repair's own requests not yet in it are under it. The rest of the
-// limit is the other callers': the 10 points between the ceiling and 70% of the limit hold their
-// requests that no answer has shown the repair yet, in this process or another, and those they send
-// after the repair stops.
-const CIRepairUsedCeiling = 60
+// while the highest count that an answer named in the last CIRepairQuotaFresh, with the repair's own
+// requests not yet in it, is under it. What other callers send after that count was named shows in no
+// count, so the rest of the limit is theirs.
+const CIRepairUsedCeiling = 55
 
 // CIRepairReadPace is the least time between two GitHub requests of one installation, token mints,
 // lookups and redirects' follow-ups included, once the pass's first CIRepairReadWorkers have gone: at
@@ -41,11 +40,15 @@ const CIRepairReadPace = 100 * time.Millisecond
 // and not one for each read in flight.
 const CIRepairReadWorkers = 1
 
-// CIRepairQuotaFresh is how recently one of GitHub's answers must have named an installation's
-// counter window for a read to go out under that window alone. A read whose window no answer has
-// named this recently first asks GitHub the installation's counts (GET /rate_limit), one reading for
-// each installation in a pass, and goes out under the higher of the two counts.
-const CIRepairQuotaFresh = time.Minute
+// CIRepairQuotaFresh is how old the highest count of an installation's limit may be when a request of
+// the repair leaves. GitHub keeps two counters for one limit, and its answers can go on naming the
+// lower one. Without a count of this age the limit is unknown, and its reads wait for the next pass.
+const CIRepairQuotaFresh = 5 * time.Minute
+
+// CIRepairQuotaAskAfter is the age of that count after which a pass asks GitHub for a new one
+// (GET /rate_limit), once for each installation. The request goes out under the highest count known
+// then, also where the reading failed.
+const CIRepairQuotaAskAfter = time.Minute
 
 // CIRepairCountRetryPace is how long after a failed reading of GitHub's counts a pass asks again.
 const CIRepairCountRetryPace = 10 * time.Second
@@ -208,13 +211,15 @@ func (s *RepairStep) log() *slog.Logger {
 // count rose above the count its reset held pays for it, and one that went out with no such answer
 // stays charged until an hour after it ended, by when every counter it could have spent has reset.
 // The charges live in the process alone, so a restart or a lease move forgets them. Where no answer
-// named the count within CIRepairQuotaFresh, the pass reads GitHub's counts before the installation's
-// first read of that limit, once for the installation in the pass (repairPass.quota), and tries a
-// failed reading again every CIRepairCountRetryPace for CIRepairCountRetryFor. A count that no
-// reading answered, or that the reading leaves as old, as when it names another reset, stops the
-// installation's reads for the pass, and the pass logs the installation, that count's reset and age,
-// and how many passes in a row it stopped this way. The requests of other callers GitHub has not
-// answered are not in the count, which the room between the ceiling and 70% of the limit leaves them.
+// named the count within CIRepairQuotaAskAfter, the pass reads GitHub's counts, once for the
+// installation in the pass (repairPass.quota). It tries a failed reading again every
+// CIRepairCountRetryPace for CIRepairCountRetryFor, but only while a limit has no count of the last
+// CIRepairQuotaFresh: the wait would make a good count too old. A limit without such a count is
+// unknown, as when GitHub's reading names the lower of its two counters. Then the reads that draw on it
+// stop for the pass like those of a full limit, and the others go on. The pass logs that once for each
+// limit, with the count's reset and age, and how many passes in a row the limit was unknown. The
+// requests that other callers send after the count was named are in no count, so the limit's share over
+// the ceiling is left to them.
 // A read GitHub refuses with a rate limit, its body read or not, stops the installation's reads for
 // the pass, and the client records the wait the refusal names, its Retry-After or, with no request
 // left, its reset (githubapp's rateLimitAt), as a hold of the installation's scope that every later

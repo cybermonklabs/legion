@@ -165,11 +165,11 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 		}
 		at(usedCeiling(gitHubLimit), usedCeiling(gitHubGraphQLLimit))
 		rig.pass(t.Context())
-		check(t, rig, "at 60% of both limits", passReads{})
+		check(t, rig, "at 55% of both limits", passReads{})
 		const needsByREST, more = NeedReadsPerPass - NeedGraphQLReadsPerPass, 5
 		at(usedCeiling(gitHubLimit)-needsByREST-more, 1)
 		rig.pass(t.Context())
-		check(t, rig, "with five more REST requests left under 60% than the needs may take",
+		check(t, rig, "with five more REST requests left under 55% than the needs may take",
 			passReads{statuses: NeedGraphQLReadsPerPass, runs: needsByREST, lost: more})
 	})
 
@@ -466,7 +466,7 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 
 // A list of a suite's runs takes a request for each of its pages, so it starts only where the pass and
 // GitHub's limit have room for all of them, and until then the needs behind it go. A suite of 300 runs is
-// due first and an unresolved run after it, with room for one request: in the pass, and under 60% of the
+// due first and an unresolved run after it, with room for one request: in the pass, and under 55% of the
 // REST limit. Each time the pass reads the run alone. Mutants: the list ends the needs of the pass (both
 // rows fail); the list goes whatever room the pass has (the first row); whatever room the limit has (the
 // second).

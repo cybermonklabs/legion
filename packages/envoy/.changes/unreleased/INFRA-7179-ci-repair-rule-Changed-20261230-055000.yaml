@@ -7,11 +7,13 @@ body: |-
   17 are there it sends nothing, leaves every receipt owed and logs `dispatch ci loss recovery: the
   pass sends nothing, as the most that may send have begun`. So the repair sends at most 1,700
   requests an hour for one installation, whatever other callers do.
-  A limit at 60% now stops only the reads that draw on it. At 60% of GraphQL the pass goes on with
-  the REST objects, and at 60% of REST with the commit statuses. Before, either stopped the
+  A limit at 55% now stops only the reads that draw on it. At 55% of GraphQL the pass goes on with
+  the REST objects, and at 55% of REST with the commit statuses. Before, 60% of either stopped the
   installation. The receipts it leaves out are read first once the limit has room.
-  A reading of GitHub's count (`GET /rate_limit`) that fails is tried again every 10 seconds for a
-  minute. Before, one failed reading ended the installation's pass.
+  The highest count of a limit that GitHub named is good for 5 minutes, in place of 1. A limit
+  without such a count stops only its own reads too. A reading of GitHub's count (`GET /rate_limit`)
+  that fails is then tried again every 10 seconds for a minute. Before, either ended the
+  installation's pass.
 time: 2026-12-30T05:50:00Z
 custom:
   Issue: INFRA-7179

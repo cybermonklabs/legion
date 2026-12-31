@@ -42,7 +42,7 @@ const reconcileInterval = 5 * time.Minute
 
 const gitHubLimit = 15000
 
-const ceilingUsed = 9000
+const ceilingUsed = 8250
 
 const gitHubGraphQLLimit = 12500
 
@@ -854,7 +854,7 @@ func requests(c budgetCounts) int {
 // X-RateLimit-Limit, -Remaining, -Used and -Reset. A pass that has seen no answer of either sends
 // each CIRepairReadsPerPass requests, its installation lookup and the token mint the scan makes before
 // its first read among them. A pass whose process has seen each window checks each installation against
-// its own: acme, with 8,000 under the 9,000 ceiling, sends as many; widgets, whose window is 2 requests
+// its own: acme, with 7,250 under the 8,250 ceiling, sends as many; widgets, whose window is 2 requests
 // under the ceiling, sends those 2. Each installation's requests are its own whatever the other's. The
 // control: a step that shares one installation's requests of a pass between both sends each fewer.
 func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
@@ -887,7 +887,7 @@ func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 		sent := rig.github.taken()
 		if got := requests(sent["acme"]); got != CIRepairReadsPerPass {
-			t.Errorf("acme's pass, with 8,000 under the ceiling two passes before its reset, sent %d requests, want %d",
+			t.Errorf("acme's pass, with 7,250 under the ceiling two passes before its reset, sent %d requests, want %d",
 				got, CIRepairReadsPerPass)
 		}
 		if got := requests(sent["widgets"]); got != 2 {
@@ -906,7 +906,7 @@ func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 // A pass at its bound reports, for each installation, what waits: one log line and the two gauges,
 // the distinct objects still owed and the seconds they take at the pass's allowance, a pass spacing
 // for each allowance's worth, where the spacing is at least the 5-minute interval. widgets' window has
-// room under the 9,000 ceiling for all its objects, and it owes two and a half passes' worth, its token
+// room under the 8,250 ceiling for all its objects, and it owes two and a half passes' worth, its token
 // already minted: one and a half are owed and take two spacings after the first pass, half of one is
 // owed and takes one after the second, and after the third nothing is owed and there is no series.
 // Every unread receipt stays owed: the count the line names is the database's unclaimed receipts. The
@@ -1167,7 +1167,7 @@ func TestARedirectFollowUpWaitsItsTurn(t *testing.T) {
 }
 
 // An installation with 10 requests left of its window sends GitHub nothing: 14,990 used is past
-// the 9,000 ceiling, so the pass's allowance is 0, and the check before each request finds the
+// the 8,250 ceiling, so the pass's allowance is 0, and the check before each request finds the
 // window past it. acme's window, seen through its warm token, has 14,990 of 15,000 used; the pass
 // sends no read, no mint and no lookup, its 5 receipts stay owed, and its owed line names the
 // allowance of 0 and a drain counted from the window's reset. The control: the old step, whose
@@ -1196,13 +1196,13 @@ func TestAnInstallationWithTenRequestsLeftSendsNothing(t *testing.T) {
 	}
 }
 
-// Another caller's burst during a pass stops the repair at the 9,000 ceiling: before each request the
+// Another caller's burst during a pass stops the repair at the 8,250 ceiling: before each request the
 // repair reads its installation's window again, from the newest GitHub answer any caller of the process
 // got. acme's window has nearly all of 15,000 left when the pass begins, and another caller's burst at
-// its first read takes the window to 8,999 used, one request under the 9,000 ceiling. The pass sends at
-// most that one more, so GitHub's count of the window ends at or under 9,000, and every receipt it did
+// its first read takes the window to 8,249 used, one request under the 8,250 ceiling. The pass sends at
+// most that one more, so GitHub's count of the window ends at or under 8,250, and every receipt it did
 // not read stays owed. The control: a repair that judged the window its pass began with reads all 30
-// objects and takes the window past 9,000.
+// objects and takes the window past 8,250.
 func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
@@ -1226,9 +1226,9 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 }
 
 // Two requests GitHub charged whose answers report the same used count are one rise between them,
-// so only the first of them is paid by it and the second stays charged: with 8,998 of 15,000 used,
-// two requests go out and both answers report 8,999 used, as GitHub's count of the second may reach
-// the answer of the first. The count and the charge left reach the 9,000 ceiling, so the third
+// so only the first of them is paid by it and the second stays charged: with 8,248 of 15,000 used,
+// two requests go out and both answers report 8,249 used, as GitHub's count of the second may reach
+// the answer of the first. The count and the charge left reach the 8,250 ceiling, so the third
 // request is refused. The control: a repair that paid each request with any answer that names a
 // count pays both and admits the third.
 func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
@@ -1250,7 +1250,7 @@ func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
 	for i := range 2 {
 		done, ticket, err := r.permit(t.Context(), attempt, none)
 		if err != nil {
-			t.Fatalf("request %d with 8,998 used was refused: %v", i+1, err)
+			t.Fatalf("request %d with 8,248 used was refused: %v", i+1, err)
 		}
 		sent = append(sent, admitted{done, ticket})
 	}
@@ -1264,11 +1264,11 @@ func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
 }
 
 // A request whose answer is lost stays charged until an hour after it ended, whichever counter of
-// the installation GitHub names after it. With 8,999 of 15,000 used at reset R, one request goes
-// out and its answer is lost, so the next request is refused. An older answer of R, at 8,800, takes
-// nothing from the count or the charge. Past R, GitHub names 8,999 at a reset an hour later: the
+// the installation GitHub names after it. With 8,249 of 15,000 used at reset R, one request goes
+// out and its answer is lost, so the next request is refused. An older answer of R, at 8,050, takes
+// nothing from the count or the charge. Past R, GitHub names 8,249 at a reset an hour later: the
 // request is still refused, with the lost request's charge counted. An hour after the lost request
-// ended, the same fresh 8,999 admits it, with no charge counted. The controls: a repair that dropped
+// ended, the same fresh 8,249 admits it, with no charge counted. The controls: a repair that dropped
 // the charge once R passed admits the request past R; one that kept it past the hour refuses it
 // then.
 func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
@@ -1291,7 +1291,7 @@ func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
 	first := counterGroup("acme", time.Now(), counter, nil, nil)
 	done, _, err := first.permit(t.Context(), attempt, none)
 	if err != nil {
-		t.Fatalf("the first request with 8,999 used was refused: %v", err)
+		t.Fatalf("the first request with 8,249 used was refused: %v", err)
 	}
 	done(true, githubrate.WindowSample{})
 	if _, _, err := first.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
@@ -1299,14 +1299,14 @@ func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
 	}
 	observe(line-200, reset)
 	if w, charges := charged(); w.Used != line-1 || charges != 1 {
-		t.Errorf("after an older answer of 8,800 at the same reset the count is %d with %d charges, want 8,999 and the 1 lost"+
+		t.Errorf("after an older answer of 8,050 at the same reset the count is %d with %d charges, want 8,249 and the 1 lost"+
 			" request", w.Used, charges)
 	}
 	clock = reset.Add(time.Second)
 	later := reset.Add(gitHubRateWindow)
 	observe(line-1, later)
 	if err := permitOnce(t.Context(), counterGroup("acme", time.Now(), counter, nil, nil)); !errors.Is(err, errAtCeiling) {
-		t.Errorf("past R, with 8,999 named at a reset an hour later, the request returned %v, want the ceiling's refusal", err)
+		t.Errorf("past R, with 8,249 named at a reset an hour later, the request returned %v, want the ceiling's refusal", err)
 	}
 	if _, charges := charged(); charges != 1 {
 		t.Errorf("past R the repair holds %d charges, want the 1 lost request", charges)
@@ -1317,13 +1317,13 @@ func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
 		t.Errorf("an hour after the lost request ended the repair holds %d charges, want none", charges)
 	}
 	if err := permitOnce(t.Context(), counterGroup("acme", time.Now(), counter, nil, nil)); err != nil {
-		t.Errorf("an hour after the lost request ended, with 8,999 named, the request returned %v, want it admitted", err)
+		t.Errorf("an hour after the lost request ended, with 8,249 named, the request returned %v, want it admitted", err)
 	}
 }
 
 // The Counter stops counting a lost request's charge an hour after the request ended, and not
 // before, so the charges of installations GitHub replaced stop holding anything. GitHub replaces
-// acme's installation 50 times, an hour and a half apart; each installation's counter is at 8,999 of
+// acme's installation 50 times, an hour and a half apart; each installation's counter is at 8,249 of
 // 15,000 and holds one request whose answer was lost. Each charge counts 59 minutes after its
 // request ended and not 90 minutes after. A request still in flight counts however long it takes,
 // and once its answer is lost, until an hour after it ended. The controls: a Counter that never
@@ -1379,7 +1379,7 @@ func TestTheCounterForgetsTheChargesOfAReplacedInstallation(t *testing.T) {
 }
 
 // A repository whose installation the pass learns is at the ceiling costs its lookup and no token:
-// another caller's answer put the installation's window at the 9,000 ceiling, the lookup names
+// another caller's answer put the installation's window at the 8,250 ceiling, the lookup names
 // that installation, the pass takes its allowance, and the ceiling leaves it none, so the pass
 // mints no token, reads nothing and every receipt stays owed. The control: a repair that minted
 // the token before it took the allowance sends the mint.
@@ -1464,7 +1464,7 @@ func TestAPassNamesTheInstallationOfItsEarliestReceipt(t *testing.T) {
 }
 
 // Each request is checked against the count of the installation whose token signs it. The pass's
-// first installation, 101, is at 1 of 15,000, and installation 202 is at the 9,000 ceiling; a
+// first installation, 101, is at 1 of 15,000, and installation 202 is at the 8,250 ceiling; a
 // request signed by 202 is refused. The control: a check that read the pass's first installation's
 // count admits it.
 func TestEachRequestIsCheckedAgainstTheCountOfItsOwnInstallation(t *testing.T) {
@@ -1485,11 +1485,11 @@ func TestEachRequestIsCheckedAgainstTheCountOfItsOwnInstallation(t *testing.T) {
 }
 
 // A read whose answer is lost at the ceiling stays counted in the next pass, with no other caller:
-// acme's window has 8,999 of 15,000 used, so each pass may send 1 request. GitHub counts the first
+// acme's window has 8,249 of 15,000 used, so each pass may send 1 request. GitHub counts the first
 // pass's read and cuts its answer off, so the process never sees the window's count move. The next
 // pass, reading the same window, counts that read too and sends nothing, so GitHub's count ends at
-// the 9,000 ceiling. The control: a repair that forgot an unsettled request when its pass ended
-// sends a second read and takes the window to 9,001.
+// the 8,250 ceiling. The control: a repair that forgot an unsettled request when its pass ended
+// sends a second read and takes the window to 8,251.
 func TestALostAnswerAtTheCeilingStaysCountedInTheNextPass(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
@@ -1514,13 +1514,13 @@ func TestALostAnswerAtTheCeilingStaysCountedInTheNextPass(t *testing.T) {
 }
 
 // A repair that starts after a second conflicting answer stops at the first one's count while the
-// first one's reset has not passed. acme has 3 objects owed and its REST window is at 8,900 with a
-// reset 20 minutes off. Answers of 9,000 with a reset 40 minutes off and of 9,001 with a reset 5
-// minutes off each conflict with the window. 6 minutes later, past the 9,001's reset, an answer of
-// 8,900 names the window again, and a pass runs: it reads nothing, since the 9,000 answer is live
-// until its reset. The control row: the same pass with the 8,900 window alone reads all 3 objects,
+// first one's reset has not passed. acme has 3 objects owed and its REST window is at 8,150 with a
+// reset 20 minutes off. Answers of 8,250 with a reset 40 minutes off and of 8,251 with a reset 5
+// minutes off each conflict with the window. 6 minutes later, past the 8,251's reset, an answer of
+// 8,150 names the window again, and a pass runs: it reads nothing, since the 8,250 answer is live
+// until its reset. The control row: the same pass with the 8,150 window alone reads all 3 objects,
 // so a pass that stops whatever it reads does not pass the first row. The control of the first
-// row: a Counter that keeps one conflict, the last, lets the pass read all 3 into 8,903.
+// row: a Counter that keeps one conflict, the last, lets the pass read all 3 into 8,153.
 func TestARepairStartedAfterASecondConflictStopsAtTheFirstConflictsCount(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1530,21 +1530,21 @@ func TestARepairStartedAfterASecondConflictStopsAtTheFirstConflictsCount(t *test
 		says      string
 		want      string
 	}{
-		{"a_9000_answer_live_until_40m", true, 0, "with a 9,000 answer live until +40m", "none"},
-		{"control_the_8900_window_alone", false, 3, "with the 8,900 window alone live", "all 3"},
+		{"a_8250_answer_live_until_40m", true, 0, "with a 8,250 answer live until +40m", "none"},
+		{"control_the_8150_window_alone", false, 3, "with the 8,150 window alone live", "all 3"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
-			acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: 8900, reset: now.Add(20 * time.Minute).Truncate(time.Second)}
+			acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: 8150, reset: now.Add(20 * time.Minute).Truncate(time.Second)}
 			holds := &budgetHolds{}
 			rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
 			rig.seen(acme)
 			rig.step.ReadPace = time.Millisecond
 			if row.conflicts {
 				for _, conflict := range []githubrate.Bucket{
-					{Used: 9000, Limit: gitHubLimit, Reset: now.Add(40 * time.Minute).Truncate(time.Second)},
-					{Used: 9001, Limit: gitHubLimit, Reset: now.Add(5 * time.Minute).Truncate(time.Second)},
+					{Used: 8250, Limit: gitHubLimit, Reset: now.Add(40 * time.Minute).Truncate(time.Second)},
+					{Used: 8251, Limit: gitHubLimit, Reset: now.Add(5 * time.Minute).Truncate(time.Second)},
 				} {
 					_, _ = rig.client.RateBucket(acme.id, githubrate.Core, conflict)
 				}
@@ -1552,8 +1552,8 @@ func TestARepairStartedAfterASecondConflictStopsAtTheFirstConflictsCount(t *test
 			holds.mu.Lock()
 			holds.ahead = 6 * time.Minute
 			holds.mu.Unlock()
-			if _, err := rig.client.RateBucket(acme.id, githubrate.Core, githubrate.Bucket{Used: 8900, Limit: gitHubLimit, Reset: acme.reset}); err != nil {
-				t.Fatalf("the 8,900 answer 6 minutes later: %v", err)
+			if _, err := rig.client.RateBucket(acme.id, githubrate.Core, githubrate.Bucket{Used: 8150, Limit: gitHubLimit, Reset: acme.reset}); err != nil {
+				t.Fatalf("the 8,150 answer 6 minutes later: %v", err)
 			}
 			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 			read := 0
@@ -1574,7 +1574,7 @@ func TestARepairStartedAfterASecondConflictStopsAtTheFirstConflictsCount(t *test
 // none of acme's, and acme's receipts stay owed with their ranges' turns kept: where acme's window
 // has 10 of 15,000 left, so it has no allowance; where each range also holds a receipt of bravo,
 // whose repository the App is not on, so the range is scanned and still does not move; and where
-// acme's receipts are status reads and its GraphQL window is past its 7,500 ceiling, so the first
+// acme's receipts are status reads and its GraphQL window is past its 6,875 ceiling, so the first
 // stops acme's reads for the pass. The controls: a pass that counted every range it scanned
 // against the 8, or that took only the 8 oldest ranges, never reaches widgets' range.
 func TestBlockedRangesLeaveTheirTurnsToARangeThatCanMove(t *testing.T) {
@@ -1738,8 +1738,8 @@ func TestASlowHoldCheckKeepsThePaceBetweenRequests(t *testing.T) {
 
 // A status read is a GraphQL query, so it draws on the installation's GraphQL window, and the check
 // before each request reads the window of the budget that request draws on. acme's REST core window
-// has nearly all of 15,000 left, but its GraphQL window has 8,000 of 12,500 used, past the 7,500
-// ceiling, 60% of 12,500, so the pass sends none of its 5 status queries and their receipts stay
+// has nearly all of 15,000 left, but its GraphQL window has 8,000 of 12,500 used, past the 6,875
+// ceiling, 55% of 12,500, so the pass sends none of its 5 status queries and their receipts stay
 // owed. The control: a check that read the REST core window for every request sends the queries.
 func TestAStatusReadStopsAtTheGraphQLWindowsCeiling(t *testing.T) {
 	t.Parallel()
@@ -2676,7 +2676,7 @@ func TestAStatusQueryWaitsForAGraphQLWindowThePassRead(t *testing.T) {
 }
 
 // An object read goes out only under a REST window the pass has read: with GitHub's REST count at
-// 9,000 of 15,000, the ceiling the repair stops at, and no answer naming it, the pass reads the
+// 8,250 of 15,000, the ceiling the repair stops at, and no answer naming it, the pass reads the
 // installation's counts once and sends no read. The control: a permit that sends while it knows no
 // window sends the first read, and learns the count only from its answer.
 func TestAnObjectReadWaitsForARESTWindowThePassRead(t *testing.T) {
@@ -2698,7 +2698,7 @@ func TestAnObjectReadWaitsForARESTWindowThePassRead(t *testing.T) {
 
 // Owner groups whose repositories one installation signs share that installation's requests in
 // flight. "acme" and "ACME" are two owner groups of the pass, both signed by installation 101,
-// whose REST count is 8,999, one under the 9,000 the repair stops at. acme's permit admits one
+// whose REST count is 8,249, one under the 8,250 the repair stops at. acme's permit admits one
 // read, which is still in flight (its answer not in), when ACME's permit asks for another: ACME's
 // is refused at the ceiling. The control: an in-flight count kept per owner group admits ACME's
 // read too, the second into the full ceiling.

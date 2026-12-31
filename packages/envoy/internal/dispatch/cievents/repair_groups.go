@@ -170,7 +170,7 @@ func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*
 		sc.reads.sent.Add(1)
 	}
 	if err != nil {
-		over := endsThePass(err) || errors.Is(err, errAtCeiling) || errors.Is(err, githubreads.ErrBudgetSpent) || ctx.Err() != nil
+		over := endsThePass(err) || stopsItsLimit(err) || errors.Is(err, githubreads.ErrBudgetSpent) || ctx.Err() != nil
 		if len(claimed) != 0 {
 			err = errors.Join(err, s.giveClaimsBack(ctx, epoch, through, objectsOf(claimed)))
 		}

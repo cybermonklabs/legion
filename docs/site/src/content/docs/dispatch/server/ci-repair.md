@@ -100,8 +100,8 @@ Four numbers bound what it sends GitHub for one installation:
   Objects that were never read go before those that were, the earliest due first.
   A list of a suite's runs that takes several requests starts only where the pass and GitHub's limit have room for all of them; until then the objects after it go.
 
-- **60% of each limit** (`cievents.CIRepairUsedCeiling`), REST core and GraphQL each on its own.
-  A request goes out only while the used count that GitHub named and the repair's own requests that are not yet in it are under 60% of the limit that it draws on.
+- **55% of each limit** (`cievents.CIRepairUsedCeiling`), REST core and GraphQL each on its own.
+  A request goes out only while the highest used count that GitHub named in the last 5 minutes, with the repair's own requests that are not yet in it, is under 55% of the limit that it draws on.
 
 - **17 passes in 65 minutes** (`cievents.CIRepairPassesPerHour`) that send a request.
   A pass writes its start to the table `ci_repair_passes` once, right before its first request, and deletes the rows that are 65 minutes old.
@@ -114,7 +114,7 @@ Each installation has a budget of its own, so none pays for another's reads.
 
 A full limit stops only the reads that draw on it.
 A commit status is read with a GraphQL query, and every other object with REST.
-At 60% of GraphQL the pass reads no more statuses and goes on with the REST objects, and at 60% of REST it goes on with the statuses.
+At 55% of GraphQL the pass reads no more statuses and goes on with the REST objects, and at 55% of REST it goes on with the statuses.
 The pass leaves the receipts of a full limit out, and does not count them against the rows it may scan.
 The range's cursor stays before the first of them, so once the limit has room they are read first, and none waits for the range to start again.
 A range that holds only such receipts is not finished, however old it is.
@@ -175,7 +175,8 @@ When fewer than 11 are left, the scan waits for the reads in flight to give back
 A query for several statuses takes one of the pass's requests, from the moment that its first status is found, and a page of a list takes one.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
 A receipt the scan finds covered by another receipt's claim is marked checked only when the pass is not reading that object itself; one covered by a claim this pass may still release waits for the range's next round.
-The ceiling is 60% so that each installation's busiest hour stays under 70% of its limit: the 10 points between are for the requests of other callers that the repair cannot see when it checks, those of other processes and those GitHub has not answered yet.
+No count shows what other callers send after GitHub named it, so more of a limit can be used when a request leaves than the pass knows.
+The ceiling is 55% to leave those callers the rest of the limit.
 The reconcile waits between 4 minutes 30 seconds and 5 minutes after a pass ends, its 5-minute interval less a random part of a tenth of it (`duty.JitteredWithin`), so passes start more than 4 minutes 30 seconds apart.
 
 Each request checks the budget in its turn, just before it goes out.
@@ -183,17 +184,19 @@ It checks the recorded rate-limit holds, so a hold another process recorded whil
 The count the check compares for a counter is the highest that the process keeps for it: each GitHub answer that names a used count above 0 (`X-RateLimit-Used`) keeps that count at the answer's own reset (`X-RateLimit-Reset`), to the second, until that reset passes, and each reset keeps the highest count named for it and the last time an answer named that count.
 That count's age runs from the last time an answer named it, not from the newest answer of the counter.
 An answer whose reset conflicts with the window's, more than five minutes from it, is not taken into the window, but its count is kept at its own reset as any other, and the check takes the highest count kept, so a conflict never leaves the check with a lower count than GitHub named for a reset that has not passed.
-Where no GitHub answer named that count in the last minute (`cievents.CIRepairQuotaFresh`), or the counter has no count kept, the pass asks GitHub that installation's REST core and GraphQL counts (`GET /rate_limit` with the installation's token) before its first read of that limit, one reading a pass for each installation, whichever of its owner groups asks first.
-A reading that fails is tried again every 10 seconds (`cievents.CIRepairCountRetryPace`) for a minute (`cievents.CIRepairCountRetryFor`), so one failed answer does not cost the pass.
-A count that grows older than a minute later in the pass has no reading left to refresh it, and stops the installation's reads.
+Where no GitHub answer named that count in the last minute (`cievents.CIRepairQuotaAskAfter`), or the counter has no count kept, the pass asks GitHub that installation's REST core and GraphQL counts (`GET /rate_limit` with the installation's token) before its first read of that limit, one reading a pass for each installation, whichever of its owner groups asks first.
+The highest count is good for 5 minutes (`cievents.CIRepairQuotaFresh`), also where the reading failed or named a lower one: GitHub keeps two counters for one limit, and its answers can go on naming the lower one.
+A limit without such a count is unknown.
+Its reads stop for this pass, and those of the other limit go on: the pass leaves out the receipts of an unknown limit as it does those of a full one.
+A reading that fails is tried again every 10 seconds (`cievents.CIRepairCountRetryPace`) for a minute (`cievents.CIRepairCountRetryFor`), but only while one of the two limits is unknown and not full.
+Otherwise the wait itself could make a good count too old.
 The process keeps the reading's counts as it keeps an answer's, a count of 0 included, so the request goes out under the highest count, GitHub's reading or an answer's, whatever reset each names.
 A reading that answers at once sends one `GET /rate_limit`, and one that never answers sends at most 7.
 A cold credential can also require a grant lookup and a token mint.
 Redirects can add HTTP requests.
 The quota endpoint is exempt from primary limits and can count against secondary limits.
-Where every try fails, or after the reading the counter still has no count kept or its count is still one no GitHub answer named in the last minute, as when GitHub keeps two counters for the installation and the reading names the lower one, the pass sends nothing more for the installation and its receipts stay owed for the next pass.
-In each of these cases the pass logs the stop, with the stale count's reset, used count and age where a count is kept, the reading's error where the reading failed, and how many passes in a row have stopped the installation so.
-After a stale count, the installation's reads wait until a check finds that count named in the last minute again, or the count's reset passes, at most an hour later.
+The pass logs each unknown limit, with the count's reset, used count and age where a count is kept, the reading's error where the reading failed, and how many passes in a row the limit was unknown.
+Its reads wait until an answer names that count again, or the count's reset passes, at most an hour later.
 In one step under one lock, the check takes that count and adds the repair's charges for the installation whose token signs the request and the counter it draws on, across every owner group whose repositories that installation signs: its requests admitted and not yet ended, and those that GitHub may have charged but whose answer showed no rise of its own.
 The counts come from every GitHub answer any caller in the process got, whose `X-RateLimit-Used` counts every caller of the installation, and the pass sends nothing more that draws on that limit once the count and those charges reach the ceiling: another caller's burst, or headers newer than the pass's, stop it there.
 Where the request waited for the pass's reading of GitHub's count, it checks the recorded holds once more after the reading, just before it is admitted, so a hold recorded while the reading ran refuses the request.
@@ -203,10 +206,10 @@ An answer pays for its own request alone, so of two requests whose answers repor
 A request that may have reached GitHub and whose answer showed no rise of its own, as one answered with a 304, with a 404 and no rate headers, or with no or partial rate headers, or one whose answer was lost, stays charged, in this pass and the next ones the same process runs, until an hour after its attempt ended.
 GitHub can keep two counters for one installation, each with its own count and reset, and a lost answer can leave the charge on one whose reset the process has not seen, but every counter the request could have spent resets within that hour.
 A request refused before it was written gives its charge back.
-The charges are the process's own: a restart, or a process that takes over the delivery reconcile's lease, does not know the requests admitted and not yet ended or those still charged, and the margin the 60% ceiling leaves covers them.
+The charges are the process's own: a restart, or a process that takes over the delivery reconcile's lease, does not know the requests admitted and not yet ended or those still charged, and the part of the limit above the 55% ceiling covers them.
 The process forgets each count once its reset passes, and each charge once its answer pays it, it is given back, or its hour has passed, those of an installation GitHub replaced included.
 The process records an answer's count and settles its request's charge in one step under the same lock, so a check counts the request once, in the count or as a charge, never twice and never not at all.
-Requests of other callers that GitHub has not answered yet are not in the window, so a burst of theirs still in flight can take the window past the ceiling, into the 10 points left for them.
+Requests of other callers that GitHub has not answered yet are not in the window, so a burst of theirs still in flight can take the window past the ceiling, into the part that is left for them.
 A read GitHub refuses with a rate limit stops the installation's reads for the pass and releases its claim, so its receipt stays owed.
 The client records the wait the refusal names, its `Retry-After`, or with no request left the time to its `X-RateLimit-Reset`, as a hold of the installation, which each later request checks before it goes, so no later pass sends that installation's requests before then.
 
@@ -330,7 +333,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   An empty scan is not proof that every sequence held a recoverable receipt.
 
 - `dispatch ci loss recovery: owed`: after each pass, one line for each installation that unread receipts in a proven range still name: the installation and its account, the distinct objects owed, its `allowance`, the reads it sent, the spacing of passes, the seconds the owed objects take to read at that allowance (one spacing for each allowance's worth; at an allowance of 0, from the window's reset at `CIRepairReadsPerPass` a pass), and the REST core window.
-  The `allowance` is what that window had left under 60% when the pass named the installation, at most `CIRepairReadsPerPass`, and that number where the process had not seen it; the estimate does not look at the GraphQL limit.
+  The `allowance` is what that window had left under 55% when the pass named the installation, at most `CIRepairReadsPerPass`, and that number where the process had not seen it; the estimate does not look at the GraphQL limit.
   The spacing is the longer of the time between this process's last two passes and the pass interval plus the pass's own time.
   A receipt stays owed until a read claims it or another receipt's claim covers it, and is owed again once a claim whose read did not end is released.
 
@@ -343,8 +346,10 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: lapsed claims stay for the next pass` (WARN): the write that gives back `claims` claims failed.
 
-- `dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass`: the pass's reading of GitHub's count failed, or after it the installation (`account`, `installation`) had no count kept for the counter (`resource`), or its highest count was one no GitHub answer named in the last minute, so the pass sends nothing more for the installation.
-  Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row that stopped the installation so.
+- `dispatch ci repair: no recent answer of GitHub names the highest count of this limit; the reads that draw on it wait for the next pass` (WARN): once in a pass for each limit (`resource`) of an `installation` whose count is unknown.
+  No answer named its highest count in the last 5 minutes, or the process keeps none.
+  Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the pass's reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row in which this limit was unknown.
+  A full limit writes no such line.
 
 - `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two.
 

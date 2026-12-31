@@ -4,11 +4,14 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
 )
 
-const gitHubGraphQLCeiling = 7500
+const gitHubGraphQLCeiling = 6875
 
 type storedPlace struct {
 	raw, receipt int64
@@ -80,12 +83,12 @@ func (rig *budgetRig) use(a *budgetAccount, rest, graphQL int) {
 }
 
 // One pass sends at most CIRepairReadsPerPass requests for each installation, REST and GraphQL
-// together, its credentials included, one read at a time, and none at 60% of the limit that it draws
+// together, its credentials included, one read at a time, and none at 55% of the limit that it draws
 // on. Each row has its own rig. With 45% used and the reset ten minutes away the pass sends that many
-// and no more, though the window has room for 2,250. With 30 requests left under 60% of REST it sends
-// those 30, and with 3 points under 60% of GraphQL it sends 3 queries for 20 statuses each. Where REST
+// and no more, though the window has room for 1,500. With 30 requests left under 55% of REST it sends
+// those 30, and with 3 points under 55% of GraphQL it sends 3 queries for 20 statuses each. Where REST
 // objects stand between the statuses, the pass reads them once GraphQL is full, and sends as many as
-// any other. At 60% of both it sends nothing at all and records no pass. Of 300 statuses in a row, 260
+// any other. At 55% of both it sends nothing at all and records no pass. Of 300 statuses in a row, 260
 // go in 13 queries, and the other 40 take a request each. Two installations that both owe send a whole
 // pass each, side by side.
 func TestAPassSendsItsHundredAndStopsAtTheCeiling(t *testing.T) {
@@ -100,14 +103,14 @@ func TestAPassSendsItsHundredAndStopsAtTheCeiling(t *testing.T) {
 	}{
 		{name: "at 45 percent of REST", sends: CIRepairReadsPerPass,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 600, used: gitHubLimit * 45 / 100}}},
-		{name: "30 under 60 percent of REST", sends: 30,
+		{name: "30 under 55 percent of REST", sends: 30,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, used: ceilingUsed - 30}}},
-		{name: "3 under 60 percent of GraphQL", sends: 3, together: 3,
+		{name: "3 under 55 percent of GraphQL", sends: 3, together: 3,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, isStatus: status, graphQLUsed: gitHubGraphQLCeiling - 3}}},
-		{name: "3 under 60 percent of GraphQL, statuses between REST objects", sends: CIRepairReadsPerPass, together: 3,
+		{name: "3 under 55 percent of GraphQL, statuses between REST objects", sends: CIRepairReadsPerPass, together: 3,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 400, isStatus: func(n int) bool { return n%2 == 0 },
 				graphQLUsed: gitHubGraphQLCeiling - 3}}},
-		{name: "at 60 percent of both", sends: 0,
+		{name: "at 55 percent of both", sends: 0,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, isStatus: func(n int) bool { return n%2 == 0 },
 				used: ceilingUsed, graphQLUsed: gitHubGraphQLCeiling}}},
 		{name: "300 statuses in a row", sends: CIRepairReadsPerPass, together: statusQueriesPerPass,
@@ -295,37 +298,102 @@ func TestNoHourHoldsMoreThanSeventeenPasses(t *testing.T) {
 	}
 }
 
-// A limit at 60% stops only the reads that draw on it. In the first two rows 1,000 receipts of the
-// full limit, more than a pass may look at, stand before those of the other one, ten fewer than a
-// pass may send. The pass reads all of these, and once the full limit has room the next pass reads
-// the oldest of the 1,000. In the third row 400 statuses and 400 other receipts alternate, and
-// GraphQL is full for two passes. After it has room
+func (rig *budgetRig) fill(a *budgetAccount, resource string) {
+	rig.github.mu.Lock()
+	defer rig.github.mu.Unlock()
+	if resource == githubrate.GraphQL {
+		a.graphQLUsed = gitHubGraphQLCeiling
+	} else {
+		a.used = ceilingUsed
+	}
+}
+
+func (rig *budgetRig) forgetCount(a *budgetAccount, resource string) {
+	higher := githubrate.Bucket{Used: 5000, Limit: gitHubLimit, Reset: a.reset.Add(-20 * time.Minute)}
+	if resource == githubrate.GraphQL {
+		higher.Limit = gitHubGraphQLLimit
+	}
+	_, _ = rig.client.RateBucket(a.id, resource, higher)
+	holds := rig.limits.(*budgetHolds)
+	holds.mu.Lock()
+	holds.ahead += CIRepairQuotaFresh + time.Minute
+	holds.mu.Unlock()
+}
+
+// A limit at 55% stops only the reads that draw on it, and the pass goes on with the reads of the
+// other. In the first two rows 1,000 receipts of the stopped limit, more than a pass may look at,
+// stand before those of the other one, ten fewer than a pass may send. The pass reads all of these,
+// and once the limit is free the next pass reads the oldest of the 1,000. In the third row 400
+// statuses and 400 other receipts alternate, and GraphQL is stopped for two passes. Once it is free
 // each pass reads the oldest objects that were not read, so no status waits for the range to start
 // again. In the fourth row a repository that the App is not on has more receipts behind the first
 // status than a pass may look at, and the objects behind them are read. A new process, which reads
 // GitHub's counts anew, stands for a window that was reset.
 func TestAFullLimitStopsOnlyItsOwnReads(t *testing.T) {
 	t.Parallel()
+	limitStopsOnlyItsOwnReads(t, "full", (*budgetRig).fill)
+}
+
+// A limit whose count is unknown stops only the reads that draw on it, as a full one does, in the same
+// histories. An answer of six minutes ago named the higher counter of the limit, and GET /rate_limit
+// names the lower one. In the last two rows needs are owed on both limits too: those on the other limit
+// are read with its lost objects, and those on the unknown one wait. The pass says once that the count is
+// unknown, though the needs and the lost objects both meet it. The control: an unknown count that stops
+// the installation's reads fails each row.
+func TestAnUnknownCountStopsOnlyItsOwnReads(t *testing.T) {
+	t.Parallel()
+	limitStopsOnlyItsOwnReads(t, "unknown", (*budgetRig).forgetCount)
+	const statuses, runs, lost = 5, 7, 40
+	for _, row := range []struct {
+		name, unknown string
+		want          passReads
+	}{
+		{"needs on both limits and GraphQL is unknown", githubrate.GraphQL, passReads{runs: runs, lost: lost}},
+		{"needs on both limits and REST is unknown", githubrate.Core, passReads{statuses: statuses, lost: lost}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			acme := &budgetAccount{name: "acme", id: 101, objects: 2 * lost, used: 100, graphQLUsed: 100,
+				isStatus: func(n int) bool { return (n < lost) == (row.unknown == githubrate.GraphQL) },
+				reset:    time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+			rig := newBudgetRig(t, budgetSetup{limits: &budgetHolds{}}, acme)
+			rig.step.ReadPace = time.Millisecond
+			rig.seedNeeds(statuses, runs)
+			rig.forgetCount(acme, row.unknown)
+			rig.pass(t.Context())
+			if got := rig.readSoFar(statuses); got.statuses != row.want.statuses || got.runs != row.want.runs || got.lost != row.want.lost || len(got.twice) != 0 {
+				t.Errorf("GitHub was asked for %+v, want %+v and nothing twice\n%s", got, row.want, rig.logs)
+			}
+			if place := rig.place(); !place.before(1) {
+				t.Errorf("the stored place is %+v, want it before the first object of the unknown limit", place)
+			}
+			if lines := strings.Count(rig.logs.String(), "names the highest count of this limit"); lines != 1 ||
+				rig.logs.Lines(`"resource":"`+row.unknown+`"`) == "" {
+				t.Errorf("the pass logged %d lines of an unknown count, want one that names %s\n%s", lines, row.unknown, rig.logs)
+			}
+		})
+	}
+}
+
+func limitStopsOnlyItsOwnReads(t *testing.T, stopped string, stop func(*budgetRig, *budgetAccount, string)) {
 	const room = 100
 	const others = CIRepairReadsPerPass - 10
 	reset := time.Now().Add(50 * time.Minute).Truncate(time.Second)
 	for _, row := range []struct {
-		name          string
-		full          func(n int) bool
-		rest, graphQL int
-		isStatus      func(n int) bool
+		name, limit string
+		isStatus    func(n int) bool
 	}{
-		{name: "GraphQL is full before REST objects", full: func(n int) bool { return n < 1000 }, rest: gitHubLimit * 30 / 100,
-			graphQL: gitHubGraphQLCeiling, isStatus: func(n int) bool { return n < 1000 }},
-		{name: "REST is full before statuses", full: func(n int) bool { return n < 1000 }, rest: ceilingUsed,
-			graphQL: gitHubGraphQLLimit * 30 / 100, isStatus: func(n int) bool { return n >= 1000 }},
+		{"GraphQL is " + stopped + " before REST objects", githubrate.GraphQL, func(n int) bool { return n < 1000 }},
+		{"REST is " + stopped + " before statuses", githubrate.Core, func(n int) bool { return n >= 1000 }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			acme := &budgetAccount{name: "acme", id: 101, objects: 1000 + others, isStatus: row.isStatus, used: row.rest, graphQLUsed: row.graphQL, reset: reset}
-			rig := newBudgetRig(t, budgetSetup{}, acme)
+			acme := &budgetAccount{name: "acme", id: 101, objects: 1000 + others, isStatus: row.isStatus,
+				used: gitHubLimit * 30 / 100, graphQLUsed: gitHubGraphQLLimit * 30 / 100, reset: reset}
+			rig := newBudgetRig(t, budgetSetup{limits: &budgetHolds{}}, acme)
 			rig.step.ReadPace = time.Millisecond
-			want := rig.oldestUnread(acme.objects, others, func(n int) bool { return !row.full(n) })
+			stop(rig, acme, row.limit)
+			want := rig.oldestUnread(acme.objects, others, func(n int) bool { return n >= 1000 })
 			if read := rig.pass(t.Context()); !slices.Equal(read, want) {
 				t.Fatalf("the pass read %v, want the %d objects of the other limit", read, others)
 			}
@@ -341,13 +409,14 @@ func TestAFullLimitStopsOnlyItsOwnReads(t *testing.T) {
 	t.Run("statuses all through a range of several passes", func(t *testing.T) {
 		t.Parallel()
 		isStatus := func(n int) bool { return n%2 == 0 }
-		acme := &budgetAccount{name: "acme", id: 101, objects: 800, isStatus: isStatus, used: room, graphQLUsed: gitHubGraphQLCeiling, reset: reset}
-		rig := newBudgetRig(t, budgetSetup{}, acme)
+		acme := &budgetAccount{name: "acme", id: 101, objects: 800, isStatus: isStatus, used: room, graphQLUsed: room, reset: reset}
+		rig := newBudgetRig(t, budgetSetup{limits: &budgetHolds{}}, acme)
 		rig.step.ReadPace = time.Millisecond
+		stop(rig, acme, githubrate.GraphQL)
 		for n := 1; n <= 2; n++ {
 			want := rig.oldestUnread(acme.objects, CIRepairReadsPerPass, func(n int) bool { return !isStatus(n) })
 			if read := rig.pass(t.Context()); len(read) < CIRepairReadsPerPass-2 || !slices.Equal(read, want[:len(read)]) {
-				t.Fatalf("with GraphQL full pass %d read %v, want the oldest REST objects, %v", n, read, want)
+				t.Fatalf("with GraphQL %s pass %d read %v, want the oldest REST objects, %v", stopped, n, read, want)
 			}
 		}
 		rig.use(acme, room, room)
@@ -362,9 +431,10 @@ func TestAFullLimitStopsOnlyItsOwnReads(t *testing.T) {
 
 	t.Run("a repository without the App behind the first status", func(t *testing.T) {
 		t.Parallel()
-		statuses := &budgetAccount{name: "acme", id: 101, objects: 41, removed: 500, used: room, graphQLUsed: gitHubGraphQLCeiling, reset: reset}
-		rig := newBudgetRig(t, budgetSetup{}, statuses)
+		statuses := &budgetAccount{name: "acme", id: 101, objects: 41, removed: 500, used: room, graphQLUsed: room, reset: reset}
+		rig := newBudgetRig(t, budgetSetup{limits: &budgetHolds{}}, statuses)
 		rig.step.ReadPace = time.Millisecond
+		stop(rig, statuses, githubrate.GraphQL)
 		if _, err := rig.pool.Exec(t.Context(), `update ci_receipt_debts set repo = 'acme/app', kind = 'status', context = 'ci/70000' where raw_seq = 1`); err != nil {
 			t.Fatal(err)
 		}
@@ -379,7 +449,7 @@ func TestAFullLimitStopsOnlyItsOwnReads(t *testing.T) {
 
 // A range that holds only receipts of a full limit is not finished, however old it is. Two ranges
 // with five statuses each were found 73 hours ago, past the 72 hours after which a range with no
-// receipt left is finished, and GraphQL is at 60%. A pass learns that at the first range, so it asks
+// receipt left is finished, and GraphQL is at 55%. A pass learns that at the first range, so it asks
 // for the second one's receipts without the statuses and gets none. Two passes leave both ranges
 // ready, each with its place before its first status. Control: once GraphQL has room a pass reads the
 // ten, and the next pass finishes both ranges.
@@ -421,8 +491,8 @@ func TestARangeOfAFullLimitIsNotFinished(t *testing.T) {
 // A reading of GitHub's count that fails is tried again for the time that the step gives it. The
 // process knows no count of acme, and GET /rate_limit fails before it answers. Where it fails once,
 // the pass tries again and sends all its requests. Control: a step that never tries again sends nothing. Where
-// it fails for the whole time, the pass sends no read, the stored place and the receipts stay, and
-// the tries end. The needs take the count the same way, and their reading serves the recovery too: with
+// it fails for the whole time, the pass sends no read, the receipts stay owed, the stored place stays
+// before the first of them, and the tries end. The needs take the count the same way, and their reading serves the recovery too: with
 // five of them the pass sends the token and those five, and reads lost objects with the rest.
 func TestAFailedReadingOfTheCountIsTriedAgain(t *testing.T) {
 	t.Parallel()
@@ -456,7 +526,6 @@ func TestAFailedReadingOfTheCountIsTriedAgain(t *testing.T) {
 			*rig.github.counts[acme.name] = budgetCounts{}
 			rig.github.mu.Unlock()
 			rig.step.ReadPace, rig.step.CountRetryPace, rig.step.CountRetryFor = time.Millisecond, row.pace, row.tryFor
-			place := rig.place()
 			rig.pass(t.Context())
 			got := rig.github.taken()[acme.name]
 			if requests(got) != row.sends || got.rateLimits > row.readings || got.rateLimits < min(row.readings, 2) {
@@ -465,9 +534,52 @@ func TestAFailedReadingOfTheCountIsTriedAgain(t *testing.T) {
 			if read := rig.readSoFar(0); read.runs != row.needs {
 				t.Errorf("the pass read %+v, want %d needs", read, row.needs)
 			}
-			if row.sends == 1 && (got.reads != 0 || rig.owed(acme.name, 0) != acme.objects || rig.place().raw != place.raw) {
-				t.Errorf("with no count the pass read %d objects, owes %d of %d and moved the place from %+v to %+v", got.reads,
-					rig.owed(acme.name, 0), acme.objects, place, rig.place())
+			if row.sends == 1 && (got.reads != 0 || rig.owed(acme.name, 0) != acme.objects || !rig.place().before(1)) {
+				t.Errorf("with no count the pass read %d objects, owes %d of %d and left the place at %+v, want it before the first of them", got.reads,
+					rig.owed(acme.name, 0), acme.objects, rig.place())
+			}
+		})
+	}
+}
+
+// A failed reading is tried again only while a limit has no count of the last five minutes, and one
+// reading serves both limits. acme owes three check runs and then three statuses, so REST asks first. An
+// answer named its count three minutes ago, and GET /rate_limit fails once. Where no answer named GraphQL's
+// count, the pass asks again and reads the statuses too. Where one named it at the same moment as REST's,
+// the pass reads both under those counts and does not ask again. The control: a step that asks again only
+// for the limit of the read that asked leaves the statuses owed in the first row.
+func TestAFailedReadingIsTriedAgainForALimitWithoutACount(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		graphQL  bool
+		readings int
+	}{
+		{"GraphQL has no count", false, 2},
+		{"both limits have a count of three minutes", true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holds := &budgetHolds{}
+			acme := &budgetAccount{name: "acme", id: 101, objects: 6, isStatus: func(n int) bool { return n >= 3 }, used: 100, graphQLUsed: 100,
+				reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+			rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
+			rig.seen(acme)
+			if row.graphQL {
+				if _, err := rig.client.RateBucket(acme.id, githubrate.GraphQL, githubrate.Bucket{Used: 100, Limit: gitHubGraphQLLimit, Reset: acme.reset}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			holds.mu.Lock()
+			holds.ahead = 3 * time.Minute
+			holds.mu.Unlock()
+			rig.github.mu.Lock()
+			rig.github.readingsToFail = 1
+			rig.github.mu.Unlock()
+			rig.step.ReadPace, rig.step.CountRetryPace, rig.step.CountRetryFor = time.Millisecond, time.Millisecond, time.Minute
+			read := rig.pass(t.Context())
+			if got := rig.github.taken()[acme.name]; len(read) != acme.objects || got.rateLimits != row.readings {
+				t.Errorf("the pass read %v after %d readings of GitHub's counts, want all %d after %d\n%s", read, got.rateLimits, acme.objects, row.readings, rig.logs)
 			}
 		})
 	}

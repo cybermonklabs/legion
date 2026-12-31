@@ -89,9 +89,11 @@ func (s *RepairStep) fits(r *installationReads, n owed) bool {
 	if n.requests == 1 {
 		return true
 	}
-	window, charges, known := s.Publisher.GitHub.RateRepairCount(r.installation, limitOf(n.object.Kind))
-	return r.left() >= n.requests &&
-		(!known || repairRoom(repairMoment{window: window, counted: true, outstanding: charges}) >= n.requests)
+	if r.left() < n.requests {
+		return false
+	}
+	count, known := r.knownCount(installationLimit{r.installation, limitOf(n.object.Kind)})
+	return known && repairRoom(repairMoment{window: count.Window, counted: true, outstanding: count.Charges}) >= n.requests
 }
 
 func (s *RepairStep) readAccountNeeds(ctx context.Context, p *repairPass, r *installationReads, needs []owed) {

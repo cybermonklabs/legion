@@ -209,9 +209,14 @@ func limitOf(kind string) string {
 	return githubrate.Core
 }
 
+type installationLimit struct {
+	installation int64
+	resource     string
+}
+
 type staleHolds struct {
 	mu   sync.Mutex
-	runs map[int64]staleRun
+	runs map[installationLimit]staleRun
 }
 
 type staleRun struct {
@@ -219,31 +224,31 @@ type staleRun struct {
 	last   *repairPass
 }
 
-func (h *staleHolds) held(id int64, p *repairPass) int {
+func (h *staleHolds) held(limit installationLimit, p *repairPass) (passes int, first bool) {
 	if h == nil {
-		return 0
+		return 0, true
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.runs == nil {
-		h.runs = map[int64]staleRun{}
+		h.runs = map[installationLimit]staleRun{}
 	}
-	run := h.runs[id]
-	if p == nil || run.last != p {
+	run := h.runs[limit]
+	if first = p == nil || run.last != p; first {
 		run.passes++
 		run.last = p
 	}
-	h.runs[id] = run
-	return run.passes
+	h.runs[limit] = run
+	return run.passes, first
 }
 
-func (h *staleHolds) admitted(id int64) {
+func (h *staleHolds) admitted(limit installationLimit) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.runs, id)
+	delete(h.runs, limit)
 }
 
 type installationReads struct {
@@ -319,16 +324,27 @@ var (
 	errPassSpent           = errors.New("the installation's requests of this pass are spent")
 	errInstallationStopped = errors.New("the installation's reads stopped for this pass")
 	errNoWindow            = errors.New("the pass knows no GitHub window of the installation's counter, so it sends no read under a count it cannot see")
-	errStaleCount          = errors.New("the pass's reading of GitHub's count left the installation's highest count stale, so it sends no read under a count it cannot see")
+	errStaleCount          = errors.New("the installation's highest count is too old, so the pass sends no read under a count it cannot see")
 )
 
-func (r *installationReads) heldStale(attempt githubapp.RequestAttempt, res githubrate.AdmitResult, now time.Time, failed error) {
-	r.stopped.Store(true)
-	passes := r.holds.held(attempt.Installation, r.pass)
-	if r.log == nil {
-		return
+func stopsItsLimit(err error) bool {
+	return errors.Is(err, errAtCeiling) || errors.Is(err, errNoWindow) || errors.Is(err, errStaleCount)
+}
+
+func (r *installationReads) heldStale(limit installationLimit, res githubrate.AdmitResult, now time.Time, failed error) error {
+	r.fullFlag(limit.resource).Store(true)
+	unknown := errStaleCount
+	if res.Named.IsZero() {
+		unknown = errNoWindow
 	}
-	attrs := []any{"account", r.account, "installation", attempt.Installation, "resource", attempt.Resource,
+	if failed != nil {
+		unknown = fmt.Errorf("%w: %w", unknown, failed)
+	}
+	passes, first := r.holds.held(limit, r.pass)
+	if r.log == nil || !first {
+		return unknown
+	}
+	attrs := []any{"account", r.account, "installation", limit.installation, "resource", limit.resource,
 		"passes_held", passes}
 	if !res.Named.IsZero() {
 		attrs = append(attrs, "stale_reset", res.Window.Reset.UTC().Format(time.RFC3339), "stale_used", res.Window.Used,
@@ -337,8 +353,9 @@ func (r *installationReads) heldStale(attempt githubapp.RequestAttempt, res gith
 	if failed != nil {
 		attrs = append(attrs, "probe_error", failed.Error())
 	}
-	r.log.Warn("dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass",
+	r.log.Warn("dispatch ci repair: no recent answer of GitHub names the highest count of this limit; the reads that draw on it wait for the next pass",
 		attrs...)
+	return unknown
 }
 
 func (r *installationReads) permit(ctx context.Context, attempt githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
@@ -439,15 +456,16 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		}
 		return repairCeiling(w)
 	}
-	ticket, res := r.admit(attempt.Installation, attempt.Resource, ceiling, CIRepairQuotaFresh, false)
+	limit := installationLimit{attempt.Installation, attempt.Resource}
+	ticket, res := r.admit(limit.installation, limit.resource, ceiling, CIRepairQuotaAskAfter, false)
+	var failed error
 	if res.Verdict == githubrate.NeedProbe {
-		if r.readQuota == nil {
-			r.heldStale(attempt, res, now, nil)
-			return nil, nil, errNoWindow
+		if r.readQuota != nil {
+			_, failed = r.readQuota(limit.installation)
 		}
-		if _, err := r.readQuota(attempt.Installation); err != nil {
-			r.heldStale(attempt, res, now, err)
-			return nil, nil, fmt.Errorf("%w: %w", errNoWindow, err)
+		if _, limited := githubapp.AsRateLimit(failed); limited {
+			r.stopped.Store(true)
+			return nil, nil, failed
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -461,21 +479,17 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		if err := held(); err != nil {
 			return nil, nil, err
 		}
-		ticket, res = r.admit(attempt.Installation, attempt.Resource, ceiling, CIRepairQuotaFresh, true)
+		ticket, res = r.admit(limit.installation, limit.resource, ceiling, CIRepairQuotaFresh, true)
 	}
 	switch res.Verdict {
 	case githubrate.Admitted:
 	case githubrate.AtCeiling:
-		r.fullFlag(attempt.Resource).Store(true)
-		return nil, nil, atCeiling(attempt.Resource)
-	case githubrate.NeedProbe:
-		r.heldStale(attempt, res, now, nil)
-		return nil, nil, errNoWindow
+		r.fullFlag(limit.resource).Store(true)
+		return nil, nil, atCeiling(limit.resource)
 	default:
-		r.heldStale(attempt, res, now, nil)
-		return nil, nil, errStaleCount
+		return nil, nil, r.heldStale(limit, res, now, failed)
 	}
-	r.holds.admitted(attempt.Installation)
+	r.holds.admitted(limit)
 	admitted = true
 	return func(sent bool, _ githubrate.WindowSample) { ticket.End(sent) }, ticket, nil
 }
@@ -489,9 +503,34 @@ func atCeiling(resource string) error {
 	return fmt.Errorf("%s: %w", resource, errAtCeiling)
 }
 
-func (r *installationReads) countIsFresh(id int64, resource string) bool {
-	_, res := r.admit(id, resource, func(githubrate.Window) int { return 0 }, CIRepairQuotaFresh, false)
-	return res.Verdict != githubrate.NeedProbe
+func (r *installationReads) countNamedWithin(limit installationLimit, age time.Duration) (githubrate.AdmitResult, bool) {
+	_, res := r.admit(limit.installation, limit.resource, func(githubrate.Window) int { return 0 }, age, true)
+	return res, res.Verdict == githubrate.AtCeiling
+}
+
+func (r *installationReads) knownCount(limit installationLimit) (count githubrate.AdmitResult, known bool) {
+	var failed error
+	if _, fresh := r.countNamedWithin(limit, CIRepairQuotaAskAfter); !fresh {
+		_, failed = r.readQuota(limit.installation)
+	}
+	if _, limited := githubapp.AsRateLimit(failed); limited {
+		r.stopped.Store(true)
+		return count, false
+	}
+	count, known = r.countNamedWithin(limit, CIRepairQuotaFresh)
+	if !known {
+		_ = r.heldStale(limit, count, time.Now(), failed)
+	}
+	return count, known
+}
+
+func (r *installationReads) countsKnown(id int64) bool {
+	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
+		if _, known := r.countNamedWithin(installationLimit{id, resource}, CIRepairQuotaFresh); !known && !r.fullFlag(resource).Load() {
+			return false
+		}
+	}
+	return true
 }
 
 type quotaReading struct {
@@ -563,13 +602,13 @@ func (s *RepairStep) readCount(ctx context.Context, id int64) (quotaReading, err
 	return quotaReading{core: core, graphql: graphql}, err
 }
 
-func (s *RepairStep) readCountInTime(ctx context.Context, id int64) (quotaReading, error) {
+func (s *RepairStep) readCountInTime(ctx context.Context, r *installationReads, id int64) (quotaReading, error) {
 	pace := cmp.Or(s.CountRetryPace, CIRepairCountRetryPace)
 	until := time.Now().Add(cmp.Or(s.CountRetryFor, CIRepairCountRetryFor))
 	for {
 		again := time.Now().Add(pace)
 		reading, err := s.readCount(ctx, id)
-		if err == nil || !again.Before(until) {
+		if _, limited := githubapp.AsRateLimit(err); err == nil || limited || !again.Before(until) || r.countsKnown(id) {
 			return reading, err
 		}
 		timer := time.NewTimer(time.Until(again))
@@ -609,10 +648,10 @@ func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string,
 		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
 		grouped: map[lanerepair.Object]bool{}, runOf: map[int64]int64{}, attempts: map[int64]int{},
 		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
-		streamRoom: func(ctx context.Context) error { return s.streamRoom(ctx, stop) },
-		readQuota: func(id int64) (quotaReading, error) {
-			return p.quota(id, func() (quotaReading, error) { return s.readCount(ctx, id) })
-		}}
+		streamRoom: func(ctx context.Context) error { return s.streamRoom(ctx, stop) }}
+	r.readQuota = func(id int64) (quotaReading, error) {
+		return p.quota(id, func() (quotaReading, error) { return s.readCountInTime(ctx, r, id) })
+	}
 	r.ctx = githubapp.WithRESTRequestPermit(githubreads.WithBudget(githubrate.WithCaller(ctx, RepairCaller), r.allowance), r.permit)
 	return r
 }
@@ -645,9 +684,9 @@ func (r *installationReads) deferred(err error) bool {
 		return false
 	case errors.Is(err, errPastDeadline):
 		r.pastDeadline = true
-	case limited, errors.Is(err, errNoWindow), errors.Is(err, errStaleCount), errors.Is(err, errStreamFull):
+	case limited, errors.Is(err, errStreamFull):
 		r.stopped.Store(true)
-	case errors.Is(err, errInstallationStopped), errors.Is(err, errPassSpent), errors.Is(err, errAtCeiling),
+	case errors.Is(err, errInstallationStopped), errors.Is(err, errPassSpent), stopsItsLimit(err),
 		errors.Is(err, githubreads.ErrBudgetSpent), r.ctx.Err() != nil:
 	default:
 		return false
@@ -684,11 +723,11 @@ func (s *RepairStep) readable(ctx context.Context, p *repairPass, r *installatio
 		return repoUnreadable, false
 	}
 	r.repos[repo] = repoReadable
-	if !r.countIsFresh(id, resource) {
-		_, _ = p.quota(id, func() (quotaReading, error) { return s.readCountInTime(ctx, id) })
+	_, known := r.knownCount(installationLimit{id, resource})
+	if r.counted[resource] = true; r.stopped.Load() {
+		return 0, true
 	}
-	r.counted[resource] = true
-	if s.limitFull(r, id, resource) {
+	if !known || s.limitFull(r, id, resource) {
 		return repoLimitFull, false
 	}
 	return repoReadable, false
@@ -900,13 +939,13 @@ func (sc *accountScan) mayRead(ctx context.Context, j *readJob) bool {
 
 func endsThePass(err error) bool {
 	_, limited := githubapp.AsRateLimit(err)
-	return limited || errors.Is(err, errPastDeadline) || errors.Is(err, errPassSpent) || errors.Is(err, errNoWindow) ||
-		errors.Is(err, errStaleCount) || errors.Is(err, errInstallationStopped) || errors.Is(err, errStreamFull)
+	return limited || errors.Is(err, errPastDeadline) || errors.Is(err, errPassSpent) ||
+		errors.Is(err, errInstallationStopped) || errors.Is(err, errStreamFull)
 }
 
 func (s *RepairStep) noteRead(ctx context.Context, sc *accountScan, j *readJob, sent bool, err error) {
 	j.sent, j.err = sent, err
-	over, full := endsThePass(err), errors.Is(err, errAtCeiling)
+	over, full := endsThePass(err), stopsItsLimit(err)
 	j.retry = over || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
 	if over || ctx.Err() != nil {
 		sc.over.Store(true)

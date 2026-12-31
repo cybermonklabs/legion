@@ -1408,7 +1408,7 @@ func TestCIInteriorReadsEachAccountUnderItsOwnAllowance(t *testing.T) {
 	}
 }
 
-// A full limit stops only its own reads inside the retained range too. GraphQL is at 60%, and 130
+// A full limit stops only its own reads inside the retained range too. GraphQL is at 55%, and 130
 // lost statuses, more than one pass scans there, stand before a lost check run. The first pass does
 // not know the installation before it looks it up, so its page holds statuses alone. The second pass
 // knows it, leaves the statuses out of its page and reads the check run. Neither moves the cursor past

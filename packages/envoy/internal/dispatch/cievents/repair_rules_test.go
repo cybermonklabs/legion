@@ -76,7 +76,7 @@ func singleReads() recoveryRule {
 }
 
 func theCountRule() countRule {
-	return countRule{life: knownCountLife, stopsAt: countStopsAt}
+	return countRule{life: CIRepairQuotaFresh, stopsAt: CIRepairUsedCeiling}
 }
 
 func theRule() recoveryRule {
