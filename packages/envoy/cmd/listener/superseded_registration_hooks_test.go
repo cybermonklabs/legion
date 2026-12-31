@@ -293,7 +293,8 @@ func TestARegistrationThatFailedStopsNoLaterNarrowing(t *testing.T) {
 // session's entry that its token does not name, and is then answered 503 before it is admitted,
 // because the list of private projects, which its topic of another project needs, cannot be read.
 // Where a newer registration is stored while it takes that project, it renews neither the newer
-// entry nor a role of the session. Control: with nothing newer it renews both roles.
+// entry nor a role of the session, and writes no presence record. Control: with nothing newer it
+// renews both roles and writes the record.
 func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 	t.Parallel()
 	for _, superseded := range []bool{true, false} {
@@ -340,6 +341,7 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 			for _, role := range roles {
 				before[role] = epochLeaderClaim(t, registry, role)
 			}
+			records := keepPresence(t, holder.sessionConsumerRig)
 			blind()
 
 			requirePrivateListOutage(t, holder.register(t, holdingProcess, nil, []string{"notifications.dispatch.issue.PUB.PUB-1"}), "the registration")
@@ -355,6 +357,7 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 			if after, err := elsewhere.ReadCredential(testwait.Context(t), privIntruder); superseded && (err != nil || !after.StoredAt.Equal(newer.StoredAt)) {
 				t.Errorf("the session's entry was stored at %v (%v), want the newer registration's of %v", after.StoredAt, err, newer.StoredAt)
 			}
+			records.requireHeld(t, privIntruder, "after the registration", map[string]bool{holdingProcess: !superseded})
 		})
 	}
 }
