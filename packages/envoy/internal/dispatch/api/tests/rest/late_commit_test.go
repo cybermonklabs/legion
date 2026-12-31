@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -502,7 +503,7 @@ func TestAWriteThatAsksNothingCommitsWithinARevocationsTime(t *testing.T) {
 	t.Parallel()
 	for name, latest := range map[string]time.Duration{
 		"a sign-in or a personal token": identity.IdentityCacheTTL + api.SignInCommitAgeForTest,
-		"a broker token":                oauthwire.MaxValidFor + api.DefaultCredentialCheckForTest,
+		"a broker token":                oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest,
 	} {
 		if latest >= apitest.RevokedWithin {
 			t.Errorf("a write on %s can commit %s after its end with no question, want less than %s", name, latest, apitest.RevokedWithin)

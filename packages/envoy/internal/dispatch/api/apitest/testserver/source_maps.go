@@ -7,8 +7,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 )
 
 type FakeDashboardAssets struct {
@@ -30,7 +30,7 @@ func (f *FakeDashboardAssets) DashboardAsset(ctx context.Context, key string) ([
 	}
 	content, held := f.Files[key]
 	if !held {
-		return nil, api.ErrDashboardAssetNotFound
+		return nil, platform.ErrDashboardAssetNotFound
 	}
 	return content, nil
 }

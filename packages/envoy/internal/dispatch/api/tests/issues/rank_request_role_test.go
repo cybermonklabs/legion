@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -109,7 +110,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
 		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
-		read := apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, answer)
+		read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
 		if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {
 			t.Errorf("%s reads %+v, want the published order %v at revision %d", reader.login, read, committed.Keys, committed.Revision)
 		}
@@ -122,7 +123,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 			continue
 		}
 		apitest.RequireTaken(t, "read the private project's order as "+reader.login, own, http.StatusOK)
-		if read := apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, own); !slices.Equal(read.Keys, []string{hidden}) {
+		if read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, own); !slices.Equal(read.Keys, []string{hidden}) {
 			t.Errorf("%s reads the private project's order %v, want %v", reader.login, read.Keys, []string{hidden})
 		}
 	}
@@ -180,7 +181,7 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 				t.Helper()
 				answer := read(reader)
 				apitest.RequireTaken(t, "read the order as "+reader, answer, http.StatusOK)
-				if order := apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, answer); !slices.Equal(order.Keys, []string{key}) {
+				if order := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer); !slices.Equal(order.Keys, []string{key}) {
 					t.Fatalf("%s reads the order %v, want %v", reader, order.Keys, []string{key})
 				}
 			}
@@ -349,10 +350,10 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 	} {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
-		run := api.NewIssueRunForTest(keys)
+		run := issues.NewIssueRunForTest(keys)
 		if err := reader.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
-			api.IssueRunQueueForTest(&run, batch)
+			issues.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()
 		}); err != nil {
 			t.Fatalf("%s reads a run: %v", reader.name, err)
@@ -360,7 +361,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 		got := map[string]int64{}
 		for index, key := range keys {
 			var row core.IssueSummaryRow
-			api.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
+			issues.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
 			got[key] = *row.Issue.RankRevision
 		}
 		if !maps.Equal(got, reader.want) {
