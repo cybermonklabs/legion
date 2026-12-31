@@ -296,9 +296,11 @@ function answerFor(
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
+    if (segments[1] === "v2" && rest === "handoffs") {
+      return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
+    }
     if (rest === "handoffs") return response([]);
     if (segments[4] === "handoffs" && method === "POST") return response(handoffBody(), 201);
-    if (segments[4] === "handoffs") return response(handoffBody());
     if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
     if (rest === "risks" && method === "POST") return response(riskBody(), 201);
     if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
