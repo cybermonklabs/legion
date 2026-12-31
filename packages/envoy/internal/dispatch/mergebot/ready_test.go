@@ -150,12 +150,6 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 	}
 }
 
-func replaceCIOK(p *mergewindow.PullRequest, names ...string) {
-	for _, list := range []*[]string{&p.PassedChecks, &p.SuccessfulChecks} {
-		*list = append(slices.DeleteFunc(slices.Clone(*list), func(name string) bool { return name == mergebot.CIOKCheck }), names...)
-	}
-}
-
 // TestMergeBotReadyRecordsEveryCodeOnce checks a fixed, test-owned set of exact omitted rows,
 // including each row's reason, check, fact, dependency and delivery rank. Changing the reason
 // enum does not add a test case to this fixture.

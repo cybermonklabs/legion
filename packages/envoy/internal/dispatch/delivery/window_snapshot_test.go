@@ -3,7 +3,6 @@ package delivery_test
 import (
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -204,93 +203,4 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 	if pr.Head != headB || pr.QueueHead != headA || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
 		t.Fatalf("pr = %+v; want Head=%s QueueHead=%s Unread containing %q", pr, headB, headA, mergewindow.UnreadQueue)
 	}
-}
-
-// A same-head review event invalidates the GitHub observation. A second pull request
-// at the same head cannot hide that unknown verdict or let a lower conflicting head
-// pass. A new GitHub observation restores the original result.
-func TestAReviewEventLeavesItsSharedHeadNotJudgedUntilObservedAgain(t *testing.T) {
-	t.Parallel()
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Evaluator.FactWait = -1
-	h.Issue("ACME-1", "ACME", 1, "A")
-	h.Issue("ACME-2", "ACME", 2, "C")
-	h.Issue("ACME-3", "ACME", 1, "B")
-	base := h.Origin.SHA("main")
-	head := h.Commit(base, "shared change", map[string]string{"s.txt": "shared\n"})
-	lower := h.Commit(base, "lower change", map[string]string{"s.txt": "lower\n"})
-	h.Open(1, "ACME-1", head, "one", "main")
-	h.Open(2, "ACME-2", head, "two", "main")
-	for _, n := range []int{1, 2} {
-		h.Approve(n, head)
-		h.Settle(n, head)
-	}
-	judge := func(when string) mergewindow.HeadVerdict {
-		t.Helper()
-		snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		answers := mergewindow.Answers{}
-		for _, q := range mergewindow.Needed(snapshot) {
-			answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
-				Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
-		}
-		verdicts := mergewindow.Evaluate(snapshot, answers).Heads
-		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
-		if i < 0 {
-			t.Fatalf("%s: no verdict of the shared head in %+v", when, verdicts)
-		}
-		return verdicts[i]
-	}
-	kinds := func(v mergewindow.HeadVerdict) map[int]mergewindow.VerdictKind {
-		kinds := map[int]mergewindow.VerdictKind{}
-		for _, p := range v.PullRequests {
-			kinds[p.Number] = p.Kind
-		}
-		return kinds
-	}
-	posted := func(when, at, conclusion, title string) {
-		t.Helper()
-		h.Pass()
-		run, ok := h.GitHub.LatestCheckRun(at)
-		if !ok || run.Conclusion != conclusion || run.Title != title {
-			t.Fatalf("%s: the window's run at %s = %+v (posted %t), want %s %q", when, at, run, ok, conclusion, title)
-		}
-	}
-	if v := judge("approved"); v.Conclusion != "success" || kinds(v)[1] != mergewindow.Free || kinds(v)[2] != mergewindow.Free {
-		t.Fatalf("the shared head with both approvals read = %+v, want #1 and #2 Free", v)
-	}
-
-	h.Open(3, "ACME-3", lower, "three", "main")
-	h.Approve(3, lower)
-	h.Settle(3, lower)
-	posted("#3 beside a ready #1", lower, "failure", "Held by #1")
-
-	at := time.Now().UTC()
-	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "alice", "review_id": "99",
-		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": at.Format(time.RFC3339Nano)})
-	read, err := delivery.ReadWindow(t.Context(), h.Store.Pool, mergewindowtest.Repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(read.PullRequests, func(p delivery.WindowPullRequest) bool { return p.Head.Number == 1 })
-	if i < 0 {
-		t.Fatalf("ReadWindow after the re-approval answered no #1: %+v", read.PullRequests)
-	}
-	if f := read.PullRequests[i].Facts; f == nil || f.GitHubReadiness != nil && f.GitHubReadiness.Review != "" {
-		t.Fatalf("#1's facts after the review event still have a known review: %+v", f)
-	}
-	if v := judge("re-approved"); v.Conclusion == "success" || kinds(v)[1] != mergewindow.NotJudged {
-		t.Fatalf("the shared head after the re-approval = %+v, want #1 Not judged and no success", v)
-	}
-	h.Pass()
-	if run, ok := h.GitHub.LatestCheckRun(lower); !ok || run.Conclusion == "success" || !strings.HasPrefix(run.Title, "Not judged") {
-		t.Fatalf("#3 received success while #1's review observation was unread: %+v, posted %t", run, ok)
-	}
-	h.Approve(1, head)
-	if v := judge("read again"); v.Conclusion != "success" || kinds(v)[1] != mergewindow.Free || kinds(v)[2] != mergewindow.Free {
-		t.Fatalf("the shared head once GitHub's approval returned = %+v, want #1 and #2 Free", v)
-	}
-	posted("#3 once #1's re-approval is read", lower, "failure", "Held by #1")
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,9 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -26,48 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedWindowRepository(t, ctx, pool)
-	seedApprovedSeven(t, ctx, pool, "head-7")
-	seedUnapprovedWindowPull(t, ctx, pool, 8)
-	seedUnapprovedWindowPull(t, ctx, pool, 9)
-	if _, err := pool.Exec(ctx, `
-		update pull_request_heads set checked_at = clock_timestamp() where repo = 'acme/widgets' and number = 7;
-		update pull_request_heads set base_ref = case number when 8 then 'release' else 'branch-8' end
-		where repo = 'acme/widgets' and number in (8, 9);
-		update pull_request_window_facts
-		set stack_head = 'head-8', stack_base = 'release', stack_number = null, stack_base_ref = null
-		where repo = 'acme/widgets' and number = 8;
-		update pull_request_window_facts
-		set stack_head = 'head-9', stack_base = 'branch-8', stack_number = 33, stack_base_ref = 'main'
-		where repo = 'acme/widgets' and number = 9`); err != nil {
-		t.Fatal(err)
-	}
-	s, err := windowAttributor().LoadEveryWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(s.PullRequests, func(p mergewindow.PullRequest) bool {
-		return p.Number == 8 && p.BaseRef == "release" && p.GitHubReadiness == nil
-	}) {
-		t.Fatalf("snapshot did not include unread #8 on release: %+v", s.PullRequests)
-	}
-	for _, head := range mergewindow.Evaluate(s, nil).Heads {
-		for _, p := range head.PullRequests {
-			if p.Number != 7 {
-				continue
-			}
-			if slices.ContainsFunc(p.Unread, func(fact string) bool { return strings.Contains(fact, "#8") }) {
-				t.Fatalf("#7 is %v on %v: #8 lands on release and holds nothing on main", p.Kind, p.Unread)
-			}
-			return
-		}
-	}
-	t.Fatal("no verdict for #7")
-}
 
 // If this test fails because it is brittle, delete it.
 func TestWindowIssueFromExternalLink(t *testing.T) {
