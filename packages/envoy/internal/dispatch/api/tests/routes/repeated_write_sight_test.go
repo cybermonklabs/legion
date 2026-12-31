@@ -674,6 +674,23 @@ func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	}
 }
 
+func TestEachVersionOfAWriteHasItsOwnRowOfKeptAnswers(t *testing.T) {
+	t.Parallel()
+	table := apptest.Table(true)
+	if unstated := api.UnstatedKeptAnswersForTest(table); len(unstated) != 0 {
+		t.Errorf("no row of keptAnswers says what the kept answer of %v names", unstated)
+	}
+	keyed := map[string]bool{}
+	for _, route := range table {
+		keyed[route.Method+" "+route.Pattern] = core.KeyedMethod(route)
+	}
+	for _, row := range api.KeptAnswerRowsForTest() {
+		if !keyed[row] {
+			t.Errorf("keptAnswers holds a row for %s, which no route serves under a request key", row)
+		}
+	}
+}
+
 func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	t.Parallel()
 	route := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
