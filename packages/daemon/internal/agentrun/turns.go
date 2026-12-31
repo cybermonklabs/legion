@@ -78,17 +78,23 @@ func (r *runner) prompt(t *turn) {
 	r.answered(t, response, err)
 }
 
-func (r *runner) nextTry(failure journal.TurnError) time.Time {
+// nextTry gives the time of the new try after a failed turn, and says whether this failure used up the
+// new tries after a model error. A failure that the program calls not retryable gets no new try, and
+// is no last try either while the limit is not reached.
+func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {
 	retry, _ := r.journal.Retry()
 	failures := retry.Failures + 1
-	if failures > r.settings.NewTries || failure.Retryable != nil && !*failure.Retryable {
-		return time.Time{}
+	if failures > r.settings.NewTries {
+		return time.Time{}, true
 	}
-	next := time.Now().Add(backoff.Wait(retryDelay, failures))
+	if failure.Retryable != nil && !*failure.Retryable {
+		return time.Time{}, false
+	}
+	next = time.Now().Add(backoff.Wait(retryDelay, failures))
 	if failure.RetryAt.After(next) {
-		return failure.RetryAt
+		return failure.RetryAt, false
 	}
-	return next
+	return next, false
 }
 
 func (r *runner) tryAgain(ctx context.Context) {
