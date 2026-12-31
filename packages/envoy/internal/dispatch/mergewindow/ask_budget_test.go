@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -303,5 +304,47 @@ func TestAParentDeadlineKeepsTheBudgetHoweverLateItsRequestsReturn(t *testing.T)
 					budget, paced)
 			}
 		})
+	}
+}
+
+func TestASettledConflictReadReusesOnlyTheAnswersThePassNeeds(t *testing.T) {
+	t.Parallel()
+	e := &mergewindow.Evaluator{}
+	s := window(pull(1, issueAt("ACME", 1)), pull(2, issueAt("ACME", 2)), pull(3, issueAt("ACME", 3)))
+	conflict := edge{headOf(2), headOf(1)}
+	want := answer(s, conflict)
+	if len(want) != 3 {
+		t.Fatalf("three ordered pulls need %d distinct answers, want 3", len(want))
+	}
+	seed := answer(s, conflict)
+	mergewindow.SeedConflictAnswers(e, s.Repo, s.BaseSHA, seed)
+	by := time.Now().Add(time.Minute)
+	first := mergewindow.Ask(t.Context(), e, s, "", by)
+	second := mergewindow.Ask(t.Context(), e, s, "", by)
+	if !reflect.DeepEqual(first, want) || !reflect.DeepEqual(second, want) {
+		t.Fatalf("the complete reads returned %v and %v, want %v", first, second, want)
+	}
+
+	fewer := s
+	fewer.PullRequests = s.PullRequests[:2]
+	subset := answer(fewer, conflict)
+	if len(subset) != 1 {
+		t.Fatalf("two ordered pulls need %d distinct answers, want 1", len(subset))
+	}
+	if got := mergewindow.Ask(t.Context(), e, fewer, "", by); !reflect.DeepEqual(got, subset) {
+		t.Fatalf("the narrower window returned %v, want %v", got, subset)
+	}
+	if !reflect.DeepEqual(first, want) || !reflect.DeepEqual(second, want) {
+		t.Fatalf("the narrower window changed a previous pass's answers to %v and %v, want %v", first, second, want)
+	}
+	fewer.BaseSHA = "new base"
+	if got := mergewindow.Ask(t.Context(), e, fewer, "", by); len(got) != 0 {
+		t.Fatalf("the new base reused answers from the old base: %v", got)
+	}
+	if reflect.ValueOf(seed).Pointer() != reflect.ValueOf(first).Pointer() {
+		t.Fatal("the first complete read copied the retained answer map")
+	}
+	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(second).Pointer() {
+		t.Fatal("the second complete read copied the retained answer map")
 	}
 }

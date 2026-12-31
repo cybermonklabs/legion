@@ -769,36 +769,57 @@ func BaseHeads(s Snapshot) map[string]string {
 }
 
 func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, bool) {
-	answers := Answers{}
 	s := w.s
 	if s.Unread != "" {
-		return answers, true
+		return Answers{}, true
 	}
 	groups := w.subjectSets()
 	if len(groups) == 0 {
-		return answers, true
+		return Answers{}, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
-	total := 0
-	counted := map[conflicts.Question]bool{}
-	for _, g := range groups {
-		for _, q := range g.questions {
-			if !counted[q] {
-				counted[q] = true
-				total++
-			}
-			key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-			if a, ok := memo.answers[key]; ok {
-				answers[key] = a
+	cost.askBy = by
+	if slices.EqualFunc(groups, memo.complete, func(a, b subjectQuestions) bool {
+		return a.number == b.number && slices.Equal(a.questions, b.questions)
+	}) {
+		cost.questions, cost.answered, cost.failed = 0, len(memo.answers), 0
+		e.servedFromMemo(repo, groups)
+		return memo.answers, true
+	}
+
+	keyOf := func(q conflicts.Question) ConflictKey {
+		return ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+	}
+	hits := make(map[conflicts.Question]struct{}, len(memo.answers))
+	reusable := 0
+	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
+		if _, seen := hits[q]; seen {
+			return true
+		}
+		a, ok := memo.answers[keyOf(q)]
+		if ok {
+			hits[q] = struct{}{}
+			if answered(a) || staleStack(a) {
+				reusable++
 			}
 		}
-	}
-	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
-		_, ok := memo.answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return ok
 	})
 	cost.questions = len(needed)
-	cost.askBy = by
+	answers := memo.answers
+	if len(needed) > 0 || len(hits) != len(memo.answers) {
+		answers = make(Answers, len(hits))
+		for q := range hits {
+			key := keyOf(q)
+			answers[key] = memo.answers[key]
+		}
+	}
+	if len(needed) == 0 && reusable == len(hits) {
+		memo.answers, memo.complete = answers, groups
+		cost.answered, cost.failed = reusable, 0
+		e.servedFromMemo(repo, groups)
+		return answers, true
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
@@ -846,7 +867,10 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 					method, other = a.Method, other+1
 					continue
 				}
-				answers[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
+				answers[keyOf(a.Question)] = a
+				if answered(a) || staleStack(a) {
+					reusable++
+				}
 			}
 			if other > 0 {
 				e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,
@@ -855,14 +879,19 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		})
 	}
 	wg.Wait()
-	memo.answers = Answers{}
-	cost.failed = total
-	for key, a := range answers {
-		if answered(a) || staleStack(a) {
-			memo.answers[key] = a
-			cost.answered++
-			cost.failed--
+	memo.answers, memo.complete = answers, nil
+	cost.answered = reusable
+	cost.failed = len(hits) + len(needed) - reusable
+	if reusable != len(answers) {
+		memo.answers = make(Answers, reusable)
+		for key, a := range answers {
+			if answered(a) || staleStack(a) {
+				memo.answers[key] = a
+			}
 		}
+	}
+	if cost.failed == 0 {
+		memo.complete = groups
 	}
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
@@ -969,6 +998,17 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 		add(g.number, fresh(g))
 	}
 	return questions
+}
+
+func (e *Evaluator) servedFromMemo(repo string, sets []subjectQuestions) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.askStateOf(repo)
+	st.head, st.planned, st.turns = 0, nil, nil
+	st.pass++
+	for _, g := range sets {
+		st.lastServed[g.number] = st.pass
+	}
 }
 
 func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline bool) {

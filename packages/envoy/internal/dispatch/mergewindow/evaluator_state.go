@@ -233,6 +233,7 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 type workerMemo struct {
 	base          string
 	answers       Answers
+	complete      []subjectQuestions
 	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
 }
 

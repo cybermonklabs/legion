@@ -124,7 +124,8 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 }
 
 func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
-	e.memo(repo, base).answers = answers
+	memo := e.memo(repo, base)
+	memo.answers, memo.complete = answers, nil
 }
 
 func BotTakesForTest(ctx context.Context, e *Evaluator, s Snapshot) map[int]BotTake {
