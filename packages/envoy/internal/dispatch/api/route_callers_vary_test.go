@@ -361,8 +361,10 @@ var callerHandlerChecks = []callerHandlerCheck{
 			"POST /api/v2/going-requests"),
 		witness: callerMounted{mount: "POST /api/v2/going-requests"},
 		admit: func(t *testing.T, v callerVary) callerReply {
-			v.exec(t, `update projects set visibility = 'public' where key = $1`, callerUsedProject)
-			defer v.exec(t, `update projects set visibility = 'private' where key = $1`, callerUsedProject)
+			used := v.w.strings(t, `select project.key from projects project, session_use_facts($1) facts
+				where project.visibility = 'private' and project.key = any(facts.used_projects)`, callerUsedSession)
+			seedExec(t, v.w.database, "the used projects are public", `update projects set visibility = 'public' where key = any($1)`, used)
+			defer seedExec(t, v.w.database, "the used projects are private again", `update projects set visibility = 'private' where key = any($1)`, used)
 			return v.send(t, v.built.send.rekeyed(), v.built.target)
 		}},
 }

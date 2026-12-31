@@ -588,7 +588,15 @@ func (l RowSecurityList) targetOfRow(name string, copying bool, markers []string
 			marked = append(marked, reaches(marker))
 		}
 		if table.Undecided {
-			marked = append(marked, "exists (select from "+targets+" and public.session_use_undecided(targets.project))")
+			known := "public.session_use_undecided(targets.project)"
+			switch {
+			case table.TargetOnly:
+			case l.HoldsOwner(name):
+				known = "(" + known + " or home.project is null and home.owner is null)"
+			default:
+				known = "(" + known + " or home.project is null)"
+			}
+			marked = append(marked, "exists (select from "+targets+" and "+known+")")
 		}
 		if len(marked) != 0 {
 			pending = "(" + pending + ") and not (" + strings.Join(marked, " or ") + ")"

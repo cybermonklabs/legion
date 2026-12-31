@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -848,16 +849,44 @@ func (rig *usedSessionRig) requireMention(t *testing.T, comments, person, commen
 	}
 }
 
-// requireMentionOnFile reads the stored attempt under the row rules, because no route lists the comments of a file that
-// belongs to a conversation.
-func (rig *usedSessionRig) requireMentionOnFile(t *testing.T, comment, person, state, reason, reply string) {
-	t.Helper()
+// readsAs gives the context in which a statement reads what the row rules let the person read.
+func readsAs(t *testing.T, person string) context.Context {
 	viewer := store.Viewer{Open: true, Person: person, Sees: []string{brokerTestProject, thirdTestProject}}
 	if strings.Contains(whoSeesPrivate, person) {
 		viewer.Sees = append(viewer.Sees, privateTestProject)
 	}
+	return store.WithViewer(t.Context(), viewer)
+}
+
+// tablesThatTell names each table in which the person reads a row that holds one of the texts.
+func (rig *usedSessionRig) tablesThatTell(t *testing.T, person string, texts ...string) []string {
+	t.Helper()
+	ctx, pool := readsAs(t, person), rig.served.deps.Store.Pool
+	rows, err := pool.Query(ctx, `select relname::text from pg_class where relnamespace = 'public'::regnamespace
+		and relkind in ('r', 'p') and not relispartition and has_table_privilege(oid, 'select') order by relname`)
+	if err != nil {
+		t.Fatalf("list the tables that %s reads: %v", person, err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the tables that %s reads: %v", person, err)
+	}
+	return slices.DeleteFunc(tables, func(table string) bool {
+		var tells bool
+		if err := pool.QueryRow(ctx, `select exists (select from `+pgx.Identifier{table}.Sanitize()+` held, unnest($1::text[]) told(words)
+			where position(told.words in to_jsonb(held)::text) > 0)`, texts).Scan(&tells); err != nil {
+			t.Fatalf("%s reads %s: %v", person, table, err)
+		}
+		return !tells
+	})
+}
+
+// requireMentionOnFile reads the stored attempt under the row rules, because no route lists the comments of a file that
+// belongs to a conversation.
+func (rig *usedSessionRig) requireMentionOnFile(t *testing.T, comment, person, state, reason, reply string) {
+	t.Helper()
 	var role, heldState, heldReason, heldReply string
-	if err := rig.served.deps.Store.Pool.QueryRow(store.WithViewer(t.Context(), viewer), `select current_user::text, state, coalesce(error, ''), coalesce(reply_id, '')
+	if err := rig.served.deps.Store.Pool.QueryRow(readsAs(t, person), `select current_user::text, state, coalesce(error, ''), coalesce(reply_id, '')
 		from (select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1) attempt`, comment).Scan(&role, &heldState, &heldReason, &heldReply); err != nil {
 		t.Fatalf("%s reads the attempt: %v", person, err)
 	}
@@ -914,9 +943,10 @@ func TestAnErrorThatAnAgentReportsOnAMentionStaysWithWhoMayReadIt(t *testing.T) 
 	byFile := insertedID(t, rig.database, `insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"dave"}', 'Look at the run.')`, file)
 	rig.mentionIn(t, byFile, user)
 	ofNone := rig.proven(t, user, "dave")
-	report(t, ofNone, byFile)
+	const errorOnFile = usedError + " Its file is empty."
+	requireTaken(t, "report an error on a mention in a file", ofNone.answerMention(t, byFile, map[string]any{"error": errorOnFile}), http.StatusOK)
 	rig.requireMentionOnFile(t, byFile, "dave", model.DeliveryStateFailed, store.WithheldReason, "")
-	rig.requireMentionOnFile(t, byFile, "carol", model.DeliveryStateFailed, usedError, "")
+	rig.requireMentionOnFile(t, byFile, "carol", model.DeliveryStateFailed, errorOnFile, "")
 	answered := ofNone.answerMention(t, byFile, map[string]any{"body": usedAnswer})
 	answer := createdID(t, answered)
 	if !strings.Contains(answered.Body.String(), answerUnheard) {
@@ -930,7 +960,13 @@ func TestAnErrorThatAnAgentReportsOnAMentionStaysWithWhoMayReadIt(t *testing.T) 
 	if err == nil {
 		told, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	if want := []string{"failed " + store.WithheldReason, "failed " + usedError, "sent"}; err != nil || !slices.Equal(told, want) {
+	if want := []string{"failed " + store.WithheldReason, "failed " + errorOnFile, "sent"}; err != nil || !slices.Equal(told, want) {
 		t.Errorf("the events tell %q (%v), want %q", told, err, want)
+	}
+	if tables := rig.tablesThatTell(t, "dave", errorOnFile, usedAnswer); len(tables) != 0 {
+		t.Errorf("dave reads the words of the agent in %q", tables)
+	}
+	if tables := rig.tablesThatTell(t, "carol", errorOnFile, usedAnswer); !slices.Contains(tables, "comments") || !slices.Contains(tables, "events") {
+		t.Errorf("carol reads the words of the agent in %q, want the comments and the events among them", tables)
 	}
 }

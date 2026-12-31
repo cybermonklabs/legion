@@ -1255,6 +1255,9 @@ What the stamps hold to:
 - For the row that a stamp judges, its table's `_session_origins` function leaves out the sources that the row follows, because those wait by lines of their own.
 - Only a stamp gives a row a mark. A refresh of copied keys does not count a source's mark as missing.
 - A list of second projects that is null opens the row to every full member, so a row with a mark never has a null list.
+- A row that has no project and no owner counts as unfilled by its key alone, so its list names each project that it already knows.
+  An older post on a file of an agent of no project is such a row for good, and so is each row below it.
+  With a null list, the words that a session wrote there would be open to every full member.
 - `session_use_waits` alone says whether a session is decided, for the stamp and for the job, so the job takes no row that a stamp would leave as it is.
 - A migration that writes these stamps again repairs no row from between two of its files: no preparation finishes before the walk has stamped each old entry.
 - While the origin of a session is not known, each of its projects counts as used from the start, since the unknown origin can have used it before.
