@@ -69,7 +69,7 @@ func TestStoreContract(t *testing.T) {
 		})
 		rig.Aim = func(t *testing.T, subject, answer string) {
 			ask, request := "$JS.API.DIRECT.GET."+other, `{"last_by_subj":"other.`+subject+`"}`
-			block := "NATS/1.0\r\nEnvoy-Role-Copy: record\r\n\r\n"
+			block := "NATS/1.0\r\nEnvoy-Role-Record: record\r\n\r\n"
 			switch answer {
 			case rolemailboxtest.NoCopy:
 				ask, request = "$JS.API.STREAM.INFO."+stream, ""
@@ -596,7 +596,7 @@ func TestWhatTheServerRefuses(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	long := map[string]string{"Envoy-Role-Copy": strings.Repeat("x", 70_000)}
+	long := map[string]string{"Envoy-Role-Record": strings.Repeat("x", 70_000)}
 	config.MaxMsgSize = -1
 	testnats.UpdateStream(t, jetStream(t, conn), config)
 	if err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, rolemailbox.ErrTooLarge) {
@@ -671,7 +671,7 @@ func TestAStreamWithoutAnAnswerStopsItsOwnRoles(t *testing.T) {
 
 func TestARestoredSnapshotHasEachCopy(t *testing.T) {
 	t.Parallel()
-	const header = "Envoy-Role-Copy"
+	const header = "Envoy-Role-Record"
 	_, url := testnats.Start(t)
 	conn := connect(t, url)
 	js := jetStream(t, conn)
