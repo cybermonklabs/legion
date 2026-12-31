@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A required CI job that fails at the head of unmerged work that a tester or reviewer attests and merges no
+  longer starts a separate fix of each input. That work has no implementer of its own, so only the checker's
+  report names the input that returns, and the inputs it does not name keep their work. When a merger's report
+  of a refused merge returns a checker's work, the checker's earlier pass no longer holds the failure round, so
+  the input the checker's next report names returns once.
+time: 2026-12-31T06:26:38Z
+custom:
+    Issue: INFRA-3570
