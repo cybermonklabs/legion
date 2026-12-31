@@ -637,7 +637,7 @@ func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
 				handle(nc, sub, err)
 				handled <- err
 			})
-			slowConsumer(t, conn)
+			testnats.SlowConsumer(t, conn)
 			testwait.Receive(t, "the client to handle the first slow consumer", handled)
 
 			var logs logtest.Buffer
@@ -658,7 +658,7 @@ func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
 				if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 					return err
 				}
-				slowConsumer(t, conn)
+				testnats.SlowConsumer(t, conn)
 				if err := pass.confirm(conn); err != nil {
 					t.Errorf("a refusal between two slow consumers answers the confirmation with %v; the test proves nothing", err)
 				}
@@ -673,26 +673,6 @@ func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
 				return !pass.stands.Load() && len(logLines(logs.String(), `"msg":"role pass refused`)) == 1
 			})
 		})
-	}
-}
-
-func slowConsumer(t *testing.T, conn *natsgo.Conn) {
-	t.Helper()
-	subject := conn.NewInbox()
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe the slow consumer: %v", err)
-	}
-	if err := sub.SetPendingLimits(1, -1); err != nil {
-		t.Fatalf("limit the slow consumer: %v", err)
-	}
-	for range 3 {
-		if err := conn.Publish(subject, nil); err != nil {
-			t.Fatalf("publish past the slow consumer's limit: %v", err)
-		}
-	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil || !errors.Is(conn.LastError(), natsgo.ErrSlowConsumer) {
-		t.Fatalf("flush past the slow consumer's limit: %v, last error %v, want none and the slow consumer's", err, conn.LastError())
 	}
 }
 
