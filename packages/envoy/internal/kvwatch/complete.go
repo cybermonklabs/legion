@@ -143,7 +143,6 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 		w.completedOnce = true
 		w.staleSince = time.Time{}
 		w.advanceApplied(read.Epoch, read.LastSeq)
-		w.holdWhole(read.Epoch, read.LastSeq)
 		w.rereads = 0
 		w.incompleteSince, w.incompleteRuns, w.incompleteErr = time.Time{}, 0, nil
 		w.armScheduledRead(generation)

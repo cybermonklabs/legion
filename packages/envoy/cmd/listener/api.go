@@ -1424,19 +1424,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeSessionsQueryRefusal(w, err)
 			return
 		}
-		page, tokenRefusal := sessionsPageOf(query)
-		if tokenRefusal != nil {
-			writeJSON(w, http.StatusBadRequest, *tokenRefusal)
-			return
-		}
-		if page.paged() {
-			waited, cancelWait := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(sessionsPageCatchUp))
-			caught := page.awaitCopy(waited, w, sessions)
-			cancelWait()
-			if !caught {
-				return
-			}
-		}
+		page := &sessionsPage{query: query}
 		list := sessions.List
 		readRoles := registry.RolesBySession
 		if query.IDs != nil {
@@ -1465,13 +1453,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		}
 		result := make([]listenerwire.SessionInfo, 0, page.capacity(len(entries)))
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
-		if err := page.judgesEvery(entries, hold); err != nil {
-			writePrivateHoldError(w, err)
-			return
-		}
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
-		for _, entry := range page.rest(entries) {
+		for _, entry := range entries {
 			if !page.listed(entry) {
 				continue
 			}
@@ -1491,10 +1475,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			if !shown || !page.selects(entry) {
 				continue
 			}
-			if !page.holds(entry) {
-				if page.full() {
-					break
-				}
+			if !page.holds() {
 				continue
 			}
 			roles, err := hold.roles(scope.roles(held[entry.SessionID]))
@@ -1509,10 +1490,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			}
 			result = append(result, info)
 		}
-		if !page.keptStream(w, sessions) {
-			return
-		}
-		page.writeHeader(w, r)
+		page.writeHeader(w)
 		writeJSON(w, http.StatusOK, result)
 	}
 }

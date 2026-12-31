@@ -1,14 +1,10 @@
 kind: Added
 body: |-
-  `GET /v1/sessions` answers bounded pages: `limit` (1 to 1000) cuts the list after every selector,
-  each page carries the read's `Envoy-Total` and, while more sessions follow, a `Link` with
-  `rel="next"` whose opaque `page_token` holds the read's place and its first page's commit
-  horizon. A paged request waits up to 2 s for a listener copy that follows the session bucket and,
-  for a later page, holds it whole at that horizon, and otherwise answers `503` with `Retry-After`;
-  so a session the first page counted that still exists and still matches comes on exactly one
-  page, whichever replica answers it. New selectors `machine`, `subagents=false`, `untitled=false`
-  and `exclude_ids` apply before the cut, after the caller's view and the private-project hold. A
-  request with neither `limit` nor `page_token` gets the whole array, as before.
+  `GET /v1/sessions` takes the selectors `machine`, `subagents=false`, `untitled=false` and
+  `exclude_ids`, which apply after the caller's view and the private-project hold, and `limit`
+  (1 to 1000), which answers the first n matching sessions with their count in `Envoy-Total`. A
+  request without `limit` gets the whole matching array, as before, from one read of the session
+  copy. A repeated or undecodable `limit` or new selector is refused with `400` naming the key.
 time: 2026-12-30T19:47:50Z
 custom:
   Issue: INFRA-3469

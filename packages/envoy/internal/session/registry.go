@@ -529,43 +529,6 @@ func (r *SessionRegistry) Servable() error {
 	return r.watcher.Servable()
 }
 
-// WaitCopyHorizon waits until the session copy follows the session bucket and holds it whole as it
-// stood at at or later, as kvwatch.Watcher.WaitHorizon does, and returns the creation time of the
-// stream the copy follows then.
-func (r *SessionRegistry) WaitCopyHorizon(ctx context.Context, at kvwatch.Horizon) (time.Time, error) {
-	if r.watcher == nil {
-		return time.Time{}, nil
-	}
-	return r.watcher.WaitHorizon(ctx, at)
-}
-
-// CopyHorizon is the session copy's place in the session bucket: the stream it follows, and the
-// highest sequence it applied or that a write through this registry stored in it. A copy that
-// holds CopyHorizon by WaitCopyHorizon holds every session this copy held when CopyHorizon was
-// read and the bucket still holds. CopyHorizon reads the stream before the sequence, so a copy
-// that turns to a new stream between the two reads pairs the new stream with the old copy's
-// sequence; a caller that needs them to agree reads CopyStream after it.
-func (r *SessionRegistry) CopyHorizon() kvwatch.Horizon {
-	if r.watcher == nil {
-		return kvwatch.Horizon{}
-	}
-	horizon := r.watcher.Horizon()
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	horizon.Applied = max(horizon.Applied, r.cache.MaxRevision())
-	return horizon
-}
-
-// CopyStream is the creation time of the stream the session copy reads. The watcher sets it before
-// the copy takes any entry of that stream, so a caller that reads the same CopyStream before and
-// after reading the copy read entries of that one stream.
-func (r *SessionRegistry) CopyStream() time.Time {
-	if r.watcher == nil {
-		return time.Time{}
-	}
-	return r.watcher.Horizon().Stream
-}
-
 func (r *SessionRegistry) NeedsRead() bool {
 	return r.watcher.NeedsRead()
 }

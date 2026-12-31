@@ -82,7 +82,6 @@ type Watcher struct {
 	epoch           uint64
 	bound           time.Duration
 	applied         uint64
-	wholeThrough    uint64
 	appliedChanged  chan struct{}
 	streamReads     uint64
 	waitSince       time.Time
@@ -324,7 +323,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if recreated {
 		w.epoch++
 	}
-	w.applied, w.wholeThrough = 0, 0
+	w.applied = 0
 	w.wakeApplied()
 	w.generation++
 	generation := w.generation
@@ -410,7 +409,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			scan.count(entry)
 			last = w.now()
 		}
-		w.applyCurrent(entry, delivered.Delta(), generation, read)
+		w.applyCurrent(entry, generation, read)
 		if settle != 0 {
 			last = w.now()
 			if entry.Revision >= settle {
@@ -532,7 +531,7 @@ func (w *Watcher) logWarmUp(scan KeyScan, elapsed time.Duration, timedOut bool) 
 	)
 }
 
-func (w *Watcher) applyCurrent(entry Entry, behind, generation uint64, read Read) {
+func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read) {
 	switch wait, send := w.confirmation(generation); {
 	case wait != nil:
 		<-wait
@@ -547,9 +546,6 @@ func (w *Watcher) applyCurrent(entry Entry, behind, generation uint64, read Read
 	w.cache.Apply(entry, read)
 	w.mu.Lock()
 	w.advanceApplied(read.Epoch, entry.Revision)
-	if behind == 0 {
-		w.holdWhole(read.Epoch, entry.Revision)
-	}
 	w.mu.Unlock()
 }
 
