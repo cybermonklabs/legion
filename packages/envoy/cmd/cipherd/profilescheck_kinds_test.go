@@ -370,6 +370,7 @@ func TestProfilesCheckListsANameThatLeavesTheProxy(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	t.Parallel()
+	t.Run("legacy profile scope widening", checkLegacyProfileScopeWidening)
 	const (
 		storageLimit = "/enterprises/example-enterprise/actions/cache/storage-limit"
 		streamKey    = "/enterprises/example-enterprise/audit-log/stream-key"
@@ -501,6 +502,7 @@ func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.
 // that kind with no store read, and refused.
 func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 	t.Parallel()
+	t.Run("legacy allow without source tags", checkLegacyAllowWithoutSourceTags)
 	getOnly := kindsCopy(t, func(file jsonObject) {
 		entryOf(t, file, "kinds", "anthropic")["allow"] = rows("", "GET", "/v1/organizations/")
 	})
@@ -537,11 +539,65 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 	}
 }
 
+func checkLegacyAllowWithoutSourceTags(t *testing.T) {
+	t.Parallel()
+	const profileFile = `{"kinds":%s,"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["legacy.example.test"],"allow":[{"method":"GET","pathPrefix":"/v1/"}]},"allow":[{"method":"GET","pathPrefix":%q}]}]}`
+	const named = `[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}]`
+	for _, kinds := range []string{"[]", named} {
+		path := profilesFile(t, fmt.Sprintf(profileFile, kinds, "/v2/"))
+		code, stdout, stderr := runCheck(t, path)
+		if want := `profile "EXAMPLE_READ": profile-allow-outside-kind: allow rows GET /v2/`; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
+			t.Errorf("profiles check with kinds %s = exit %d, stdout %q, stderr %q, want a refusal containing %q", kinds, code, stdout, stderr, want)
+		}
+	}
+	valid := profilesFile(t, fmt.Sprintf(profileFile, named, "/v1/status"))
+	if code, stdout, stderr := runCheck(t, valid); code != 0 || stderr != "" || !strings.Contains(stdout, "is valid:") {
+		t.Errorf("profiles check with a covered row = exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func checkLegacyProfileScopeWidening(t *testing.T) {
+	t.Parallel()
+	const profileFile = `{"generation":%d,"kinds":%s,"profiles":[{"name":"EXAMPLE_READ","source":"EXAMPLE_SOURCE","proxy":{"hosts":["api.example.test","files.example.test"],"allow":[{"method":"GET","pathPrefix":"/v1/"}]},"allow":%s}]}`
+	const (
+		named   = `[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}]`
+		narrow  = `[{"method":"GET","pathPrefix":"/v1/status","host":"api.example.test"}]`
+		widened = `[{"method":"GET","pathPrefix":"/v1/"}]`
+	)
+	tags := filepath.Join(t.TempDir(), "secrets.json")
+	if err := os.WriteFile(tags, []byte(`[{"name":"projects/1/secrets/agent-secrets-example-source","annotations":{"owner":"reader@example.test","tier":"agent","proxy-narrowed":"true"}}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ name, kinds string }{
+		{"legacy only", "[]"},
+		{"mixed file", named},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			old := profilesFile(t, fmt.Sprintf(profileFile, 1, row.kinds, narrow))
+			now := profilesFile(t, fmt.Sprintf(profileFile, 2, row.kinds, widened))
+			code, stdout, stderr := runCheck(t, now, "--against", old, "--secrets-json", tags)
+			if code != 0 || stderr != "" {
+				t.Fatalf("profiles check = exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			for _, want := range []string{`widens "EXAMPLE_READ": GET /v1/`, `hosts "EXAMPLE_READ": files.example.test added`} {
+				if !slices.Contains(strings.Split(stdout, "\n"), want) {
+					t.Errorf("report missing %q in %q", want, stdout)
+				}
+			}
+			same := profilesFile(t, fmt.Sprintf(profileFile, 2, row.kinds, narrow))
+			code, stdout, stderr = runCheck(t, same, "--against", old, "--secrets-json", tags)
+			if code != 0 || stderr != "" || !slices.Contains(strings.Split(stdout, "\n"), "widens: none") || len(linesWith(stdout, `hosts "EXAMPLE_READ"`)) != 0 {
+				t.Errorf("profiles check with unchanged scope = exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 // TestProfilesCheckReadsEachChangedCopyOfTheKindsFile runs the copies of the rules test's check
 // of the kinds file against the moved file, with the store's tags: a copy with a kind of no host,
 // and the two that name a secret in the kinds part, a kind named as a secret and a kind holding a
 // field naming one, are refused naming the kind or the field; so are a copy that is not JSON,
-// naming the position, and a copy that writes a proxy block the kinds replaced, naming kinds. The
+// naming the position, and a copy that writes a legacy proxy block with no hosts. The
 // copies that add a host, a header or a variable to a kind, a row to a kind's allow, or a row
 // inside its kind to a profile's allow, exit 0 and list what they change. A copy that removes a
 // kind a secret's proxy tag still names is refused, as the load refuses that secret and its
@@ -576,9 +632,9 @@ func TestProfilesCheckReadsEachChangedCopyOfTheKindsFile(t *testing.T) {
 			1, []string{`kinds[1] "LEGION_SLACK_BOT_TOKEN"`, "not one lowercase word"}},
 		{"a kind with a field naming a secret", edited(func(t *testing.T, f jsonObject) { entryOf(t, f, "kinds", "slack")["secret"] = "LEGION_SLACK_BOT_TOKEN" }),
 			1, []string{`unknown field "secret"`, "kinds.1"}},
-		{"a proxy block the kinds replaced", edited(func(t *testing.T, f jsonObject) {
-			entryOf(t, f, "profiles", "AIRLOCK_PROBE")["proxy"] = jsonObject{"hosts": []any{"api.github.com"}}
-		}), 1, []string{`"AIRLOCK_PROBE"`, "proxy block is no longer read", "kinds"}},
+		{"a legacy proxy block with no hosts", edited(func(t *testing.T, f jsonObject) {
+			entryOf(t, f, "profiles", "AIRLOCK_PROBE")["proxy"] = jsonObject{"headers": []any{"Authorization"}}
+		}), 1, []string{`"AIRLOCK_PROBE"`, "proxy.hosts is required"}},
 		{"a file that is not JSON", func(t *testing.T) string { return profilesFile(t, `{"kinds": [], "profiles": [}`) },
 			1, []string{"not JSON", "line 1, column 28"}},
 		{"a host added to a kind", appendTo("kinds", "slack", "hosts", "files.slack.com"), 0, []string{`kind "slack": hosts files.slack.com added`}},

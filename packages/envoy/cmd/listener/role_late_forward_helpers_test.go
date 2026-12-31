@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ const lateForwardProcess = "process-of-the-previous-holder"
 func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL string) {
 	t.Helper()
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions }\n  ]\n}\n",
-		grantPermissions(natsgrant.Listener(machine)))
+		grantPermissions(natsgrant.Listener(machine, storeWords)))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }
@@ -261,6 +262,10 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
+
+	reads *natsgo.Subscription
+	mu    sync.Mutex
+	at    []uint64
 }
 
 func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
@@ -270,16 +275,20 @@ func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		seq, exact := readsOneSequence(msg.Data)
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case readsOneSequence(msg.Data):
-			cost.frameReads.Add(1)
+		case exact:
+			cost.mu.Lock()
+			cost.at = append(cost.at, seq)
+			cost.mu.Unlock()
 		}
 	})
 	if err != nil {
 		t.Fatalf("watch the stored-message reads: %v", err)
 	}
+	cost.reads = reads
 	t.Cleanup(func() { _ = reads.Unsubscribe() })
 	publishes, err := rig.lane.Subscribe(lane, func(*natsgo.Msg) { cost.lanePublishes.Add(1) })
 	if err != nil {
@@ -292,13 +301,13 @@ func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	return cost
 }
 
-func readsOneSequence(request []byte) bool {
+func readsOneSequence(request []byte) (seq uint64, exact bool) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(request, &fields) != nil {
-		return false
+	if json.Unmarshal(request, &fields) != nil || len(fields) != 1 {
+		return 0, false
 	}
-	_, exact := fields["seq"]
-	return exact && len(fields) == 1
+	err := json.Unmarshal(fields["seq"], &seq)
+	return seq, err == nil
 }
 
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
@@ -311,6 +320,23 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 		t.Fatalf("set a barrier behind the watch's messages: %v", err)
 	}
 	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
+	if err := c.reads.Unsubscribe(); err != nil {
+		t.Fatalf("end the watch of the stored-message reads: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, seq := range c.at {
+		stored, err := rig.harness.client.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("read which subject holds sequence %d: %v", seq, err)
+		}
+		switch {
+		case strings.HasPrefix(stored.Subject, contracts.AgentTopicPrefix):
+			c.frameReads.Add(1)
+		case strings.HasPrefix(stored.Subject, bus.KeptTopicPrefix):
+			c.laneReads.Add(1)
+		}
+	}
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 

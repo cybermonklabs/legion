@@ -506,7 +506,7 @@ func runEdgeCounterRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			logger := logging.NewWithWriter("test", io.Discard)
-			hold := &edgeTopicHold{sessionID: id, projects: []string{"COUNTER"}, logger: logger, checkCounters: r.counters}
+			hold := &edgeTopicHold{sessionID: id, tokenProjects: []string{"COUNTER"}, logger: logger, checkCounters: r.counters}
 			relays := &sessionRelays{sessions: r.harness.sessions, logger: logger, clock: clocktest.New(r.start), checkCounters: r.counters}
 			mark := ""
 			if kind == "gap_mark_clear" {

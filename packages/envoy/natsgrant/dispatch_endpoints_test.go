@@ -25,7 +25,7 @@ func TestDispatchsGrantReachesOnlyItsOwnServiceSubjects(t *testing.T) {
 	t.Parallel()
 	machines := []string{"example-host-a", "example-dispatch", "example-hub", "host.example"}
 	grants := grantTable(t)
-	grants["Dispatch(host.example)"] = natsgrant.Dispatch("host.example")
+	grants["Dispatch(host.example)"] = natsgrant.Dispatch("host.example", storeWords)
 	require.Len(t, native.DispatchEndpoints(), 5)
 	for name, grant := range grants {
 		for _, machine := range machines {

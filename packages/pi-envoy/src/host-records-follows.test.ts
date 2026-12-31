@@ -1,20 +1,42 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import type { PiApi } from "@legion/pi-shared/pi-types";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
   ConfirmedJournal,
   earlierRow,
+  type JournalRow,
   RECORDED_AGENT,
   RECORDED_SESSION,
+  type RecordedHostOptions,
   sessionMail,
+  useTool,
 } from "../test/confirmed-host";
-import { rowProbe, settle } from "../test/extension-harness";
+import type { EnvoyModule } from "../test/envoy-module";
+import {
+  createPi,
+  rowProbe,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+} from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
-import { HOUR, settlement, shownByEarlierBuild, useRecordedRows } from "../test/recorded-rows";
-import { positionsIn } from "../test/stored-records";
+import {
+  HOUR,
+  passFollowLimit,
+  settlement,
+  shownByEarlierBuild,
+  useRecordedRows,
+} from "../test/recorded-rows";
+import { followChangesIn, positionsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
+import { FOLLOW_NOT_SAVED } from "./follow-saves";
 
 useRecordedRows();
+
+const workDirectory = temporaryDirectories("follows-");
 
 describe("a start keeps what the session follows", () => {
   const history = () => shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR);
@@ -401,6 +423,245 @@ describe("a topic that a role left and a subagent follows", () => {
       await host.beat();
       await host.follow(TOPIC);
       expect(await shows("later post", Date.now())).toEqual({ session: 1, subagent: 1 });
+    })
+  );
+});
+
+describe("a change of what is followed while the records do not answer", () => {
+  const TOPIC = "notifications.team.alpha";
+  const CHANGES = ["envoy_subscribe", "envoy_unsubscribe"] as const;
+  const WHO = ["session", "task subagent"] as const;
+  const NOT_SAVED = expect.objectContaining({
+    content: [expect.objectContaining({ text: expect.stringContaining(FOLLOW_NOT_SAVED) })],
+    details: expect.objectContaining({ saved: false }),
+  });
+  const changesFollows = (row: JournalRow): boolean => followChangesIn([row]).length > 0;
+
+  async function bootSubagent(label: string, sessionDirectory: string) {
+    const { default: envoyExtension }: EnvoyModule = await import(
+      `../extensions/envoy.ts?subagent-${label}`
+    );
+    const child = createPi();
+    await envoyExtension(child.pi as unknown as PiApi);
+    const base = sessionContext("ses_child", false);
+    const getSessionFile = () => join(sessionDirectory, RECORDED_SESSION, "Scout.jsonl");
+    const context = { ...base, sessionManager: { ...base.sessionManager, getSessionFile } };
+    rowSessionShutdown(child, context);
+    await child.handlers.get("session_start")?.({}, context);
+    return (name: string, parameters: Record<string, unknown>, signal?: AbortSignal) =>
+      useTool(child, context, name, parameters, signal);
+  }
+
+  async function duringAnOutage(
+    label: string,
+    {
+      who = "session",
+      followed,
+      ...options
+    }: RecordedHostOptions & { readonly who?: (typeof WHO)[number]; readonly followed: boolean }
+  ) {
+    const history = shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR);
+    const journal = new ConfirmedJournal(history);
+    const sessionDirectory = workDirectory();
+    await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+    const host = await bootRecordedHost(label, journal, { ...options, sessionDirectory });
+    const subagent = who === "session" ? undefined : await bootSubagent(label, sessionDirectory);
+    const answers: unknown[] = [];
+    const change = (name: (typeof CHANGES)[number], signal?: AbortSignal) => {
+      const own = name === "envoy_subscribe" ? host.follow : host.unfollow;
+      const parameters = { topics: [TOPIC] };
+      return (subagent?.(name, parameters, signal) ?? own(TOPIC, signal)).then((answer) => {
+        answers.push(answer);
+      });
+    };
+    if (followed) {
+      await change("envoy_subscribe");
+      answers.length = 0;
+    }
+    journal.hold(changesFollows);
+    const untilHeld = async () => {
+      await until(
+        "the change to wait for its save",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      await settle();
+    };
+    const restarted = async () => {
+      journal.release();
+      await until(
+        "the records to hold each change",
+        rowProbe(
+          () =>
+            journal.waiting().length === 0 && journal.reopened().rows.length === journal.rows.length
+        )
+      );
+      await settle();
+      const kept = journal.reopened();
+      await host.kill();
+      return await bootRecordedHost(`${label}-back`, kept);
+    };
+    return { host, journal, subagent, answers, change, untilHeld, restarted };
+  }
+
+  test.each(WHO.flatMap((who) => CHANGES.map((name) => ({ who, name }))))(
+    "$name of a $who is answered at its limit and has reached the listener",
+    async ({ who, name }) =>
+      await inRow(async () => {
+        const followed = name === "envoy_unsubscribe";
+        const label = `unsaved-${who.length}-${followed}`;
+        const { host, journal, answers, change, untilHeld } = await duringAnOutage(label, {
+          who,
+          followed,
+        });
+        expect(host.listed(TOPIC)).toBe(followed);
+        void change(name);
+        await untilHeld();
+        expect(answers).toEqual([]);
+
+        passFollowLimit();
+        await settle();
+        expect(answers).toEqual([NOT_SAVED]);
+        expect(host.listed(TOPIC)).toBe(!followed);
+        expect(journal.waiting()).toHaveLength(1);
+      })()
+  );
+
+  test.each(WHO.flatMap((who) => CHANGES.map((name) => ({ who, name }))))(
+    "a Stop ends the wait of $name of a $who at once",
+    async ({ who, name }) =>
+      await inRow(async () => {
+        const followed = name === "envoy_unsubscribe";
+        const label = `unsaved-stop-${who.length}-${followed}`;
+        const { host, answers, change, untilHeld } = await duringAnOutage(label, {
+          who,
+          followed,
+        });
+        const stop = new AbortController();
+        void change(name, stop.signal);
+        await untilHeld();
+        expect(answers).toEqual([]);
+
+        stop.abort();
+        await settle();
+        expect(answers).toEqual([NOT_SAVED]);
+        expect(host.listed(TOPIC)).toBe(!followed);
+      })()
+  );
+
+  test.each([
+    { names: ["envoy_subscribe"], followed: false },
+    { names: ["envoy_unsubscribe"], followed: true },
+    { names: ["envoy_subscribe", "envoy_unsubscribe"], followed: false },
+    { names: ["envoy_unsubscribe", "envoy_subscribe"], followed: true },
+  ] as const)(
+    "a restart after the records answered again has the last of $names",
+    async ({ names, followed }) =>
+      await inRow(async () => {
+        const label = `unsaved-order-${names.length}-${followed}`;
+        const { answers, change, untilHeld, restarted } = await duringAnOutage(label, {
+          followed,
+        });
+        for (const name of names) {
+          void change(name);
+          await untilHeld();
+          passFollowLimit();
+          await settle();
+        }
+        expect(answers).toEqual(names.map(() => NOT_SAVED));
+
+        const back = await restarted();
+        expect(back.registrations.length).toBeGreaterThan(0);
+        expect(back.listed(TOPIC)).toBe(names.at(-1) === "envoy_subscribe");
+      })()
+  );
+
+  test.each(["its limit", "a Stop"] as const)(
+    "the private address of a task subagent is there after %s",
+    async (end) =>
+      await inRow(async () => {
+        const { subagent, answers, untilHeld } = await duringAnOutage(`unsaved-${end.length}`, {
+          who: "task subagent",
+          followed: false,
+          subagentDirect: true,
+        });
+        const stop = new AbortController();
+        void subagent?.("envoy_whoami", {}, stop.signal).then(({ content }) => {
+          answers.push(...content.map(({ text }) => JSON.parse(text).session_id));
+        });
+        await untilHeld();
+        expect(answers).toEqual([]);
+
+        if (end === "a Stop") stop.abort();
+        else passFollowLimit();
+        await settle();
+        expect(answers).toEqual([expect.stringMatching(/^subagent~/)]);
+      })()
+  );
+
+  test(
+    "a topic that Dispatch took away holds up no later change of it",
+    inRow(async () => {
+      const { host, answers, change, untilHeld } = await duringAnOutage("unsaved-removal", {
+        followed: true,
+      });
+      const by = { kind: "user", id: "alice" };
+      const removed = sessionMail("removal", {
+        source: "dispatch",
+        payload: JSON.stringify({
+          issue_key: "LEGION-1",
+          type: "subscription.removed",
+          actor: by,
+          notify: true,
+          payload: { session_id: RECORDED_SESSION, by, topics: [TOPIC] },
+        }),
+      });
+      host.relay(1, removed, { storedAt: Date.now() + 10_000 });
+      await untilHeld();
+      void change("envoy_unsubscribe");
+      await settle();
+      passFollowLimit();
+      await settle();
+      expect(host.listed(TOPIC)).toBe(false);
+      expect(answers).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a resume that releases a topic at the listener goes on without the save of that",
+    inRow(async () => {
+      const { host, journal, change } = await duringAnOutage("unsaved-release", {
+        followed: true,
+      });
+      journal.hold((row) =>
+        followChangesIn([row]).some((payload) =>
+          Bun.deepMatch({ removed: { unfollowed: [TOPIC] } }, payload)
+        )
+      );
+      void change("envoy_unsubscribe");
+      await until(
+        "the listener's answer to wait for its save",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const kept = journal.reopened();
+      await host.kill();
+      passFollowLimit();
+      kept.hold(changesFollows);
+      const booted: Awaited<ReturnType<typeof bootRecordedHost>>[] = [];
+      void bootRecordedHost("unsaved-release-back", kept, {
+        followedAtListener: [RECORDED_AGENT, TOPIC],
+      }).then((back) => booted.push(back));
+      await until(
+        "the release to wait for its save",
+        rowProbe(() => kept.waiting().length > 0)
+      );
+      await settle();
+      expect(booted).toEqual([]);
+      expect(passFollowLimit()).toBe(1);
+      await until(
+        "the start to go on",
+        rowProbe(() => booted.length > 0)
+      );
+      expect(booted.map((back) => back.listed(TOPIC))).toEqual([false]);
     })
   );
 });

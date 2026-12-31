@@ -110,7 +110,7 @@ func TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares(t *testing.T)
 			continue
 		}
 		read++
-		handler := accesslog.Handler(route.Pattern, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
+		handler := accesslog.HandlerOn(route.Pattern, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil, nil, nil)
 		for _, key := range testserver.DeclaredQueryOf(route) {
 			mark := logged.Len()
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path+"?"+key+"=x", nil))

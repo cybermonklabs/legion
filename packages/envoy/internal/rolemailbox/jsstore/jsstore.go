@@ -61,6 +61,7 @@ type answer struct {
 	Total   int               `json:"total"`
 	Cluster *nats.ClusterInfo `json:"cluster"`
 	Config  struct {
+		Copies   int               `json:"num_replicas"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"config"`
 	State struct {
@@ -144,7 +145,7 @@ func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	if a.Cluster == nil || a.Cluster.Leader == "" || slices.ContainsFunc(a.Cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer.Name == a.Cluster.Leader }) {
+	if a.Cluster == nil || a.Cluster.Leader == "" || a.Config.Copies > 1 && a.Cluster.LeaderSince == nil || slices.ContainsFunc(a.Cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer.Name == a.Cluster.Leader }) {
 		return answer{}, fmt.Errorf("%w: a server that does not lead the stream answered", rolemailbox.ErrTryAgain)
 	}
 	return a, nil

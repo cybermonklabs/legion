@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -24,7 +25,15 @@ type errBadEndpointRequest string
 
 func (e errBadEndpointRequest) Error() string { return string(e) }
 
+// withDispatchAuthorization gives ctx the authorization that a request of Dispatch's verified principal has on the HTTP
+// routes: a hub admits Dispatch's NATS user alone to the endpoints' subjects.
+func withDispatchAuthorization(ctx context.Context, d *listenerDeps) context.Context {
+	request := (&http.Request{}).WithContext(context.WithValue(ctx, dispatchPrivateKey{}, true))
+	return authorizeMailRequest(request, d).Context()
+}
+
 func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging.Logger, call endpointCall, data []byte) endpointCall {
+	ctx = withDispatchAuthorization(ctx, d)
 	switch call.endpoint {
 	case native.DispatchEndpointInterestsList:
 		request, err := listenerwire.DecodeInterestsListRequest(data)
@@ -115,7 +124,7 @@ func recordRemoval(ctx context.Context, d *listenerDeps, sessionID string) error
 }
 
 func (t sendTarget) holdsProject(project *string) bool {
-	return project == nil || slices.Contains(t.entry.Projects, *project)
+	return project == nil || slices.Contains(entryScope(t.entry).mail().receives, *project)
 }
 
 func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, request listenerwire.SendsResolveRequest) (string, any, error) {
@@ -129,7 +138,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	switch {
 	case isTaskSubagentAddress(request.SessionID):
 		return "", nil, errBadEndpointRequest("a task subagent's address takes plain direct agent messages alone")
-	case strings.HasPrefix(contracts.AgentSendDedupeKey(request.SessionID, ""), takenFrameKeyPrefix):
+	case contracts.TakeoverTarget(request.SessionID):
 		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
@@ -154,7 +163,11 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
 	decision, err := decideSend(ctx, d, &target, duty)
-	if errors.Is(err, bus.ErrRefused) {
+	if errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrTooLarge) {
+		var finished *finishedBodyLimitError
+		if errors.As(err, &finished) {
+			d.finishedBodyRefused.Inc()
+		}
 		return "", nil, errBadEndpointRequest(err.Error())
 	}
 	if err != nil {

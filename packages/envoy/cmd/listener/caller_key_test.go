@@ -992,7 +992,7 @@ func TestAMessageOnAProgramsTopicThatNamesAnotherTopicReachesNobody(t *testing.T
 					t.Errorf("the listener's records hold the message for %s: %t", sessionID, seen)
 				}
 			}
-			if ended := linesIn(harness.logs.String(), "listener ended a message on a program's topic whose envelope names another topic", map[string]any{
+			if ended := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{
 				"level": "WARN", "event_id": item.EventID, "source": "program", "subject": subject, "topic": row.topic,
 			}); len(ended) != lines {
 				t.Errorf("the listener wrote %d lines naming %s and %s, want %d", len(ended), subject, row.topic, lines)
@@ -1010,7 +1010,7 @@ func TestTheRelayGivesAProgramsMessageToNoRoleAndEndsOneThatNamesAnotherTopic(t 
 	}{
 		{"a_roles_topic", contracts.RoleTopicPrefix + role, "", false},
 		{"another_programs_topic", "notifications.team.program.backups", "", false},
-		{"a_role_field_under_its_own_topic", subject, role, true},
+		{"a_role_field_under_its_own_topic", subject, role, false},
 		{"control_its_own_topic", subject, "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

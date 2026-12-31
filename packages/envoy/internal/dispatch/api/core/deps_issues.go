@@ -22,10 +22,10 @@ type IssuesDeps struct {
 	// outage issue while IssueCreateScope is on (cmd/dispatch:
 	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
 	OutageIssueProjects []string
-	// IssueStreamBound bounds the lifetime of one streamed unpaged GET /api/v1/issues listing
-	// (cmd/dispatch: DISPATCH_ISSUE_STREAM_BOUND): its context deadline, its connection write
-	// deadline, and its transaction's idle_in_transaction_session_timeout. Zero keeps
-	// DefaultIssueStreamBound (130 s).
+	// IssueStreamBound bounds streamed v1 issue and project artifact lists
+	// (cmd/dispatch: DISPATCH_ISSUE_STREAM_BOUND). They use one deadline for the
+	// context, connection reads and writes, and timeout logging. The same duration
+	// sets the transaction's idle timeout. Zero uses the default of 130 s.
 	IssueStreamBound time.Duration
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects R24 holds in, where a
 	// write that would leave a closed issue with an open issue below it is refused 409

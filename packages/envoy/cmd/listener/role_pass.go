@@ -180,7 +180,7 @@ func (p *rolePass) request() (*http.Request, *requestRecord) {
 		Header:     http.Header{listenerwire.ReadsHeader: {listenerwire.ReadsKeyTaken}},
 		RemoteAddr: native.RolePassSubject,
 	}
-	record := &requestRecord{credential: credentialRolePass}
+	record := &requestRecord{credential: credentialRolePass, finishedBodyRefused: p.deps.finishedBodyRefused}
 	record.start(r, p.logger, native.RolePassSubject)
 	return r, record
 }
@@ -217,7 +217,7 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 		record.refuse(answer, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
-	r = r.WithContext(ctx)
+	r = authorizeMailRequest(r.WithContext(ctx), p.deps)
 	if !countedElsewhere(pass, envelope, lane) {
 		record.enterRoleSend(r, p.deps.dispatchPrincipal, eventline.ViaRoleService, cmp.Or(store.RoleClaimKeyOf(lane), lane), envelope.SourceSession)
 	}

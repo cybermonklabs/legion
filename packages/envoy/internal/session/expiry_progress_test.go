@@ -106,6 +106,28 @@ func TestAPlaceStopsBeforeTheFirstUnansweredMessage(t *testing.T) {
 	}
 }
 
+func TestAMessageThatHasLeftTheStreamHoldsNoPlaceBack(t *testing.T) {
+	t.Parallel()
+	p := startedProgress(bus.SessionPosition{})
+	p.Take(takenMail(1, 71*time.Hour), 1)
+	p.Take(takenMail(2, 60*time.Hour), 2)
+	p.Answer(2)
+	at := bus.SessionPosition{StreamID: p.streamID, Created: p.created, Stream: 300, Consumer: 2, Floor: 300, FloorConsumer: 2, At: expiryProgressNow}
+	for _, row := range []struct {
+		name           string
+		first, through uint64
+		caughtUp       bool
+	}{
+		{"message 1 waits on the stream", 1, 0, false},
+		{"message 1 has left the stream", 2, 300, true},
+	} {
+		got := ExpiryAnswer{Position: at, Relay: p, First: row.first}.Prove(p, expiryProgressYoung, expiryProgressNow.Add(-47*time.Hour))
+		if got.Through != row.through || got.CaughtUp != row.caughtUp {
+			t.Errorf("%s, and the proof is %+v, want it to end at %d and caught up %t", row.name, got, row.through, row.caughtUp)
+		}
+	}
+}
+
 func TestADeliveryOfAnEarlierRelayIsNotPassed(t *testing.T) {
 	t.Parallel()
 	p := startedProgress(bus.SessionPosition{Stream: 5, Consumer: 1})
