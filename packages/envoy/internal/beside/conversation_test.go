@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -145,12 +146,11 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 	r.put("m1")
 	h.waitFor("m1")
 	h.end(acp.StopReasonCancelled)
-	h.awaitAsked(2)
 	h.mu.Lock()
 	h.fates["m2"] = "silent"
 	h.mu.Unlock()
 	r.put("m2")
-	h.awaitAsked(3)
+	h.awaitAsked(2)
 	h.begin()
 	h.mu.Lock()
 	h.dropLocked("m1")
@@ -172,7 +172,6 @@ func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
 	r.put("m1")
 	h.waitFor("m1")
 	h.end(acp.StopReasonCancelled)
-	h.awaitAsked(2)
 	h.mu.Lock()
 	for _, update := range []map[string]any{
 		{"sessionUpdate": legionacp.UpdateTurnStarted, "turn": "of the subagent"},
@@ -186,7 +185,7 @@ func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
 	r.wantNotSettled()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	require.Equal(t, 2, h.asked, "the message is offered only when the agent's own next turn begins")
+	require.Equal(t, 1, h.asked, "the message is offered only when the agent's own next turn begins")
 }
 
 // Where the launcher is not certain, it says only at the next offer that the stop holds the message.
@@ -236,6 +235,9 @@ func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
 		for _, dropped := range []string{"before", "after", "asked"} {
+			if reason == legionacp.StopReasonFailed && dropped == "asked" {
+				continue // The launcher itself looks on after an error of the model.
+			}
 			t.Run(fmt.Sprintf("%s, dropped %s", reason, dropped), func(t *testing.T) {
 				h := startHub(t)
 				h.unsure = dropped != "before"
@@ -257,6 +259,81 @@ func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
 				r.wantSettled("m1")
 			})
 		}
+	}
+}
+
+// catchUp returns when the program has read every line so far and has offered again what it wants to. A turn
+// runs. The first probe is settled only after those lines, and the second goes in after what waits.
+func (r *running) catchUp(h *hub) {
+	r.t.Helper()
+	for _, probe := range []string{"probe-1", "probe-2"} {
+		r.put(probe)
+		testwait.Eventually(r.t, "the launcher to have "+probe, func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return slices.Contains(h.waiting, probe)
+		})
+		h.saveThose(func(message string) bool { return message == probe })
+		r.wantSettled(probe)
+	}
+}
+
+// wantCalls counts every request with the message, also one that the launcher answers as a repeat.
+func (h *hub) wantCalls(message string, methods ...string) {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(h.t, methods, h.calls[message])
+}
+
+func TestAMessageThatTheProgramKeepsForItsNextTurnIsSentOnce(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		t.Run(fmt.Sprint("the launcher says so before the end of the turn=", before), func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			h.endKept(before)
+			h.begin()
+			r.catchUp(h)
+			h.shortTurn()
+			h.begin()
+			r.catchUp(h)
+			h.wantCalls("m1", legionacp.MethodSteering)
+			h.save()
+			r.wantSettled("m1")
+		})
+	}
+}
+
+// The launcher sends a message again itself after an error of the model.
+func TestAMessageWhoseTurnFailsIsSentOnce(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		inOne bool // the message goes into a turn that runs
+		calls []string
+	}{
+		{"its own turn", false, []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt}},
+		{"the turn that it went into", true, []string{legionacp.MethodSteering}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			if row.inOne {
+				h.begin()
+			}
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			for range 3 {
+				h.fail()
+				h.retry("m1")
+				r.catchUp(h)
+			}
+			h.wantCalls("m1", row.calls...)
+			h.save()
+			r.wantSettled("m1")
+		})
 	}
 }
 
@@ -368,6 +445,24 @@ func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
 			require.Len(t, h.joins, 2, "the program joined again")
 		})
 	}
+}
+
+func TestAnAnswerThatTheLauncherTookAMessageCanComeAfterTheTurn(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	h.fates["m1"] = "slow"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.end(acp.StopReasonEndTurn)
+	h.begin()
+	h.mu.Lock()
+	h.late(wentIn)
+	h.mu.Unlock()
+	r.catchUp(h)
+	h.wantCalls("m1", legionacp.MethodSteering)
+	h.save()
+	r.wantSettled("m1")
 }
 
 // The launcher's answer can come after lines that say more: a stop, and the next turn.
