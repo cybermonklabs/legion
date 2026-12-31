@@ -678,3 +678,57 @@ func TestAStopNoticeToADoneIssueRaisesAHoldThatCommitsBeforeItDecides(t *testing
 		})
 	}
 }
+
+func TestAStopNoticeReadsAgainWhenItsRecipientShowsDoneOnlyAsItDecides(t *testing.T) {
+	done := listedProofDone()
+	r := newListedProofRig(t, []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		listedProofMove(4, listedProofPerson, "todo", false),
+		listedProofMove(5, listedProofPerson, record.DoneStatus, false),
+		listedProofMove(6, listedProofPerson, "todo", false),
+		listedProofNotice(7, 9),
+		listedProofMove(8, listedProofPerson, "todo", false, "title"),
+	}, done)
+	r.listOnly(4, false, writeChild)
+	if pending := r.child(); pending.LastDispatchSeq != done.LastDispatchSeq || r.mirrored() != "todo" {
+		t.Fatalf("%s after the listing at 4 = cursor %d, mirrored at %q; want the move at 4 left to the admission pass and the mirror at todo",
+			writeChild, pending.LastDispatchSeq, r.mirrored())
+	}
+	under := writeRoot
+	mirrorDone := sync.OnceFunc(func() {
+		r.snaps.at(5, false)
+		summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: record.DoneStatus, Rank: "B",
+			Parent: &under, LastSeq: 5}
+		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+			t.Errorf("the listing of %s at done at 5: %v", writeChild, err)
+		}
+	})
+	t.Cleanup(intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(_ context.Context, source, id string, _ intake.Fact) error {
+		if source == "dispatch" && id == intake.DispatchEventID(1007) {
+			mirrorDone()
+		}
+		return nil
+	}}))
+	notice := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1007, Revision: 7}
+	err := r.queue.applyStopReached(t.Context(), notice)
+	if got := r.child(); err == nil || !strings.Contains(err.Error(), "shows done only in the notice's apply transaction") || r.mirrored() != record.DoneStatus || got.StoppedBy != "" || r.taken(7) {
+		t.Fatalf("%s after its notice at 7, with a listing at done at 5 committed just before the notice's apply transaction = error %v, mirrored at %q, stopped by %q, notice taken %t; "+
+			"want the notice left untaken with an error, so the issue worker reads it again",
+			writeChild, err, r.mirrored(), got.StoppedBy, r.taken(7))
+	}
+	if err := r.queue.applyStopReached(t.Context(), notice); err != nil || r.child().StoppedBy != "" || r.taken(7) {
+		t.Fatalf("%s after its notice at 7 read again = error %v, stopped by %q, notice taken %t; want the notice left untaken for the move at 6 its record has not taken",
+			writeChild, err, r.child().StoppedBy, r.taken(7))
+	}
+	r.listing(6, false)
+	moved := r.child()
+	if moved.StoppedBy != "" || moved.Generation <= done.Generation || r.taken(7) {
+		t.Fatalf("%s after the listing at 6 = generation %d, stopped by %q, notice at 7 taken %t; want the run the move at 6 opened, its notice at 7 still untaken",
+			writeChild, moved.Generation, moved.StoppedBy, r.taken(7))
+	}
+	r.listing(8, false)
+	if got := r.child(); got.StoppedBy != listedProofSource || got.StopSeq != 7 || got.Generation != moved.Generation || r.receipt() != 9 || !r.taken(7) {
+		t.Fatalf("%s after the listing at 8 = stopped by %q at %d, generation %d, receipt of %s at %d, notice at 7 taken %t; want the run the move at 6 opened (generation %d) held by %s at its notice at 7, its receipt at 9",
+			writeChild, got.StoppedBy, got.StopSeq, got.Generation, listedProofSource, r.receipt(), r.taken(7), moved.Generation, listedProofSource)
+	}
+}
