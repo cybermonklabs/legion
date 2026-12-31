@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -30,12 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func newTellerCase(t *testing.T, mode string) (*api.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+func newTellerCase(t *testing.T, mode string) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
 	return newTellerCaseLeaving(t, mode, nil)
 }
 
-func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.StagingLeft)) (*api.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.StagingLeft)) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -73,7 +74,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.Stagin
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	return api.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker}), database, left
+	return delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker}), database, left
 }
 
 func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T) {
@@ -281,7 +282,7 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	}
 	plain := left[0]
 	plain.Log = ""
-	if body, err := api.MergeBotTellBodyForTest(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
+	if body, err := delivery.MergeBotTellBodyForTest(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
 		t.Fatalf("a departure with no log line: %q, %v", body, err)
 	}
 }

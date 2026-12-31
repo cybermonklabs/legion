@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -140,7 +141,7 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	dials := testserver.RecordRelayDials(relay, deps)
 	testwait.Returns(t, "the server's stop and join, with no generation running", testserver.JoinOf(served))
 
-	subscription, err := relay.Subscribe(t.Context(), api.LiveEventsBufferForTest)
+	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err == nil {
 		subscription.Cancel()
 		t.Fatal("a subscribe after the server stopped admission was served; want it refused SHUTTING_DOWN")
@@ -231,7 +232,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 			if id := mustEventFrameID(t, frame); id <= head {
 				t.Fatalf("the subscription open across the reset was sent event %d of the new log", id)
 			}
-		case api.LiveEnded:
+		case access.LiveEnded:
 			if frame.Sub != "events" || frame.Reason != "behind" {
 				t.Fatalf("ended = %+v, want the events subscription's, behind", frame)
 			}
@@ -460,7 +461,7 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	if !slices.Equal(waits, want) {
 		t.Errorf("the event feed head waited %v before it gave up, want %v", waits, want)
 	}
-	if !errors.Is(got.err, api.ErrEventHeadUnproven) || got.head != 0 {
+	if !errors.Is(got.err, access.ErrEventHeadUnproven) || got.head != 0 {
 		t.Errorf("the event feed head answered %d and %v past its bound, want 0 and ErrEventHeadUnproven", got.head, got.err)
 	}
 

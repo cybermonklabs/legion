@@ -7,14 +7,14 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func PostInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turnID}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
 }
 
 func SendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session string) model.Message {

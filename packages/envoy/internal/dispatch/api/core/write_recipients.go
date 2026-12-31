@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -726,3 +727,5 @@ func mergeWriteRecipientAttempts(existing, incoming []model.WriteRecipientAttemp
 	}
 	return existing
 }
+
+var _ routing.JSONWriter = (*WriteRecipientWriter)(nil)

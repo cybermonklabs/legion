@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,8 +35,8 @@ func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 			return r.Context().Err()
 		})
 		testwait.Receive(t, "the credential check to start", started)
-		if err := testwait.Receive(t, "the credential check's bounded answer", answered); !errors.Is(err, api.ErrCheckPastBoundForTest) {
-			t.Fatalf("startBoundedCheck answered %v, want %v", err, api.ErrCheckPastBoundForTest)
+		if err := testwait.Receive(t, "the credential check's bounded answer", answered); !errors.Is(err, access.ErrCheckPastBoundForTest) {
+			t.Fatalf("startBoundedCheck answered %v, want %v", err, access.ErrCheckPastBoundForTest)
 		}
 		handlers.Done()
 		waited := make(chan struct{})
