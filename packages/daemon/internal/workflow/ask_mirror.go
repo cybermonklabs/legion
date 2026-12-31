@@ -196,9 +196,8 @@ func (e *Engine) closeAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAs
 		return err
 	}
 	answer, other := personAct(fact)
-	owned := declaredAnswer(ctx, root.Key, fact.Ask, fact.Mark)
 	before, after, err := e.mirrorAsk(ctx, tx, *root, fact.Ask, askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact,
-		state: askClosed, closer: closer, answer: answer && !owned, other: other && !owned, decline: fact.Decline})
+		state: askClosed, closer: closer, answer: answer, other: other, decline: fact.Decline})
 	if err != nil {
 		return err
 	}
@@ -258,9 +257,8 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		}
 	}
 	answer, other := personAct(fact)
-	owned := declaredAnswer(ctx, root.Key, fact.Ask, fact.Mark)
 	change := askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact, state: askOpen, turn: fact.WaitingOn,
-		answer: answer && !owned, other: other && !owned}
+		answer: answer, other: other}
 	if fact.WaitingOn == "" {
 		change.state, change.turn = askClosed, "human"
 	}
