@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A message that the listener stores is no longer dropped because of an older refusal when its NATS
+  connection was lost twice in quick succession and the client handles the first reconnect late.
+  After a reconnect that a server first refused, the first message that the NATS server really
+  refuses is reported as not acknowledged once its time has run out. The next one ends at once with
+  the refusal, as before.
+
+  A granted subscription no longer waits out its time limit when the client handles another error of
+  the connection at the moment that the subscription starts.
+time: 2026-12-31T05:50:00Z
+custom:
+    Issue: INFRA-8633

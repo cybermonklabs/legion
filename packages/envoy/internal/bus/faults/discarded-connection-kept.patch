@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -1953,7 +1953,7 @@
+@@ -1958,7 +1958,7 @@
  }
  
  func (c *Client) discard(nc *nats.Conn) {
