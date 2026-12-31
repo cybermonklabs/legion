@@ -63,6 +63,67 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	}
 }
 
+func TestEachReadShowsWhenItStartsAndAgainWhenItEnds(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	ferry := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	vault := testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code 4242 opens the east gate")
+	apitest.AccessWrite(t, w.Db, "make VAULT private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(w.Server).Events, "VAULT", model.ProjectPrivate,
+			model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice})
+		return err
+	})
+	writer := &apitest.RecordedWriter{Answer: question.NoAnswer + "."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
+	id := testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "what are " + ferry + " and " + vault + " about", Line: "ask"})
+
+	var stored int
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events where run_id = $1::uuid and name = 'call'
+		and data->>'label' = $2 and data->>'state' = $3`, id, "Read "+vault, question.StepRunning).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 1 {
+		t.Fatalf("control: the run stored %d frames that its read of %s started, want one, so this reading sees nothing", stored, vault)
+	}
+	type call struct {
+		Label string `json:"label"`
+		Step  int    `json:"step"`
+		Call  int    `json:"call"`
+		State string `json:"state"`
+	}
+	var calls []call
+	for _, event := range replayEvents(t, w.Bob, apitest.CommandBarRuns+"/"+id, "", "") {
+		if strings.Contains(event, vault) {
+			t.Errorf("bob, who may not see %s, is shown %q", vault, event)
+		}
+		if data, isCall := strings.CutPrefix(event, "call "); isCall {
+			var read call
+			if err := json.Unmarshal([]byte(data), &read); err != nil {
+				t.Fatalf("a call event is no frame of a read: %q: %v", event, err)
+			}
+			calls = append(calls, read)
+		}
+	}
+	paired := false
+	for at, read := range calls {
+		if read.State != question.StepRunning {
+			continue
+		}
+		end := at + 1
+		for end < len(calls) && (calls[end].Step != read.Step || calls[end].Call != read.Call) {
+			end++
+		}
+		if end == len(calls) || calls[end].State != question.StepDone || calls[end].Label != read.Label {
+			t.Errorf("the read %+v that started has no frame of its end after it: %+v", read, calls)
+			continue
+		}
+		paired = paired || read.Label == "Read "+ferry
+	}
+	if !paired {
+		t.Errorf("the read of %s shows no start and end in order: %+v", ferry, calls)
+	}
+}
+
 func TestAQuestionThatSaysMeIsAskedForThePersonWhoAsks(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)

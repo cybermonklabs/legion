@@ -211,29 +211,27 @@ func (a *answer) citeIssue(issue issueRead, body string) string {
 }
 
 func (a *answer) gather(ctx context.Context) error {
-	if err := a.lookAtSubject(ctx); err != nil {
+	looked, err := a.lookAtSubject(ctx)
+	if err != nil {
 		return err
 	}
+	a.run.Hold()
+	read := a.readFirst(ctx)
+	if err := looked(); err != nil {
+		return err
+	}
+	if read != nil {
+		return read
+	}
 	if a.look.generalOnly() {
-		return nil
+		look := a.look
+		*a = *newAnswer(a.run, a.request)
+		a.look = look
+		return a.run.Release(ctx, false)
 	}
-	if a.request.Issue != "" {
-		var page issueRead
-		if _, found, err := a.get(ctx, "Read "+a.request.Issue, "/api/v2/issues/"+escapedPath(a.request.Issue), &page); err != nil {
-			return err
-		} else if found {
-			a.page = &page
-			a.issues[page.Key] = page
-		}
+	if err := a.run.Release(ctx, true); err != nil {
+		return err
 	}
-	var found list[hit]
-	if searched, _ := text.HeadUnits16(strings.TrimSpace(a.request.Words), contracts.SearchQueryMax); len([]rune(searched)) >= 2 {
-		if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
-			"/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
-			return err
-		}
-	}
-	a.hits = found.Items
 	if err := a.readProjects(ctx, projectPages); err != nil {
 		return err
 	}
@@ -271,6 +269,29 @@ func (a *answer) gather(ctx context.Context) error {
 	}
 	a.citeSessions()
 	return a.readOutside(ctx)
+}
+
+// readFirst reads what every question about Dispatch needs first: the issue of the page it was
+// asked on, and a search for its words.
+func (a *answer) readFirst(ctx context.Context) error {
+	if a.request.Issue != "" {
+		var page issueRead
+		if _, found, err := a.get(ctx, "Read "+a.request.Issue, "/api/v2/issues/"+escapedPath(a.request.Issue), &page); err != nil {
+			return err
+		} else if found {
+			a.page = &page
+			a.issues[page.Key] = page
+		}
+	}
+	var found list[hit]
+	if searched, _ := text.HeadUnits16(strings.TrimSpace(a.request.Words), contracts.SearchQueryMax); len([]rune(searched)) >= 2 {
+		if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
+			"/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
+			return err
+		}
+	}
+	a.hits = found.Items
+	return nil
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {

@@ -53,6 +53,9 @@ type Work struct {
 
 	mu      sync.Mutex
 	offered map[string]string
+
+	holding bool
+	held    []heldRead
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources

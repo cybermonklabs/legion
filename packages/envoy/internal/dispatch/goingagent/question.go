@@ -75,20 +75,73 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	if err != nil {
 		return question.Read{}, err
 	}
+	read := heldRead{label: label, tool: agentwire.ReadTool, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
+	if !w.holding {
+		if read.step, err = w.starts(ctx, label); err != nil {
+			return question.Read{}, err
+		}
+		read.call, read.shown = 1, true
+	}
 	answer, refusal := w.readAnswer(ctx, path)
 	switch {
 	case refusal != nil:
-		return question.Read{}, refusal
+		return w.ended(ctx, read, refusal)
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
 	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
-		return question.Read{}, &agentwire.Error{Code: agentwire.CodeCallFailed,
-			Message: fmt.Sprintf("a read of the question answered status %d", answer.Status)}
+		return w.ended(ctx, read, &agentwire.Error{Code: agentwire.CodeCallFailed,
+			Message: fmt.Sprintf("a read of the question answered status %d", answer.Status)})
 	case answer.Cut:
-		return question.Read{}, &agentwire.Error{Code: agentwire.CodeCallFailed,
-			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)}
+		return w.ended(ctx, read, &agentwire.Error{Code: agentwire.CodeCallFailed,
+			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)})
 	}
-	return w.savedRead(ctx, label, agentwire.ReadTool, arguments, answer)
+	read.answer = answer
+	if w.holding {
+		w.held = append(w.held, read)
+		return question.Read{Status: answer.Status, Body: answer.Body}, nil
+	}
+	return w.savedRead(ctx, read)
+}
+
+type heldRead struct {
+	label, tool string
+	arguments   json.RawMessage
+	answer      agentwire.CallAnswer
+	step, call  int
+	shown       bool
+}
+
+func (w questionWork) starts(ctx context.Context, label string) (int, error) {
+	if err := w.saveSources(ctx); err != nil {
+		return 0, err
+	}
+	step := w.step + 1
+	return step, w.Show(ctx, question.FrameStep, question.StepData{Label: label, Step: step, Call: 1, State: question.StepRunning})
+}
+
+func (w questionWork) ended(ctx context.Context, read heldRead, err error) (question.Read, error) {
+	if read.shown && ctx.Err() == nil {
+		if shown := w.Show(ctx, question.FrameStep, question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone}); shown != nil {
+			return question.Read{}, shown
+		}
+	}
+	return question.Read{}, err
+}
+
+func (w questionWork) Hold() { w.holding = true }
+
+func (w questionWork) Release(ctx context.Context, keep bool) error {
+	held := w.held
+	w.holding, w.held = false, nil
+	if !keep {
+		return nil
+	}
+	for _, read := range held {
+		if _, err := w.savedRead(ctx, read); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var outsideUnread = map[string]bool{
@@ -120,42 +173,49 @@ func (w questionWork) Outside(ctx context.Context, label string, read question.O
 	if err != nil {
 		return question.Read{}, err
 	}
+	step, err := w.starts(ctx, label)
+	if err != nil {
+		return question.Read{}, err
+	}
+	request.Step = step
+	outside := heldRead{label: label, tool: read.Kind, arguments: saved, step: step, call: 1, shown: true}
 	answer, refusal := w.retried(ctx, request)
 	switch {
 	case refusal != nil && outsideUnread[refusal.Code]:
-		return question.Read{}, question.OutsideUnread{Reason: refusal.Message}
+		return w.ended(ctx, outside, question.OutsideUnread{Reason: refusal.Message})
 	case refusal != nil:
-		return question.Read{}, refusal
+		return w.ended(ctx, outside, refusal)
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
 	case answer.Cut && len(answer.Body) == 0:
-		return question.Read{}, question.OutsideUnread{Reason: fmt.Sprintf("its answer was longer than the %d bytes the server reads", agentwire.CallBodyLimit)}
+		return w.ended(ctx, outside, question.OutsideUnread{Reason: fmt.Sprintf("its answer was longer than the %d bytes the server reads", agentwire.CallBodyLimit)})
 	}
 	if answer.Unsaved {
 		w.unsaved.Store(true)
 	}
-	return w.savedRead(ctx, label, read.Kind, saved, answer)
+	outside.answer = answer
+	return w.savedRead(ctx, outside)
 }
 
-func (w questionWork) savedRead(ctx context.Context, label, tool string, arguments json.RawMessage, answer agentwire.CallAnswer) (question.Read, error) {
+func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Read, error) {
 	if err := w.saveSources(ctx); err != nil {
 		return question.Read{}, err
 	}
-	body, err := agentwire.SavedResultBody(tool, arguments, w.step+1, 1, answer.Status, answer.Body, answer.Cut)
+	body, err := agentwire.SavedResultBody(read.tool, read.arguments, w.step+1, 1, read.answer.Status, read.answer.Body, read.answer.Cut)
 	if err != nil {
 		return question.Read{}, err
 	}
-	frame, err := json.Marshal(question.StepData{Label: label})
+	frame, err := json.Marshal(question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone})
 	if err != nil {
 		return question.Read{}, err
 	}
 	w.step++
 	_, err = w.a.Wire.Step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepTool, Body: body, Note: label, Frames: []agentwire.Frame{{Name: question.FrameStep, Data: frame}}})
+		Kind: agentwire.StepTool, Body: body, Note: read.label, Frames: []agentwire.Frame{{Name: question.FrameStep, Data: frame}}})
 	if refusal := refusalOf(err); refusal != nil {
 		return question.Read{}, refusal
 	}
-	return question.Read{Step: w.step, Status: answer.Status, Body: answer.Body}, nil
+	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body}, nil
 }
 
 func readArguments(path string) (json.RawMessage, error) {
