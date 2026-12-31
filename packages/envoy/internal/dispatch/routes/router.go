@@ -729,6 +729,8 @@ const unmatchedRoute = "unmatched"
 
 var assetRoots = []string{"/assets"}
 
+const retainedAssetRoute = "/assets/"
+
 var sourceMapRoots = []string{"/source-maps"}
 
 const (
@@ -790,7 +792,9 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && text.Storable(normalized) {
-		r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		accesslog.HandlerFunc(retainedAssetRoute, func(w http.ResponseWriter, req *http.Request) {
+			r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		}, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if !isBrowserRoute(normalized) {
@@ -819,11 +823,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
 	defer cancel()
 	if err := r.retainedHeld.Acquire(ctx, MaxRetainedAssetSize); err != nil {
-		if errors.Is(err, context.Canceled) {
-			slog.Debug("dispatch: retained asset request canceled while queued for the memory cap", "key", key)
-			return
-		}
-		refuseRetainedAssetAtCap(w, req, key)
+		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
 	held := MaxRetainedAssetSize
@@ -837,20 +837,18 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		}(held)
 		held = 0
 	}
-	if errors.Is(err, context.Canceled) {
-		slog.Debug("dispatch: retained asset request canceled while the store read it", "key", key)
-		return
-	}
 	if errors.Is(err, ErrAssetNotFound) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		refuseRetainedAssetAtCap(w, req, key)
+		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		if pending == nil || !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreUnavailable, "retained asset store unavailable")
 		return
 	}
@@ -899,8 +897,10 @@ func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding 
 	http.ServeContent(w, req, key, time.Time{}, bytes.NewReader(asset))
 }
 
-func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string) {
-	slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
+func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", "1")
 	apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreBusy, "retained assets are at their memory cap; retry")

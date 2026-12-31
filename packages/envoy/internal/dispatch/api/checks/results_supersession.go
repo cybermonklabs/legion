@@ -70,7 +70,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -83,7 +83,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, annotation)
 }
 
-func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
+func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -154,7 +154,7 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 }
 
 func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.Viewer, id string, annotation displaymodel.CheckResultSupersession,
-	callerProject string,
+	callerProject core.ProjectTie,
 ) (displaymodel.CheckResult, error) {
 	later, err := readCheckResult(ctx, q, id)
 	if err != nil {
@@ -181,7 +181,7 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 	if !core.IssueKeySeen(ctx)(earlier.IssueKey) {
 		return displaymodel.CheckResult{}, invalidSupersessionPair()
 	}
-	if callerProject != "" {
+	if callerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
 		if err != nil {
 			return displaymodel.CheckResult{}, err

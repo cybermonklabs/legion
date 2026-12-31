@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `/api/v2` serves the routes of an issue's reasoning nodes. `GET` and `POST
+  /api/v2/issues/{key}/constraints`, `POST /api/v2/issues/{key}/risks`, `POST
+  /api/v2/issues/{key}/nodes/{id}/findings` and `POST /api/v2/issues/{key}/nodes/{id}/pointers`
+  take the body and give the answer of their `/api/v1` routes. `GET
+  /api/v2/issues/{key}/nodes?state=proposed` lists the proposed nodes, in place of `GET
+  /api/v1/issues/{key}/proposed`. `PUT /api/v2/issues/{key}/nodes/{id}/state` writes a node's
+  state, in place of the `settle` and `state` routes: `settled` settles a proposed node, by the
+  rule of `settle`. The two lists answer `{items, total, limit, offset}`, whole when the request
+  names no `limit`. The `Link` header of each `/api/v1` route names its successor.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-10468
