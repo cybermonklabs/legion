@@ -2745,8 +2745,7 @@ impl World {
         }
         // Only where no unit ended since it was read: one can have run while another program wrote through a map, which
         // leaves the stamp, also for a unit that is decided after it.
-        let is_good =
-            |held: &&Held| held.stamp == stamp && self.shares.get() && held.moves == self.moves.get();
+        let is_good = |held: &&Held| held.stamp == stamp && self.shares.get() && held.moves == self.moves.get();
         if let Some(content) = self.held.borrow().get(path).filter(is_good).and_then(|held| held.content.clone()) {
             return Ok(content);
         }
@@ -4790,8 +4789,9 @@ mod tests {
     }
 
     /// A cache links its objects into several places, and nobody may write them. A link that is made elsewhere changes no file
-    /// ([`Stamp::may_hold`]), by whatever path the file is read. Another object in the place of a file is another file, also where
-    /// this process saw both objects before.
+    /// ([`Stamp::may_hold`]), by whatever path the file is read, where the bytes that were read there are known: as where the file
+    /// was read while nobody could write it, or the store kept it. Another object in the place of a file is another file, also
+    /// where this process saw both objects before and knows the bytes of both.
     #[test]
     fn another_object_of_a_cache_in_the_place_of_a_file_is_another_file() {
         let root = std::env::temp_dir().join(format!("incremental-objects-{}", std::process::id()));
@@ -4813,6 +4813,14 @@ mod tests {
             }
             let world = World::new(&root);
             let (one, two) = (world.answer(question), world.answer(&file("other")));
+            // A file that was written a moment ago can still be in a write, so a read of it gives no bytes that hold
+            // ([`holds`]). Here they are noted as the store notes those of a file that it kept.
+            let objects = [("dir/in", "1"), ("link/in", "1"), ("link/../dir/in", "1"), ("other", "2")];
+            for (path, object) in objects {
+                let object = root.join("cache").join(object);
+                let (there, digest) = (fs::metadata(&object).unwrap(), Object::File(&object).digest().unwrap());
+                world.see_first(&world.place(path), &Stamp::of(&there), there.nlink(), Some(&digest));
+            }
             std::thread::sleep(3 * TICK);
             if is_kept {
                 world.share_looks();
