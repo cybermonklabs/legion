@@ -39,12 +39,15 @@ const renewalLogLimit = 256 << 10
 const renewerPoll = 30 * time.Second
 
 const renewerStageVar = "AGENT_SECRETS_SIGNIN_RENEWER_STAGE"
+const renewerLineageVar = "AGENT_SECRETS_SIGNIN_RENEWER_LINEAGE"
 
 const renewerStageDetach = "detach"
 
 const renewalName = "the sign-in's renewal directory in " + cipherclient.SignInStoreName
 
 const signInRenewFlag = "renew this machine's sign-in enrollment while it is in use; the commands that sign as the sign-in start this themselves"
+
+var errRenewerSelectionChanged = errors.New("the selected sign-in changed before renewal")
 
 type renewerKeep int
 
@@ -85,28 +88,51 @@ func renewerKeepOf(name string) renewerKeep {
 
 type keptSignIn struct {
 	person, record, dir string
+	lineage             string
+	broker              cipheraddr.Address
 }
 
-func renewalOf(person string) keptSignIn {
-	store := cipherclient.SignIns(homeGetenv)
-	return keptSignIn{person: person, record: store.Path(person), dir: store.RenewalDir(person)}
+func renewalFor(store cipherclient.SignInStore, record cipherclient.SignInRecord, broker cipheraddr.Address) keptSignIn {
+	lineage := record.Binding().Lineage
+	owner := identityDigest(broker.Raw() + "\x00" + lineage)
+	return keptSignIn{
+		person: record.Person, record: store.PathOf(record),
+		dir: filepath.Join(store.RenewalDir(record.Person), owner), lineage: lineage, broker: broker,
+	}
+}
+
+func (r keptSignIn) read(store cipherclient.SignInStore) (cipherclient.SignInRecord, error) {
+	record, err := store.Read(r.record)
+	if err != nil {
+		return cipherclient.SignInRecord{}, err
+	}
+	if r.lineage != "" && record.Binding().Lineage != r.lineage {
+		return cipherclient.SignInRecord{}, errRenewerSelectionChanged
+	}
+	return record, nil
 }
 
 func (r keptSignIn) path(name string) string { return filepath.Join(r.dir, name) }
 
-func signInPerson(signer Signer) (string, bool) {
+func signerRenewal(signer Signer) *keptSignIn {
 	signIn, ok := signer.(*fileSigner)
-	if !ok || signIn.person == "" || !renewalSupported {
-		return "", false
+	if !ok || !renewalSupported {
+		return nil
 	}
-	return signIn.person, true
+	return signIn.renewal
 }
 
-func keepSignIn(person string) error {
+func signInPerson(signer Signer) (string, bool) {
+	if r := signerRenewal(signer); r != nil {
+		return r.person, true
+	}
+	return "", false
+}
+
+func keepSignIn(r keptSignIn) error {
 	if !renewalSupported {
 		return nil
 	}
-	r := renewalOf(person)
 	if err := r.prepare(); err != nil {
 		return err
 	}
@@ -118,21 +144,20 @@ func keepSignIn(person string) error {
 }
 
 func keepPending(signer Signer, requestID string, stderr io.Writer) {
-	person, ok := signInPerson(signer)
-	if !ok {
+	renewal := signerRenewal(signer)
+	if renewal == nil {
 		return
 	}
-	if err := renewalOf(person).notePending(requestID); err != nil {
-		fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(person, err))
+	if err := renewal.notePending(requestID); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(renewal.person, err))
 	}
 }
 
 func watchRenewer(signer Signer) (stop func()) {
-	person, ok := signInPerson(signer)
-	if !ok {
+	renewal := signerRenewal(signer)
+	if renewal == nil {
 		return func() {}
 	}
-	renewal := renewalOf(person)
 	done, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -143,10 +168,10 @@ func watchRenewer(signer Signer) (stop func()) {
 			case <-done:
 				return
 			case <-tick.C:
-				if _, err := os.Stat(renewal.record); errors.Is(err, fs.ErrNotExist) {
+				err := renewal.ensureRenewer()
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errRenewerSelectionChanged) {
 					return
 				}
-				_ = renewal.ensureRenewer()
 			}
 		}
 	}()
@@ -183,6 +208,11 @@ func (r keptSignIn) notePending(requestID string) error {
 }
 
 func (r keptSignIn) prepare() error {
+	if r.lineage != "" {
+		if _, err := r.read(cipherclient.SignIns(homeGetenv)); err != nil {
+			return err
+		}
+	}
 	for _, dir := range []string{r.dir, r.path(renewalPendingDir), r.path(renewalRenewersDir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("make %s: %w", renewalName, redact.File(err))
@@ -213,8 +243,11 @@ func (r keptSignIn) recordRefused(enrollmentID string) {
 }
 
 func (r keptSignIn) ensureRenewer() error {
-	record, err := cipherclient.SignIns(homeGetenv).Read(r.record)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && record.EnrollmentID != "" && record.EnrollmentID == r.refused()) {
+	record, err := r.read(cipherclient.SignIns(homeGetenv))
+	if err != nil {
+		return err
+	}
+	if record.EnrollmentID != "" && record.EnrollmentID == r.refused() {
 		return nil
 	}
 	release, held, err := tryRenewerLock(r.path(renewalLockFile), true)
@@ -247,6 +280,7 @@ func (r keptSignIn) startRenewer() error {
 	ctx, cancel := context.WithTimeout(context.Background(), renewerStartBound)
 	defer cancel()
 	cmd := firstStageCommand(ctx, self, os.Environ(), r.person)
+	cmd.Env = append(cmd.Env, brokerURLVar+"="+r.broker.Raw(), renewerLineageVar+"="+r.lineage)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("start the renewer: %w", err)
@@ -304,7 +338,7 @@ func absoluteIn(dir string, keep renewerKeep, value string) string {
 func cmdRenewSignIn(stderr io.Writer) int {
 	const prefix = "agent-secrets renew --sign-in"
 	if !renewalSupported {
-		fmt.Fprintf(stderr, "%s: this platform has no flock, which keeps one renewer for each sign-in\n", prefix)
+		fmt.Fprintf(stderr, "%s: this platform has no flock, which keeps one renewer for each login and broker\n", prefix)
 		return 1
 	}
 	if os.Getenv(renewerStageVar) == renewerStageDetach {
@@ -316,7 +350,16 @@ func cmdRenewSignIn(stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", prefix, err)
 		return 1
 	}
-	renewal := renewalOf(record.Person)
+	base := brokerBaseURL()
+	if base.Empty() {
+		fmt.Fprintf(stderr, "%s: %s is required: it names the secrets broker the sign-in's enrollment is renewed at\n", prefix, brokerURLVar)
+		return exitUsageError
+	}
+	renewal := renewalFor(store, record, base)
+	if selected := os.Getenv(renewerLineageVar); selected != "" && selected != renewal.lineage {
+		fmt.Fprintf(stderr, "%s: %v\n", prefix, errRenewerSelectionChanged)
+		return 1
+	}
 	release, held, err := tryRenewerLock(renewal.path(renewalLockFile), false)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), held:
@@ -324,12 +367,6 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	case err != nil:
 		fmt.Fprintf(stderr, "%s: lock %s: %v\n", prefix, renewalName, redact.File(err))
 		return 1
-	}
-	base := brokerBaseURL()
-	if base.Empty() {
-		release()
-		fmt.Fprintf(stderr, "%s: %s is required: it names the secrets broker the sign-in's enrollment is renewed at\n", prefix, brokerURLVar)
-		return exitUsageError
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -411,7 +448,7 @@ func (s renewalState) enrollment() string {
 
 func (r *signInRenewer) state() renewalState {
 	var s renewalState
-	s.record, s.recordErr = r.store.Read(r.renewal.record)
+	s.record, s.recordErr = r.renewal.read(r.store)
 	if info, err := os.Stat(r.renewal.path(renewalUsedFile)); err == nil {
 		s.used = info.ModTime()
 	}
@@ -480,6 +517,9 @@ cycle:
 		decided := r.state()
 		id := decided.enrollment()
 		switch {
+		case errors.Is(decided.recordErr, errRenewerSelectionChanged):
+			r.logf("stopped: %v", decided.recordErr)
+			return 1
 		case errors.Is(decided.recordErr, fs.ErrNotExist):
 			if !r.end(decided, "stopped: the sign-in is no longer on this machine") {
 				return 0
@@ -568,6 +608,9 @@ cycle:
 			cred = credentialKeep{box: decided.record.Thumbprint}
 		}
 		if !cred.off && !r.now().Before(cred.next) {
+			if _, err := r.renewal.read(r.store); err != nil {
+				continue cycle
+			}
 			cred = r.keepCredential(ctx, decided.record, key, lease, cred)
 		}
 		if !r.sleep(ctx, cred.wait(r.now(), leasetime.RenewAfter(lease))) {

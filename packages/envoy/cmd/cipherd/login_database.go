@@ -28,7 +28,6 @@ const (
 
 type loginDatabase struct {
 	*logindb.Database
-	own     bool
 	metrics *natscallout.Metrics
 	label   atomic.Pointer[func(kind, id string) string]
 	unread  atomic.Pointer[natscallout.ReadResult]
@@ -52,17 +51,11 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &loginDatabase{Database: database, own: true, metrics: metrics, ready: make(chan struct{})}, nil
-}
-
-func (l *loginDatabase) close() {
-	if l.own {
-		l.Close()
-	}
+	return &loginDatabase{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
 }
 
 func (l *loginDatabase) start(ctx context.Context) error {
-	if !l.own {
+	if !l.Apart() {
 		return l.prepare(ctx)
 	}
 	refused := make(chan error, 1)

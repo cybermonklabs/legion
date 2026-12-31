@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,14 +7,18 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
   answerAskAnswers,
+  answerInboxDismisses,
   answerIssueComments,
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
   Ask,
@@ -22,6 +26,7 @@ import type {
   AskRead,
   Comment,
   DisplayTree,
+  IssueDetails,
   MyAgreementsResponse,
   MyAnswerRow,
   MyAnswersResponse,
@@ -30,17 +35,19 @@ import type {
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
+  answeredAsk,
   answersPage,
   dismissedAskThread,
   replyEntry,
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks, selectWords } from "./inbox-fixture";
+import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
 import {
   address,
   inPhoneLayoutByDefault,
@@ -54,7 +61,10 @@ import {
   widenToReadingPane,
 } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
+import { answeredReferenceRoute } from "./list-row";
 import { clearReplyDraft } from "./reply-drafts";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -88,10 +98,12 @@ const NO_MARKS: MyAgreementsResponse = { limit: 200, offset: 0, rows: [], total:
 function doneReads({
   answers,
   dismissed = [],
+  issue,
   marks = NO_MARKS,
 }: {
   answers: () => Promise<MyAnswersResponse> | MyAnswersResponse;
   dismissed?: readonly MyReplyRow[];
+  issue?: (key: string) => Promise<IssueDetails>;
   marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
@@ -101,7 +113,9 @@ function doneReads({
       ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
       : spyOn(api, "listMyAgreements").mockResolvedValue(marks)
   );
-  restores.push(mockIssueReads());
+  restores.push(
+    issue === undefined ? mockIssueReads() : spyOn(api, "getIssue").mockImplementation(issue)
+  );
   const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
   restores.push(listMyAnswers);
   return listMyAnswers;
@@ -342,6 +356,101 @@ test("a presses Agree and r presses Change answer on the focused answered row", 
   }
 });
 
+test("in Done, a after a press of the column's Agree takes the mark off, and r from there opens the change form", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  let agreed = false;
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "listMyAgreements").mockImplementation(async () =>
+      agreed
+        ? {
+            limit: 200,
+            offset: 0,
+            rows: [
+              {
+                agreed_at: "2026-10-08T07:00:00Z",
+                answer_at: SHIP_ANSWER.at,
+                answer_event_id: 101,
+                ask_id: "ask-1",
+                current: true,
+              },
+            ],
+            total: 1,
+          }
+        : NO_MARKS
+    ),
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const agreements = answerAgreements().mockImplementation(async (id, body) => {
+    agreed = body.agreed === true;
+    return {
+      agreed,
+      agreed_at: "2026-10-08T07:00:00Z",
+      answer_event_id: body.answer_event_id ?? 0,
+      ask_id: id,
+    };
+  });
+  restores.push(agreements);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const line = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>("[data-ask-card] [data-done-act-line]");
+      if (found === null) throw new Error("no act line in the card");
+      return found;
+    });
+    await within(pane).findByRole("button", { name: "Change answer" });
+    await user.click(within(line).getByRole("button", { name: "Agree" }));
+    const mark = await within(line).findByRole("button", { name: /Agreed/ });
+    await waitFor(() => expect(mark).not.toHaveAttribute("aria-disabled", "true"));
+    expect(mark).toHaveFocus();
+    await user.keyboard("a");
+    await waitFor(() =>
+      expect(agreements.mock.calls.map(([, body]) => body.agreed)).toEqual([true, false])
+    );
+    expect(mark).toHaveFocus();
+    await user.keyboard("r");
+    expect(await within(pane).findByRole("button", { name: "Save answer" })).toBeTruthy();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("in Done, e on the issue link of an answered ask's thread moves the thread back to the Inbox", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
+    ],
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const moved = answerInboxDismisses().mockReturnValue(Promise.withResolvers<never>().promise);
+  restores.push(moved);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const link = await waitFor(() => {
+      const found = pane().querySelector<HTMLElement>(
+        "[data-ask-card] [data-ask-card-head] a[data-issue-unit]"
+      );
+      if (found === null) throw new Error("no issue link in the card's head");
+      return found;
+    });
+    act(() => link.focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
+    expect(moved.mock.calls[0]?.[0]).toMatchObject({ restore: true, threads: ["reply:ask-1"] });
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 function changeReads(): AnswerAskInput[] {
   const holdAnswer: AskAnswer = {
     at: "2026-10-08T09:00:00Z",
@@ -563,6 +672,83 @@ test("after leaving Done and coming back, the first Change answer opens its form
   }
 });
 
+test("Change answer pressed again, by the row's button or by r, takes the reader into the open form and keeps its words", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  changeReads();
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const change = () => within(row("ask-1")).getByRole("button", { name: "Change answer" });
+    await user.click(change());
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Second thoughts");
+
+    await user.click(change());
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+
+    act(() => row("ask-1").focus());
+    await user.keyboard("r");
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("the row's Change answer takes the reader into a form opened in the card and keeps its words", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  changeReads();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const pane = await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Second thoughts");
+
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("Change answer pressed again after a failed read of the question reads it again", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(403, { code: "NOT_AUTHOR", error: "That question is not yours" })
+  );
+  restores.push(getAsk);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const change = () => within(row("ask-1")).getByRole("button", { name: "Change answer" });
+    await user.click(change());
+    const pane = await screen.findByTestId("inbox-pane");
+    await within(pane).findByText(/That question is not yours/);
+    const reads = getAsk.mock.calls.length;
+
+    getAsk.mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+    await user.click(change());
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(reads));
+    await within(pane).findByRole("button", { name: "Save answer" });
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -744,7 +930,9 @@ test("the record draws each answer's chosen options from their trees, its text, 
     await waitFor(() => expect(within(entry).getByText("Go now.")).toBeTruthy());
     expect(entry.querySelector("time")?.getAttribute("datetime")).toBe(SHIP_ANSWER.at);
     await waitFor(() => expect(entry.querySelector("[data-done-entry-agreed]")).not.toBeNull());
-    expect(entry.querySelector("[data-done-entry-agreed]")?.textContent).toBe("✓ Agreed");
+    const agreed = entry.querySelector("[data-done-entry-agreed]");
+    expect(agreed?.textContent).toBe("Agreed");
+    expect(agreed?.querySelector('svg[data-icon="check"]')).not.toBeNull();
     expect(within(row("ask-1")).getByRole("button", { name: /Agreed/ })).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -758,12 +946,12 @@ test("the record draws each answer's chosen options from their trees, its text, 
       ).toBeTruthy()
     );
     expect(within(pane).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(pane.querySelector("header [data-done-agree]")).not.toBeNull();
+    expect(pane.querySelector("[data-done-act-line] [data-done-agree]")).not.toBeNull();
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
     );
-    const head = pane.querySelector("header") as HTMLElement;
+    const head = pane.querySelector("[data-ask-card-head]") as HTMLElement;
     expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
       "href",
       "/issues/CORE-1"
@@ -773,6 +961,248 @@ test("the record draws each answer's chosen options from their trees, its text, 
     widthWas();
   }
 });
+
+test("an answered item in Done draws the card's own head and no head above the card", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const card = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+      if (found === null) throw new Error("no answered card");
+      return found;
+    });
+    await waitFor(() =>
+      expect(within(card).getAllByRole("button", { name: "Change answer" })).toHaveLength(1)
+    );
+    expect(pane.querySelector("header")).toBeNull();
+    expect(pane.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+    const head = card.querySelector<HTMLElement>("[data-ask-card-head]") as HTMLElement;
+    expect(head).not.toBeNull();
+    expect(card.querySelector("article[data-ask-card]")?.contains(head)).toBe(true);
+    expect(pane.querySelector('[data-inbox-pane-body="answered"]')).not.toBeNull();
+    expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1"
+    );
+    expect(head.querySelector("[data-inbox-owner]")).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/asks/ask-1"
+    );
+    expect(head.getAttribute("data-ask-copy")).toBe(
+      buildDispatchReference(
+        answeredReferenceRoute(
+          answeredAsk([answerEntry({ event_id: 101 })])
+        ) as DispatchReferenceRoute
+      )
+    );
+    expect(pane.querySelector("[data-done-record]")).not.toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+const CORE_1_READ = {
+  assignee: null,
+  closed_at: null,
+  key: "CORE-1",
+  priority: 1,
+  priority_from: null,
+  resolved_priority: null,
+  status: "in_progress",
+  title: "Release train",
+} as unknown as IssueDetails;
+
+const DONE_SURFACES = [
+  ["the reading column", true],
+  ["the drawer", false],
+] as const;
+
+function answeredHead(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-answer-card="ask-1"] [data-ask-card-head]');
+}
+
+test.each(DONE_SURFACES)(
+  "an answered item in Done reads its issue and draws its priority and status in the head, in %s",
+  async (_, pane) => {
+    const widthWas = widenToReadingPane();
+    const issueReads: string[] = [];
+    doneReads({
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      issue: async (key) => {
+        issueReads.push(key);
+        return CORE_1_READ;
+      },
+    });
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const { unmount } = renderInbox("/?show=done", { pane });
+    try {
+      const head = await waitFor(() => {
+        const found = answeredHead();
+        if (found === null) throw new Error("no answered card head");
+        return found;
+      });
+      expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveTextContent("Release train");
+      expect(head.querySelector("[data-ask-head-priority]")).toHaveTextContent("P1");
+      expect(head.querySelector('[data-status-glyph="in_progress"]')).not.toBeNull();
+      expect(issueReads).toContain("CORE-1");
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(DONE_SURFACES)(
+  "an answered item in Done starts its ask and issue reads together and holds its skeleton until both land, in %s",
+  async (_, pane) => {
+    const widthWas = widenToReadingPane();
+    const issue = Promise.withResolvers<IssueDetails>();
+    const ask = Promise.withResolvers<AskRead>();
+    const issueReads: string[] = [];
+    doneReads({
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      issue: (key) => {
+        issueReads.push(key);
+        return issue.promise;
+      },
+    });
+    restores.push(spyOn(api, "getAsk").mockReturnValue(ask.promise));
+    const { unmount } = renderInbox("/?show=done", { pane });
+    try {
+      await waitFor(() => expect(api.getAsk).toHaveBeenCalled());
+      await waitFor(() => expect(issueReads).toContain("CORE-1"));
+      await act(async () => {
+        ask.resolve(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+        await afterFrameAndTasks();
+      });
+      expect(screen.getByRole("status", { name: "Loading the ask" })).toBeTruthy();
+      expect(document.querySelector('[data-answer-card="ask-1"] [data-ask-body]')).toBeNull();
+      await act(async () => {
+        issue.resolve(CORE_1_READ);
+        await afterFrameAndTasks();
+      });
+      const head = await waitFor(() => {
+        const found = answeredHead();
+        if (found === null) throw new Error("no answered card head");
+        return found;
+      });
+      expect(head.querySelector("[data-ask-head-priority]")).toHaveTextContent("P1");
+      expect(screen.queryByRole("status", { name: "Loading the ask" })).toBeNull();
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(DONE_SURFACES)(
+  "an answered item in Done whose issue read fails draws its card without priority and status, in %s",
+  async (_, pane) => {
+    const widthWas = widenToReadingPane();
+    doneReads({
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      issue: async () => {
+        throw new ApiError(503, { error: "The issue read was refused." });
+      },
+    });
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const { unmount } = renderInbox("/?show=done", { pane });
+    try {
+      const head = await waitFor(() => {
+        const found = answeredHead();
+        if (found === null) throw new Error("no answered card head");
+        return found;
+      });
+      expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveTextContent("Release train");
+      await afterFrameAndTasks();
+      expect(head.querySelector("[data-ask-head-priority]")).toBeNull();
+      expect(head.querySelector("[data-status-glyph]")).toBeNull();
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+function before(first: Element, second: Element): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+for (const [surface, pane] of DONE_SURFACES) {
+  for (const dismissed of [false, true]) {
+    test(`an answered item in Done whose ask read fails keeps its head, with More's Open page and Copy reference${dismissed ? " and Move to Inbox" : ""}, and its record, with the failure and Retry between them, in ${surface}${dismissed ? ", its thread dismissed" : ""}`, async () => {
+      const user = userEvent.setup();
+      const widthWas = widenToReadingPane();
+      doneReads({
+        answers: () => answersPage([answerEntry({ event_id: 101 })]),
+        dismissed: dismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [],
+        issue: async () => CORE_1_READ,
+      });
+      const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+        new ApiError(503, { error: "Dispatch could not read this ask just now." })
+      );
+      restores.push(getAsk);
+      const { unmount } = renderInbox("/?show=done", { pane });
+      try {
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent(
+          dismissed
+            ? "Could not load this thread."
+            : "Could not load the ask: Dispatch could not read this ask just now."
+        );
+        const record = await waitFor(() => {
+          const found = document.querySelector('[data-done-record="ask-1"]');
+          if (found === null) throw new Error("no record of the answers");
+          return found;
+        });
+        const heads = document.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+        expect(heads).toHaveLength(1);
+        const head = heads[0] as HTMLElement;
+        expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+        expect(before(head, alert)).toBe(true);
+        expect(before(alert, record)).toBe(true);
+        const kind = head.querySelector("[data-ask-kind]");
+        if (dismissed) expect(kind).toHaveTextContent("Question");
+        else expect(kind).toBeNull();
+        const dismiss = head.querySelector('[data-inbox-dismiss="reply:ask-1"]');
+        if (dismissed) expect(dismiss?.getAttribute("aria-label")).toMatch(/^Move to Inbox/);
+        else expect(dismiss).toBeNull();
+        await user.click(within(head).getByRole("button", { name: /^More/ }));
+        const menu = within(head).getByRole("menu");
+        expect(within(menu).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1/asks/ask-1"
+        );
+        expect(menu).toHaveTextContent("Copy reference");
+
+        const reads = getAsk.mock.calls.length;
+        getAsk.mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(reads));
+        await waitFor(() =>
+          expect(document.querySelector('[data-ask-card="ask-1"] [data-ask-record]')).not.toBeNull()
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        unmount();
+        widthWas();
+      }
+    });
+  }
+}
 
 test("a mark made through a personal token draws no Agreed and leaves Agree unpressed", async () => {
   const widthWas = widenToReadingPane();
@@ -909,7 +1339,7 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-2"
     );
-    const head = pane.querySelector("header") as HTMLElement;
+    const head = pane.querySelector("[data-ask-card-head]") as HTMLElement;
     expect(within(head).getByRole("link", { name: /Design notes/ })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
@@ -975,6 +1405,47 @@ test("Show more reads the next page of answers and draws it", async () => {
   }
 });
 
+test("Show more pressed without a connection hands the focus on once the last page is in", async () => {
+  const widthWas = widenToReadingPane();
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  listMyAnswers.mockImplementation(async ({ offset }) =>
+    offset === 0
+      ? answersPage(firstPage, 51, 0)
+      : answersPage(
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          51,
+          50
+        )
+  );
+  const { unmount } = renderInbox("/?show=done", { main: true });
+  try {
+    const more = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+      if (found === null) throw new Error("no Show more");
+      return found;
+    });
+    await pressWithoutConnection(userEvent.setup(), more, "Show more");
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("separator", { name: "Resize the list" })).toHaveFocus();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("Done with nothing in it says what comes here", async () => {
   doneReads({ answers: () => answersPage([]) });
   const { unmount } = renderInbox("/?show=done");
@@ -1004,12 +1475,356 @@ test("a refused read of the Agree marks holds each Agree and says the read faile
       if (found === null) throw new Error("no line for the refused marks read");
       return found;
     });
-    expect(failed).toHaveAttribute("role", "alert");
-    expect(failed.textContent).toBe("Could not load your Agree marks: Dispatch is down");
+    expect(within(failed).getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Could not load your Agree marks: Dispatch is down"
+    );
     const agree = within(row("ask-1")).getByRole("button", { name: "Agree" });
     expect(agree).toHaveAttribute("aria-disabled", "true");
     await user.click(agree);
     expect(agreements).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("a refused read of the Agree marks offers Retry, which reads the marks again", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(mockIssueReads());
+  restores.push(
+    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+  );
+  const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
+    if (refuse) throw new Error("Dispatch is down");
+    return NO_MARKS;
+  });
+  restores.push(marks);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+      if (found === null) throw new Error("no line for the refused marks read");
+      return found;
+    });
+    const reads = marks.mock.calls.length;
+    refuse = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-done-marks-failed]")).toBeNull());
+    expect(marks.mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    unmount();
+  }
+});
+
+function donePages(list: "answers" | "dismissed threads") {
+  const state: { first: "down" | "loads" | Promise<void> } = { first: "loads" };
+  const firstRead = async () => {
+    if (state.first === "down") throw new ApiError(503, { error: "Dispatch is down" });
+    if (state.first !== "loads") await state.first;
+  };
+  const minute = (index: number) => String(59 - index).padStart(2, "0");
+  const answers = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${minute(index)}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const lastAnswer = answerEntry({
+    ask_id: "ask-last",
+    at: "2026-10-07T00:00:00Z",
+    event_id: 2000,
+  });
+  const otherAnswer = answerEntry({ ask_id: "ask-other", at: "2026-10-09T00:00:00Z" });
+  const threads = Array.from({ length: 50 }, (_, index) =>
+    replyRow(`c${index}`, { dismissed_at: `2026-10-08T03:${minute(index)}:00Z` })
+  );
+  restores.push(mockCommentThreadReads([]));
+  const lastThread = replyRow("c-last", { dismissed_at: "2026-10-07T00:00:00Z" });
+  doneReads({ answers: () => answersPage([]) }).mockImplementation(async ({ offset }) => {
+    if (list !== "answers") return answersPage([otherAnswer]);
+    if (offset === 50) return answersPage([lastAnswer], 51, 50);
+    await firstRead();
+    return answersPage(answers, 51, 0);
+  });
+  spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+    if (input?.state !== "dismissed") return dismissedPage([]);
+    if (list === "answers") {
+      return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
+    }
+    if (input?.cursor === "next") return dismissedPage([lastThread]);
+    await firstRead();
+    return { ...dismissedPage(threads), next_cursor: "next" };
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  return {
+    line: () =>
+      document.querySelector<HTMLElement>(
+        list === "answers" ? "[data-done-answers-failed]" : "[data-done-dismissed-failed]"
+      ),
+    listed: () =>
+      document.querySelector("[data-inbox-row][aria-setsize]")?.getAttribute("aria-setsize"),
+    otherRow: list === "answers" ? "reply:other" : "ask-other",
+    queryKey: (list === "answers" ? myAnswersQuery() : dismissedThreadsQuery()).queryKey,
+    state,
+  };
+}
+
+test.each(["answers", "dismissed threads"] as const)(
+  "a failed refresh of the %s in Done keeps its line and Retry when Show more brings the next page, until the list is read again",
+  async (list) => {
+    const user = userEvent.setup();
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    const { queryClient, unmount } = renderInbox("/?show=done");
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      expect(pages.line()).toBeNull();
+      pages.state.first = "down";
+      await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+
+      await user.click(screen.getByRole("button", { name: "Show more" }));
+      await waitFor(() => expect(pages.listed()).toBe("52"));
+      await afterFrameAndTasks();
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+
+      pages.state.first = "loads";
+      await user.click(within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(pages.line()).toBeNull());
+      expect(pages.listed()).toBe("52");
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(["answers", "dismissed threads"] as const)(
+  "Retry of the %s that Done could not load keeps the line and the other rows, and is held until the read answers",
+  async (list) => {
+    const user = userEvent.setup();
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    pages.state.first = "down";
+    const { unmount } = renderInbox("/?show=done");
+    try {
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      await waitFor(() => expect(rowIds()).toEqual([pages.otherRow]));
+      const out = Promise.withResolvers<void>();
+      pages.state.first = out.promise;
+      const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
+      await user.click(retry);
+      await afterFrameAndTasks();
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(rowIds()).toEqual([pages.otherRow]);
+      expect(retry).toBeInTheDocument();
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+
+      await act(async () => out.resolve());
+      await waitFor(() => expect(pages.line()).toBeNull());
+      expect(pages.listed()).toBe("51");
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+async function retryWithoutConnection(
+  line: () => HTMLElement | null,
+  queryClient: QueryClient,
+  queryKey: QueryKey
+): Promise<void> {
+  const cache = queryClient.getQueryCache();
+  const failed = new Set(cache.findAll({ queryKey }));
+  let asked = 0;
+  const stop = cache.subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "fetch" && failed.has(event.query)) {
+      asked += 1;
+    }
+  });
+  const retry = within(line() as HTMLElement).getByRole("button", { name: "Retry" });
+  act(() => {
+    onlineManager.setOnline(false);
+    retry.focus();
+  });
+  await userEvent.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(retry).toBeInTheDocument();
+  expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(document.activeElement).toBe(retry);
+  await userEvent.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(asked).toBe(1);
+
+  act(() => onlineManager.setOnline(true));
+  await waitFor(() => expect(line()).toBeNull());
+  await afterFrameAndTasks();
+  expect(asked).toBe(1);
+  stop();
+  expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+}
+
+test.each(
+  (["answers", "dismissed threads"] as const).flatMap((list) => [
+    { failed: "first read", list },
+    { failed: "refresh", list },
+  ])
+)(
+  "Retry of a failed $failed of the $list in Done, pressed without a connection, is held and then hands the focus on",
+  async ({ failed, list }) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    if (failed === "first read") pages.state.first = "down";
+    const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      if (failed === "refresh") {
+        await waitFor(() => expect(pages.listed()).toBe("51"));
+        pages.state.first = "down";
+        await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
+      }
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      pages.state.first = "loads";
+      await retryWithoutConnection(pages.line, queryClient, pages.queryKey);
+      expect(pages.listed()).toBe("51");
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(["answers", "dismissed threads"] as const)(
+  "Retry of the %s in Done, pressed without a connection, can be pressed again when its read fails too",
+  async (list) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      pages.state.first = "down";
+      await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
+      act(() => {
+        onlineManager.setOnline(false);
+        retry.focus();
+      });
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(document.activeElement).toBe(retry);
+
+      pages.state.first = "loads";
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(pages.line()).toBeNull());
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test("Done narrowed to one agent says nothing of a failed refresh of the answers, their Agree marks and the dismissed threads, which it does not list", async () => {
+  const widthWas = widenToReadingPane();
+  const pages = donePages("answers");
+  let shown = renderInbox("/?show=done");
+  const client = shown.queryClient;
+  const lines = () =>
+    document.querySelectorAll(
+      "[data-done-answers-failed], [data-done-dismissed-failed], [data-done-marks-failed]"
+    ).length;
+  try {
+    await waitFor(() => expect(pages.listed()).toBe("51"));
+    spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state !== "dismissed") return dismissedPage([]);
+      throw new Error("Dispatch is down");
+    });
+    spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
+    pages.state.first = "down";
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(lines()).toBe(3));
+    shown.unmount();
+
+    shown = renderInbox("/?show=done&agent=session-1", { client });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(document.querySelector("[data-inbox-row]")).toBeNull();
+    expect(lines()).toBe(0);
+  } finally {
+    shown.unmount();
+    widthWas();
+  }
+});
+
+test.each(["answers", "dismissed threads"] as const)(
+  "Done narrowed to one agent offers no next page of the %s, which it does not list",
+  async (list) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    let shown = renderInbox("/?show=done");
+    const client = shown.queryClient;
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      expect(screen.getByRole("button", { name: "Show more" })).toBeVisible();
+      shown.unmount();
+
+      shown = renderInbox("/?show=done&agent=session-1", { client });
+      const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+      expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+      expect(emptyState).toHaveTextContent("Nothing matches these filters");
+      expect(within(emptyState).getByRole("button", { name: "Clear filters" })).toBeVisible();
+    } finally {
+      shown.unmount();
+      widthWas();
+    }
+  }
+);
+
+test("Retry of a failed refresh of the Agree marks, pressed without a connection, is held and then hands the focus on", async () => {
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+  const line = () => document.querySelector<HTMLElement>("[data-done-marks-failed]");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const marks = spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
+    await act(() => queryClient.invalidateQueries({ queryKey: myAgreementsKey }));
+    await waitFor(() => expect(line()).toHaveTextContent("Dispatch is down"));
+    marks.mockResolvedValue(NO_MARKS);
+    await retryWithoutConnection(line, queryClient, myAgreementsKey);
+  } finally {
+    onlineManager.setOnline(true);
+    unmount();
+  }
+});
+
+test("Done narrowed to another person waits for the answers read before it says that nothing matches", async () => {
+  const answers = Promise.withResolvers<MyAnswersResponse>();
+  const listMyAnswers = doneReads({ answers: () => answers.promise });
+  const { unmount } = renderInbox("/?show=done&assignee=bob");
+  try {
+    await waitFor(() => expect(listMyAnswers).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+    await act(async () =>
+      answers.resolve(answersPage([answerEntry({ waiting_on_person: "bob" })]))
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
   } finally {
     unmount();
   }
@@ -1051,7 +1866,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     });
     expect(rowIds()).toEqual([]);
     expect(screen.getByText("Nothing matches in what is loaded")).toBeTruthy();
-    expect(screen.queryByText("Nothing matches this filter")).toBeNull();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
     await user.click(more);
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
     expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
@@ -1175,20 +1990,19 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(pane().getAttribute("aria-label")).toBe("Selected answered ask");
     expect(pane().querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull();
     expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
-    expect(pane().querySelector("[data-inbox-thread-subject]")?.textContent).toContain(
-      "Which release path?"
-    );
+    expect(await within(pane()).findByText("Which release path?")).toBeInTheDocument();
     expect(pane().querySelector("[data-answer-card]")).toBeNull();
     expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
-    const head = () => pane().querySelector("header") as HTMLElement;
-    expect(head().querySelector("[data-done-act-line]")).not.toBeNull();
+    expect(pane().querySelector("[data-done-act-line]")).not.toBeNull();
+    const head = () => pane().querySelector("[data-ask-card-head]") as HTMLElement;
+    await waitFor(() => expect(head()).not.toBeNull());
     expect(
       head().querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: Which release path?");
     const thread = () => pane().querySelector('[data-inbox-thread="ask-1"]') as HTMLElement;
     const change = await within(thread()).findByRole("button", { name: "Change answer" });
     expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(head().querySelector("[data-done-change]")).toBeNull();
+    expect(pane().querySelector("[data-done-change]")).toBeNull();
 
     await user.click(change);
     expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
@@ -1206,7 +2020,22 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
   }
 });
 
-test("the drawer's card of an answered ask draws the record, and with a dismissed thread the thread card's controls", async () => {
+function drawerCard(drawn: HTMLElement): HTMLElement {
+  const [done, ...outside] = [...drawn.children];
+  expect(outside).toHaveLength(0);
+  expect(done?.hasAttribute("data-done-card")).toBe(true);
+  const [card, ...beside] = [...(done as HTMLElement).children];
+  expect(beside).toHaveLength(0);
+  return card as HTMLElement;
+}
+
+function openLinks(drawn: HTMLElement): HTMLAnchorElement[] {
+  return [...drawn.querySelectorAll<HTMLAnchorElement>("a")].filter((link) =>
+    /^Open\b/.test(link.textContent ?? "")
+  );
+}
+
+test("the drawer's card of an answered ask is one card: its one head band holds the row's checkbox, Move to Inbox and the one Open page, and the card holds the act line and the record", async () => {
   const user = userEvent.setup();
   doneReads({
     answers: () =>
@@ -1233,31 +2062,43 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
   const { unmount } = renderInbox("/?show=done", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1", "ask-plain"]));
+    for (const [id, askId] of [
+      ["reply:ask-1", "ask-1"],
+      ["ask-plain", "ask-plain"],
+    ] as const) {
+      const drawn = row(id);
+      await waitFor(() =>
+        expect(drawn.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull()
+      );
+      await within(drawn).findByRole("button", { name: "Change answer" });
+      const card = drawerCard(drawn);
+      const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+      expect(heads).toHaveLength(1);
+      const head = heads[0] as HTMLElement;
+      expect(head.querySelector('[data-issue-unit="CORE-1"]')).toHaveAttribute(
+        "href",
+        "/issues/CORE-1"
+      );
+      expect(card.querySelector("[data-done-act-line]")).not.toBeNull();
+      expect(card.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull();
+      const opens = openLinks(drawn);
+      expect(opens.map((link) => link.getAttribute("href"))).toEqual([
+        `/issues/CORE-1/asks/${askId}`,
+      ]);
+      expect(head.contains(opens[0] as HTMLElement)).toBe(true);
+      expect(within(drawn).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+      expect(drawn.querySelector("[data-done-change]")).toBeNull();
+    }
+
     const threaded = row("reply:ask-1");
-    await waitFor(() =>
-      expect(threaded.querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull()
-    );
-    expect(threaded.querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
-    expect(threaded.querySelector("[data-answer-card]")).toBeNull();
-    expect(threaded.querySelector("[data-done-act-line]")).not.toBeNull();
-    expect(threaded.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
-    await within(threaded.querySelector('[data-inbox-thread="ask-1"]') as HTMLElement).findByRole(
-      "button",
-      { name: "Change answer" }
-    );
-    expect(within(threaded).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(threaded.querySelector("[data-done-change]")).toBeNull();
-    expect(within(threaded).getByRole("link", { name: "Open" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/asks/ask-1"
-    );
+    const threadHead = threaded.querySelector("[data-ask-card-head]") as HTMLElement;
+    expect(threaded.querySelectorAll("[data-inbox-mark]")).toHaveLength(1);
+    expect(threadHead.querySelector("[data-inbox-mark]")).not.toBeNull();
     expect(threaded.querySelectorAll('[data-inbox-dismiss="reply:ask-1"]')).toHaveLength(1);
-    const identity = threaded.querySelector("[data-inbox-card-identity]") as HTMLElement;
-    expect(within(identity).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1"
-    );
-    await user.click(within(threaded).getByRole("button", { name: "Mark read" }));
+    expect(
+      threadHead.querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
+    ).toBe("Move to Inbox: Which release path?");
+    await user.click(within(drawerCard(threaded)).getByRole("button", { name: "Mark read" }));
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     expect(reads.mock.calls[0]?.slice(0, 2)).toEqual([
       "ask-1",
@@ -1265,21 +2106,9 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
     ]);
 
     const plain = row("ask-plain");
-    await waitFor(() =>
-      expect(plain.querySelector('[data-answer-card="ask-plain"]')).not.toBeNull()
-    );
-    expect(plain.querySelector('[data-done-record="ask-plain"]')).not.toBeNull();
-    expect(within(plain).getByRole("link", { name: "Open" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/asks/ask-plain"
-    );
+    expect(plain.querySelector("[data-inbox-mark]")).toBeNull();
+    expect(plain.querySelector("[data-inbox-dismiss]")).toBeNull();
     expect(within(plain).queryByRole("button", { name: "Mark read" })).toBeNull();
-    await within(plain.querySelector('[data-answer-card="ask-plain"]') as HTMLElement).findByRole(
-      "button",
-      { name: "Change answer" }
-    );
-    expect(within(plain).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(plain.querySelector("[data-done-change]")).toBeNull();
   } finally {
     unmount();
   }
@@ -2096,7 +2925,7 @@ test.each([
 
       expect(rowIds()).toEqual([]);
       expect(screen.getByTestId("inbox-pane")).toBe(pane);
-      expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+      expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this reply.");
       expect(within(pane).getByRole("textbox", { name: "Reply" })).toBe(box);
       expect(box).toHaveValue("Raise it");
       expect(screen.getByText("This item left Done.").getAttribute("role")).toBe("status");

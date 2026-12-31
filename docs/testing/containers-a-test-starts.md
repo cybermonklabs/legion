@@ -22,6 +22,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Each starts from the current ClickHouse state built by Bazel, and the boot test first removes the newest migration's record, so that the boot applies that migration again.
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
+  On `clickhouse_replicas_first_migrated` a test can stop or kill only the second one: `telemetrytest` knows the first by its name in `clickhouse_replicas`.
   ClickHouse Keeper stays up during those faults.
   Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
   The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart4` in `telemetry_containers_github_rate_contract_test`.
@@ -37,7 +38,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Use `--shm-size 1g` with `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in Compose, or a memory-backed `emptyDir` with `sizeLimit: 1Gi` mounted at `/dev/shm` in Kubernetes.
   Docker's 64 MiB default can fill during a test run, failing a statement with “could not resize shared memory segment … No space left on device” and sometimes forcing the server to restart.
   Docker sets this size at container creation, so a script that reuses the container must refuse one with less.
-  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg`, `//bazel/postgres:server` and `corpus-copy.sh`, use files in their data directory instead of POSIX shared memory.
+  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg` and `//bazel/postgres:server`, use files in their data directory instead of POSIX shared memory.
 
 - Remove a container with its anonymous volumes: `docker rm -f -v`, since the Postgres images
   declare a `VOLUME` that a plain `docker rm -f` leaves on the host.

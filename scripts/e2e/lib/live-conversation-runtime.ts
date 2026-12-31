@@ -99,6 +99,7 @@ export const piCustomKinds = [
   "settings-notice",
   "thinking-loop-redirect",
   "todo-error-reminder",
+  "tool-command-mount-notice",
   "ttsr-injection",
   "workflow-notice",
   "xdev-mount-notice",

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -7,6 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -39,10 +39,6 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	return held
 }
 
-func (h *HeldDurable) SetStopBudget(budget time.Duration) {
-	h.tuning.stopBudget = budget
-}
-
 func (h *HeldDurable) Run(ctx context.Context) {
 	h.run(ctx)
 }
@@ -67,7 +63,13 @@ func (m HeldMessage) Context() context.Context {
 }
 
 func (m HeldMessage) Ack() {
-	m.delivery.acknowledge(m.Msg)
+	m.delivery.acknowledge(m.Msg, eventline.AckAck)
+}
+
+// GiveUp acknowledges the message as Ack does, for a message the handler stops trying without
+// handling it, so its line is a give-up rather than an acknowledgement (eventline.AckGiveUp).
+func (m HeldMessage) GiveUp() {
+	m.delivery.acknowledge(m.Msg, eventline.AckGiveUp)
 }
 
 func (m HeldMessage) HandBack() {

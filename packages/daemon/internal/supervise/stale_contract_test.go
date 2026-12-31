@@ -4,18 +4,19 @@ import (
 	"testing"
 )
 
-func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
+func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) {
 	t.Parallel()
-	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
+	t.Run("between turns with a task owed, so it is relaunched at once", func(t *testing.T) {
 		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
-		h.m.deps.PluginContract = podUpdateContract
+		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = podUpdateContract, true
 		recorded := h.locator()
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+		h.wantPrompts(0)
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
 		h.wantState(StateLaunching)
-		h.wantPrompts(0)
 		c := h.wantRound("")
 		if c.PluginRelaunchFor != podUpdateContract {
 			t.Errorf("PluginRelaunchFor = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
@@ -27,25 +28,50 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		if resume.Spec.ResumeSessionFile != sessionFile {
 			t.Errorf("resumed session file %q, want the claim's own %q", resume.Spec.ResumeSessionFile, sessionFile)
 		}
+		if p := h.pending(); p.Task != "implement the plan" || !p.ConfirmedAt.IsZero() {
+			t.Errorf("pending after the relaunch = %+v, want the owed task kept for the new process", p)
+		}
 	})
 
-	t.Run("in a turn, so it is relaunched once that turn ends", func(t *testing.T) {
+	t.Run("in a turn whose end owes nothing, so it keeps its process", func(t *testing.T) {
 		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
+		sent := h.wantPrompts(1)
+		kept, spawned := h.locator(), len(h.calls("Spawn"))
 		h.m.deps.PluginContract = podUpdateContract
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
 		if got := h.claim().State; got != StateWorking {
-			t.Fatalf("the claim is %s while its worker runs a turn, want it left %s: ending that turn throws away whatever the worker had not pushed, and a worker below this contract cannot be asked to push first",
+			t.Fatalf("the claim is %s while its worker runs a turn, want it left %s: ending that turn throws away whatever the worker had not pushed",
 				got, StateWorking)
 		}
-		h.wantCalls("Resume", 0)
 		if p := h.pending(); p.Interrupted {
 			t.Errorf("the task was taken back as interrupted while its turn still runs: %+v", p)
 		}
+
+		h.must(StreamTurnEnd{Claim: h.token})
+
+		h.wantState(StateIdle)
+		h.wantCalls("Resume", 0)
+		h.wantCalls("Spawn", spawned)
+		h.wantPrompts(len(sent))
+		if c := h.claim(); c.PluginRelaunchFor != 0 || c.Locator == nil || *c.Locator != kept {
+			t.Errorf("claim after the turn ended = %+v, want the process %+v kept and no relaunch recorded", c, kept)
+		}
+	})
+
+	t.Run("in a turn with a task waiting behind it, so it is relaunched once that turn ends", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract-1)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+		h.must(StreamTurnStart{Claim: h.token})
+		h.m.deps.PluginContract = podUpdateContract
+		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		h.wantCalls("Resume", 0)
+		h.oweNextTask()
 
 		h.must(StreamTurnEnd{Claim: h.token})
 
@@ -63,14 +89,15 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.wantState(StateWorking)
 		h.restart()
 		h.wantState(StateWorking)
-		if !h.m.askFirst {
-			t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
+		if !h.m.restoredTurn {
+			t.Fatal("the restored claim does not hold the turn a restart left open; this test needs that open turn")
 		}
 		h.m.deps.PluginContract = podUpdateContract
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 		if h.m.staleRelaunch == nil {
 			t.Fatal("no relaunch is held for the turn")
 		}
+		h.oweNextTask()
 
 		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
 			t.Fatalf("the reconnected shim's hello = %v, want nil", err)
@@ -86,26 +113,6 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}
 	})
-}
-
-func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: h.token})
-	sent := h.wantPrompts(1)
-	h.m.deps.PluginContract = podUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
-	h.wantPrompts(len(sent))
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending after the relaunch = %+v, want the finished turn's task retired, not taken back for the new process", p)
-	}
 }
 
 func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t *testing.T) {

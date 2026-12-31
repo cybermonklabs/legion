@@ -213,15 +213,10 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
-	if err != nil {
+	return duty.WriteFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
 		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, sql, args...); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {

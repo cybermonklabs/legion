@@ -22,17 +22,14 @@ const (
 )
 
 type ciIntakeTuning struct {
+	ciIntakeHooks
+
 	fetchWait, bindEvery                        time.Duration
 	retryLaterDelay, failureBackoff, stopBudget time.Duration
 	replayRetryPause                            time.Duration
 	maxHeld                                     int
 	log                                         *slog.Logger
 	offset                                      atomic.Int64
-	beforeCommit                                atomic.Pointer[func() error]
-	fetched                                     atomic.Pointer[func(n int)]
-	watched                                     atomic.Pointer[func()]
-	beforePublish                               atomic.Pointer[func() error]
-	beforeCreate                                atomic.Pointer[func() error]
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {

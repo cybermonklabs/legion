@@ -38,6 +38,18 @@ function fallbackLink(
   return link;
 }
 
+function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLSpanElement {
+  const words = document.createElement("span");
+  words.textContent = shortForm(route);
+  return words;
+}
+
+function pictureLinkAnchor(node: ProseMirrorNode, document: Document): HTMLElement | undefined {
+  const drawn = node.type.spec.toDOM?.(node);
+  if (!Array.isArray(drawn) || drawn[0] !== "a") return undefined;
+  return DOMSerializer.renderSpec(document, ["a", drawn[1]]).dom as HTMLElement;
+}
+
 export type WatchPicture = (
   route: DispatchReferenceRoute,
   onPicture: (src: string | undefined) => void
@@ -67,15 +79,21 @@ export function pictureView(
     return { dom: DOMSerializer.renderSpec(document, toDOM(node)).dom };
   }
   const { named, route } = picture;
-  const dom = document.createElement("span");
-  dom.dataset.dispatchDocPicture = buildDispatchReference(route);
+  const wrapper = document.createElement("span");
+  wrapper.dataset.dispatchDocPicture = buildDispatchReference(route);
+  const linked = pictureLinkAnchor(node, document);
+  linked?.append(wrapper);
   let link: HTMLAnchorElement | undefined;
   let lightbox: HTMLDialogElement | undefined;
   let shown: string | undefined;
   const showLink = () => {
     shown = undefined;
-    link = fallbackLink(route, document, placeCaretAfter);
-    dom.replaceChildren(link);
+    if (linked === undefined) {
+      link = fallbackLink(route, document, placeCaretAfter);
+      wrapper.replaceChildren(link);
+    } else {
+      wrapper.replaceChildren(fallbackWords(route, document));
+    }
   };
   const showPicture = (src: string) => {
     const img = document.createElement("img");
@@ -83,16 +101,18 @@ export function pictureView(
     img.setAttribute("loading", "lazy");
     img.className = pictureClassName;
     img.addEventListener("error", () => {
-      if (img.parentNode === dom) showLink();
+      if (img.parentNode === wrapper) showLink();
     });
-    img.addEventListener("click", (event) => {
-      if (!isPlainClick(event)) return;
-      event.preventDefault();
-      lightbox = openPictureLightbox(document, src, picture.caption) ?? lightbox;
-    });
+    if (linked === undefined) {
+      img.addEventListener("click", (event) => {
+        if (!isPlainClick(event)) return;
+        event.preventDefault();
+        lightbox = openPictureLightbox(document, src, picture.caption) ?? lightbox;
+      });
+    }
     link = undefined;
     shown = src;
-    dom.replaceChildren(img);
+    wrapper.replaceChildren(img);
     img.setAttribute("src", src);
   };
   let stopWatching = () => {};
@@ -109,7 +129,7 @@ export function pictureView(
     });
   }
   return {
-    dom,
+    dom: linked ?? wrapper,
     stopEvent: (event) =>
       event.type !== "dragstart" &&
       link !== undefined &&

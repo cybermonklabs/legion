@@ -1,4 +1,4 @@
-import type { HandledIdentity } from "./identity";
+import { digestOfWords, type HandledIdentity } from "./identity";
 
 export type RepeatCase = {
   readonly name: string;
@@ -10,6 +10,9 @@ export type RepeatCase = {
 
 const RECIPIENT = "recipient-a";
 const MINTED_KEY = "publish.0123456789abcdef0123456789abcdef";
+
+export const HELD_SUMMARY = "the build is green";
+const summaryDigest = (summary: string): string => digestOfWords(JSON.stringify([summary]));
 
 const EVENT: HandledIdentity = {
   sessionId: RECIPIENT,
@@ -24,7 +27,7 @@ const MAIL: HandledIdentity = {
   eventId: "mail-1",
   dedupeKey: MINTED_KEY,
   sender: "ses_sender",
-  words: "the build is green",
+  wordsDigest: summaryDigest(HELD_SUMMARY),
 };
 const PERSON = {
   resource: "message",
@@ -46,6 +49,8 @@ const RETRY: HandledIdentity = {
   eventId: "post-2",
   person: { ...PERSON, attempt: 2 },
 };
+const SENT_KEY = `agent.${RECIPIENT}.${PERSON.id}:${PERSON.target}:${PERSON.mode}`;
+const OWN_TURNS = [{ resource: "message" }, { resource: "comment", direct: true }] as const;
 const { dedupeKey: _postKey, ...KEYLESS_POST } = POST;
 const { dedupeKey: _retryKey, ...KEYLESS_RETRY } = RETRY;
 
@@ -94,14 +99,14 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
   {
     name: "one session's message with the same key and other words",
     held: MAIL,
-    next: { ...MAIL, eventId: "mail-2", words: "the build is red" },
+    next: { ...MAIL, eventId: "mail-2", wordsDigest: summaryDigest("the build is red") },
     hours: 1,
     repeats: false,
   },
   {
     name: "one session's message with the same event id and other words",
     held: MAIL,
-    next: { ...MAIL, words: "the build is red" },
+    next: { ...MAIL, wordsDigest: summaryDigest("the build is red") },
     hours: 1,
     repeats: false,
   },
@@ -203,10 +208,50 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
     repeats: false,
   },
   {
+    name: "a corrected text of the same attempt under the same key",
+    held: POST,
+    next: {
+      ...POST,
+      eventId: "post-1-corrected",
+      person: { ...PERSON, edited_at: "2026-12-27T12:01:00Z" },
+    },
+    hours: 1,
+    repeats: false,
+  },
+  {
+    name: "a person's Retry with corrected words under the same key",
+    held: POST,
+    next: { ...RETRY, person: { ...PERSON, attempt: 2, edited_at: "2026-12-27T12:01:00Z" } },
+    hours: 1,
+    repeats: false,
+  },
+  {
+    name: "a second Retry of words that were corrected before the first one",
+    held: { ...RETRY, person: { ...PERSON, attempt: 2, edited_at: "2026-12-27T12:01:00Z" } },
+    next: {
+      ...POST,
+      eventId: "post-3",
+      person: { ...PERSON, attempt: 3, edited_at: "2026-12-27T12:01:00Z" },
+    },
+    hours: 71,
+    repeats: true,
+  },
+  {
     name: "a person's post that also comes as an ordinary event",
     held: POST,
     next: { ...POST, person: undefined, dedupeKey: "dispatch:issue:post-1" },
     hours: 100,
     repeats: true,
   },
+  ...OWN_TURNS.map((post) => ({
+    name: `a person's Retry of a ${post.resource} under the key that ends in its attempt's number`,
+    held: { ...POST, dedupeKey: SENT_KEY, person: { ...PERSON, ...post } },
+    next: {
+      ...RETRY,
+      dedupeKey: `${SENT_KEY}:2`,
+      person: { ...PERSON, ...post, attempt: 2 },
+    },
+    hours: 1,
+    repeats: false,
+  })),
 ];

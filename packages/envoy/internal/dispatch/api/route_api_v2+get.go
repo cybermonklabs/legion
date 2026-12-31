@@ -2,21 +2,23 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
-		Sight: sightDeployment,
-		Read:  s.declaredRead("GET /api/v1"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "", Caller: core.CallerRule{Kind: core.CallerNoneForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightDeploymentForAPI,
+		Read:  s.DeclaredRead("GET /api/v1"),
 		Description: "This index: every /api/v2 route, sorted by path then method; every route is on one page unless the request names a limit (any of 1 or more) or an offset." +
 			" The response uses the list envelope. Its docs member names the skill that guides an agent through the routes, " + routeIndexV2Docs + ".",
-		Handler:  s.getRouteIndexV2,
+		Handler:  (&server{Server: s}).getRouteIndexV2,
 		Resource: "routes",
-		Kind:     kindCollection,
-		List:     listBounds{Whole: true},
+		Kind:     core.KindCollectionForAPI,
+		List:     core.ListBoundsForAPI{Whole: true},
 		Query:    routeIndexV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: routeIndexV2{}},
-		Refusals: listRefusals(),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: routeIndexV2{}},
+		Refusals: core.ListRefusals(),
 	}
 })

@@ -49,6 +49,7 @@ export const RoleUndeliveredEventPayloadSchema = /* @__PURE__ */ lazySchema(
         kept_at: z.string(),
         dropped_at: z.string(),
         reason: z.enum(["expired", "copy_gone"]),
+        event_projects: z.array(z.string()).optional(),
       })
       .readonly()
 );

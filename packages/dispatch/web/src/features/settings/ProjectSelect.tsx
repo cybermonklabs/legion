@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 import type { Project } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { dangerText } from "../../theme/shell-classes";
-import { settingsFieldLabel, settingsListText, settingsListTrigger } from "./classes";
+import { settingsFieldLabel, settingsFormListTrigger, settingsListText } from "./classes";
 
 export function ProjectSelect({
   disabled,
@@ -37,7 +37,7 @@ export function ProjectSelect({
         optionLabel={(key) => labels.get(key)}
         options={projects.map((candidate) => candidate.key)}
         searchLabel="Search projects"
-        triggerClassName={settingsListTrigger}
+        triggerClassName={settingsFormListTrigger}
         triggerTextClassName={settingsListText}
         value={value === "" ? undefined : value}
       >

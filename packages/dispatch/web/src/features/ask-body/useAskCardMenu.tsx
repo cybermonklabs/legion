@@ -11,9 +11,10 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
-import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
+import { ASK_FORM_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
+import { handOnPeople } from "./hand-on-people";
 import type { AskRewrite } from "./useAskRewrite";
 
 const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
@@ -27,12 +28,20 @@ export interface AskCardMenu {
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    look?: "card";
+    menuOnly?: boolean;
+    onRefusedPress?: () => void;
+    reasonId?: string;
+    size?: "regular" | "small";
+  }) => ReactNode;
+  readonly openDecline: (() => void) | undefined;
 }
 
 export function useAskCardMenu({
   askBackRefused,
   assignee,
+  footPick,
   form,
   formRef,
   marks,
@@ -44,6 +53,7 @@ export function useAskCardMenu({
 }: {
   askBackRefused?: () => void;
   assignee: string | null;
+  footPick: boolean | undefined;
   form: AskAnswerForm;
   formRef: RefObject<HTMLFormElement | null>;
   marks?: TextMarks;
@@ -79,14 +89,8 @@ export function useAskCardMenu({
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
-  const asksBack =
-    isOpen &&
-    !changing &&
-    offersOptions &&
-    selected.length === 0 &&
-    !otherSelected &&
-    !answerOut &&
-    !pickHeld;
+  const picked = footPick ?? (selected.length > 0 || otherSelected);
+  const asksBack = isOpen && !changing && offersOptions && !picked && !answerOut && !pickHeld;
   const [keyPress, setKeyPress] = useState<WritePress>(null);
   useHeldThroughAnswer(refusing && keyPress !== null, keyPress);
   const askBackNow = (keyTarget: Element | null = null) => {
@@ -95,7 +99,10 @@ export function useAskCardMenu({
       askBackRefused?.();
       return;
     }
-    if (keyTarget !== null && root?.contains(keyTarget) === true) {
+    if (
+      keyTarget !== null &&
+      (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
+    ) {
       armAcceptedPress(keyTarget);
       setKeyPress(pressOfWrite());
     } else {
@@ -251,24 +258,32 @@ export function useAskCardMenu({
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
+    look,
+    menuOnly = false,
     onRefusedPress,
     reasonId,
+    size,
   }: {
+    look?: "card";
+    menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
+    size?: "regular" | "small";
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        action={actionLabel}
+        action={menuOnly ? undefined : actionLabel}
         actionBusy={actionBusy}
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}
         actionRefusalShownBy={reasonId}
         groups={menuGroups}
+        look={look}
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
+        size={size}
         wordsMark={marks?.pageChrome}
       />
     </div>
@@ -288,14 +303,13 @@ export function useAskCardMenu({
       ) : null}
       {handOnOpen ? (
         <PeoplePicker
+          {...handOnPeople(displayedAsk, assignee)}
           anchorRef={actionsRef}
-          assignee={assignee}
-          label={ASK_HAND_ON_WORDS.hand_to}
-          onClose={() => setHandOnOpen(false)}
-          onPick={(login) => {
-            if (!handOnHeld) handOn.submit(login);
+          onOpenChange={setHandOnOpen}
+          onPick={(login: string) => {
+            if (!handOnHeld && login !== askWaitingOnPerson(displayedAsk)) handOn.submit(login);
           }}
-          waitingOn={askWaitingOnPerson(displayedAsk) ?? ""}
+          open
         />
       ) : null}
       {definition === null ? null : (
@@ -317,6 +331,7 @@ export function useAskCardMenu({
     asksBack,
     define: () => (canDefine() ? define : undefined),
     handOn,
+    openDecline: declinable ? () => setDeclineOpen(true) : undefined,
     overlays,
     splitButton,
   };

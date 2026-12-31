@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -17,11 +18,11 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	writer := model.Actor{Kind: "user", ID: "alice"}
 	document := newParentDocument(t, database, "BASE", "base-attribute-md")
 
-	whole := blockDoc{markdown: "aa\nbb\n", blocks: []model.ArtifactBlock{
+	whole := blockDoc{markdown: "aa\nbb\n", blocks: []pmdoc.BlockOffset{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
 		{ID: "b", Type: "paragraph", From: 3, To: 6},
 	}}
-	without := blockDoc{markdown: "aa\n", blocks: []model.ArtifactBlock{
+	without := blockDoc{markdown: "aa\n", blocks: []pmdoc.BlockOffset{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
 	}}
 

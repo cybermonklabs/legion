@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,11 +78,11 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 			  and database = (select oid from pg_database where datname = current_database())
 			  and classid::bigint = $2 and objid = 0
 			  and pg_backend_pid() = any(pg_blocking_pids(pid))
-		)`, bravoPID, ObservationsLockKey).Scan(&observationWait); err != nil {
+		)`, bravoPID, advisorystore.ObservationsLockKey).Scan(&observationWait); err != nil {
 		t.Fatalf("read whether BRAVO waits on the observations' lock: %v", err)
 	}
 	if !observationWait {
-		t.Fatalf("BRAVO's write on backend %d waits on a lock other than the observations' lock (%d, 0)", bravoPID, ObservationsLockKey)
+		t.Fatalf("BRAVO's write on backend %d waits on a lock other than the observations' lock (%d, 0)", bravoPID, advisorystore.ObservationsLockKey)
 	}
 	if read := written(); len(read) != 0 {
 		t.Fatalf("a reader read %v while ALPHA's transaction was open and BRAVO's write waited, want nothing", read)

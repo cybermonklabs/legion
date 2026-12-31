@@ -1,0 +1,21 @@
+{
+  "name": "codex-cipher",
+  "version": "0.0.0",
+  "description": "Cipher for Codex: the agent-secrets skill.",
+  "author": {
+    "name": "Legion",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/cybermonklabs/legion",
+  "keywords": ["cipher", "agent-secrets", "legion"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Cipher",
+    "shortDescription": "The agent-secrets skill for Codex",
+    "longDescription": "Ships the agent-secrets skill, which lets the agent request, store and use secrets through the secrets broker.",
+    "developerName": "Legion",
+    "category": "Security",
+    "capabilities": ["Read"]
+  }
+}

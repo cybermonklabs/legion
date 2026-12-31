@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -97,6 +98,20 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 			sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		})
 	}
+	t.Run("an unanswered probe before a false death", func(t *testing.T) {
+		h := pacedHarness(t, wakeRate)
+		h.reach(StateWorking)
+		queueAhead(h, 1)
+		h.observe(runtime.Uncertain)
+		h.observe(runtime.Gone)
+		place := parked(t, h)
+		before := len(h.rt.CallsOf("Probe"))
+		h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+		running(t, h, place, 0)
+		if got := len(h.rt.CallsOf("Probe")) - before; got != 1 || h.claim().UncertainStreak != 0 {
+			t.Fatalf("the process recovery made %d fresh probes and left streak %d", got, h.claim().UncertainStreak)
+		}
+	})
 	t.Run("the death's take-back landed; the pause's gate holds the relaunch, and the pause ends", func(t *testing.T) {
 		h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 		h.reach(StateWorking)

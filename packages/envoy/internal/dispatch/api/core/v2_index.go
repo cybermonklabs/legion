@@ -1,0 +1,50 @@
+package core
+
+type RouteIndexV2Entry struct {
+	Method       string              `json:"method"`
+	Path         string              `json:"path"`
+	Auth         string              `json:"auth"`
+	Scopes       []string            `json:"scopes"`
+	Description  string              `json:"description"`
+	Resource     string              `json:"resource"`
+	Kind         string              `json:"kind"`
+	Key          string              `json:"key"`
+	TimeFields   []string            `json:"time_fields"`
+	Position     *RouteIndexPosition `json:"position"`
+	List         *RouteIndexList     `json:"list"`
+	CrossProject bool                `json:"cross_project"`
+}
+
+type RouteIndexPosition struct {
+	Field string `json:"field"`
+	Type  string `json:"type"`
+}
+
+type RouteIndexList struct {
+	DefaultLimit *int `json:"default_limit"`
+	MaxLimit     *int `json:"max_limit"`
+	MinLimit     int  `json:"min_limit"`
+}
+
+func RouteIndexPositionOf(route ApiRoute) *RouteIndexPosition {
+	if route.Position == (PositionField{}) {
+		return nil
+	}
+	return &RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
+}
+
+func RouteIndexListOf(route ApiRoute) *RouteIndexList {
+	query, err := CompileV2Query(route.Query)
+	if err != nil {
+		return nil
+	}
+	if _, pages := query.Field("limit"); !pages {
+		return nil
+	}
+	least, fallback, most := route.List.Limits()
+	list := &RouteIndexList{MinLimit: least}
+	if !route.List.Whole {
+		list.DefaultLimit, list.MaxLimit = &fallback, &most
+	}
+	return list
+}

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  GitHub REST call logs replace full SHA-1 and SHA-256 commit ids with `{sha}` in the route.
+  Census provenance and merge-queue replacement titles use the shared whole-commit-id rule.
+  The release gate accepts SHA-256 deployment revisions and verifies archive blobs with the
+  object format observed in the deployment's tree, refusing malformed or mixed object ids.
+time: 2026-12-29T13:58:52Z
+custom:
+  Issue: INFRA-9239

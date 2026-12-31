@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    `envoy-listener`'s `session relay could not record first handling` WARN names the failed write's
+    `error`. It named only the session and the event, so a log could not tell a slow write from a
+    refused one.
+time: 2026-12-25T13:55:45Z
+custom:
+    Issue: pr2404

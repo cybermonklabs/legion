@@ -37,6 +37,7 @@ type projectionStore struct {
 	gates          map[string]map[record.DesignStep]record.DesignGate
 	owed           []record.OwedStart
 	rank           record.RankState
+	visible        map[string]record.VisibleBlockers
 	assignments    map[string][]record.Assignment
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
@@ -45,6 +46,10 @@ type projectionStore struct {
 
 func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
 	return s.rank, nil
+}
+
+func (s projectionStore) VisibleBlockers(context.Context, pgx.Tx, string) (map[string]record.VisibleBlockers, error) {
+	return s.visible, nil
 }
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
@@ -412,13 +417,13 @@ func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
 		t.Errorf("observed state built claims by token: %+v", view.Claims)
 	}
 
-	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Issue: issue, Claims: claims, Now: projectedAt})
+	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
 	if err != nil {
 		t.Fatal(err)
 	}
 	view, ok = full.Issues[issue]
-	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
-		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
+	if !ok || len(view.Claims) != 2 {
+		t.Fatalf("the state has %d claims for %s, want 2", len(view.Claims), issue)
 	}
 	for _, c := range claims[:2] {
 		got := view.Claims[c.Token]
@@ -1141,6 +1146,33 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 		if view.Pass != want.pass || !reflect.DeepEqual(view.BackwardMoves, want.moves) {
 			t.Fatalf("the implementer's view of %s counts pass %d, moves %v; want %s %d and %v",
 				want.key, view.Pass, view.BackwardMoves, want.where, want.pass, want.moves)
+		}
+	}
+}
+
+func TestTheStateServesEachIssuesTasksWhereTheyDoNotStandTogether(t *testing.T) {
+	t.Parallel()
+	want := map[string][]string{"LEGION-208": {"a", "b", "c"}, "LEGION-209": {"a", "b"}}
+	var store projectionStore
+	for _, key := range []string{"LEGION-208", "LEGION-209"} {
+		store.issues = append(store.issues, lineIssue(key, key, "in_progress", phase.Implementing, "A"))
+	}
+	for _, task := range []struct{ issue, id string }{
+		{"LEGION-208", "a"}, {"LEGION-209", "a"}, {"LEGION-208", "b"}, {"LEGION-208", "c"}, {"LEGION-209", "b"},
+	} {
+		store.planTasks = append(store.planTasks, record.PlanTask{Issue: task.issue, Task: task.id, State: record.TaskDone})
+	}
+	got, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	for key, tasks := range want {
+		var served []string
+		for _, view := range got.Issues[key].Tasks {
+			served = append(served, view.ID)
+		}
+		if !slices.Equal(served, tasks) {
+			t.Errorf("the state serves the tasks %v of %s, want %v", served, key, tasks)
 		}
 	}
 }

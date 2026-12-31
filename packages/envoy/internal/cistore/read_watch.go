@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -17,26 +18,29 @@ import (
 )
 
 // ReadWatch is a process's one watch of the read requests, shared by every writer it binds.
-// Listings wait for the newest acknowledged revision in the current storage incarnation.
+// Listings wait for the newest acknowledged revision in the current storage incarnation. Where the
+// stream's leader cannot read that entry, they answer the watch's copy, and a WARN says so each time
+// that this begins.
 // A broken watch is repaired once for all callers, independently of their listing deadlines.
 // End cancels that repair and ends the watch with the process.
 type ReadWatch struct {
 	logger *logging.Logger
 
-	mu        sync.Mutex
-	watcher   *kvwatch.Watcher
-	ended     bool
-	done      chan struct{}
-	requests  kvwatch.Copy[contracts.CIReadRequest]
-	stream    int64
-	applied   uint64
-	advanced  chan struct{}
-	maxAge    time.Duration
-	repairs   int
-	repairAt  time.Time
-	repairing *readRepair
-	repairErr error
-	now       func() time.Time
+	mu           sync.Mutex
+	watcher      *kvwatch.Watcher
+	ended        bool
+	done         chan struct{}
+	requests     kvwatch.Copy[contracts.CIReadRequest]
+	stream       int64
+	applied      uint64
+	advanced     chan struct{}
+	maxAge       time.Duration
+	repairs      int
+	repairAt     time.Time
+	repairing    *readRepair
+	repairErr    error
+	newestUnread bool
+	now          func() time.Time
 }
 
 type readRepair struct {
@@ -48,6 +52,8 @@ type readRepair struct {
 var readRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
 
 const readStaleBound = 30 * time.Minute
+
+const readNewestUnread = "the stream's leader cannot read the newest entry of the ci read requests, which may be missing from their list"
 
 var errReadWatchEnded = errors.New("cistore: the watch of the read requests has ended")
 
@@ -92,9 +98,10 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 		_, watched := watcher.StreamHandle()
 		stream := watched.UnixNano()
 		newest, err := kv.LastRevisionFromLeader(ctx, readRequestKeys)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 			return nil, fmt.Errorf("cistore: read the newest revision of the read requests: %w", err)
 		}
+		v.noteNewest(err)
 		current, err := streamIdentity(ctx, kv)
 		if err != nil {
 			return nil, fmt.Errorf("cistore: confirm the storage incarnation of the read requests: %w", err)
@@ -130,6 +137,16 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 		}
 		slices.SortFunc(requests, func(a, b contracts.CIReadRequest) int { return cmp.Compare(a.Revision, b.Revision) })
 		return requests, nil
+	}
+}
+
+func (v *ReadWatch) noteNewest(unread error) {
+	v.mu.Lock()
+	began := unread != nil && !v.newestUnread
+	v.newestUnread = unread != nil
+	v.mu.Unlock()
+	if began {
+		v.logger.Warn(readNewestUnread, slog.String("error", unread.Error()))
 	}
 }
 

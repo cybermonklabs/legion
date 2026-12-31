@@ -143,16 +143,17 @@ func (s *RoomSubscription) verify(msg *nats.Msg, now time.Time) (roomDelivery, b
 	}
 
 	data := msg.Data
+	var sent time.Time
 	if !noResponders {
 		var ok bool
-		data, ok = s.rooms.seal.open(msg.Subject, msg.Data, now)
+		data, sent, ok = s.rooms.seal.open(msg.Subject, msg.Data, now)
 		if !ok {
 			return roomDelivery{}, false
 		}
 	}
 	size := msg.Size() - len(msg.Subject) - len(msg.Reply) - len(msg.Data) + len(data)
 	return roomDelivery{
-		message:      RoomMessage{Subject: msg.Subject, Data: data, reply: msg.Reply},
+		message:      RoomMessage{Subject: msg.Subject, Data: data, Sent: sent, reply: msg.Reply},
 		bytes:        size,
 		noResponders: noResponders,
 	}, true

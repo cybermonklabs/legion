@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,5 +60,24 @@ func TestWorkerRefusesAPlainHTTPOriginOffLoopback(t *testing.T) {
 		if err := run(); err == nil || !strings.Contains(err.Error(), "loopback") {
 			t.Fatalf("origin %s: %v, want a refusal naming loopback", origin, err)
 		}
+	}
+}
+
+func TestWorkerRefusesAGitDirectoryWithAColonBeforeItListens(t *testing.T) {
+	t.Setenv("MERGE_WINDOW_LISTEN", "no-port")
+	within := filepath.Join(t.TempDir(), "a:b")
+	if err := os.Mkdir(within, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(within)
+	for _, gitDir := range []string{filepath.Join(t.TempDir(), "git:dir"), "clones"} {
+		t.Setenv("MERGE_WINDOW_GIT_DIR", gitDir)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "MERGE_WINDOW_GIT_DIR") || !strings.Contains(err.Error(), "colon") {
+			t.Errorf("git directory %s in %s: %v, want a refusal naming MERGE_WINDOW_GIT_DIR and the colon", gitDir, within, err)
+		}
+	}
+	t.Setenv("MERGE_WINDOW_GIT_DIR", t.TempDir())
+	if err := run(); err == nil || !strings.Contains(err.Error(), "no-port") {
+		t.Errorf("a git directory with no colon: %v, want the refusal of the listen address, which comes after it", err)
 	}
 }

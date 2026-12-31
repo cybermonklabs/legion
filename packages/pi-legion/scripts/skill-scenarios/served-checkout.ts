@@ -49,7 +49,7 @@ export function checkoutServed(
   if (git(repository, "cat-file", "-e", `${commit}^{commit}`).exitCode !== 0) {
     throw new Error(
       `served commit ${commit} is not in ${repository}, and no test fetches one: name it in ` +
-        "//packages/pi-legion:served_parsers (MODULE.bazel's http_archive of the commit and " +
+        "//packages/pi-legion:served_parsers (the commit's pinned archive in MODULE.bazel and " +
         "bazel/tools/served-modules/<commit>), whose builds the tests read through " +
         "SKILL_SCENARIOS_SERVED_PARSERS"
     );

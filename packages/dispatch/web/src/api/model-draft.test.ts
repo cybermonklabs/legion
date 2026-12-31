@@ -179,3 +179,60 @@ test("the end frame tells the caller the run ended and keeps the draft until the
     hook.unmount();
   }
 });
+
+test("a second run of the same ask reads its own stream and never the first run's words", async () => {
+  holdReads();
+  const path = "/api/v2/asks/a/rewrites/stream";
+  const first = renderHook(({ run }) => useModelDraft<Draft>(path, undefined, run), {
+    initialProps: { run: "2026-12-26T10:00:00Z" },
+  });
+  try {
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0]?.give(draftFrame("Ship the first run's words")));
+    await waitFor(() =>
+      expect(first.result.current).toEqual({ body: "Ship the first run's words" })
+    );
+    const second = renderHook(() => useModelDraft<Draft>(path, undefined, "2026-12-26T10:00:09Z"));
+    try {
+      expect(second.result.current).toBeUndefined();
+      await waitFor(() => expect(reads).toHaveLength(2));
+      act(() => reads[1]?.give(draftFrame("Ship the second run's words")));
+      await waitFor(() =>
+        expect(second.result.current).toEqual({ body: "Ship the second run's words" })
+      );
+      expect(first.result.current).toEqual({ body: "Ship the first run's words" });
+    } finally {
+      second.unmount();
+    }
+  } finally {
+    first.unmount();
+  }
+});
+
+test("the second run keeps its own reader while the first run's read is still out", async () => {
+  holdReads();
+  const path = "/api/v2/asks/a/rewrites/stream";
+  const landing = Promise.withResolvers<void>();
+  const first = renderHook(() =>
+    useModelDraft<Draft>(path, () => landing.promise, "2026-12-26T10:00:00Z")
+  );
+  try {
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0]?.give(draftFrame("The first run")));
+    await waitFor(() => expect(first.result.current).toEqual({ body: "The first run" }));
+    act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
+    const second = renderHook(() => useModelDraft<Draft>(path, undefined, "2026-12-26T10:00:09Z"));
+    try {
+      await waitFor(() => expect(reads).toHaveLength(2));
+      act(() => reads[1]?.give(draftFrame("The second run")));
+      await waitFor(() => expect(second.result.current).toEqual({ body: "The second run" }));
+      landing.resolve();
+      await waitFor(() => expect(first.result.current).toBeUndefined());
+      expect(second.result.current).toEqual({ body: "The second run" });
+    } finally {
+      second.unmount();
+    }
+  } finally {
+    first.unmount();
+  }
+});

@@ -223,7 +223,8 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 			r.t.Fatal(err)
 		}
 	}
-	if err := conn.QueryRow(r.t.Context(), `select coalesce(jsonb_agg(jsonb_build_object('number', number, 'markdown', markdown,
+	if err := conn.QueryRow(r.t.Context(), `select coalesce(jsonb_agg(jsonb_build_object('number', number,
+		'markdown', case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end,
 		'document_token', document_token) order by number), '[]'::jsonb)::text from artifact_versions where artifact_id = $1`, artifact).Scan(&got.StoredRows); err != nil {
 		r.t.Fatal(err)
 	}

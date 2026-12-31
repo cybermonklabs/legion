@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `PICTURE_SHOWN_MAX_BYTES`, the largest picture Dispatch shows in place of a link: 3,750,000 bytes.
+  `@legion/contracts` and `@legion/contracts/dispatch-text-rules` export it.
+time: 2026-12-29T06:06:00Z
+custom:
+  Issue: LINUX-2501
