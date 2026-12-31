@@ -3,6 +3,7 @@ package asks
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -159,6 +160,42 @@ func eventTypes(t *testing.T, database *store.Store, id string) []string {
 		t.Fatalf("read the events of ask %s: %v", id, err)
 	}
 	return types
+}
+
+func requireLastPayload(t *testing.T, database *store.Store, left Ask, beside []string) {
+	t.Helper()
+	var event model.Event
+	var raw []byte
+	if err := database.Pool.QueryRow(context.Background(),
+		`select type, payload from events where payload->>'id' = $1 order by id desc limit 1`, left.ID).Scan(&event.Type, &raw); err != nil {
+		t.Fatalf("read the last event of ask %s: %v", left.ID, err)
+	}
+	var err error
+	if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
+		t.Fatalf("decode the %s of ask %s: %v", event.Type, left.ID, err)
+	}
+	carried, _ := model.AskOf(event)
+	carried.OpenedEventID, left.OpenedEventID = nil, nil
+	got, err := json.Marshal(carried)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(left.Wire())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("the %s carries the ask\n%s\nand the write returned\n%s", event.Type, got, want)
+	}
+	var held []string
+	for _, name := range []string{"named_targets", "previous_answer", "quiet", "restored"} {
+		if _, present := model.StoredPayloadMembers(event.Payload)[name]; present {
+			held = append(held, name)
+		}
+	}
+	if !slices.Equal(held, beside) {
+		t.Errorf("the %s holds %q beside the ask, want %q", event.Type, held, beside)
+	}
 }
 
 func statedAnswer(t *testing.T, database *store.Store, id string) []string {

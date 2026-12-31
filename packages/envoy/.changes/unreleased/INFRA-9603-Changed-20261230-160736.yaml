@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's descriptions of `dispatch_doc_edit` and `dispatch_ask` show how to write an ask block.
+time: 2026-12-30T16:07:36Z
+custom:
+    Issue: INFRA-9603

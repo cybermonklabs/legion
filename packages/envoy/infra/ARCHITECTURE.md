@@ -17,6 +17,17 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The verifier brings in NATS server subject validation for the plugin and command.
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
+- `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
+  It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config`, as the kubelet writes it.
+  So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
+  A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while such a server has a pod.
+  The status cannot show it alone, because it does not count a pod that the controller has just made, so `hubfile` also gets the pods beside the range by name.
+  The doc comment of `OfPods` names the two cases in which a server far above the range is still left out.
+  A StatefulSet that changes during the reads is an error too, and another call can pass.
+  It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
+  Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
+  The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
+
 ## Component contracts
 
 - Resolve and validate inputs in a pure function, such as `host.resolveListener` or `gcp.newSettings`, before checking providers or registering resources.
@@ -44,6 +55,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
+- `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
+  Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
+  The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
+
 ## NATS authorization
 
 - The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
@@ -69,7 +84,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
   The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.
   A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
-  Except in a hold that is `held`, `barrier-read` also refuses while an old client is left.
+  `barrier-read` also refuses where the hub's own `auth.conf` sets a lower level, since a server that restarts would take that one.
+  Except in a hold that is `held`, it also refuses while an old client is left.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
 - The census reads writer holds through the broker, not its database.
@@ -89,6 +105,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The [infrastructure release workflow](../../../.github/workflows/release-envoy-infra.yaml) publishes the plugin and command under `envoy-infra-v<version>`, which `provider/provider.go` uses to advertise Pulumi's download URL.
   The URL and archive names form the installation contract.
   The Envoy image also carries `envoy-infra` so a deployment's Kubernetes Jobs can use the image they already pin, including for `envoy-infra buckets create`.
+  A clustered hub's pods run it from that image as well, as the collector of the waiting-items metrics (`waitingmetrics/`).
   The image builds it in a workspace containing the Envoy and infrastructure modules, with the image's other binaries built from Envoy's module.
 
 - `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.

@@ -18,7 +18,7 @@ func TestAHostsListenerReadsTheStreamAndMakesNone(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	hostSeed, hostPublic := testnats.User(t)
 	ownerSeed, ownerPublic := testnats.User(t)
-	host, owner := natsgrant.Host("host-a"), natsgrant.Listener("hub-a")
+	host, owner := natsgrant.Host("host-a"), natsgrant.Listener("hub-a", storeWords)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: hostPublic, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: ownerPublic, Publish: owner.Publish, Subscribe: owner.Subscribe},

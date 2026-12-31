@@ -13,10 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -72,7 +73,7 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	if added.Code != http.StatusCreated {
 		t.Fatalf("add a finding: status=%d body=%s", added.Code, added.Body.String())
 	}
-	finding := apitest.DecodeBody[api.LensFindingForTest](t, added)
+	finding := apitest.DecodeBody[issues.LensFindingForTest](t, added)
 	if finding.Lens != lens.Address || finding.Text != "The bill doubles too." || finding.Visibility != graphstore.VisibilityProject ||
 		finding.Author == nil || finding.Author.ID != "alice" || !strings.HasPrefix(finding.Address, lens.Address+"#b-") {
 		t.Fatalf("the added finding answers %+v", finding)
@@ -89,7 +90,7 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	if risked.Code != http.StatusCreated {
 		t.Fatalf("write a risk: status=%d body=%s", risked.Code, risked.Body.String())
 	}
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, risked)
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, risked)
 	if risk.Address != "dispatch://risk/"+risk.ID || risk.Lens != premortem.Address || risk.Heading != "The migration locks the table." ||
 		risk.EarlyWarning != "Writes queue." || risk.Prevention != "Build the index concurrently." ||
 		!slices.Equal(risk.PreventedBy, []string{rig.Check}) || risk.Visibility != graphstore.VisibilityProject {
@@ -105,7 +106,7 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("write a constraint: status=%d body=%s", written.Code, written.Body.String())
 	}
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, written)
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, written)
 	if constraint.Address != "dispatch://constraint/"+constraint.ID || constraint.Standard == nil || *constraint.Standard != "RFC 9110" ||
 		constraint.Reference == nil || *constraint.Reference != "section 9.2.2" || constraint.Measurement != nil ||
 		constraint.Author == nil || constraint.Author.ID != "alice" {
@@ -117,7 +118,7 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	if pointed.Code != http.StatusOK {
 		t.Fatalf("point the requirement at the constraint: status=%d body=%s", pointed.Code, pointed.Body.String())
 	}
-	pointer := apitest.DecodeBody[api.PointerWrittenForTest](t, pointed)
+	pointer := apitest.DecodeBody[issues.PointerWrittenForTest](t, pointed)
 	if pointer.Node.Address != rig.Requirement || pointer.To.Address != constraint.Address || pointer.From != nil ||
 		pointer.Kind != graphstore.TupleConstrainedBy || pointer.Action != core.PointerAppendForTest {
 		t.Fatalf("the pointer answers %+v", pointer)
@@ -134,7 +135,7 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list the constraints: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	list := apitest.DecodeBody[api.IssueConstraintsForTest](t, listed)
+	list := apitest.DecodeBody[issues.IssueConstraintsForTest](t, listed)
 	t.Logf("bob's list: %s", listed.Body.String())
 	if list.Issue != rig.Issue || len(list.Constraints) != 2 || list.Constraints[0].ID != constraint.ID {
 		t.Fatalf("the list answers %+v, want the standard and then the measurement", list)
@@ -168,7 +169,7 @@ func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 	if shared.Code != http.StatusCreated {
 		t.Fatalf("a lens on the shared bearer: status=%d body=%s", shared.Code, shared.Body.String())
 	}
-	inversion := apitest.DecodeBody[api.LensInvokedForTest](t, shared)
+	inversion := apitest.DecodeBody[issues.LensInvokedForTest](t, shared)
 	if inversion.Author == nil || inversion.Author.Kind != graphstore.KindSession || inversion.Author.ID != apitest.SessionActor()["id"] ||
 		inversion.Visibility != graphstore.VisibilityProject {
 		t.Fatalf("the shared bearer's lens answers author %+v and visibility %q, want the session its body names and project", inversion.Author, inversion.Visibility)
@@ -225,7 +226,7 @@ func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	if moved.Code != http.StatusOK {
 		t.Fatalf("retarget the lens's kind: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	answer := apitest.DecodeBody[api.PointerWrittenForTest](t, moved)
+	answer := apitest.DecodeBody[issues.PointerWrittenForTest](t, moved)
 	if answer.From == nil || answer.From.Address != "dispatch://lens_kind/trade-off" || answer.To.Address != "dispatch://lens_kind/botec" {
 		t.Fatalf("the retarget answers %+v", answer)
 	}
@@ -244,7 +245,7 @@ func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	}
 	empty := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
 	var bodies []string
-	for _, premortem := range []api.LensInvokedForTest{held, empty} {
+	for _, premortem := range []issues.LensInvokedForTest{held, empty} {
 		refused := rig.Post(apitest.NodePath("lens/"+premortem.ID, "pointers"), map[string]any{
 			"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off",
 		}, "alice")
@@ -270,7 +271,7 @@ func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 	if private.Code != http.StatusCreated {
 		t.Fatalf("write alice's constraint: status=%d body=%s", private.Code, private.Body.String())
 	}
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, private)
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, private)
 	if constraint.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("alice's constraint answers visibility %q, want author", constraint.Visibility)
 	}
@@ -317,7 +318,7 @@ func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 			t.Fatalf("list the constraints as %s: status=%d body=%s", login, listed.Code, listed.Body.String())
 		}
 		visibility := map[string]string{}
-		for _, row := range apitest.DecodeBody[api.IssueConstraintsForTest](t, listed).Constraints {
+		for _, row := range apitest.DecodeBody[issues.IssueConstraintsForTest](t, listed).Constraints {
 			visibility[row.ID] = row.Visibility
 		}
 		return visibility
@@ -354,7 +355,7 @@ func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 	if risked.Code != http.StatusCreated {
 		t.Fatalf("a risk prevented by the second issue's check: status=%d body=%s", risked.Code, risked.Body.String())
 	}
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, risked)
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, risked)
 	held := []string{"block/" + rig.OtherIssueCheckNode}
 	if !slices.Equal(risk.PreventedBy, []string{rig.OtherIssueCheck}) {
 		t.Errorf("the risk answers prevented_by %v, want the second issue's check %s", risk.PreventedBy, rig.OtherIssueCheck)
@@ -424,13 +425,13 @@ func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 			"lens": premortem.Address, "heading": heading, "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": check,
 		}
 	}
-	risk := func(heading, check string) api.RiskWrittenForTest {
+	risk := func(heading, check string) issues.RiskWrittenForTest {
 		t.Helper()
 		response := rig.Post("/risks", riskBody(heading, check), "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write the risk %q prevented by %s: status=%d body=%s", heading, check, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.RiskWrittenForTest](t, response)
+		return apitest.DecodeBody[issues.RiskWrittenForTest](t, response)
 	}
 	retiring := risk("A check of a document that is then retired covers it.", rig.OtherIssueCheck)
 	kept := risk("A check of a document that stands covers it.", rig.SecondCheck)
@@ -558,7 +559,7 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 	block := "dispatch://" + rig.Issue + "/comment/" + comment.ID + "#b-b1"
 	lens := rig.Invoke(block, "botec", "alice", nil)
 	hidden := rig.Invoke(block, "botec", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
-	for _, invoked := range []api.LensInvokedForTest{lens, hidden} {
+	for _, invoked := range []issues.LensInvokedForTest{lens, hidden} {
 		if invoked.On != block {
 			t.Errorf("the lens %s answers it stands on %q, want the comment's block %s", invoked.Address, invoked.On, block)
 		}
@@ -612,7 +613,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	if private.Code != http.StatusCreated {
 		t.Fatalf("write alice's constraint: status=%d body=%s", private.Code, private.Body.String())
 	}
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, private)
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, private)
 	risk := map[string]any{"lens": hidden.Address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
 	stored := func(kind, id string) string {
 		t.Helper()
@@ -627,7 +628,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	if defaulted.Code != http.StatusCreated {
 		t.Fatalf("write a risk with no visibility under alice's pre-mortem: status=%d body=%s", defaulted.Code, defaulted.Body.String())
 	}
-	written := apitest.DecodeBody[api.RiskWrittenForTest](t, defaulted)
+	written := apitest.DecodeBody[issues.RiskWrittenForTest](t, defaulted)
 	t.Logf("a risk with no visibility under %s: %s at %s", hidden.Address, written.Address, written.Visibility)
 	if written.Visibility != graphstore.VisibilityAuthor || stored(graphstore.KindRisk, written.ID) != graphstore.VisibilityAuthor {
 		t.Errorf("the risk with no visibility under alice's pre-mortem answers %q and is stored %q, want author",
@@ -656,7 +657,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 		risks, places := rig.Counts(graphstore.KindRisk, graphstore.TuplePartOf)
 		lenses, _ := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
 		answer := apitest.RequireRefusedNaming(t, refused.name, rig.Post(refused.path, refused.body, "alice"),
-			http.StatusBadRequest, api.CodeVisibilityWiderThanParentForTest, refused.parent)
+			http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), refused.parent)
 		if !strings.HasPrefix(answer.Error, refused.child) {
 			t.Errorf("%s is refused %q, want it to name the node it drew, %s<uuid>, first", refused.name, answer.Error, refused.child)
 		}

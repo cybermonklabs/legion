@@ -20,37 +20,45 @@ import (
 
 func TestAFirstFillCutWhileGitIndexedItsDownloadKeepsThePackForTheNextFill(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	pack := wholePackOf(t, run.remote)
-	downloaded := pack[:len(pack)-sha1.Size]
-	cutting := &cutWhileIndexing{recordingRunner: run, left: downloaded}
-	req := fetchRequest(t)
-	var logged []string
-	req.Log = func(line string) { logged = append(logged, line) }
-
-	err := Fetch(context.Background(), cutting, req)
-	if err == nil || !strings.Contains(err.Error(), "command timed out") {
-		t.Fatalf("Fetch whose bound cut git while it indexed the download = %v, want the cut", err)
-	}
-	if held := filesHolding(t, req.Root, downloaded); len(held) != 1 {
-		t.Fatalf("after the cut the volume holds the downloaded pack in %q, want it kept in one file; logged %q", held, logged)
-	}
-
-	if err := Fetch(context.Background(), cutting, req); err != nil {
-		t.Fatalf("the next Fetch: %v (logged %q)", err, logged)
-	}
-	cache := filepath.Join(req.Root, "acme", "widgets.git")
-	if packs, want := packsIn(t, cache), []string{"pack-" + hex.EncodeToString(pack[len(pack)-sha1.Size:]) + ".pack"}; !slices.Equal(packs, want) {
-		t.Errorf("the cache holds the packs %q, want only the kept download, %q", packs, want)
-	}
-	if fills := fetchesInto(cutting.Calls(), cache+cloneSuffix); fills != 1 {
-		t.Errorf("git fetched into a fresh clone %d times, want once: the next fill downloaded the pack again", fills)
-	}
-	if main, want := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")), strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+run.remote, "rev-parse", "main")); main != want {
-		t.Errorf("the cache's main is %s, want the remote's %s", main, want)
-	}
-	if held := filesHolding(t, req.Root, downloaded); len(held) != 1 || filepath.Dir(held[0]) != filepath.Join(cache, "objects", "pack") {
-		t.Errorf("after the next fill the download is in %q, want it only in the cache's packs", held)
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			run := origin.runner()
+			pack := wholePackOf(t, run.remote)
+			size := len(origin.head) / 2
+			downloaded := pack[:len(pack)-size]
+			cutting := &cutWhileIndexing{recordingRunner: run, left: downloaded}
+			req := fetchRequest(t)
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
+			err := Fetch(context.Background(), cutting, req)
+			if err == nil || !strings.Contains(err.Error(), "command timed out") {
+				t.Fatalf("Fetch whose bound cut git while it indexed the download = %v, want the cut", err)
+			}
+			if held := filesHolding(t, req.Root, downloaded); len(held) != 1 {
+				t.Fatalf("after the cut the volume holds the downloaded pack in %q, want it kept in one file; logged %q", held, logged)
+			}
+			if err := Fetch(context.Background(), cutting, req); err != nil {
+				t.Fatalf("the next Fetch: %v (logged %q)", err, logged)
+			}
+			cache := filepath.Join(req.Root, "acme", "widgets.git")
+			if packs, want := packsIn(t, cache), []string{"pack-" + hex.EncodeToString(pack[len(pack)-size:]) + ".pack"}; !slices.Equal(packs, want) {
+				t.Errorf("the cache holds the packs %q, want only the kept download, %q", packs, want)
+			}
+			if fills := fetchesInto(cutting.Calls(), cache+cloneSuffix); fills != 1 {
+				t.Errorf("git fetched into a fresh clone %d times, want once: the next fill downloaded the pack again", fills)
+			}
+			if main := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); main != origin.head {
+				t.Errorf("the cache's main is %s, want the remote's %s", main, origin.head)
+			}
+			if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "--show-object-format")); got != format {
+				t.Errorf("the kept download's cache has format %q; want %s", got, format)
+			}
+			if held := filesHolding(t, req.Root, downloaded); len(held) != 1 || filepath.Dir(held[0]) != filepath.Join(cache, "objects", "pack") {
+				t.Errorf("after the next fill the download is in %q, want it only in the cache's packs", held)
+			}
+		})
 	}
 }
 

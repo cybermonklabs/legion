@@ -161,6 +161,40 @@ test("a key that does not name its event is never a repeat, a key the listener m
   expect(dedupe.claim(minted("m2"))).toBeUndefined();
 });
 
+const UUID = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+const PROGRAM_TOPIC = "notifications.team.program.deploys";
+
+test.each([
+  ["dispatch", "dispatch-4711", "4711"],
+  ["github", `github.${UUID}`, UUID],
+  ["agent", "legion-outbox:17", "17"],
+  ["agent", "legion-update-ask:7", "7"],
+  ["agent", `publish.${UUID}`, UUID],
+  ["agent", `agent.ses_a.${UUID}`, UUID],
+  ["program", `publish.${UUID}`, UUID],
+])(
+  "a program's message and one of %s under the key %s both arrive, in either order",
+  (source, dedupe_key, source_event_id) => {
+    const program = {
+      event_id: "evt-program",
+      source: "program",
+      source_event_id,
+      topic: PROGRAM_TOPIC,
+      dedupe_key,
+    };
+    const other = { ...program, event_id: "evt-other", source, topic: `${PROGRAM_TOPIC}.other` };
+    for (const [first, second] of [
+      [program, other],
+      [other, program],
+    ]) {
+      const dedupe = createDeliveryDedupe();
+      expect(dedupe.claim(first)).toBeDefined();
+      expect(dedupe.claim(second)).toBeDefined();
+      expect(dedupe.claim(program)).toBeUndefined();
+    }
+  }
+);
+
 test("a claim released after a failed delivery lets its re-send, and its other copy, through", () => {
   const dedupe = createDeliveryDedupe();
   dedupe.claim(attempt)?.release();

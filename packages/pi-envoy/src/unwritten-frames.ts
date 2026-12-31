@@ -8,7 +8,7 @@ import {
 } from "@legion/envoy-client/host/identity";
 import { handledAttemptKey, isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
-import type { HandledOutcome } from "./host-records";
+import type { CardIdentity, HandledOutcome } from "./host-records";
 import { type HeldReplayNotice, type ReplayNotices, writtenNoticeId } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert" | "notice";
@@ -116,7 +116,7 @@ export class UnwrittenFrames {
     session: string,
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: HandledIdentity,
+    identity: CardIdentity,
     claim: FrameClaim,
     delivery?: DispatchDelivery
   ): "queued" | "closed" {

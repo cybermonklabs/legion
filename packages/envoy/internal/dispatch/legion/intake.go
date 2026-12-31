@@ -22,7 +22,7 @@ import (
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
-// listings tell the intake's connection from the delivery intakes' and from Dispatch's publisher.
+// listings tell the intake's connection from the delivery intake's and from Dispatch's publisher.
 const intakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
@@ -585,12 +585,14 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		}
 		return
 	}
-	if attempt.released {
+	if attempt.released || attempt.lost {
 		m.GiveUp()
-		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
-			"handBacks", attempt.holds}, sequences...)...)
 	} else {
 		m.Ack()
+	}
+	if attempt.released {
+		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
+			"handBacks", attempt.holds}, sequences...)...)
 	}
 	if refusal := attempt.refusal; refusal != nil {
 		in.logger().Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},

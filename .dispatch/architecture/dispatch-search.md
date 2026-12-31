@@ -3,6 +3,7 @@ title: Dispatch search
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-documents: build
@@ -31,7 +32,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_meaning_vectors.go
   - packages/envoy/cmd/dispatch/settings_search_test.go
   - packages/envoy/cmd/dispatch/settings_meaning_vectors_test.go
-  - packages/envoy/internal/dispatch/api/search.go
+  - packages/envoy/internal/dispatch/api/search/search.go
   - packages/envoy/internal/dispatch/api/core/search_exact_key.go
   - packages/envoy/internal/dispatch/api/tests/search/search_exact_key_test.go
   - packages/envoy/internal/dispatch/api/core/search_exact_number.go

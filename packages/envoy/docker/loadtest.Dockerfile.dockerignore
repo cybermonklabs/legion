@@ -1,4 +1,5 @@
 **
+!bazel/go/nats_server_stamp.bzl
 !packages/envoy/**
 
 **/node_modules
