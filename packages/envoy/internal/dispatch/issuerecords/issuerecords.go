@@ -316,7 +316,7 @@ func (v visibleProjects) redact(project, eventType string, payload json.RawMessa
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return nil, err
 	}
-	redacted, err := contracts.ProjectableDispatchEvent(eventType).Apply(payload, fields, v.sees, nil, nil)
+	redacted, err := contracts.ProjectableDispatchEvent(eventType).Apply(payload, fields, v.sees, nil, nil, nil)
 	if err != nil {
 		return nil, err
 	}

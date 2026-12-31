@@ -292,13 +292,17 @@ type guardedWorkspace struct {
 	repo  string
 }
 
+type workspaceLayoutError struct{ error }
+
+func (e workspaceLayoutError) Unwrap() error { return e.error }
+
 func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error) {
 	if root == "" {
 		return guardedWorkspace{}, nil
 	}
 	for _, dir := range []string{root, clone} {
 		if err := refuseSymlinkedLayout(root, dir); err != nil {
-			return guardedWorkspace{}, err
+			return guardedWorkspace{}, workspaceLayoutError{err}
 		}
 	}
 	if !requireJJ {
@@ -311,13 +315,13 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)}
 	case err != nil || !info.IsDir():
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))}
 	}
 	repo, err := sharedRepository(jjDir, clone)
 	if err != nil {
-		return guardedWorkspace{}, err
+		return guardedWorkspace{}, workspaceLayoutError{err}
 	}
 	return guardedWorkspace{jjDir: jjDir, repo: repo}, nil
 }
@@ -753,12 +757,16 @@ func runFailure(argv []string, result Result, err error) error {
 	return fmt.Errorf("run %s: %w", strings.Join(argv, " "), procgroup.Said(err, result.Stderr))
 }
 
+type workspaceCommandExit struct{ error }
+
+func (e workspaceCommandExit) Unwrap() error { return e.error }
+
 func commandFailure(argv []string, result Result) error {
 	command := strings.Join(argv, " ")
 	if result.TimedOut {
 		return fmt.Errorf("command timed out: %s\n%s", command, strings.TrimSpace(result.Stderr))
 	}
-	return fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))
+	return workspaceCommandExit{fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))}
 }
 
 func onClone(cloneDir string, args ...string) ([]string, error) {

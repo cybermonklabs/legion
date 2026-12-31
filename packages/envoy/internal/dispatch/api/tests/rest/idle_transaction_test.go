@@ -339,7 +339,7 @@ func TestAnApprovedRowWhoseSignInCheckLostItsSessionStaysApproved(t *testing.T) 
 			if !ended() {
 				t.Fatalf("the call answered %d %s, %v without reaching the check", answer.Status, answer.Body, err)
 			}
-			apitest.RequireAgentCode(t, err, agentwire.CodeCallFailed)
+			apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
 			if state, title := w.ReadPlan(t, path).Rows[0].State, apitest.StoredText(t, plain, "the issue's title", titleOfIssue, issue); state != "approved" || title != original {
 				t.Fatalf("the call whose session was ended left the row %s and the title %q, want it approved and %q", state, title, original)
 			}
@@ -459,13 +459,14 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 				}, "alice")
 			}
 			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder { return comment("Alpha paragraph") })
+			edit := func(added string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": added}},
+				}, "alice")
+			}
 			send := func() *httptest.ResponseRecorder { return comment("Bravo paragraph") }
 			if wait.edits {
-				send = func() *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-						"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "Charlie paragraph."}},
-					}, "alice")
-				}
+				send = func() *httptest.ResponseRecorder { return edit("Charlie paragraph.") }
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- send() }()
@@ -483,6 +484,21 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			}
 			if stored := apitest.CommentsNamed(t, database, issue.Key, "On Bravo paragraph"); !wait.edits && stored != 1 {
 				t.Errorf("the comment is stored %d times, want once", stored)
+			}
+			if wait.edits {
+				if next := edit("Delta paragraph."); next.Code != http.StatusOK {
+					t.Fatalf("the next edit, which stands behind any late write of the first: status=%d body=%s", next.Code, next.Body.String())
+				}
+				if err := deps.Docs.(*docs.Service).Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("close the document's room, so that the next read is of the stored document: %v", err)
+				}
+				text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
+				if !strings.Contains(text, "Delta paragraph.") {
+					t.Errorf("the next edit is not stored: %q", text)
+				}
+				if stored, want := strings.Contains(text, "Charlie paragraph."), wait.want == http.StatusOK; stored != want {
+					t.Errorf("the edit was answered %d, and it is stored: %t, want %t", answer.Code, stored, want)
+				}
 			}
 			requireUsualIdleBound(t, database)
 		})
@@ -589,6 +605,61 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	if again := w.ReadPlan(t, path); again.State != "waiting" || again.Version != plan.Version {
 		t.Fatalf("the review that ran past its limit left the plan %s at %s, want it waiting at %s", again.State, again.Version, plan.Version)
 	}
+}
+
+// A review whose COMMIT is still running at its limit answers that its outcome is unknown: past the
+// limit it reads no answer of PostgreSQL's. A deferred trigger keeps the COMMIT waiting until the
+// review's cancel has ended it, so nothing is stored, and the review sent again succeeds.
+//
+// Control: withinReviewLimit without its case of a commit marked unknown answers
+// TRANSACTION_TIMEOUT, which says that nothing was written.
+func TestAPlanReviewWhoseCommitOutlastsItsLimitIsUnknown(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
+	path, _ := w.Propose(t, "Rename the ferry timetable", apitest.E4Rename(t, issue, "Approved ferry timetable"))
+	plan := w.ReadPlan(t, path)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path+"/plan-review", nil)
+	request.AddCookie(w.AliceCookie)
+	person := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}
+	signIn, ok := api.ServerGoingGrantOfForTest(w.Server, request, person, true)
+	if !ok {
+		t.Fatal("the reviewer's cookie gives no sign-in")
+	}
+	if _, err := w.Db.Pool.Exec(t.Context(), `
+		create function public.wait_in_review_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('review-commit-gate'));
+			return null;
+		end $$;
+		create constraint trigger wait_in_review_commit after update on public.going_plans
+			deferrable initially deferred for each row execute function public.wait_in_review_commit()`); err != nil {
+		t.Fatalf("make the COMMIT of a review wait: %v", err)
+	}
+	gate := lockstep.HoldRow(t, w.Db, &lockstep.Hold{Name: "the gate in a review's COMMIT"}, `select pg_advisory_xact_lock(hashtext('review-commit-gate'))`)
+	const limit = 3 * time.Second
+	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
+		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, person, signIn,
+			api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
+		return err
+	})
+	answer := httptest.NewRecorder()
+	api.ServerWriteHandlerErrorForTest(w.Server, answer, request, err)
+	if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != apicode.TransactionOutcomeUnknown.Name() {
+		t.Fatalf("a review whose COMMIT ran past the limit: status=%d body=%s, want 503 %s", answer.Code, answer.Body.String(), apicode.TransactionOutcomeUnknown.Name())
+	}
+	testwait.Until(t, "the review's COMMIT to end", func() (string, bool) {
+		waiting, err := storetest.LockWaiters(t.Context(), gate.Tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strconv.Itoa(waiting) + " backends wait at the gate", waiting == 0
+	})
+	gate.Release()
+	if again := w.ReadPlan(t, path); again.State != "waiting" || again.Version != plan.Version {
+		t.Fatalf("the review whose COMMIT was ended left the plan %s at %s, want it waiting at %s", again.State, again.Version, plan.Version)
+	}
+	apitest.RequireCommandStatus(t, "review the plan again", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 }
 
 func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *testing.T) {

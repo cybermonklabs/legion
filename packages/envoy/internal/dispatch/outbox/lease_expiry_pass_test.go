@@ -86,14 +86,6 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored envoybustest.StoredMessage, err error) {
-	err = g.gated(ctx, subject, func() error {
-		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
-		return err
-	})
-	return stored, err
-}
-
 func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (stored envoybustest.StoredMessage, crossed envoybustest.KeptSearch, err error) {
 	crossed = searched
 	err = g.gated(ctx, subject, func() error {

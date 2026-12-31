@@ -7,8 +7,8 @@
  	if err != nil {
  		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
  	}
--	servers := hubServers{count: 1, uid: string(statefulSet.UID), generation: statefulSet.Generation}
-+	servers := hubServers{count: 1}
- 	if statefulSet.Spec.Replicas != nil {
- 		servers.count = *statefulSet.Spec.Replicas
- 	}
+-	servers := hubServers{uid: string(statefulSet.UID), generation: statefulSet.Generation}
++	servers := hubServers{}
+ 	servers.first, servers.count = kubeclient.DeclaredRange(statefulSet)
+ 	if servers.count <= 0 {
+ 		return refuse("declared StatefulSet has no servers")

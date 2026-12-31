@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -71,7 +72,7 @@ func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, core.Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
 		return
 	}
-	reply, _, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, http.StatusOK, []byte(point.Reply))
+	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, r.PathValue("key"), http.StatusOK, []byte(point.Reply), apirefusal.V2)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -93,6 +94,7 @@ func (s *server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]i
 	if !core.ViewerHidesRows(ctx) || len(ids) == 0 {
 		return ids, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	viewer, _ := core.ViewerFrom(ctx)
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select e.id from unnest($1::bigint[]) with ordinality r(id, place)

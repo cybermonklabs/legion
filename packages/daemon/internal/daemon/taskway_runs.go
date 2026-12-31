@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -62,6 +63,26 @@ func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyR
 type taskCustodyRefusals struct {
 	mu   sync.Mutex
 	seen map[claim.TaskLaunch]map[string]bool
+	over map[claim.TaskLaunch]bool
+}
+
+func (r *taskCustodyRefusals) settle(launch claim.TaskLaunch, over bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !over {
+		delete(r.over, launch)
+		return
+	}
+	if r.over == nil {
+		r.over = make(map[claim.TaskLaunch]bool)
+	}
+	r.over[launch] = true
+}
+
+func (r *taskCustodyRefusals) isOver(launch claim.TaskLaunch) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.over[launch]
 }
 
 func (r *taskCustodyRefusals) note(log *slog.Logger, launch claim.TaskLaunch, err error) {
@@ -164,6 +185,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
+		state.WantsTask = child.Agent.WantsTask
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -245,6 +267,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	var current store.SavedTaskLaunch
 	var text *report.SavedTaskText
 	var found bool
+	var forbidden, unread error
 	for _, row := range open {
 		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
 		switch {
@@ -253,9 +276,11 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			continue
 		case dispatchForbidden(err):
 			refusals.note(t.logger(), row.TaskLaunch, err)
-			return wait("Dispatch refused this task launch. Ask again after its custody is corrected.")
+			forbidden = err
+			continue
 		case err != nil:
-			return wait("Dispatch did not answer about this task. Ask again.")
+			unread = err
+			continue
 		case !word.Eligible:
 			continue
 		case found:
@@ -267,6 +292,13 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			return wait("This run holds more than one current task. Ask again.")
 		}
 		current, text, found = row, word.TaskText, true
+	}
+	switch {
+	case !found && forbidden != nil:
+		return wait("Dispatch refused this start of your task. Tell your architect why, then end your turn and do not ask again in it. " +
+			"You get a message when a task waits for you. The refusal: " + storetext.FarSideError(forbidden.Error()))
+	case unread != nil:
+		return wait("Dispatch did not answer about this task. Ask again.")
 	}
 	if !found {
 		c, held := claimOf(token)
@@ -474,12 +506,12 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
-	_, registry, _ := p.agentRuns.held()
+	agents, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 	}
-	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, send,
+	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellAgain(notices.shorten)

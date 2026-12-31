@@ -115,7 +115,7 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 				State:  core.TelemetryConfiguredForTest,
 				Window: delivery.DeliveryWindowView{From: clock.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest), To: clock},
 				Segments: []telemetry.IssueSegment{{
-					Project: "ACME", IssueKey: key, Kind: "stage", Segment: "implementing", Segments: 1, Minutes: minutes, ComputedAt: at,
+					Project: "ACME", IssueKey: key, Kind: "stage", Segment: "implementing", Segments: 1, Minutes: &minutes, ComputedAt: &at,
 				}},
 				Stages: []telemetry.IssueStage{}, StageStats: []telemetry.StageStat{}, TypeSummaries: []telemetry.TypeSummary{},
 			},

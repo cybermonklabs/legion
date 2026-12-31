@@ -415,7 +415,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		t.Helper()
 		told := []string{}
 		if err := api.ServerAddRecordedWriteRecipientsForTest(server, t.Context(), model.Event{
-			Type: "ask.opened", Payload: map[string]any{"id": askID},
+			Type: "ask.opened", Payload: model.AskEventPayload{Ask: model.Ask{ID: askID}},
 		}, func(recipient model.WriteRecipient) {
 			told = append(told, recipient.Kind+" "+recipient.ID+" "+recipient.State)
 		}); err != nil {

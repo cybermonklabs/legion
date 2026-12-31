@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -54,8 +55,8 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	transition := testserver.MadeUpRow()
 	transition.Versions, transition.Method, transition.Pattern, transition.Kind = core.OnlyV2ForTest, http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
 	transition.Scope = core.ScopeDeploymentForTest
-	transition.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{
-		"resolved": apitest.WidgetResolved{}, "accepted": widgetAccepted{}, "approved": widgetApproved{},
+	transition.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+		"resolved": reflect.TypeFor[apitest.WidgetResolved](), "accepted": reflect.TypeFor[widgetAccepted](), "approved": reflect.TypeFor[widgetApproved](),
 	}}
 	transition.Authorities = []core.AuthorityRuleForTest{
 		{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person},
@@ -145,7 +146,7 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	mark := testserver.MadeUpRow()
 	mark.Versions, mark.Method, mark.Pattern, mark.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widget-marks/{kind}/{id}", core.KindItemForTest
 	mark.Scope = core.ScopeSessionForTest
-	mark.Body = core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]any{"agent": widgetAgentMark{}, "issue": widgetIssueMark{}}}
+	mark.Body = core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"agent": reflect.TypeFor[widgetAgentMark](), "issue": reflect.TypeFor[widgetIssueMark]()}}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(rig.Served, &runs, mark)
 	pin := map[string]any{"pinned": true}

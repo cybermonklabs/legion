@@ -164,7 +164,7 @@ func containedWorkspaceCommand(ctx context.Context, guard *pidGuard, microVM boo
 	waited := cmd.Wait()
 	guard.done(cmd.Process.Pid)
 	if user != nil {
-		if err := sweepUserNamespace(user); err != nil {
+		if err := guard.endNamespace(user); err != nil {
 			return nil, "", fmt.Errorf("launcher: end the processes %s left: %w", what, err)
 		}
 	}

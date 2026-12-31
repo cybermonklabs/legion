@@ -5,6 +5,7 @@ package docs
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -69,7 +70,7 @@ func generatedGuardedOperation(random *rand.Rand, ids, tables, texts []string) m
 	case 5:
 		return anchored(model.EditOp{Op: "move", Block: block()})
 	case 6:
-		return model.EditOp{Op: "retype", Block: block(), Type: oneOf(random, "callout", "requirement"), Attributes: map[string]any{"kind": "note"}}
+		return model.EditOp{Op: "retype", Block: block(), Type: oneOf(random, "callout", "requirement"), Attributes: model.EditAttributes{"kind": json.RawMessage(`"note"`)}}
 	}
 	table := block()
 	if len(tables) > 0 && random.IntN(4) > 0 {

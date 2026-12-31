@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -755,13 +756,42 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			if errors.As(err, &stepFailed) != row.stepFailed || !row.want(err) {
 				t.Fatalf("Commit = %v (%T), want a BeforeCommitError: %t, and the error the row names", err, err, row.stepFailed)
 			}
-			if notSent := CommitWasNotSent(err); notSent != row.stepFailed {
-				t.Fatalf("CommitWasNotSent = %t, want %t for the returned commit outcome", notSent, row.stepFailed)
+			if !CommitStoredNothing(err) {
+				t.Fatalf("CommitStoredNothing(%v) = false, want true: PostgreSQL refused the COMMIT or never got it", err)
 			}
 			if rows := probeRows(t); rows != 0 {
 				t.Fatalf("the probe table holds %d rows after a commit that failed, want none", rows)
 			}
 		})
+	}
+}
+
+func TestOnlyACommitErrorFromBeforeTheCommitProvesNothingStored(t *testing.T) {
+	t.Parallel()
+	answered := func(severity, code string) error {
+		return &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code}
+	}
+	for _, row := range []struct {
+		err    error
+		proves bool
+	}{
+		{answered("ERROR", pgerrcode.ForeignKeyViolation), true},
+		{answered("ERROR", pgerrcode.SerializationFailure), true},
+		{answered("ERROR", pgerrcode.ObjectNotInPrerequisiteState), true},
+		{answered("ERROR", pgerrcode.LockNotAvailable), true},
+		{answered("ERROR", pgerrcode.RaiseException), true},
+		{answered("ERROR", pgerrcode.QueryCanceled), true},
+		{answered("ERROR", pgerrcode.InsufficientPrivilege), false},
+		{answered("ERROR", pgerrcode.OutOfMemory), false},
+		{answered("ERROR", pgerrcode.IOError), false},
+		{answered("ERROR", pgerrcode.InternalError), false},
+		{answered("FATAL", pgerrcode.AdminShutdown), false},
+		{context.Canceled, false},
+		{io.ErrUnexpectedEOF, false},
+	} {
+		if got := CommitStoredNothing(row.err); got != row.proves {
+			t.Errorf("CommitStoredNothing(%v) = %t, want %t", row.err, got, row.proves)
+		}
 	}
 }
 
@@ -805,7 +835,7 @@ func TestAClientEndedBeforeCommitRollsBackWithoutRunningItsSteps(t *testing.T) {
 		t.Fatalf("Commit = %v (%T), want a wrapped cancellation with its original message", err, err)
 	}
 	var notSent *CommitNotSentError
-	if !errors.As(err, &notSent) || !CommitWasNotSent(err) {
+	if !errors.As(err, &notSent) || !CommitStoredNothing(err) {
 		t.Fatalf("Commit = %v (%T), want proof that COMMIT was never sent", err, err)
 	}
 	var stepFailed *BeforeCommitError
@@ -840,7 +870,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 		t.Fatalf("Commit = %v (%T), want the cancellation with its original message", err, err)
 	}
 	var notSent *CommitNotSentError
-	if !errors.As(err, &notSent) || !CommitWasNotSent(err) {
+	if !errors.As(err, &notSent) || !CommitStoredNothing(err) {
 		t.Fatalf("Commit = %v (%T), want proof that COMMIT was never sent", err, err)
 	}
 	var rows int

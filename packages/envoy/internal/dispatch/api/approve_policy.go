@@ -137,15 +137,15 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 			return
 		}
 		pool, err := s.ReadyPool()
-		var facts asks.Facts
+		var kind string
 		if err == nil {
-			facts, err = askFacts(r.Context(), pool, id)
+			kind, err = askKind(r.Context(), pool, id)
 		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == core.ApiV2:
 			err = askroutes.NoAsk(id)
 		case err == nil:
-			err = asking.RefuseApproveOnly(facts.Kind)
+			err = asking.RefuseApproveOnly(kind)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -153,6 +153,12 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 		}
 		next(w, r)
 	}
+}
+
+func askKind(ctx context.Context, q core.Queryer, id string) (string, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	facts, err := askFacts(ctx, q, id)
+	return facts.Kind, err
 }
 
 func askFacts(ctx context.Context, q core.Queryer, id string) (asks.Facts, error) {

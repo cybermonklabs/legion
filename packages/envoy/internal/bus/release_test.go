@@ -413,8 +413,12 @@ func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.
 
 	client.Conn.Close()
 	waitFor(t, "the recovery to bind the replacement again", client.SubOKForTest)
+	awaitPushBound(t, client, replacedDurable, false, "the replaced durable to lose its subscriber")
 	publishReleaseProbe(t, client, "notifications.github.test.replaced")
 	waitFor(t, "the replacement to be handed the message", func() bool { return second.Load() == 1 })
+	if info := awaitPendingForTheNextBind(t, client, replacedDurable); info.PushBound {
+		t.Fatal("the recovery bound the replaced subscription to its durable again")
+	}
 	if got := first.Load(); got != 0 {
 		t.Fatalf("the replaced subscription's handler was handed %d message(s)", got)
 	}

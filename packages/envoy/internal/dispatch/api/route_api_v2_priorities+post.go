@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/priorities", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: fmt.Sprintf("Write one priority, a bearer naming its session "+
 			"in actor: title is required, and a title with nothing in it or over %[1]d characters is 400 "+
 			"PRIORITY_INPUT. A body that names no id takes the title written as a slug (lowercase ASCII letters and "+
@@ -28,9 +28,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
 		Handler:  (&server{Server: s}).createPriorityV2,
 		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createPriorityInput{}},
-		Shape:    core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
-		Scope:    core.ScopeDeploymentForAPI,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createPriorityInput{}},
+		Shape:       core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
+		Scope:       core.ScopeDeploymentForAPI,
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

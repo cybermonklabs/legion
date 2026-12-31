@@ -39,7 +39,7 @@ var censusKinds = []string{"comment", "block", "block_ref", "person", "session",
 var addedCensusKinds = []string{
 	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
 	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
-	"lens_kind_visibility_state",
+	"lens_kind_visibility_state", "block_visibility_project",
 }
 
 const (

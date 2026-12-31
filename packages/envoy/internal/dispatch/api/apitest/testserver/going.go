@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -81,12 +82,22 @@ func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[str
 	if !held {
 		return GoingCall{}, fmt.Errorf("the catalogue holds no action %s", action)
 	}
-	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, arguments), core.CheckGoingOneOf(action, arguments)); reason != "" {
+	given := make(goingtools.Arguments, len(arguments))
+	for name, value := range arguments {
+		if err := given.Put(name, value); err != nil {
+			return GoingCall{}, fmt.Errorf("%s: encode the argument %s: %w", action, name, err)
+		}
+	}
+	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), core.CheckGoingOneOf(action, given)); reason != "" {
 		return GoingCall{}, fmt.Errorf("%s: %s", action, reason)
 	}
-	route, path, chosen := core.ChooseGoingRoute(entry, arguments, session)
+	route, path, chosen := core.ChooseGoingRoute(entry, given, session)
 	if !chosen {
 		return GoingCall{}, fmt.Errorf("%s: %s", action, core.GoingNoRouteReason(entry))
 	}
-	return GoingCall{Route: route, Path: path, Body: core.GoingRequestBody(entry, route, arguments)}, nil
+	call := GoingCall{Route: route, Path: path}
+	if err := json.Unmarshal(core.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
+		return GoingCall{}, fmt.Errorf("%s: read its body: %w", action, err)
+	}
+	return call, nil
 }

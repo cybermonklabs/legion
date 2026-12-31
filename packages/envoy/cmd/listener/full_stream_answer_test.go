@@ -61,6 +61,9 @@ func TestAFullStreamIsAnsweredAsFullNotAsABusThatDidNotAnswer(t *testing.T) {
 				if !strings.Contains(refusal.Error, bus.ErrStreamFull.Error()) {
 					t.Fatalf("the refusal reads %q, want it to name %q", refusal.Error, bus.ErrStreamFull)
 				}
+				if refusal.Code != listenerwire.CodeStreamFull {
+					t.Fatalf("the refusal's code is %q, want %q: a client tells a full stream from a bus that did not answer by its code", refusal.Code, listenerwire.CodeStreamFull)
+				}
 				if record["outcome"] != "stream_full" {
 					t.Fatalf("the request record's outcome is %v, want stream_full: a full stream answered, and bus_unavailable reads as a bus that did not answer; record = %v", record["outcome"], record)
 				}

@@ -26,6 +26,8 @@ type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
 	manifest *compiledManifest
+
+	DroppedImageLinks int
 }
 
 func ReadBack(doc *Node) (*Node, error) {

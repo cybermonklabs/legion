@@ -41,12 +41,3 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 		return nil
 	})
 }
-
-func deleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
-	if block == nil {
-		return nil
-	}
-	carried := *block
-	carried.Text, carried.Quote, carried.Occurrence = "", nil, nil
-	return &carried
-}

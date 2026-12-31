@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 )
 
@@ -17,6 +18,13 @@ var payloadDeclarations = map[string]payloadDeclaration{}
 type EventPayload[T any] struct{ kind string }
 
 func declareEventPayload[T any](kind string) EventPayload[T] {
+	return declareEventPayloadRead(kind, func(raw []byte) (payload T, err error) {
+		err = json.Unmarshal(raw, &payload)
+		return payload, err
+	})
+}
+
+func declareEventPayloadRead[T any](kind string, read func(raw []byte) (T, error)) EventPayload[T] {
 	if _, exists := payloadDeclarations[kind]; exists {
 		panic("duplicate event payload declaration: " + kind)
 	}
@@ -25,8 +33,8 @@ func declareEventPayload[T any](kind string) EventPayload[T] {
 			if data := bytes.TrimSpace(raw); len(data) == 0 || data[0] != '{' {
 				return nil, fmt.Errorf("%s payload is not an object", kind)
 			}
-			var payload T
-			if err := json.Unmarshal(raw, &payload); err != nil {
+			payload, err := read(raw)
+			if err != nil {
 				return nil, err
 			}
 			return storedEventPayload{raw: json.RawMessage(raw), value: payload}, nil
@@ -35,6 +43,9 @@ func declareEventPayload[T any](kind string) EventPayload[T] {
 	}
 	return EventPayload[T]{kind: kind}
 }
+
+// Type is the event type that the declaration names.
+func (declaration EventPayload[T]) Type() string { return declaration.kind }
 
 // New constructs an event of the declared type with its owner's addressing fields.
 func (declaration EventPayload[T]) New(owner Event, actor Actor, payload T) Event {
@@ -80,34 +91,71 @@ func DecodeEventPayload(kind string, raw []byte) (any, error) {
 	return payload, nil
 }
 
+// DecodedEventPayload is the Go value of an event's payload, whether just written or read back, for a
+// reader that serves several event types and switches on the value's type. A payload that did not decode
+// is an UndecodedEventPayload, and one of a type with no declaration is the value json.Unmarshal gives.
+func DecodedEventPayload(event Event) any {
+	if stored, ok := event.Payload.(storedEventPayload); ok {
+		return stored.value
+	}
+	return event.Payload
+}
+
 // StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
 func StoredPayloadString(payload any, key string) string {
 	if values, ok := payload.(map[string]any); ok {
 		value, _ := values[key].(string)
 		return value
 	}
+	var value string
+	_ = json.Unmarshal(StoredPayloadMembers(payload)[key], &value)
+	return value
+}
+
+// StoredPayloadMembers is a payload's JSON object by its exact member names, whichever Go form holds
+// the payload, for a reader that withholds and so may not depend on a decode. It is nil for no object.
+func StoredPayloadMembers(payload any) map[string]json.RawMessage {
 	fields, object := payload.(map[string]json.RawMessage)
-	if !object {
-		var raw json.RawMessage
-		switch stored := payload.(type) {
-		case interface{ StoredJSON() json.RawMessage }:
-			raw = stored.StoredJSON()
-		case json.RawMessage:
-			raw = stored
-		default:
-			var err error
-			raw, err = json.Marshal(payload)
-			if err != nil {
-				return ""
-			}
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return ""
+	if object {
+		return fields
+	}
+	var raw json.RawMessage
+	switch stored := payload.(type) {
+	case interface{ StoredJSON() json.RawMessage }:
+		raw = stored.StoredJSON()
+	case json.RawMessage:
+		raw = stored
+	default:
+		var err error
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil
 		}
 	}
-	var value string
-	_ = json.Unmarshal(fields[key], &value)
-	return value
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil
+	}
+	return fields
+}
+
+// SetStoredMember writes value under name into a payload's JSON object.
+func SetStoredMember(members map[string]json.RawMessage, name string, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode the payload member %s: %w", name, err)
+	}
+	members[name] = encoded
+	return nil
+}
+
+// SortedMembers is a stored JSON value with the members of each object in the order of RFC 8785, which
+// differs from the order encoding/json writes a map in only for a name outside Unicode's basic plane, and
+// with each number as it is stored.
+func SortedMembers(stored []byte) (json.RawMessage, error) {
+	sorted := jsontext.Value(stored).Clone()
+	if err := sorted.Format(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true), jsontext.ReorderRawObjects(true)); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(sorted), nil
 }
 
 type storedEventPayload struct {

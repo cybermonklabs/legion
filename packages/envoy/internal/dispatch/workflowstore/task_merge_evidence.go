@@ -199,6 +199,7 @@ type MergeEvidence struct {
 	Accepted    bool
 	Missing     []MissingEvidence
 	Carried     []string
+	ForwardFrom string
 	JoinedProof *JoinedMergeProof
 	Basis       MergeEvidenceBasis
 }
@@ -641,6 +642,9 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	}
 	if len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
 		carried = append(carried, producer.Report.ID)
+	}
+	if joinedHead != head {
+		decided.ForwardFrom = joinedHead
 	}
 	decided.Producer, decided.Accepted, decided.Missing = producer, accepted, missing
 	decided.Carried, decided.JoinedProof = carried, joinedProof

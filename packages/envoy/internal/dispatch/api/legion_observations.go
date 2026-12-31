@@ -198,6 +198,7 @@ func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]s
 }
 
 func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, window []any) ([]int64, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	if _, err := tx.Exec(ctx, legionObservationsBefore, window...); err != nil {
 		return nil, fmt.Errorf("walk the observations that a reader may find unchanged: %w", err)
 	}

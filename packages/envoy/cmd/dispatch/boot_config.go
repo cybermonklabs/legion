@@ -25,6 +25,7 @@ type bootConfig struct {
 	EnvoyURL                      string
 	NATSDisabled                  bool
 	NATSCredential                natscred.Credential
+	NATSSeedRead                  bool
 	NATSReplicas                  int
 	MachineID                     string
 	SettleDelay                   time.Duration
@@ -74,6 +75,7 @@ type bootConfig struct {
 	IndexBuildOverdueEvery        time.Duration
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
+	BootProbe                     time.Duration
 	SearchFillReleaseTimeout      time.Duration
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration

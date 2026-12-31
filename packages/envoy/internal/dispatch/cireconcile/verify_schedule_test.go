@@ -666,7 +666,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	writerClock := clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now))
 	options := []cirecord.WriterOption{cirecord.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
-	options = append(options, cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+	options = append(options, bucketWrappedBy(h.t, func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 		if s.storage != nil {
 			legacy := simStorageLegacy{KeyValue: kv.Legacy(), kv: kv, storage: s.storage}
 			watch := simStorageWatch{KeyValue: kv.WatchHandle(), storage: s.storage}

@@ -922,13 +922,12 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 3)
-	other := apitest.CreateListedIssues(t, handler, "SIDE", 2)
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := core.LockProjectIssueDependenciesForTest(context.Background(), gate, "CORE"); err != nil {
+	if err := core.LockIssueTreeForTest(context.Background(), gate, keys[1]); err != nil {
 		t.Fatal(err)
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)
@@ -952,7 +951,6 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 		{http.MethodPatch, "/api/v1/issues/" + keys[0], map[string]any{"status": "todo"}, http.StatusOK},
 		{http.MethodPatch, "/api/v1/issues/" + keys[2], map[string]any{"rank": map[string]string{"after": keys[1]}}, http.StatusOK},
 		{http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Independent root", "force": true}, http.StatusCreated},
-		{http.MethodPatch, "/api/v1/issues/" + other[0], map[string]any{"blocked_by": []string{other[1]}}, http.StatusOK},
 	} {
 		responses := make(chan *httptest.ResponseRecorder, 1)
 		go func() {

@@ -288,7 +288,7 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	consumers, err := natsgrant.DaemonConsumers(longestProjectKeys(1)[0])
 	require.NoError(t, err)
 	for _, consumer := range consumers {
-		if consumer.FixedName {
+		if consumer.NoGenerations {
 			continue
 		}
 		r.clientName = consumer.Name + "/" + strings.Repeat("0", consumernames.FreshSuffixLength)

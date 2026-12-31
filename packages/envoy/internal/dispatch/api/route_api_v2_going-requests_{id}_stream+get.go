@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
 		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+
-			"frame carries, flushed as it is written, and the stream ends on %s or %s. Its position is the "+
+			"frame carries, flushed as it is written, and the stream ends on %s or %s, or with neither once the "+
+			"credential that opened it no longer resolves. Its position is the "+
 			"Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads "+
 			"nothing. With Dispatch-Trees: 1, the frame that ends an answer that holds text also carries text_tree, the "+
 			"display tree of the whole answer, also for a reader that resumes: the pieces after the last %s, joined, with "+
@@ -47,5 +48,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

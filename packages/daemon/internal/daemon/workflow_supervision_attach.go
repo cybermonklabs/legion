@@ -63,6 +63,7 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
 	if w.taskIssues != nil {
 		runner.readAffectedIssue = w.readAffectedTaskIssue
 		runner.wakeFoldTasks = w.readAdmittedTask
+		runner.requestRoster = w.taskIssues.requestRoster
 		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
 	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0

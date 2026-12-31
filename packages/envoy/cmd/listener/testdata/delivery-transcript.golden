@@ -692,8 +692,8 @@ stored notifications.agent.ACME.ses_corpus_previous: event=<the role copy on the
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the next copy key> summary="the next copy" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the three-token message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the three-token message" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the input" payload=""
-kept notifications.envoy.kept.role.corpus-handed: event=<the role copy on the project form> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the next copy" payload=""
+counter test_messages_delivered{delivery_status="skipped"} 1
 input a direct copy on a private project's agent subject, to a successor whose token lacks the project
 relayed to the successor: <the marker> on notifications.envoy.deliver.ses_corpus_holder
 == row 8

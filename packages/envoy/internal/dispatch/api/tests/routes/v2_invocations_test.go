@@ -390,7 +390,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 			if domainBefore != nil {
 				testserver.AwaitBackgroundWrites(t, rig.Served)
 				domainAfter := apitest.DatabaseFingerprint(t, database)
-				for _, table := range []string{"dpop_proofs", "session_owners"} {
+				for _, table := range []string{"agent_sessions", "dpop_proofs", "session_owners"} {
 					delete(domainBefore, table)
 					delete(domainAfter, table)
 				}

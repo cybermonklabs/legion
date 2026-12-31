@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ type UndeliveredEvent struct {
 	WrittenAt  time.Time           `json:"-" dispatch:"private"`
 	Stopped    time.Time           `json:"-" dispatch:"private"`
 	Document   undeliveredDocument `json:"-" dispatch:"private"`
-	Payload    map[string]any      `json:"-" dispatch:"private"`
+	Payload    json.RawMessage     `json:"-" dispatch:"private"`
 }
 
 type undeliveredDocument struct {

@@ -203,6 +203,28 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	}
 }
 
+func TestARootCommitOfEitherObjectFormatIsReadAgainstItsEmptyTree(t *testing.T) {
+	t.Parallel()
+	for format, digits := range map[string]int{"sha1": 40, "sha256": 64} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			repo, destination := filepath.Join(root, "repo"), filepath.Join(root, "destination.git")
+			fixture := fixturegit.Isolated(t, t.TempDir())
+			fixture.Run(root, "git", "init", "--quiet", "--object-format="+format, "--initial-branch=main", repo)
+			fixture.Run(root, "git", "init", "--quiet", "--bare", "--object-format="+format, "--initial-branch=main", destination)
+			noAutoMaintenance(fixture, "git", repo)
+			noAutoMaintenance(fixture, "git", destination)
+			head := commitFiles(t, fixture, repo, map[string]string{"notes.lock": "the runner answers at " + leakguardtest.RulesHost + "\n"}, "a root commit")
+			if len(head) != digits {
+				t.Fatalf("HEAD is %s, want %d digits", head, digits)
+			}
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			wantReport(t, guard.Push(bound(t), mainPush(repo, strings.Repeat("0", digits), head, "origin", destination)), "notes.lock: "+leakguardtest.RulesHostClass)
+		})
+	}
+}
+
 func blobRecord(t *testing.T) (path, record string) {
 	t.Helper()
 	bin := t.TempDir()

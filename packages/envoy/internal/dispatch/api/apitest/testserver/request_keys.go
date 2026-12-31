@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -134,7 +135,7 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 		}
 	}
 	members := map[string]any{}
-	written, err := json.Marshal(route.Body.Arms[arm])
+	written, err := json.Marshal(reflect.Zero(route.Body.Arms[arm]).Interface())
 	if err == nil {
 		err = json.Unmarshal(written, &members)
 	}

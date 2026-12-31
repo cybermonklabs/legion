@@ -11,7 +11,7 @@ requires each file to be this build's answer byte for byte. Run it from `package
 test database in `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`
@@ -76,7 +76,7 @@ bearer, its daemon contract and the client's unstamped `User-Agent` among the he
 Each test below replays the files it names.
 
 - `packages/contracts/src/approval-readers.test.ts`: the contract parsers over `v1-artifact.json`,
-  `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.
+  `v2-artifact.json` and `events.json`.
 - `packages/envoy/internal/contracts/approval_frame_test.go`: the edge listener's frame check, over
   `events.json`.
 - `packages/daemon/internal/dispatch/approval_readers_test.go`: the daemon's approval read over
@@ -94,6 +94,3 @@ Each test below replays the files it names.
   `v1_approval_requests_standing` answers of `write-answers.json`.
 - `packages/envoy-client/src/__tests__/delivery.test.ts`: the inbound renderer over the
   `own_approved`, `carried_approved` and `changes_requested` events of `events.json`.
-- `packages/dispatch/web/src/api/approval-readers.test.ts`: the web app's client over
-  `v1-artifact-trees.json`, `v1-reviews-trees.json` and the `v1_reviews` answer of
-  `write-answers.json`.

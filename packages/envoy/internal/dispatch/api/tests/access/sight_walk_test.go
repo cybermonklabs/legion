@@ -3,9 +3,12 @@
 package access_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +31,8 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
+
+var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -63,6 +68,8 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v2/projects/{key}/exclusion-roster": "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 " +
+		"SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
 	"GET /api/v2/projects/{key}/outside-task-grants": "the path project's own proven daemon's alone: every person, the control viewer among them, " +
 		"is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants " +
 		"uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
@@ -271,7 +278,7 @@ func holdSightWalkPart(t *testing.T) {
 	workflowReads := 0
 	checkLeaks := func(route core.ApiRouteForTest, call apitest.SightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		for _, field := range apitest.LeakedFields(response.Body.String(), markers, call) {
+		for _, field := range apitest.LeakedFields(pastSentProject(t, name, call, response), markers, call) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.Target, login, field, response.Code, response.Body.String())
@@ -390,7 +397,7 @@ func holdSightWalkPart(t *testing.T) {
 				seen = seen || response.Code == http.StatusOK
 				continue
 			}
-			held := apitest.HeldMarkers(markers, call, response.Body.String())
+			held := apitest.HeldMarkers(markers, call, pastSentProject(t, name, call, response))
 			switch route.Sight {
 			case core.SightOwnForTest, core.SightDeploymentForTest:
 				if len(held) > 0 {
@@ -465,4 +472,30 @@ func holdSightWalkPart(t *testing.T) {
 		part+1, sightWalkParts, reportReads)
 	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		part+1, sightWalkParts, walked, hooks, len(dealt[part]), blind, len(unheld))
+}
+
+func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	body := response.Body.String()
+	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
+		return body
+	}
+	target, err := url.Parse(call.Target)
+	if err != nil {
+		t.Fatalf("parse %s: %v", call.Target, err)
+	}
+	fields := apitest.DecodeBody[map[string]any](t, response)
+	project := fields["project"]
+	if single, held := project.(string); held {
+		project = []any{single}
+	}
+	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
+		return body
+	}
+	delete(fields, "project")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("write the rest of %s: %v", body, err)
+	}
+	return string(rest)
 }

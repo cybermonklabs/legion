@@ -13,4 +13,5 @@ go_test(
     size = "small",
     srcs = ["asks_test.go"],
     embed = [":asks"],
+    deps = ["//packages/envoy/natsversion"],
 )
