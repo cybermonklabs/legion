@@ -143,7 +143,7 @@ func (c *operatorCall) requestCut(ctx context.Context, op clicmd.Operator, metho
 		return 0, nil, false, false
 	}
 	if status/100 != 2 {
-		_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), clicmd.Refusal(status, answer))
+		_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), terminalText(clicmd.Refusal(status, answer)))
 		return 0, nil, false, false
 	}
 	return status, answer, false, true
