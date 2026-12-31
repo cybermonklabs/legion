@@ -67,7 +67,7 @@ export const ELSEWHERE = "55555555-5555-4555-8555-555555555555"
 export const WORDS = "ship the release and tell me when it is out"
 export const sideAnswer = (question: string): string => `the side answer to: ${question}`
 const HANDOFF_PID = 797
-const PEOPLE = { sessionId: SESSION, journalId: SESSION }
+export const PEOPLE = { sessionId: SESSION, journalId: SESSION }
 const REFUSED_TAKE_MS = 1_000
 const STOP_NOTE = "The person withdrew "
 
