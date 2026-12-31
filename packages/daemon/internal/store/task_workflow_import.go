@@ -118,6 +118,9 @@ type LegacyTaskClaim struct {
 	RoleEntries       map[string]struct {
 		Served int64 `json:"served"`
 	} `json:"role_entries"`
+	// FailureCause is claims.failure_cause as the release before left it
+	// (20261231065442_task_import_claim_failure_cause); a source staged before that keeps none.
+	FailureCause string `json:"failure_cause"`
 }
 
 func (c LegacyTaskClaim) live() bool {
@@ -126,12 +129,15 @@ func (c LegacyTaskClaim) live() bool {
 }
 
 // failedAtItsLaunch reports whether c is a claim whose launch failed at each try with its session
-// kept. The release before held its issue then, and sent such a claim its run's entry again once the
-// hold was released (admit's entryCovered; 20261223231252_obsolete_holds): the claim goes on in its
-// session. LiveTaskLaunches gives it only the run the import opened for the step its phase row
+// kept: the release before recorded launch_refused or never_registered as its cause. The release
+// before held its issue then, and sent such a claim its run's entry again once the hold was released
+// (admit's entryCovered; 20261223231252_obsolete_holds): the claim goes on in its session. A claim
+// that failed for any other cause, such as a provider error after a turn, failed its work, not its
+// launch. LiveTaskLaunches gives it only the run the import opened for the step its phase row
 // names, one no start of the release before counted.
 func (c LegacyTaskClaim) failedAtItsLaunch() bool {
-	return c.State == "failed" && c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation
+	return c.State == "failed" && (c.FailureCause == "launch_refused" || c.FailureCause == "never_registered") &&
+		c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation
 }
 
 type LegacyTaskDelivery struct {
