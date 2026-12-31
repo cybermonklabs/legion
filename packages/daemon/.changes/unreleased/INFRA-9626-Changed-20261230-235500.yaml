@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The daemon queues no copy of a notice any more. Where a listener answers a notice to an architect with `receipt_timeout`, the daemon now does what it does after `delivery_failed`: the notice's own row is tried again under its own key, with no limit on the tries. No listener has given that answer since Envoy 30.8.0. A copy that an earlier release queued is still sent.
+
+  - These log lines are gone: `outbox notice re-held: the listener could not forward it to its architect's session`, each line that began `outbox notice not re-held` or `outbox catch-up not re-held`, and `outbox goal-check notice not re-held: another notice of its opening already waits`.
+  - A stored notice of Envoy about the notice of a closed child issue's failed check ends that notice for 7 days after its last publish, as for every other notice to an architect. It was 72 hours. Only the log line differs.
+time: 2026-12-30T23:55:00Z
+custom:
+  Issue: INFRA-9626

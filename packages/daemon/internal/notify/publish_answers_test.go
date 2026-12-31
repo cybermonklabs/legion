@@ -94,7 +94,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"504-delivery-failed": {listener: capturedListener, reading: readNotDelivered,
 		status: 504, fields: map[string]any{"reason": ReasonDeliveryFailed}},
 	"504-receipt-timeout": {listener: capturedReceiptListener, reading: readNotDelivered,
-		status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
+		status: 504, fields: map[string]any{"reason": "receipt_timeout"}},
 }
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
