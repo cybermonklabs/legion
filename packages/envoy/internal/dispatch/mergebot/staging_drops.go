@@ -57,8 +57,6 @@ func evidenceDrop(group Group, m Member, v WindowVerdict) StagingDrop {
 	switch v.Fact {
 	case "":
 		return StagingDrop{Member: m, Cause: v.Line, Named: v.Named}
-	case WindowFactDraft:
-		return ownDrop(m, fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number))
 	case WindowFactOtherTrunk:
 		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch)}
 	case WindowFactUnjudged:
