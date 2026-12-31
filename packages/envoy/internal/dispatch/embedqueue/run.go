@@ -98,13 +98,15 @@ func inactive(err error) bool {
 	return errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive)
 }
 
-func (d Deps) watchActive(ctx context.Context) error {
+func (d Deps) watchActive(ctx context.Context, hold *duty.Hold) error {
 	ticker := time.NewTicker(gateInterval)
 	defer ticker.Stop()
 	for passed := d.clock().Now(); ; {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-hold.Lost():
+			return duty.ErrHoldLost
 		case <-ticker.C:
 		}
 		read, done := context.WithTimeout(ctx, holdTTL)
@@ -142,11 +144,9 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	wg.Go(func() {
 		select {
 		case <-ctx.Done():
-		case <-hold.Lost():
-			cancel(duty.ErrHoldLost)
 		}
 	})
-	wg.Go(func() { cancel(deps.watchActive(ctx)) })
+	wg.Go(func() { cancel(deps.watchActive(ctx, hold)) })
 	wg.Go(func() { runCoverage(coverageCtx, deps) })
 	if deps.Wake != nil {
 		wg.Go(func() {
