@@ -6,10 +6,12 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const needsHooks = "this test sets a hook of the search upkeep: run it with -tags testhooks"
+
+func (*Config) OnEnqueue(func(ctx context.Context, tx pgx.Tx, key string, action QueueAction) error) {
+}
 
 func (*TestWorker) AfterIssueMarks(func(context.Context) error) {
 	panic(needsHooks)
@@ -23,14 +25,6 @@ func (*TestWorker) BeforeActivationFill(func(context.Context, pgx.Tx) error) {
 	panic(needsHooks)
 }
 
-func (*TestWorker) BeforeReconcileWrite(func(context.Context) error) {
-	panic(needsHooks)
-}
-
-func (*TestWorker) AfterPendingBatch(func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error) {
-	panic(needsHooks)
-}
-
-func (*TestWorker) BeforeHeldRetry(func()) {
+func (*TestWorker) BeforeWindowsDrop(func(context.Context) error) {
 	panic(needsHooks)
 }
