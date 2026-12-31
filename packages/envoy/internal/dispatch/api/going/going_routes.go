@@ -94,7 +94,8 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	tie, err := s.CallerProject(r)
+	covers, scoped := tie.Key(), tie.Tied()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
