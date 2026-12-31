@@ -134,7 +134,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		if last.noToken || !last.known {
 			access = mailAccess{known: true, noToken: last.noToken}
 		}
-		switch privateFrameVerdict(access, cfg.private.current, published()).action {
+		switch privateNamedVerdict(access, cfg.private.current, published()).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown
@@ -162,12 +162,11 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	if len(owned) > 0 && len(stopped) > 0 {
 		seen = make(map[string]struct{})
 	}
-	stored := bus.SessionMessage{Subject: item.Topic, Data: message.data}
+	subject, origin := item.Topic, message.frame.Subject()
 	if message.msg != nil {
-		stored.Subject, stored.Header = message.msg.Subject, message.msg.Header
+		subject, origin = message.msg.Subject, bus.KeepOf(message.msg.Subject, message.msg.Header).Origin
 	}
-	subject := stored.Subject
-	published := sync.OnceValue(func() copyScope { return messageScope("", stored) })
+	published := sync.OnceValue(func() copyScope { return checkedCopyScope("", origin, message.frame) })
 	undecided := false
 	notStored := func(sessionID string, err error) {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
