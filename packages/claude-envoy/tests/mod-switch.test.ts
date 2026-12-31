@@ -1,113 +1,10 @@
-import { expect, onTestFinished, test } from "bun:test"
-import { rm } from "node:fs/promises"
+import { expect, test } from "bun:test"
 import { settled, until } from "@legion/test-fixtures/wait"
-import type {
-  EngineInterface,
-  HttpInit,
-  On,
-  PromptSubmitArgs,
-  PromptSubmitResult,
-  SessionAppendArgs,
-  SessionAppendHook,
-  SessionAppendInput,
-  SessionAppendResult,
-} from "claude-code"
-import type { register } from "../hooks/mod"
-import {
-  MOD_PLUGIN_NAME,
-  MOD_TURN_PROMPT_CLAUDE_VERSION,
-  type ModEvent,
-} from "../hooks/mod-protocol"
-import { startModLink } from "../src/mod-link"
-import { modSocketScratch } from "./mod-socket-scratch"
+import type { SessionAppendHook, SessionAppendInput, SessionAppendResult } from "claude-code"
+import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
+import { STARTED_SESSION, startMod } from "./started-mod"
 
-const SESSION_ID = "mod-switch"
 const WORDS = "Not that file."
-
-const OWN_MOD = "../hooks/mod.ts?mod-switch"
-let mods = 0
-
-type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
-
-async function fetchOverSocket(url: string, init: HttpInit = {}) {
-  const response = await fetch(url, {
-    unix: init.socketPath,
-    method: init.method,
-    headers: init.headers,
-    body: init.body,
-  } as RequestInit)
-  return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
-}
-
-interface ModRig {
-  readonly sessionId?: () => string
-  readonly version?: string
-  readonly append?: (
-    args: SessionAppendArgs,
-    hooks: ReadonlyMap<string, unknown>,
-  ) => Promise<SessionAppendResult>
-}
-
-async function startMod({
-  sessionId = () => SESSION_ID,
-  version = MOD_TURN_PROMPT_CLAUDE_VERSION,
-  append = () => Promise.reject(new Error("no call of this test")),
-}: ModRig = {}) {
-  const directory = await modSocketScratch("mod-switch-")
-  const server = await startModLink({ sessionId: SESSION_ID, env: { XDG_RUNTIME_DIR: directory } })
-  onTestFinished(async () => {
-    await server.close()
-    await rm(directory, { recursive: true, force: true })
-  })
-  const events: ModEvent[] = []
-  void (async () => {
-    for await (const event of server.events) events.push(event)
-  })()
-  const submits: PromptSubmitArgs[] = []
-  const aborted: string[] = []
-  const store = new Map<string, unknown>()
-  const hooks = new Map<string, unknown>()
-  const unused = (): Promise<never> => Promise.reject(new Error("no call of this test"))
-  const engine: EngineInterface = {
-    session: {
-      id: async () => sessionId(),
-      version: async () => ({ version }),
-      model: async () => "claude-opus-5-5",
-      append: async (args) => await append(args, hooks),
-      messages: unused,
-    },
-    turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
-    prompt: {
-      read: unused,
-      fill: unused,
-      submit: (args) => {
-        submits.push(args)
-        return Promise.withResolvers<PromptSubmitResult>().promise
-      },
-    },
-    command: { list: unused, run: unused },
-    config: { list: unused, set: unused },
-    model: { fork: unused },
-    http: { fetch: fetchOverSocket },
-    env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: { sleep: () => new Promise((resolve) => setImmediate(resolve)) },
-    store: {
-      get: async (key) => store.get(key),
-      set: async (key, value) => void store.set(key, value),
-      delete: async (key) => void store.delete(key),
-      keys: async () => [...store.keys()],
-    },
-  }
-  const collect: On = (pattern: string, ...rest: unknown[]) => {
-    hooks.set(pattern, rest.at(-1))
-    return { catch: () => undefined }
-  }
-  const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
-  mod.register(collect)
-  const run = async (pattern: string, e: unknown) =>
-    await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
-  return { aborted, directory, engine, events, hooks, run, server, submits }
-}
 
 test("a message that waits when the session is switched never shows its words in the next session, and ends only the turn it starts itself", async () => {
   const { aborted, directory, engine, hooks, run, server, submits } = await startMod()
@@ -213,7 +110,7 @@ test("a row whose hook Claude Code runs before it answers the append is reported
 })
 
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
-  let session = SESSION_ID
+  let session = STARTED_SESSION
   let reads = 0
   let arrives: { readonly id: string; readonly atRead: number } | undefined
   const { directory, run, server, submits } = await startMod({
@@ -241,10 +138,10 @@ test("a message is handed back only while its session is the one that Claude Cod
   await run("session.start", { cwd: directory, isInteractive: true })
 
   await leaveFor("another")
-  expect(await send(SESSION_ID)).toBe("answered")
+  expect(await send(STARTED_SESSION)).toBe("answered")
   await leaveFor("a third")
-  expect(await send(SESSION_ID)).toBe("answered")
+  expect(await send(STARTED_SESSION)).toBe("answered")
   expect(submits).toEqual([])
-  await leaveFor(SESSION_ID)
-  expect(await send(SESSION_ID)).toBe("written")
+  await leaveFor(STARTED_SESSION)
+  expect(await send(STARTED_SESSION)).toBe("written")
 })
