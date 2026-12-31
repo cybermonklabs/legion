@@ -20,6 +20,7 @@ func TestLevelNames(t *testing.T) {
 		require.Equal(t, row.queue, natslevel.Queue(row.level))
 		require.Equal(t, row.user, natslevel.UserName(row.level))
 		require.Equal(t, row.tag, natslevel.Tag(row.level))
+		require.True(t, natslevel.IsTag(row.tag))
 
 		level, ok := natslevel.ParseQueue(row.queue)
 		require.True(t, ok, row.queue)
