@@ -28,6 +28,8 @@ const (
 	pickShape     = "shape"
 	pickItems     = "items"
 	pickAlsoOpen  = "also_open"
+	labelCalled   = "called:"
+	alsoOpenBound = 0.3
 	pickAgent     = "agent"
 	pickWaitingOn = "waiting_on"
 	priorityAsk   = "priority:"
@@ -163,7 +165,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		}
 	}
 	questions[pickStatus] = choice(states, "Which issues does `request` limit to by status? Choose any when it limits none, as in all statuses or every issue, and when it asks whether they are closed or done.")
-	questions[pickAlsoOpen] = noul("Does `request` also ask how many issues are open now, as a question of its own beside the items it limits by time, status or label? Answer no when open only limits the items it asks about.")
+	questions[pickAlsoOpen] = noul("Does `request` ask how many issues are open now, as one more number beside the items it counts or lists, such as the total and, besides it, how many are open, still open, left or remaining? Answer no when it asks one thing only, and when open only limits the items it counts or lists, as in how many open bugs there are.")
 	for priority := range 4 {
 		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
 	}
@@ -181,6 +183,10 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 			for _, label := range held {
 				if text, isText := label.(string); isText {
 					labels[text] = "only issues labelled " + text
+					if project := a.projectNamed(text); project != nil {
+						labels[text] = fmt.Sprintf("%s as the name of the project %s, which is no label: no limit by label", project.Name, project.Key)
+						labels[labelCalled+text] = fmt.Sprintf("only issues with the label %s, when `request` says label, tag, labelled or tagged of %s", text, text)
+					}
 				}
 			}
 		}
@@ -309,7 +315,6 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 var (
 	groupNamed  = regexp.MustCompile(`(?i)\b(?:by|per)\s+(?:(?:claim|closed|closing|created|creation|ask)\s+)?(?:status|state|priority|assignee|person|label|tag|project|parent|epic|claim|holder|week|month|day)\b|\bper\s+(?:agent|session)\b`)
 	countNamed  = regexp.MustCompile(`(?i)\b(?:how\s+many|numbers?\s+of|counts?|totals?)\b`)
-	openCounted = regexp.MustCompile(`(?i)\bhow\s+many\s+(?:(?:issues|of\s+them|are|is|still)\s+)*open\b|\bnumbers?\s+of\s+open\b|\bopen\s+(?:issues?\s+)?(?:count|total)\b`)
 	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list|which)\s+(?:(?:all|of|the|every|me|my|our|open|closed|done|finished|blocked|unassigned|P\d|[\p{L}\p{N}]+-(?:labell?ed|tagged)|(?-i:[A-Z][A-Z0-9]+))\s+)*(?:issues|bugs|asks|alerts|tickets|P\ds)\b`)
 	itemsMaybe  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
 	labelNamed  = regexp.MustCompile(`(?i)([\p{L}\p{N}]+)-(?:labell?ed|tagged)\b|\bwith\s+(?:the|an?)\s+([\p{L}\p{N}_./-]+)\s+(?:label|tag)\b`)
@@ -336,6 +341,16 @@ func (a *answer) wantsItems(wish float64) bool {
 // labelOf puts the label that the decision model picked right where the words say otherwise. It
 // picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
 // times a missing one for a question that asks which labels there are.
+// projectNamed is the project the request names whose name is the label, or nil.
+func (a *answer) projectNamed(label string) *projectRead {
+	for at, project := range a.projects {
+		if strings.EqualFold(project.Name, label) && a.namesProject(project) {
+			return &a.projects[at]
+		}
+	}
+	return nil
+}
+
 func (a *answer) labelOf(picked string) string {
 	words := a.request.Words
 	named := slices.ContainsFunc(labelNamed.FindAllStringSubmatch(words, -1), func(found []string) bool {
@@ -344,9 +359,9 @@ func (a *answer) labelOf(picked string) string {
 	switch {
 	case picked == "any" && named:
 		return pickOther
-	case !named && slices.ContainsFunc(a.projects, func(project projectRead) bool {
-		return strings.EqualFold(project.Name, picked) && a.namesProject(project)
-	}):
+	case strings.HasPrefix(picked, labelCalled):
+		return strings.TrimPrefix(picked, labelCalled)
+	case a.projectNamed(picked) != nil:
 		return "any"
 	case picked == pickOther && labelsAsked.MatchString(words) && len(labelWord.FindAllString(words, 2)) == 1:
 		return "any"
@@ -399,7 +414,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			noun += " that wait on " + person
 		}
 	} else {
-		l.alsoOpen = found.pick(pickStatus) != "open" && (found.yes(pickAlsoOpen) || openCounted.MatchString(a.request.Words))
+		l.alsoOpen = found.pick(pickStatus) != "open" && found[pickAlsoOpen].Noul > alsoOpenBound
 		switch status := found.pick(pickStatus); status {
 		case "any", "":
 		case "open":
