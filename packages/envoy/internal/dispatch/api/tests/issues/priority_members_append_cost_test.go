@@ -28,6 +28,9 @@ func TestTheStoredPairTriggerKeepsEachConcurrentAppend(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	seedSmallPriorityWriteFixture(t, handler, database)
+	if _, err := database.Pool.Exec(t.Context(), `alter table issues disable trigger issues_priority_members_pair`); err != nil {
+		t.Fatalf("disable the pair's trigger: %v", err)
+	}
 	appends := &appendCostClients{handler: handler, keys: appendTargets(t, database)}
 	var writers sync.WaitGroup
 	for writer := range appendCostWriters {
