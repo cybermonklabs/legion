@@ -452,9 +452,6 @@ func (r *runner) went(it *item) {
 // readItems notes, at the end of a turn that the model completed, each item whose text the conversation has:
 // the model has read it. The runner holds r.mu.
 func (r *runner) readItems(ending journal.Ending) {
-	if ending.Reason != launcherwire.EndReasonCompleted {
-		return
-	}
 	for _, it := range r.items {
 		if it.told || r.journal.Message(it.id).State == journal.MessageStarted {
 			it.read = true
