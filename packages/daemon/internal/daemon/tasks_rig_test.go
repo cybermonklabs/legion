@@ -238,8 +238,6 @@ func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
 	return p.Runtime.Stop(ctx, loc)
 }
 
-// holdEffects runs hold before a process start or stop reaches the runtime. An error from hold is
-// the runtime's answer, so that effect does not happen.
 func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, token claim.Token) error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1075,8 +1073,6 @@ func (r *tasksRig) diagnose() string {
 	return out.String()
 }
 
-// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps.
-// The GitHub stand-in serves the repository alone.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
