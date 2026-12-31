@@ -155,12 +155,12 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	seconds, then := "30", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
-		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600 in words, each on a line of its own."
+		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
 	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
-		"write exactly that output into the file %s with one shell command, and then end your turn. ", command, file)
+		"write exactly that output into the file %s with one call of exec_command with yield_time_ms 30000, and then end your turn. ", command, file)
 	runs := func() bool { return seen.command(command) || tc.job.name != "a command" && seen.subagent() }
 	if tc.ends == afterStop || tc.ends == byStop {
 		turn := r.liveTurn(t, ask+"Then call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
