@@ -141,6 +141,7 @@ type answer struct {
 	pageDocument *artifactRead
 	projects     []projectRead
 	projectsRead paged[projectRead]
+	namedFile    bool
 	hits         []hit
 	look         firstLook
 	issues       map[string]issueRead
@@ -853,7 +854,9 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 	if len(artifacts.Items) == 0 && artifacts.Total == 0 {
 		a.citeIssue(issue, issue.Key+" holds no spec and no file.")
 	}
+	asked := contentWords(a.request.Words)
 	for _, artifact := range artifacts.Items {
+		a.namedFile = a.namedFile || heldCount(asked, contentWords(artifact.Name)) > 0
 		if err := a.readArtifact(ctx, artifact); err != nil {
 			return err
 		}
@@ -864,7 +867,7 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 
 func (a *answer) readProjectDocuments(ctx context.Context) error {
 	project := cmp.Or(a.scope(), a.pageProject())
-	if !a.look.document || project == "" || a.pageDocument != nil {
+	if !a.look.document || project == "" || a.pageDocument != nil || a.namedFile {
 		return nil
 	}
 	var artifacts list[artifactRead]
