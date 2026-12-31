@@ -600,7 +600,8 @@ tester judges any ended run, [notReadyAtConclusion](https://github.com/cybermonk
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. A failed read of that input is not ready. Once the evaluation matches it, a failed read of a member's
+staging without waiting for a judgement. A failed read of that input makes the verdict wait for the
+next pass; no member leaves for it. Once the evaluation matches it, a failed read of a member's
 issue facts, or a fact that is read and fails, is not ready.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
@@ -757,9 +758,10 @@ See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/bl
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
 If the latest group records a built member as held or draft, or a member is from a fork, before
 the staging's push is sent, the staging ends `not_ready` and sends no push. After the push is sent,
-readiness is read at the run's end, as above, and a member not ready then writes no failure
-exclusion. The staging loop has no staging-run cancellation writer; it ignores that run's eventual
-result.
+readiness is read at the run's end, as above. A member that is not ready then leaves as `not_ready`
+and writes no failure exclusion, and the other members take the run's outcome: a member that a
+failed target proves leaves as `own_failure`, and its head is excluded. The staging loop has no
+staging-run cancellation writer.
 [`StaleStackError`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go)
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
 unchanged head stays excluded.
