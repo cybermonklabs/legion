@@ -805,16 +805,12 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it. A non-empty subject asks for the record's topics that deliver a message published on
-// subject, by the rule of ListInterests, and the record then answers no topic where none does; an
-// older listener answers every topic whole.
+// purges it. The read asks for the record's topics that deliver a message published on subject,
+// by the rule of ListInterests, and the record then answers no topic where none does; an older
+// listener answers every topic whole.
 func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
-	query := ""
-	if subject != "" {
-		query = "?subject=" + url.QueryEscape(subject)
-	}
 	var interest listenerwire.InterestRow
-	refusal, err := c.get(ctx, "/v1/interests/"+url.PathEscape(sessionID), query, &interest)
+	refusal, err := c.get(ctx, "/v1/interests/"+url.PathEscape(sessionID), "?subject="+url.QueryEscape(subject), &interest)
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}

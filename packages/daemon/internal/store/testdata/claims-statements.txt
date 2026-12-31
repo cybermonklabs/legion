@@ -80,7 +80,10 @@ internal/store Store.ClaimOfProjectTx 1 token
 internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
+internal/store Store.ClearUnstartedTaskProcess 1 token
+internal/store Store.EndLostTaskSession 1 token
 internal/store Store.EveryShownIssueTx 1 project
+internal/store Store.FollowTaskSession 1 token
 internal/store Store.GrantClaim 1 issue
 internal/store Store.HasLegacySandboxClaims 1 live
 internal/store Store.HoldPodReplacement 1 token
