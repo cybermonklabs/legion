@@ -48,10 +48,10 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues",
   "/api/v1/issues/resolve",
   "/api/v1/issues/{key}/events",
-  "/api/v1/artifacts/{id}/events",
+  "/api/v2/artifacts/{id}/events",
   "/api/v1/events/log",
   "/api/v1/issues/{key}/comments",
-  "/api/v1/artifacts/{id}/comments",
+  "/api/v2/artifacts/{id}/comments",
   "/api/v1/comments/{id}",
   "/api/v1/issues/{key}/messages",
   "/api/v1/comments/{id}/history",
@@ -59,18 +59,14 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/messages/{id}",
   "/api/v1/messages/{id}",
   "/api/v1/issues/{key}/asks",
-  "/api/v1/artifacts/{id}/asks",
+  "/api/v2/artifacts/{id}/asks",
   "/api/v1/asks/{id}",
-  "/api/v1/issues/{key}/artifacts",
-  "/api/v1/issues/{key}/artifacts/{slug}",
-  "/api/v1/projects/{key}/artifacts",
-  "/api/v1/projects/{key}/artifacts/{slug}",
-  "/api/v1/agents/{session_id}/artifacts/{slug}",
-  "/api/v1/artifacts/{id}",
-  "/api/v1/artifacts/{id}/text",
-  "/api/v1/artifacts/{id}/versions/{number}",
-  "/api/v1/issues/{key}/artifacts/{slug}/blocks",
-  "/api/v1/projects/{key}/artifacts/{slug}/blocks",
+  "/api/v2/issues/{key}/artifacts",
+  "/api/v2/projects/{key}/artifacts",
+  "/api/v2/agents/{session_id}/artifacts",
+  "/api/v2/artifacts/{id}",
+  "/api/v2/artifacts/{id}/versions",
+  "/api/v2/artifacts/{id}/versions/{number}",
   "/api/v1/issues/{key}/results",
   "/api/v1/search",
   "/api/v1/search/results",
@@ -652,8 +648,8 @@ function answerFor(
       return params.id === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
       return params.id === ASK ? askRead(when) : undefined;
-    case "GET /api/v1/artifacts/{id}/text":
-      return documentText(when, query.get("blocks") === "true");
+    case "GET /api/v2/artifacts/{id}":
+      return documentText(when, query.get("include") === "text,blocks");
     case "GET /api/v1/issues/{key}/results":
       return results(when);
     case "GET /api/v1/search":
