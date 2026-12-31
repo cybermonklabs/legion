@@ -223,7 +223,10 @@ func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
 	owner, open, err := lockArtifactOwner(ctx, tx, st.room)
 	st.owner, st.issueClosed = owner, !open
 	st.gone = owner.Removed || owner.Retired
-	return err
+	if err != nil || owner.Removed {
+		return err
+	}
+	return store.ClaimDocument(tx, *store.OwnerOf(owner.IssueKey, &st.room), st.room)
 }
 
 func (st *settlement) settleLocked(ctx context.Context) settleOutcome {
