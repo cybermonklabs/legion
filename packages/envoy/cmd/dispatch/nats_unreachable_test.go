@@ -604,7 +604,7 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = []string{"delivery-events", "delivery-jobs"}
+var deliveryDurables = []string{"delivery-events"}
 
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()
