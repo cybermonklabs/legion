@@ -56,6 +56,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	SettleIssuesSynchronously   bool
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -247,6 +248,11 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+	if tour.SettleIssuesSynchronously {
+		if err := api.ServerDepsForTest(tour.Served).Docs.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+			t.Fatalf("settle the new issue %s: %v", issue.Key, err)
+		}
+	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
 }
