@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
+"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger].
+
+ci-required.py graph SHA, with GITHUB_WORKSPACE checked out at SHA, writes the Bazel graph of SHA's small tests of
+packages/dispatch to the file that LEGION_DISPATCH_GRAPH names, for selections whose comparison base is SHA."""
 
 import ast
 import json
@@ -8,6 +11,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -73,6 +77,11 @@ CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
 DISPATCH_WEB = 'packages/dispatch'
+# The selector takes the small tests of packages/dispatch that a change reaches from Bazel's graph of the comparison
+# base (dispatch_graph). Each row here names tests that read a tree in that graph. A row that the graph does not hold
+# fails .github/workflows/dispatch-graph.yaml on main and makes a selection take every small test of packages/dispatch
+# (broken_dispatch_rows), so a query that loses readers cannot select fewer tests. RELATED_TESTS names them against
+# removal. A row selects nothing.
 DISPATCH_TEST_INPUTS = {
     'bazel/sh': {'browser_cover_pod_test'},
     'packages/contracts': {
@@ -94,6 +103,9 @@ DISPATCH_TEST_INPUTS = {
     },
     'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
 }
+DISPATCH_GRAPH_VERSION = 1
+DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:*)) in '
+                        'let inputs = deps($tests) in ($inputs intersect //...:*) + buildfiles($inputs)')
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -259,7 +271,7 @@ def changed_inputs(base, head):
         if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
-    script_tests = set()
+    script_tests, dispatch_inputs = set(), set()
     entries = False
     build_changed = False
     notes_changed = False
@@ -267,11 +279,15 @@ def changed_inputs(base, head):
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
+        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        if (owner := next((parent for parent in parents if parent in before), None)) is not None:
+            # A new file can join a glob of its package, and a BUILD file changes each target of its package.
+            whole = boundary or status == 'A'
+            dispatch_inputs.add((owner, None if whole else path.removeprefix(owner + '/' if owner else '')))
         if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
             entries = True
             continue
-        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
@@ -310,7 +326,7 @@ def changed_inputs(base, head):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, script_tests)
+            entries, build_changed, notes_changed, dispatch_inputs, script_tests)
 
 
 def root_module(paths):
@@ -355,9 +371,6 @@ def related_targets(changed, definitions, script_tests):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
-                          if any(within(package, tree) for package in changed) for name in names}:
-        targets[DISPATCH_WEB] = dispatch_tests
     if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
         sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
                  'guards them.')
@@ -499,12 +512,114 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     return labels
 
 
-def base_tests(base, packages, related, extra_tests):
+def comparison_workspace(base):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
+    return workspace
+
+
+def base_tests(base, packages, related, extra_tests):
+    labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
+                          extra_tests=extra_tests)
     return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS)
+
+
+def dispatch_graph(base):
+    """Bazel's graph of the base's small tests of packages/dispatch: for each target of this repository in their
+    inputs, the targets that read it, and the .bzl files that their packages load. LEGION_DISPATCH_GRAPH names a
+    file that keeps it for the next selection on the same base."""
+    cache = os.environ.get('LEGION_DISPATCH_GRAPH')
+    if cache and os.path.isfile(cache):
+        with open(cache) as file:
+            graph = json.load(file)
+        if graph.get('version') == DISPATCH_GRAPH_VERSION and graph.get('base') == base:
+            print(f'Read the Bazel graph of the comparison base from {cache}', file=sys.stderr)
+            return graph
+    started = time.monotonic()
+    workspace = comparison_workspace(base)
+    rows = subprocess.check_output([
+        os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel', 'query',
+        '--package_path=%workspace%', '--nokeep_going', '--order_output=no', '--output=streamed_jsonproto',
+        '--proto:output_rule_attrs=', DISPATCH_GRAPH_QUERY,
+    ], cwd=workspace, text=True)
+    tests, targets, loads, readers = set(), set(), set(), {}
+    for row in rows.splitlines():
+        entry = json.loads(row)
+        if entry['type'] == 'RULE':
+            rule = entry['rule']
+            label = rule['name']
+            for name in rule.get('ruleInput', []):
+                if name.startswith('//'):
+                    readers.setdefault(name, set()).add(label)
+            if label.startswith(f'//{DISPATCH_WEB}:') and rule['ruleClass'].endswith('_test'):
+                tests.add(label)
+        elif entry['type'] == 'GENERATED_FILE':
+            label = entry['generatedFile']['name']
+            readers.setdefault(entry['generatedFile']['generatingRule'], set()).add(label)
+        elif entry['type'] == 'SOURCE_FILE':
+            label = entry['sourceFile']['name']
+            if label.endswith(('.bzl', '.scl')):
+                loads.add(label)
+        else:
+            continue
+        if label.startswith('//'):
+            targets.add(label)
+    if not tests:
+        sys.exit(f'Bazel named no small test of //{DISPATCH_WEB} in the comparison base')
+    graph = {'version': DISPATCH_GRAPH_VERSION, 'base': base, 'tests': sorted(tests), 'targets': sorted(targets),
+             'loads': sorted(loads & targets),
+             'readers': {name: sorted(labels) for name, labels in sorted(readers.items()) if name in targets}}
+    print(f'Read the Bazel graph of {len(tests)} small tests of //{DISPATCH_WEB} and {len(targets)} targets in '
+          f'{time.monotonic() - started:.0f} s', file=sys.stderr)
+    if cache:
+        os.makedirs(os.path.dirname(os.path.abspath(cache)), exist_ok=True)
+        with open(cache, 'w') as file:
+            json.dump(graph, file)
+    return graph
+
+
+def graph_readers(graph, starts):
+    found, queue = set(starts), list(starts)
+    while queue:
+        for reader in graph['readers'].get(queue.pop(), ()):
+            if reader not in found:
+                found.add(reader)
+                queue.append(reader)
+    return found.intersection(graph['tests'])
+
+
+def dispatch_readers(graph, inputs):
+    """The small tests of packages/dispatch that read a changed input. An input is a package and a file of it, or a
+    package and None where the change can alter each target of the package."""
+    if any(f'//{package}:{name}' in graph['loads'] for package, name in inputs if name):
+        return set(graph['tests'])
+    whole = {package for package, name in inputs if name is None}
+    starts = {f'//{package}:{name}' for package, name in inputs if name}
+    starts.update(label for label in graph['targets'] if label[2:].partition(':')[0] in whole)
+    return graph_readers(graph, starts)
+
+
+def broken_dispatch_rows(graph):
+    """Why the graph does not hold each row of DISPATCH_TEST_INPUTS, or None when it holds them all."""
+    broken = []
+    for tree, names in DISPATCH_TEST_INPUTS.items():
+        inputs = {label for label in graph['targets'] if within(label[2:].partition(':')[0], tree)}
+        if missing := sorted({f'//{DISPATCH_WEB}:{name}' for name in names} - graph_readers(graph, inputs)):
+            broken.append(f'Bazel\'s graph shows no input in //{tree} for {missing}, which DISPATCH_TEST_INPUTS says '
+                          'read it')
+    return '; '.join(broken) + ': the graph query or the table is wrong.' if broken else None
+
+
+def keep_dispatch_graph(base):
+    """.github/workflows/dispatch-graph.yaml keeps this graph of each push to main, so that a selection on that base
+    reads it rather than waiting about two minutes for Bazel to load it."""
+    if not os.environ.get('LEGION_DISPATCH_GRAPH'):
+        sys.exit('LEGION_DISPATCH_GRAPH names no file for the graph')
+    if not re.fullmatch('[0-9a-f]{40}', base):
+        sys.exit('Expected a full commit hash')
+    if broken := broken_dispatch_rows(dispatch_graph(base)):
+        sys.exit(broken)
 
 
 def check_demotions(missing, packages):
@@ -583,7 +698,7 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, script_tests) = changed_inputs(base, head)
+     notes_changed, dispatch_inputs, script_tests) = changed_inputs(base, head)
     related, previous, guarded = set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
@@ -594,6 +709,19 @@ def select(base, head, mode='required'):
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
         compared = related_targets(changed, old_tree, script_tests)
+        if DISPATCH_WEB in old_tree and DISPATCH_WEB not in changed and any(
+                not within(package, DISPATCH_WEB) for package, _ in dispatch_inputs):
+            graph = dispatch_graph(base)
+            # The base's table cannot be fixed by the pull request that runs it, so a row that the graph does not
+            # hold selects each small test here and fails .github/workflows/dispatch-graph.yaml on main instead.
+            if broken := broken_dispatch_rows(graph):
+                print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB}.', file=sys.stderr)
+                readers = set(graph['tests'])
+            else:
+                readers = dispatch_readers(graph, dispatch_inputs)
+                print(f'Small tests of //{DISPATCH_WEB} that read a changed file: {len(readers)}', file=sys.stderr)
+            related |= readers
+            compared |= readers
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
@@ -633,6 +761,9 @@ def select(base, head, mode='required'):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
+    if len(sys.argv) == 3 and sys.argv[1] == 'graph':
+        keep_dispatch_graph(sys.argv[2])
+    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
         sys.exit(__doc__)
-    select(*sys.argv[1:])
+    else:
+        select(*sys.argv[1:])

@@ -627,12 +627,22 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
+      # .github/workflows/dispatch-graph.yaml keeps the Bazel graph of the small tests of packages/dispatch at
+      # each main commit. The required selection reads the graph of its comparison base from here, or asks Bazel.
+      - name: Restore the graph of the comparison base's small Dispatch tests
+        if: env.LEGION_PACKAGE_TESTS == 'required'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: dispatch-graph-${{ env.LEGION_BASE_SHA }}
+
       - name: Select affected targets with bazel-diff
         id: affected
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         env:
+          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
           # The plan's decision when this run has one, so every job of the run selects the same tests.
           LEGION_BUILD_SERVICE: ${{ env.LEGION_RUN_BUILD_SERVICE == 'true' || env.LEGION_RUN_BUILD_SERVICE == '' && secrets.BUILD_SERVICE != '' }}
         run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
