@@ -15,10 +15,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func callerFragmentOf(mounts ...callerMountAnswers) callerAnswers {
-	return callerAnswers{BaseCommit: strings.Repeat("a1", 20), Command: callerCaptureCommand(""), Callers: callerEntries()[:1], Mounts: mounts}
+	return callerAnswers{BaseCommit: strings.Repeat("a1", 20), Command: callerCaptureCommand(""), Mounts: mounts}
 }
 
 func callerRefusedMount(pattern string) callerMountAnswers {
@@ -109,6 +110,32 @@ func TestTwoCallerFragmentsMayNotHoldOneMount(t *testing.T) {
 	}
 }
 
+func TestAMountStandsInTheFileOfItsModule(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		module, file string
+		misplaced    bool
+	}{
+		{"asks", "asks", false},
+		{"asks", "posts", true},
+		{"asks", core.ModuleAPI, true},
+		{core.ModuleAPI, core.ModuleAPI, false},
+		{core.ModuleAPI, "posts", false},
+		{core.ModuleAPI, callerFrozenFile, true},
+		{core.ModuleV1Legacy, callerFrozenFile, false},
+		{core.ModuleV1Legacy, "posts", true},
+	} {
+		held := callerRefusedMount("/api/v2/asks")
+		mount := callerMount{method: held.Method, pattern: held.Pattern}
+		mount.route.Ref.Module = row.module
+		path := row.file + ".json"
+		misplaced := callerRecording{{path, callerFragmentOf(held)}}.misplaced([]callerMount{mount})
+		if row.misplaced != (len(misplaced) == 1) || row.misplaced && !strings.HasPrefix(misplaced[0], path+" holds "+held.mounted().String()) {
+			t.Errorf("a route of module %s in %s is misplaced as %q, want %t", row.module, path, misplaced, row.misplaced)
+		}
+	}
+}
+
 func TestCallerFragmentsNeedNotComeFromOneCapture(t *testing.T) {
 	t.Parallel()
 	asks, checks, posts := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v2/checks"), callerRefusedMount("/api/v2/comments")
@@ -117,7 +144,6 @@ func TestCallerFragmentsNeedNotComeFromOneCapture(t *testing.T) {
 	module.BaseCommit, module.Command = strings.Repeat("b2", 20), callerCaptureCommand("checks")
 	moved.BaseCommit = strings.Repeat("c3", 20)
 	moved.Command = strings.Replace(callerCaptureCommand("posts"), callerCapturePackage, "./internal/dispatch/api/another/", 1)
-	moved.Callers = append(moved.Callers, callerEntry{ID: "retired", What: "a caller the test no longer sends"})
 	recording, err := callerRecordingOf(callerFragmentFolder(t, map[string]callerAnswers{
 		"asks.json": callerFragmentOf(asks), "checks.json": module, "posts.json": moved,
 	}))
@@ -156,11 +182,7 @@ func TestACallerFragmentThatNamesNoCaptureIsRefused(t *testing.T) {
 			fragment.Command = strings.TrimSuffix(fragment.Command, callerCaptureFlag)
 		}},
 		{"the capture of another module", func(fragment *callerAnswers) { fragment.Command = callerCaptureCommand("asks") }},
-		{"an answered caller it does not describe", func(fragment *callerAnswers) { fragment.Callers = nil }},
-		{"an answered caller described another way", func(fragment *callerAnswers) { fragment.Callers[0].What = "another credential" }},
-		{"a caller described twice", func(fragment *callerAnswers) { fragment.Callers = slices.Repeat(fragment.Callers, 2) }},
 		{"an answer to a caller the test does not send", func(fragment *callerAnswers) {
-			fragment.Callers = append(fragment.Callers, callerEntry{ID: "retired", What: "a caller the test no longer sends"})
 			fragment.Mounts[0].Answers["retired"] = "401"
 		}},
 	} {
@@ -270,9 +292,9 @@ func TestACaptureKeepsEachMountInItsFileAndRefusesOneNoFileHolds(t *testing.T) {
 }
 
 func TestACaptureNamesTheCommitOfItsOwnCheckout(t *testing.T) {
-	other, otherGit := apitest.ResultGitFixture(t)
+	other, otherGit := apitest.GitFixture(t)
 	otherGit("commit", "-q", "--allow-empty", "-m", "another repository")
-	checkout, git := apitest.ResultGitFixture(t)
+	checkout, git := apitest.GitFixture(t)
 	write := func(path, content string) {
 		t.Helper()
 		path = filepath.Join(checkout, filepath.FromSlash(path))
