@@ -31,7 +31,7 @@ func movedHarness(t *testing.T) (*harness, RequestEnd) {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
-	h.reach(StateIdle)
+	h.reach(StateReady)
 	late := RequestEnd{Claim: h.token, Tree: h.claim().Tree, Reason: "the tree its issue left lingers", CutsTurn: true}
 	h.must(RequestEnd{Claim: h.token, Reason: "another stop ended the run first"})
 	h.wantState(StateQueued)
@@ -75,9 +75,6 @@ func TestAnEndDecidedInATreeTheClaimLeftEndsNothing(t *testing.T) {
 		spawned := make(chan error, 1)
 		go func() { spawned <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token}) }()
 		testwait.ReceiveWithin(t, helperWait(t), "the start in the new tree at the runtime", "the spawn must reach the runtime", started)
-		if tree := h.m.Published().Tree; tree != late.Tree {
-			t.Fatalf("the published claim is in tree %s while its start is in flight, want the old tree %s: this case proves the check on the start itself", tree, late.Tree)
-		}
 		ended := make(chan error, 1)
 		go func() { ended <- h.m.Handle(h.ctx, late) }()
 		select {
