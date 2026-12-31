@@ -759,6 +759,27 @@ test.each(["drops the prompt", "keeps the prompt"] as const)(
   },
 )
 
+test.each([
+  "an Escape in the session before",
+  "the end that the plugin gives a foreign turn",
+] as const)("%s holds no message back", async (end) => {
+  const { frame, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  if (end === "the end that the plugin gives a foreign turn") writer.abortsTurn()
+  await writer.turnEnded("turn", "aborted")
+  if (end === "an Escape in the session before") writer.sessionEnded()
+  const words = "Ship it."
+  const first = frame("evt-1", "m1", words)
+  await settled()
+  refuseRow(words)
+  submits[0]?.answer({ drop: "its row was refused" })
+  expect(await first).toEqual({ as: "prompt", waits: true })
+
+  void frame("evt-1", "m1", words)
+  await settled()
+  expect(submits.map(({ args }) => args.text)).toEqual([words, words])
+})
+
 test("a message held since an Escape starts no turn when it comes again", async () => {
   const { appends, frame, stop, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
