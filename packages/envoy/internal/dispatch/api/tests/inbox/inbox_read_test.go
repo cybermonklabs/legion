@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,8 +110,16 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	apitest.SessionComment(t, handler, "/api/v1/issues/"+seed.SecondIssue+"/comments",
 		map[string]any{"body": "One more thing.", "reply_to": later})
 
+	markAll := func() int {
+		t.Helper()
+		response := apitest.PostInboxRead(t, handler, "alice", map[string]any{"read_through": cutoff.UTC().Format(time.RFC3339Nano)})
+		if response.Code != http.StatusOK {
+			t.Fatalf("mark all read through %s: status=%d body=%s", cutoff, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[inbox.InboxReadResponseForTest](t, response).Marked
+	}
 	agentStates := apitest.CountEvents(t, database, "user_agent_state.updated")
-	if marked := apitest.MarkedThrough(t, handler, "alice", cutoff, nil); marked != 5 {
+	if marked := markAll(); marked != 5 {
 		t.Fatalf("marked = %d, want the four Reply threads and the Agent thread", marked)
 	}
 	if left := apitest.UnreadThreads(t, handler, "alice"); !slices.Equal(left, []string{later}) {
@@ -147,7 +156,7 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("%d user_agent_state.updated events, want one for the session it touched", got-agentStates)
 	}
 
-	if marked := apitest.MarkedThrough(t, handler, "alice", cutoff, nil); marked != 0 {
+	if marked := markAll(); marked != 0 {
 		t.Fatalf("the second mark-all marked %d, want 0", marked)
 	}
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
@@ -613,7 +622,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.Done)
 	var ends []apitest.StatementTraceEvent
 	for _, event := range trace.Recorded() {
-		if event.Ended && event.Sql == api.InboxReadLockThreadsForTest {
+		if event.Ended && event.Sql == inbox.InboxReadLockThreadsForTest {
 			ends = append(ends, event)
 		}
 	}

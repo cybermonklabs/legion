@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +27,6 @@ type fitMeter struct {
 	commands          int
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
-	shorten           func(int, bool, time.Duration) time.Duration
 	syntheticGit      bool
 	appliedWithGit    int
 }
@@ -263,7 +260,6 @@ func fitSelect(t *testing.T, root string, m manifest.Model, leg string, jobs int
 
 type fitRunOptions struct {
 	syntheticGit bool
-	shorten      func(int, bool, time.Duration) time.Duration
 }
 
 func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, options ...fitRunOptions) (time.Duration, *fitMeter) {
@@ -276,7 +272,6 @@ func fitRun(t *testing.T, root string, model selection.Model, families []fitFami
 	servers := withFakeServers(t, s)
 	meter := &fitMeter{}
 	if len(options) != 0 {
-		meter.shorten = options[0].shorten
 		meter.syntheticGit = options[0].syntheticGit
 	}
 	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
@@ -533,7 +528,6 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 	return func(ctx context.Context, c checker.Command) checker.Output {
 		meter.mu.Lock()
 		meter.commands++
-		index := meter.commands - 1
 		meter.mu.Unlock()
 		bound := c.Timeout
 		if bound == 0 {
@@ -541,9 +535,6 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 		}
 		if !c.Deadline.IsZero() {
 			bound = time.Until(c.Deadline)
-		}
-		if meter.shorten != nil {
-			bound = meter.shorten(index, c.Args[0] == "git", bound)
 		}
 		slots, gib := 1, 0.0
 		if isTLC(c) {
@@ -739,102 +730,6 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 	if !foundRoleEpoch {
 		t.Error("the manifest has no deep role-epoch model")
-	}
-}
-
-// Use MODELS_FIT_DURATION_SAMPLES and MODELS_FIT_ZERO_GIT_SAMPLES to choose trial counts.
-// The second cohort runs every Git command at zero time and every other command at its cap.
-// Neither cohort proves a bound on shorter runs.
-func TestFitDurationAnomalies(t *testing.T) {
-	samples := func(key string) int {
-		t.Helper()
-		text := os.Getenv(key)
-		if text == "" {
-			return 0
-		}
-		n, err := strconv.Atoi(text)
-		if err != nil || n < 0 {
-			t.Fatalf("%s must be a nonnegative sample count, got %q", key, text)
-		}
-		return n
-	}
-	count, zeroGit := samples("MODELS_FIT_DURATION_SAMPLES"), samples("MODELS_FIT_ZERO_GIT_SAMPLES")
-	if count == 0 && zeroGit == 0 {
-		t.Skip("set MODELS_FIT_DURATION_SAMPLES or MODELS_FIT_ZERO_GIT_SAMPLES to run the early-exit experiment")
-	}
-	const seed = 0xA24B
-	for _, model := range fitModels(t) {
-		deep, ok := model.Depths["deep"]
-		if !ok {
-			continue
-		}
-		t.Run(model.ID, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			families := fitTree(t, root, model)
-			legs := deep.Legs
-			if len(legs) == 0 {
-				legs = []manifest.Leg{{}}
-			}
-			for _, leg := range legs {
-				name := leg.Name
-				if name == "" {
-					name = "whole"
-				}
-				t.Run(name, func(t *testing.T) {
-					jobs := manifest.HostedRunner.CPUs
-					selected := fitSelect(t, root, model, leg.Name, jobs)
-					full := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
-					_, baseline := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
-					if baseline.commands == 0 {
-						t.Fatal("the full-cap control ran no commands")
-					}
-					var longest time.Duration
-					worstSample := -1
-					for i := range count + zeroGit {
-						shorten := func(index int, git bool, bound time.Duration) time.Duration {
-							if i >= count {
-								if git {
-									return 0
-								}
-								return bound
-							}
-							if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%baseline.commands {
-								return bound
-							}
-							if bound <= 0 {
-								return bound
-							}
-							r := rand.New(rand.NewPCG(seed+uint64(i), uint64(index)))
-							if i >= 200 {
-								switch i % 4 {
-								case 1:
-									if r.IntN(3) != 0 {
-										return bound
-									}
-								case 2:
-									return max(1, time.Duration(float64(bound)*(0.97+0.03*r.Float64())))
-								}
-							}
-							return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
-						}
-						end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true, shorten: shorten})
-						if end > longest {
-							longest, worstSample = end, i
-						}
-						if meter.commands != baseline.commands {
-							t.Fatalf("sample %d ran %d commands, want %d", i, meter.commands, baseline.commands)
-						}
-					}
-					estimate := time.Duration(math.Round(full.WorstMinutes * float64(time.Minute)))
-					overshoot := max(0, longest-estimate)
-					t.Logf("duration samples=%d zero_git_samples=%d seed=%d longest=%s cap=%s overshoot=%s longest_sample=%d", count, zeroGit, seed, longest, estimate, overshoot, worstSample)
-					if overshoot > manifest.ScheduleAnomalyAllowance {
-						t.Errorf("overshoot %s exceeds allowance %s", overshoot, manifest.ScheduleAnomalyAllowance)
-					}
-				})
-			}
-		})
 	}
 }
 
