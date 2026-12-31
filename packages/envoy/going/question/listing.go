@@ -396,7 +396,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(false)}, "open")
 			l.query.Set("open", "true")
 		case "done":
-			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(true)}, "closed")
+			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(true)}, statusWords("done"))
 			l.query.Set("closed_from", everSince)
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "status", Is: new(going.Operand(status))}, statusWords(status))
@@ -468,7 +468,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		verb := "made"
 		if timeField == "closed_at" {
 			verb = "closed"
-			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" })
+			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" || said == statusWords("done") })
 			l.query.Set("closed_from", s.since.Format(time.RFC3339))
 			l.query.Set("closed_to", s.before.Format(time.RFC3339))
 		} else {
@@ -488,7 +488,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		subject += " of " + scope
 		titled += " of " + scope
 	}
-	saysClosed := group.field == "closed_at" && (slices.Contains(words, "closed") || strings.Contains(noun, " closed "))
+	saysClosed := group.field == "closed_at" && (slices.Contains(words, "closed") || slices.Contains(words, statusWords("done")) || strings.Contains(noun, " closed "))
 	if group.held != "" && !saysClosed {
 		subject += " " + group.held
 		l.countable = false
@@ -645,11 +645,21 @@ func askColumns(rows []map[string]any) []string {
 }
 
 // countFact says how many items the answer is about. It gives a number only when the server
-// counted it: the list read was whole, or a count read of the same filters answers it.
+// counted it: the list read was whole, or a count read of the same filters answers it. Where the
+// question's filters keep some of a whole read, it gives the whole too, or says that they keep all.
 func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 	if l.source.whole && (matched > 0 || !l.countable) {
 		a.keepCount(l.described[0], matched)
-		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], matched))
+		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched)
+		if whole := len(l.rows); len(l.filters()) > 0 && l.source.of != "" {
+			switch {
+			case matched < whole:
+				fact += fmt.Sprintf(" That is %d of the %d %s in all: give both numbers.", matched, whole, l.source.of)
+			case matched == whole:
+				fact += fmt.Sprintf(" That is every one of the %d %s: say so.", whole, l.source.of)
+			}
+		}
+		a.facts = append(a.facts, fact)
 		return nil
 	}
 	if l.countable {

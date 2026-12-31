@@ -205,3 +205,11 @@ func TestAPlantedSentenceGoesOnlyWhenTheDecisionModelIsSureItGivesTheClaimAsTrue
 		}
 	}
 }
+
+func TestAnIssueThatNoRouteNamesASessionSaysSo(t *testing.T) {
+	run := ferryRun("Nobody is on [FERRY-7](1).")
+	ask(t, run, "is anyone looking at FERRY-7")
+	if !strings.Contains(run.inputs[0], "route: none, so no agent session gets its events") {
+		t.Errorf("the writer is not told that no route names a session:\n%.900s", run.inputs[0])
+	}
+}
