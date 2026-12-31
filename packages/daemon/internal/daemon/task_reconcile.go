@@ -1386,7 +1386,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
 	event := intake.DispatchEventID(hint.Event)
-	var targets, walked, joined []string
+	var targets, walked, joined, closedBelow []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
 	var existing provenHold
@@ -1413,7 +1413,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if stop {
 		if fact.ExplicitStop {
 			targets = []string{hint.Issue}
-		} else if targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move); err != nil {
+		} else if targets, walked, joined, closedBelow, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move); err != nil {
 			return false, err
 		}
 		stoppedSources = make(map[string][]string, len(targets))
@@ -1557,6 +1557,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+		if move > 0 {
+			applyCtx = workflow.WithStopWalkMembership(applyCtx, hint.Issue, walked)
+		}
+		// The walk passes through each descendant Dispatch shows closed, and the stop leaves it as it
+		// stands, whatever this daemon's record of it still reads before it reads the close (R36).
+		applyCtx = workflow.WithStopWalkClosed(applyCtx, hint.Issue, closedBelow)
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
 		// No task binds the child. Admission holds the parent for a child it did not declare only where
@@ -1943,14 +1949,15 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // icebox or triage), to reach the open ones beneath it, as the local walk and Dispatch's fan-out do,
 // but marks neither: a closed child has nothing a stop holds, and a mark on it would refuse its
 // managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
-// stop, since a new mark would change how it can resume.
-func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
+// stop, since a new mark would change how it can resume. closed names the closed ones, which the
+// workflow's stop leaves as they stand however stale this daemon's record of them is.
+func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined, closed []string, err error) {
 	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issues this daemon records beneath "+source,
 		func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			return recordedBeneath(ctx, tx, q.work.dispatchProject, source)
 		})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
 }
