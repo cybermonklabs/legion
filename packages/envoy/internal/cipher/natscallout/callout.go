@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -500,7 +501,7 @@ func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Ti
 		}
 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
 	}
-	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0

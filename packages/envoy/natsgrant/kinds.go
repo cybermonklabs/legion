@@ -11,6 +11,7 @@ import "github.com/sjawhar/envoy/natscred"
 // path routes, the hub refuses its client, and the declaration places none.
 const (
 	KindDispatch          = "dispatch"
+	KindDispatchListener  = "dispatch-listener"
 	KindListener          = "listener"
 	KindWebhookListener   = "webhook-listener"
 	KindIntakeReceiver    = "intake-receiver"

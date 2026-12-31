@@ -601,11 +601,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	}
 	checked := send.holder
 	resolved := first
-	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
+	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
 	if vouched != nil {
 		past.keep.Since = arrived
 	}
-	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, item.Topic)
+	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {

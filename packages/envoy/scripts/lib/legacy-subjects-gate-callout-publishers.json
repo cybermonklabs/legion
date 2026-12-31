@@ -11,6 +11,7 @@
     "consumer-drill": false,
     "daemon": false,
     "dispatch": true,
+    "dispatch-listener": true,
     "edge-listener": true,
     "intake-receiver": false,
     "jsread": false,

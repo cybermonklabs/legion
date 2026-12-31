@@ -48,7 +48,9 @@ export const ENVOY_ROLE_CALL_VERBS = [
   "release",
 ] as const;
 export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
-export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
+export const ENVOY_ROLE_HOLDERS_VERB = "holders" as const;
+export const ENVOY_ROLE_HOLDERS_PREFIX =
+  `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_HOLDERS_VERB}.dispatch.` as const;
 export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;

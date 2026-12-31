@@ -32,6 +32,7 @@
 # TYPE envoy_listener_reports_dropped_total counter
 # TYPE envoy_listener_requests_total counter
 # TYPE envoy_listener_role_pass_subscribed gauge
+# TYPE envoy_listener_role_question_subscribed gauge
 # TYPE envoy_listener_start_time_seconds gauge
 # TYPE envoy_listener_wakes_without_project_total counter
 # TYPE envoy_messages_naked_total counter
