@@ -1440,7 +1440,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor, hint.Revision)
 		} else if resumeStopped {
 			issue, _ := settled.(intake.DispatchIssue)
-			if asked && !issue.PersonAskedOwnStatus() && issue.Requester != claim.RoleController {
+			if asked && (!issue.PersonAskedOwnStatus() || issue.Status != "todo") {
 				return nil
 			}
 			var current *record.Issue
