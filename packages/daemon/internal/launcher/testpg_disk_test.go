@@ -70,7 +70,7 @@ func newStoppedPGDiskRig(t *testing.T) *pgDiskRig {
 	if err != nil {
 		t.Fatalf("id -un: %v", err)
 	}
-	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, pgDiskSocketDirName(), ".s.PGSQL.65535.lock"))
+	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, "sockets", ".s.PGSQL.65535.lock"))
 	r := &pgDiskRig{
 		cfg:       Config{RolesDir: filepath.Join(root, "roles"), TestPostgres: true, TestPostgresDisk: true},
 		superuser: strings.TrimSpace(string(superuser)),
@@ -122,7 +122,7 @@ func (r *pgDiskRig) unpackCluster(t *testing.T, dir string) {
 	if out, err := exec.Command("tar", "--no-same-owner", "-C", dir, "-xf", cluster).CombinedOutput(); err != nil {
 		t.Fatalf("unpack the cluster Bazel built, %s (%s): %v: %s", cluster, pgDiskClusterVariable, err, out)
 	}
-	admit := exec.Command(filepath.Join(r.bin, "postgres"), "--single", "-D", filepath.Join(dir, pgDiskDataDirName()),
+	admit := exec.Command(filepath.Join(r.bin, "postgres"), "--single", "-D", filepath.Join(dir, "data"),
 		"-c", "exit_on_error=on", "-c", "fsync=off", "-c", "dynamic_shared_memory_type=mmap", "postgres")
 	admit.Env = mergeEnv(os.Environ(), r.cfg.testPG.env)
 	admit.Stdin = strings.NewReader(fmt.Sprintf(`do $$begin if not exists (select from pg_roles where rolname = '%[1]s') then create role "%[1]s" superuser login; end if; end$$
@@ -157,7 +157,7 @@ const pgDiskInitdbRefuses = "the stand-in initdb refuses"
 
 func (r *pgDiskRig) initdbTakes(t *testing.T, cluster string) {
 	t.Helper()
-	data := filepath.Join(cluster, pgDiskDataDirName())
+	data := filepath.Join(cluster, "data")
 	if !pgDiskExists(t, data) {
 		return
 	}
@@ -204,13 +204,13 @@ func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string 
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	var said strings.Builder
-	check, err := procgroup.StartFresh(func() *exec.Cmd {
+	check, _, err := procgroup.StartFresh(func() *exec.Cmd {
 		check := exec.CommandContext(ctx, script, "check")
 		procgroup.Configure(check)
 		check.Env = mergeEnv(os.Environ(), env)
 		check.Stdout, check.Stderr = &said, &said
 		return check
-	}, func(check *exec.Cmd) error { return check.Start() }, func(err error) {
+	}, procgroup.NoReaper, func(err error) {
 		t.Logf("%s check: %v", testPGProgram, err)
 	})
 	if err == nil {
@@ -417,51 +417,9 @@ printf 'notice\n' >&2
 	}
 }
 
-func TestPGDiskRigPSQLRunsAClosedInitialConnectionAgainAndLogsEachAttempt(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	calls, said, program := filepath.Join(dir, "calls"), filepath.Join(dir, "said"), filepath.Join(dir, "psql")
-	diagnostic := scriptPGClosed + "\n\tThis probably means the server terminated abnormally\n"
-	if err := os.WriteFile(said, []byte(diagnostic), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script := fmt.Sprintf(`#!/bin/sh
-set -eu
-printf 'called\n' >> %q
-if [ "$(wc -l < %q)" -eq 1 ]; then cat %q >&2; exit 2; fi
-printf ' answer \n'
-printf 'NOTICE:  a notice\n' >&2
-`, calls, calls, said)
-	if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r := &pgDiskRig{log: &lockedBuffer{}, psqlPath: program}
-	out, err := r.psql("select 1")
-	want := diagnostic + fmt.Sprintf(pgDiskPSQLRetryFormat, scriptPGClosed, 2, pgDiskPSQLAttempts()) + "NOTICE:  a notice\n"
-	if err != nil || out != "answer" || r.log.String() != want {
-		t.Errorf("the rig's psql returned %q, %v and logged %q, want the answer alone and the log %q", out, err, r.log.String(), want)
-	}
-}
+func (r *pgDiskRig) sockets() string { return filepath.Join(r.dir, "sockets") }
 
-func (r *pgDiskRig) sockets() string { return filepath.Join(r.dir, pgDiskSocketDirName()) }
-
-func (r *pgDiskRig) data() string { return filepath.Join(r.dir, pgDiskDataDirName()) }
-
-var pgDiskDataDirName = sync.OnceValue(func() string {
-	name, err := scriptPGAssignment(pgDiskScriptPath(), "data_name")
-	if err != nil {
-		panic(err.Error())
-	}
-	return name
-})
-
-var pgDiskSocketDirName = sync.OnceValue(func() string {
-	name, err := scriptPGAssignment(pgDiskScriptPath(), "socket_dir_name")
-	if err != nil {
-		panic(err.Error())
-	}
-	return name
-})
+func (r *pgDiskRig) data() string { return filepath.Join(r.dir, "data") }
 
 var pgDiskProbeAttempts = sync.OnceValue(func() int {
 	limit, err := scriptPGDeclaredLimit(pgDiskScriptPath(), "probe_tries")
@@ -613,38 +571,41 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	t.Parallel()
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
-	r.cfg.testPG.env = append(r.cfg.testPG.env, pgDiskListTimeoutVariable+"=1s")
-	args := append([]string{"-X", "-w"}, r.superuserSocket()...)
-	args = append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")
-	holderCtx, cancel := context.WithCancel(t.Context())
-	holderOut := &lockedBuffer{}
-	done := make(chan struct{})
-	var holderStderr strings.Builder
-	var holderErr error
-	go func() {
-		defer close(done)
-		holderErr = runPGDiskPSQL(holderCtx, "psql", holderOut, io.MultiWriter(r.log, &holderStderr), args...)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	if !testwait.Holds(30*time.Second, 10*time.Millisecond, func() bool {
-		select {
-		case <-done:
-			return true
-		default:
-			return strings.Contains(holderOut.String(), "\nLOCK TABLE\n")
+	psql, err := exec.LookPath("psql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	delayed := filepath.Join(dir, "list-delayed")
+	const script = `#!/bin/bash
+set -eu
+args=("$@")
+last=$((${#args[@]} - 1))
+if (( last > 0 )) && [[ ${args[last-1]} == -c && ${args[last]} == *'pg_database_size('* ]]; then
+	: > "$TESTPG_DELAYED_LIST"
+	args[last]="select pg_sleep(2); ${args[last]}"
+fi
+exec "$TESTPG_REAL_PSQL" "${args[@]}"
+`
+	if err := testexec.WriteFile(filepath.Join(dir, "psql"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	for _, entry := range r.cfg.testPG.env {
+		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
+			path = value
 		}
-	}) {
-		t.Fatalf("the superuser's psql had not locked pg_proc after 30 s: %s\n%s", holderOut, r.log)
 	}
-	select {
-	case <-done:
-		t.Fatalf("the superuser's psql ended before it could hold pg_proc: %v: %s\n%s", holderErr, holderStderr.String(), holderOut)
-	default:
-	}
+	r.cfg.testPG.env = mergeEnv(r.cfg.testPG.env, []string{
+		pgDiskListTimeoutVariable + "=1s",
+		"PATH=" + dir + string(os.PathListSeparator) + path,
+		"TESTPG_REAL_PSQL=" + psql,
+		"TESTPG_DELAYED_LIST=" + delayed,
+	})
 	r.check(pgDiskUnder)
+	if _, err := os.Stat(delayed); err != nil {
+		t.Fatalf("the reset did not run the delayed database list: %v\n%s", err, r.log)
+	}
 	line := r.assertReset(t)
 	if want := "; the server answered but the list of its databases failed, so it read none"; !strings.HasSuffix(line, want) {
 		t.Errorf("the reset line %q, of a list its time limit cut, does not end %q", line, want)
@@ -773,7 +734,28 @@ func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
 
 func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 	t.Parallel()
+	newPGDiskRig(t).assertMovesNothingAProcessStillHolds(t)
+}
+
+func TestPGDiskAResetMovesNothingAProcessStillHoldsWhenFindDiesHalfWay(t *testing.T) {
+	t.Parallel()
 	r := newPGDiskRig(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "find"), []byte("#!/bin/sh\nprintf '/proc/%s %s\\n' \"$$\" /\nkill -KILL \"$$\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	for _, pair := range r.cfg.testPG.env {
+		if value, ok := strings.CutPrefix(pair, "PATH="); ok {
+			path = value
+		}
+	}
+	r.cfg.testPG.env = append(r.cfg.testPG.env, "PATH="+bin+string(os.PathListSeparator)+path)
+	r.assertMovesNothingAProcessStillHolds(t)
+}
+
+func (r *pgDiskRig) assertMovesNothingAProcessStillHolds(t *testing.T) {
+	t.Helper()
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	data := r.data()
 	holder := exec.Command("sleep", "600")
@@ -822,6 +804,31 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	r.check(pgDiskUnder)
 	if log := r.log.String(); strings.Contains(log, "still runs in") {
 		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
+	}
+	r.assertReset(t)
+}
+
+func TestPGDiskAResetGoesOnBesideAProcessWhoseDirectoryNamesTheDataDirectoryOnALineOfItsOwn(t *testing.T) {
+	t.Parallel()
+	requireUserNamespaces(t)
+	r := newPGDiskRig(t)
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	data, err := filepath.EvalSymlinks(r.data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := fmt.Sprintf("%s/a\n/proc/1 %s\n/proc/%d %s", t.TempDir(), data, os.Getpid(), data)
+	if err := os.MkdirAll(named, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if named, err = filepath.EvalSymlinks(named); err != nil {
+		t.Fatal(err)
+	}
+	_, release := pgDiskForeignHolder(t, named, `cd "$1" && exec sleep 600`)
+	defer release()
+	r.check(pgDiskUnder)
+	if log := r.log.String(); strings.Contains(log, "still runs in") {
+		t.Errorf("the reset waited for a process whose directory's name holds new lines, /proc/1 and %s:\n%s", data, log)
 	}
 	r.assertReset(t)
 }
@@ -892,11 +899,16 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pgDiskForeignHolder(t, data, `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`)
+}
+
+func pgDiskForeignHolder(t *testing.T, dir, script string) (pid int, release func()) {
+	t.Helper()
 	own, err := os.Readlink("/proc/self/ns/mnt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder := exec.Command("unshare", "-Urm", "sh", "-c", `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`, "_", data)
+	holder := exec.Command("unshare", "-Urm", "sh", "-c", script, "_", dir)
 	holderLog := &lockedBuffer{}
 	holder.Stdout, holder.Stderr = holderLog, holderLog
 	release = pgDiskHolder(t, holder)
@@ -906,10 +918,10 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 		cwd, cwdErr := os.Readlink(proc + "/cwd")
 		mnt, mntErr := os.Readlink(proc + "/ns/mnt")
 		read = fmt.Sprintf("cwd %q (%v), ns/mnt %q (%v)", cwd, cwdErr, mnt, mntErr)
-		return cwdErr == nil && mntErr == nil && cwd == data && mnt != own
+		return cwdErr == nil && mntErr == nil && cwd == dir && mnt != own
 	}) {
 		release()
-		t.Fatalf("the process in a mount namespace of its own never read as working in %s from a namespace other than the test's %s: it read %s; its output: %s", data, own, read, holderLog)
+		t.Fatalf("the process in a mount namespace of its own never read as working in %q from a namespace other than the test's %s: it read %s; its output: %s", dir, own, read, holderLog)
 	}
 	return holder.Process.Pid, release
 }
@@ -1113,7 +1125,7 @@ func TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyClu
 		t.Errorf("the check returned %s after its reset's bound of %s had passed, want it within 10s", took, testPGResetBound)
 	}
 	r.cfg.testPG.clock = nil
-	if cut := (&TestPGTimeout{Command: resetRun(0, 0).command, Bound: testPGResetBound}).Error(); !strings.Contains(r.log.String(), cut) {
+	if cut := (&testPGTimeout{command: resetRun(0, 0).command, bound: testPGResetBound}).Error(); !strings.Contains(r.log.String(), cut) {
 		t.Fatalf("the check's log does not say %q\n%s", cut, r.log)
 	}
 	var left map[int]string
@@ -1297,7 +1309,7 @@ func pgDiskCompetitor(t *testing.T, script string, env []string, cluster string)
 		if err := probe.Close(); err != nil {
 			t.Fatal(err)
 		}
-		dir := testtmp.Dir(t, filepath.Join(pgDiskSocketDirName(), ".s.PGSQL.65535.lock"))
+		dir := testtmp.Dir(t, filepath.Join("sockets", ".s.PGSQL.65535.lock"))
 		dsn := fmt.Sprintf("postgres://legion_test@127.0.0.1:%d/legion_test?sslmode=disable", port)
 		run := func(command string) error {
 			cmd := exec.Command(script, command)
@@ -1308,7 +1320,7 @@ func pgDiskCompetitor(t *testing.T, script string, env []string, cluster string)
 			return nil
 		}
 		stop := func() error {
-			pid := filepath.Join(dir, pgDiskDataDirName(), "postmaster.pid")
+			pid := filepath.Join(dir, "data", "postmaster.pid")
 			if _, err := os.Stat(pid); errors.Is(err, os.ErrNotExist) {
 				return nil
 			} else if err != nil {
@@ -1346,7 +1358,7 @@ func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
 		{"postgres://legion_test@/legion_test?host=<sockets>&hostaddr=10.0.0.1", "names hostaddr in its query"},
 	} {
 		dir := t.TempDir()
-		dsn := strings.ReplaceAll(tc.dsn, "<sockets>", url.QueryEscape(filepath.Join(dir, pgDiskSocketDirName())))
+		dsn := strings.ReplaceAll(tc.dsn, "<sockets>", url.QueryEscape(filepath.Join(dir, "sockets")))
 		for _, command := range []string{"ensure", "reset"} {
 			cmd := exec.Command(script, command)
 			cmd.Env = append(os.Environ(), TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+filepath.Join(dir, "server.log"))

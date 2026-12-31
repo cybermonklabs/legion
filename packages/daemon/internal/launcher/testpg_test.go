@@ -183,8 +183,8 @@ func TestATestDatabaseRunThatHangsIsBounded(t *testing.T) {
 	cfg := Config{RolesDir: t.TempDir(), TestPostgres: true, testPG: testPGConfig{program: program, bound: 200 * time.Millisecond}}
 	started := time.Now()
 	err := runTestPG(context.Background(), cfg, &roleLog{}, &pidGuard{}, ensureRun(cfg))
-	var timeout *TestPGTimeout
-	if !errors.As(err, &timeout) || timeout.Bound != cfg.testPG.bound {
+	var timeout *testPGTimeout
+	if !errors.As(err, &timeout) || timeout.bound != cfg.testPG.bound {
 		t.Fatalf("runTestPG = %v, want a timeout naming the bound %s", err, cfg.testPG.bound)
 	}
 	if waited := time.Since(started); waited > 10*time.Second {
@@ -377,7 +377,7 @@ func newScriptPGFixture(t *testing.T) scriptPGFixture {
 	t.Helper()
 	dir := t.TempDir()
 	r := scriptPGFixture{dir, filepath.Join(dir, "bin"), filepath.Join(dir, "server.log"),
-		filepath.Join(dir, scriptPGDeclared(t, "data_name")), pgDiskScript(t)}
+		filepath.Join(dir, "data"), pgDiskScript(t)}
 	for _, made := range []string{r.bin, r.data} {
 		if err := os.Mkdir(made, 0o700); err != nil {
 			t.Fatal(err)
@@ -458,23 +458,23 @@ func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env
 	t.Helper()
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, r.script, command)
+	user, database := scriptPGDSNNames(t)
 	if directGrant {
-		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; set -- stop; . "$script"; need_dsn; super -d template1 -c "grant usage on schema pg_toast to legion_test"`, "sh", r.script)
+		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; set -- stop; . "$script"; need_dsn; super -d template1 -c "grant usage on schema pg_toast to $user"`, "sh", r.script)
 	}
 	cmd.WaitDelay = procgroup.WaitDelayNow()
 	realStat, err := exec.LookPath("stat")
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, database := scriptPGDSNNames(t)
 	cmd.Env = mergeEnv(os.Environ(), append([]string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"PGBIN=" + r.bin, TestPGVariable + "=" + TestPGDSN, testPGDirVariable + "=" + r.dir, testPGLogVariable + "=" + r.log,
 		"FIXTURE_DIR=" + r.dir, "FIXTURE_LOG=" + r.log,
-		"SERVING_SQL=" + scriptPGDeclared(t, "serving_sql"),
-		"GRANT_SQL=" + scriptPGSays(t, "grant_sql_format", user),
-		"ROLE_EXISTS_SQL=" + scriptPGSays(t, "role_exists_sql_format", user),
-		"DATABASE_EXISTS_SQL=" + scriptPGSays(t, "database_exists_sql_format", database),
+		"SERVING_SQL=select has_parameter_privilege('deadlock_timeout', 'SET')",
+		"GRANT_SQL=grant usage on schema pg_toast to " + user,
+		"ROLE_EXISTS_SQL=select 1 from pg_roles where rolname = '" + user + "'",
+		"DATABASE_EXISTS_SQL=select 1 from pg_database where datname = '" + database + "'",
 		"TEST_UNDECLARED_OUTPUTS_DIR=", "TARGET=", "FAILURES=0", "PROBE_FAILURES=0", "PROBE_DIAGNOSTIC=", "PROBE_DIAGNOSTIC_AT=", "PROBE_END=\\n", "START_FAILURES=0", "START_STATUS=1", "START_STREAM=stderr",
 		"REAL_STAT=" + realStat, "STAT_FIRST_LESS=", "STAT_SECOND_APPENDS=",
 	}, env...))
@@ -593,7 +593,7 @@ func TestTheTestDatabaseScriptFinishesEnsureAfterTheTemplateGrantConnectionClose
 	r := newScriptPGFixture(t)
 	out, code := r.run(t, false, "ensure", "TARGET=grant", "DIAGNOSTIC="+scriptPGClosedWhole, "STATUS=2", "FAILURES=1")
 	log := r.serverLog(t)
-	serving := scriptPGSays(t, "serving_format", testPGProgram, TestPGDSN, r.data)
+	serving := fmt.Sprintf("%s: serving %s from %s\n", testPGProgram, TestPGDSN, r.data)
 	if code != 0 || !strings.Contains(out, serving) {
 		t.Errorf("ensure exit %d:\n%s\nserver log:\n%s", code, out, log)
 	}
@@ -611,7 +611,7 @@ func TestTheTestDatabaseScriptChecksServingAgainBeforeStarting(t *testing.T) {
 	t.Parallel()
 	r := newScriptPGFixture(t)
 	out, code := r.run(t, false, "ensure", "TARGET=serving", "DIAGNOSTIC="+scriptPGClosedWhole, "STATUS=2", "FAILURES=1")
-	if code != 0 || !strings.Contains(out, scriptPGMarker(t, "already_serving_format")) {
+	if code != 0 || !strings.Contains(out, testPGProgram+": a server already serves ") {
 		t.Errorf("ensure exit %d:\n%s", code, out)
 	}
 	r.attempts(t, "serving", 2)
@@ -625,9 +625,41 @@ func TestTheTestDatabaseScriptChecksServingAgainBeforeStarting(t *testing.T) {
 	}
 }
 
+func TestTheTestDatabaseScriptRunsEachStepOnceWhenMktempFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		env    []string
+		exit   int
+		grants int
+	}{
+		{"healthy_server", nil, 0, 0},
+		{"grant_connection_closed_once", []string{"TARGET=grant", "DIAGNOSTIC=" + scriptPGClosedWhole, "STATUS=2", "FAILURES=1"}, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newScriptPGFixture(t)
+			notDir := filepath.Join(r.dir, "not-a-directory")
+			if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, code := r.run(t, false, "ensure", append([]string{"TMPDIR=" + notDir, "PROBE_FAILURES=1"}, tc.env...)...)
+			serving := fmt.Sprintf("%s: serving %s from %s\n", testPGProgram, TestPGDSN, r.data)
+			if code != tc.exit || strings.Contains(out, serving) != (tc.exit == 0) || strings.Contains(out, "mktemp: ") {
+				t.Errorf("ensure with a TMPDIR that is no directory exited %d, want %d, with the serving line only on success and no word from mktemp:\n%s", code, tc.exit, out)
+			}
+			r.attempts(t, "start", 1)
+			r.attempts(t, "grant", tc.grants)
+			if strings.Contains(out, scriptPGMarker(t, "psql_retry_format")) {
+				t.Errorf("a step whose standard error mktemp could not hold was tried again:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 	t.Parallel()
 	fragment := strings.TrimPrefix(scriptPGFATAL, "2026-01-01 00:00:00 ") + "\n"
+	filler := strings.Repeat("an unrelated line that fills the log\n", 1800)
 	for _, tc := range []struct {
 		name, added, earlier   string
 		tries, starts, retries int
@@ -645,6 +677,8 @@ func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 		{"refusal_with_more_after_it", scriptPGFATAL + " and more", "", 1, 1, 0, nil},
 		{"refusal_written_after_the_probe", "an unrelated line", "", 1, 1, 0, []string{"STAT_SECOND_APPENDS=" + scriptPGFATAL}},
 		{"tail_of_a_line_begun_before_the_probe", "an unrelated line", scriptPGFATAL + "\n", 1, 1, 0, []string{fmt.Sprintf("STAT_FIRST_LESS=%d", len(fragment))}},
+		{"refusal_in_the_last_64_KiB_of_a_longer_growth", filler + scriptPGFATAL, "", 2, 0, 1, nil},
+		{"refusal_before_the_last_64_KiB", scriptPGFATAL + "\n" + filler + "an unrelated line", "", 1, 1, 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newScriptPGFixture(t)
@@ -738,7 +772,7 @@ func TestTheTestDatabaseScriptStartsTheServerAgainOnlyWhenPgCtlSaysSetsidRefused
 			}
 			out, code := r.run(t, false, "start-locked", append([]string{"PROBE_FAILURES=1",
 				fmt.Sprintf("START_FAILURES=%d", failures), "START_DIAGNOSTIC=" + tc.diagnostic}, tc.env...)...)
-			failed := scriptPGSays(t, "start_failed_format", r.log)
+			failed := "pg_ctl start failed; " + r.log + " holds its output"
 			if code != tc.exit || strings.Contains(out, failed) != (tc.exit != 0) {
 				t.Errorf("start-locked exit %d, want %d:\n%s", code, tc.exit, out)
 			}
@@ -759,23 +793,25 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		blocked bool
-	}{{"records_timing", false}, {"cannot_write_timing", true}} {
+		refused int
+	}{{"records_timing", false, 0}, {"records_timing_after_a_refused_start", false, 1}, {"cannot_write_timing", true, 0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newScriptPGFixture(t)
 			outputs := t.TempDir()
-			timing := filepath.Join(outputs, scriptPGDeclared(t, "timing_file"))
+			timing := filepath.Join(outputs, "services-start.jsonl")
 			if tc.blocked {
 				if err := os.Mkdir(timing, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
-			out, code := r.run(t, false, "start-locked", "TEST_UNDECLARED_OUTPUTS_DIR="+outputs, "PROBE_FAILURES=1")
+			out, code := r.run(t, false, "start-locked", "TEST_UNDECLARED_OUTPUTS_DIR="+outputs, "PROBE_FAILURES=1",
+				fmt.Sprintf("START_FAILURES=%d", tc.refused), "START_DIAGNOSTIC="+scriptPGCtl)
 			if code != 0 {
 				t.Errorf("start-locked exit %d:\n%s", code, out)
 			}
-			r.attempts(t, "start", 1)
+			r.attempts(t, "start", tc.refused+1)
 			if tc.blocked {
-				if log := r.serverLog(t); !strings.Contains(log, scriptPGMarker(t, "timing_failed_format")) || !strings.Contains(log, timing) {
+				if log := r.serverLog(t); !strings.Contains(log, "cannot append pg_ctl startup command") || !strings.Contains(log, timing) {
 					t.Errorf("no timing failure in server log:\n%s", log)
 				}
 				return
@@ -788,9 +824,13 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pid, err := strconv.Atoi(strings.TrimSpace(string(pids)))
+			started := strings.Fields(string(pids))
+			if len(started) != tc.refused+1 {
+				t.Fatalf("pg_ctl recorded the PIDs %q, want %d", pids, tc.refused+1)
+			}
+			pid, err := strconv.Atoi(started[len(started)-1])
 			if err != nil {
-				t.Fatalf("the PID pg_ctl recorded, %q: %v", pids, err)
+				t.Fatalf("the PID the last pg_ctl recorded, %q: %v", pids, err)
 			}
 			seen := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
@@ -801,10 +841,10 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 				part, _ := record["part"].(string)
 				seen[part]++
 				if named, _ := record["pid"].(float64); int(named) != pid {
-					t.Errorf("the %s record names PID %v, want pg_ctl's %d:\n%s", part, record["pid"], pid, b)
+					t.Errorf("the %s record names PID %v, want %d, the pg_ctl that started the server:\n%s", part, record["pid"], pid, b)
 				}
 			}
-			for _, part := range []string{scriptPGDeclared(t, "start_part"), scriptPGDeclared(t, "ready_part")} {
+			for _, part := range []string{"process-start", "process-ready"} {
 				if seen[part] != 1 {
 					t.Errorf("%d records name the phase %s, want one:\n%s", seen[part], part, b)
 				}

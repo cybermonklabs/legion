@@ -103,12 +103,14 @@ Then:
 
 - On gVisor, a process can be refused a new session or process group when its process ID matches a group in another process ID namespace.
   The steps below then start a fresh process, at most three attempts in all, and write each retry line where that step's standard error already goes.
-  The launcher starts a fresh reset process when the start returns `EPERM` and the new process group is the only step before exec that can return it.
+  `ensure`'s own check that a server answers sends its standard error to `/dev/null`, so its retries write no line.
+  The launcher starts a fresh reset process when the start returns `EPERM` and asked for a new process group and nothing else.
   Go reports a refused `execve` the same way; that refusal recurs on every fresh process, so the launcher stops after three attempts and returns the `EPERM`.
   The script runs `pg_ctl start` again only when it fails with the whole line `pg_ctl: could not start server due to setsid() failure: Operation not permitted`.
-  It runs `pg_isready` again only when the probe exits 2 and a whole line `… [PID] FATAL:  setsid() failed: Operation not permitted` reached the server log while the probe ran.
+  It runs `pg_isready` again only when the probe exits 2 and a whole line `… [PID] FATAL:  setsid() failed: Operation not permitted` reached the server log while the probe ran; it reads at most the last 64 KiB that the log gained.
   It runs its own `psql` step again only when `psql` exits 2 and the first line of its standard error says the server closed the initial connection unexpectedly.
   It gives up on a statement that fails after connecting.
+  When `mktemp` cannot make the file that holds the standard error of `psql` or `pg_ctl start`, that step runs once, with no retry.
   A role's own connections can still meet the refusal until the gVisor fix reaches Google Kubernetes Engine (GKE).
 
 - Each `ensure` is bounded at 60 s, and a reset of a disk of its own at 5 minutes (below).

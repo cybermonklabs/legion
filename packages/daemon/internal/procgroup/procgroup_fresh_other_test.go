@@ -14,13 +14,13 @@ func TestStartFreshNeverStartsAFreshChildOffLinux(t *testing.T) {
 	refused := &os.PathError{Op: "fork/exec", Path: "/bin/true", Err: syscall.EPERM}
 	var started int
 	var retries []string
-	_, err := StartFresh(func() *exec.Cmd {
+	_, _, err := StartFresh(func() *exec.Cmd {
 		cmd := exec.Command("/bin/true")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		return cmd
-	}, func(*exec.Cmd) error {
+	}, func(*exec.Cmd) (func(), error) {
 		started++
-		return refused
+		return func() {}, refused
 	}, func(err error) { retries = append(retries, err.Error()) })
 	if started != 1 || len(retries) != 0 || err != refused {
 		t.Errorf("a group start refused with EPERM off Linux made %d starts and the retries %q and returned %v, want 1 start, no retry and the start's own error", started, retries, err)

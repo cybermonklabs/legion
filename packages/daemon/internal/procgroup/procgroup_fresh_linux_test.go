@@ -33,9 +33,9 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 		exhausted bool
 	}{
 		{"a group start refused once", group, refused, 1, 2, 1, false, false},
-		{"a group start that succeeds on the last attempt", group, refused, FreshTries - 1, FreshTries, FreshTries - 1, false, false},
-		{"a group start refused every time", group, refused, FreshTries, FreshTries, FreshTries - 1, true, true},
-		{"a session start refused once", func() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }, refused, 1, 2, 1, false, false},
+		{"a group start that succeeds on the last attempt", group, refused, freshTries - 1, freshTries, freshTries - 1, false, false},
+		{"a group start refused every time", group, refused, freshTries, freshTries, freshTries - 1, true, true},
+		{"a session start, which asks for more than a group", func() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }, refused, 1, 1, 0, true, false},
 		{"a group start into new namespaces, whose clone may be what refused", func() *syscall.SysProcAttr {
 			return &syscall.SysProcAttr{Setpgid: true, Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID}
 		}, refused, 1, 1, 0, true, false},
@@ -54,7 +54,7 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 		{"a group start that detaches the controlling terminal", with(func(attr *syscall.SysProcAttr) { attr.Noctty = true }), refused, 1, 1, 0, true, false},
 		{"a group start with a parent death signal", with(func(attr *syscall.SysProcAttr) { attr.Pdeathsig = syscall.SIGKILL }), refused, 1, 1, 0, true, false},
 		{"a group start with ambient capabilities", with(func(attr *syscall.SysProcAttr) { attr.AmbientCaps = []uintptr{0} }), refused, 1, 1, 0, true, false},
-		{"a group start with an empty but non-nil list of ambient capabilities, which Go skips", with(func(attr *syscall.SysProcAttr) { attr.AmbientCaps = []uintptr{} }), refused, 1, 2, 1, false, false},
+		{"a group start with an empty but non-nil list of ambient capabilities", with(func(attr *syscall.SysProcAttr) { attr.AmbientCaps = []uintptr{} }), refused, 1, 1, 0, true, false},
 		{"a group start that maps user IDs", with(func(attr *syscall.SysProcAttr) { attr.UidMappings = []syscall.SysProcIDMap{{Size: 1}} }), refused, 1, 1, 0, true, false},
 		{"a group start that maps group IDs", with(func(attr *syscall.SysProcAttr) { attr.GidMappings = []syscall.SysProcIDMap{{Size: 1}} }), refused, 1, 1, 0, true, false},
 		{"a group start with an empty but non-nil list of user ID maps, which Go still writes", with(func(attr *syscall.SysProcAttr) { attr.UidMappings = []syscall.SysProcIDMap{} }), refused, 1, 1, 0, true, false},
@@ -64,23 +64,24 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 		{"a group start that failed otherwise", group, &os.PathError{Op: "fork/exec", Path: "/bin/true", Err: syscall.ENOENT}, 1, 1, 0, true, false},
 		{"a start that joins an existing process group, which Linux refuses with EPERM when that group is gone or in another session", with(func(attr *syscall.SysProcAttr) { attr.Pgid = os.Getpid() }), refused, 1, 1, 0, true, false},
 		{"a start that asks for a session and a group, which Linux refuses a session leader with EPERM", with(func(attr *syscall.SysProcAttr) { attr.Setsid = true }), refused, 1, 1, 0, true, false},
-		{"a session start that names a process group, which Go joins only with Setpgid", func() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true, Pgid: 1} }, refused, 1, 2, 1, false, false},
+		{"a session start that names a process group", func() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true, Pgid: 1} }, refused, 1, 1, 0, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var built, started []*exec.Cmd
+			var built, started, finished []*exec.Cmd
 			var retries []error
-			cmd, err := StartFresh(func() *exec.Cmd {
+			cmd, done, err := StartFresh(func() *exec.Cmd {
 				cmd := exec.Command("/bin/true")
 				cmd.SysProcAttr = tc.attr()
 				built = append(built, cmd)
 				return cmd
-			}, func(cmd *exec.Cmd) error {
+			}, func(cmd *exec.Cmd) (func(), error) {
 				started = append(started, cmd)
+				finish := func() { finished = append(finished, cmd) }
 				if len(started) <= tc.refusals {
-					return tc.err
+					return finish, tc.err
 				}
-				return nil
+				return finish, nil
 			}, func(err error) { retries = append(retries, err) })
 			if len(started) != tc.starts || len(built) != tc.starts {
 				t.Fatalf("StartFresh built %d commands and started %d, want %d of each", len(built), len(started), tc.starts)
@@ -97,7 +98,7 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 				t.Fatalf("StartFresh reported %d retries %q, want %d", len(retries), retries, tc.retries)
 			}
 			for i, retry := range retries {
-				want := GroupRefusal + "; " + fmt.Sprintf(RetrySuffix, i+1, FreshTries)
+				want := groupRefusal + "; " + fmt.Sprintf(retrySuffix, i+1, freshTries)
 				if !errors.Is(retry, tc.err) || !strings.HasSuffix(retry.Error(), want) {
 					t.Errorf("retry %d = %v, want an error wrapping %v and ending in %q", i+1, retry, tc.err, want)
 				}
@@ -106,10 +107,14 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 				if err != nil {
 					t.Errorf("StartFresh = %v, want the fresh child started", err)
 				}
+				done()
+				if !slices.Equal(finished, started[len(started)-1:]) {
+					t.Errorf("the done StartFresh returned finished %d commands, want the last one started alone", len(finished))
+				}
 				return
 			}
 			if tc.exhausted {
-				want := GroupRefusal + "; " + fmt.Sprintf(ExhaustedSuffix, FreshTries, FreshTries)
+				want := groupRefusal + "; " + fmt.Sprintf(exhaustedSuffix, freshTries, freshTries)
 				if !errors.Is(err, tc.err) || !strings.HasSuffix(err.Error(), want) {
 					t.Errorf("StartFresh = %v, want an error wrapping %v and ending in %q", err, tc.err, want)
 				}
@@ -128,13 +133,13 @@ func TestStartFreshStopsAtTheFirstErrorThatIsNoRefusal(t *testing.T) {
 	}
 	var started int
 	var retries []string
-	_, err := StartFresh(func() *exec.Cmd {
+	_, _, err := StartFresh(func() *exec.Cmd {
 		cmd := exec.Command("/bin/true")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		return cmd
-	}, func(*exec.Cmd) error {
+	}, func(*exec.Cmd) (func(), error) {
 		started++
-		return errs[min(started, len(errs))-1]
+		return func() {}, errs[min(started, len(errs))-1]
 	}, func(err error) { retries = append(retries, err.Error()) })
 	if started != 2 || len(retries) != 1 || err != errs[1] {
 		t.Errorf("a group start refused with EPERM and then failing with ENOENT made %d starts and the retries %q and returned %v, want 2 starts, 1 retry and the second start's own error", started, retries, err)

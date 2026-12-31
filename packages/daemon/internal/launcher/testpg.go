@@ -196,15 +196,13 @@ func killGroupAtBound(cmd *exec.Cmd) {
 	}
 }
 
-// TestPGTimeout is what a test database command that outlived its own bound returns, with the
-// bound it was given: a caller that must tell a timeout from any other failure reads the type.
-type TestPGTimeout struct {
-	Command string
-	Bound   time.Duration
+type testPGTimeout struct {
+	command string
+	bound   time.Duration
 }
 
-func (e *TestPGTimeout) Error() string {
-	return fmt.Sprintf("%s %s did not finish within %s", testPGProgram, e.Command, e.Bound)
+func (e *testPGTimeout) Error() string {
+	return fmt.Sprintf("%s %s did not finish within %s", testPGProgram, e.command, e.bound)
 }
 
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
@@ -226,20 +224,19 @@ func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, r
 		cmd.Stdout, cmd.Stderr = out, out
 		return cmd
 	}
-	var pid int
-	cmd, err := procgroup.StartFresh(build, func(cmd *exec.Cmd) (err error) {
-		pid, err = guard.start(cmd)
-		return err
+	cmd, done, err := procgroup.StartFresh(build, func(cmd *exec.Cmd) (func(), error) {
+		pid, err := guard.start(cmd)
+		return func() { guard.done(pid) }, err
 	}, func(err error) {
 		log.linef("launcher: test database: start %s %s: %v", testPGProgram, run.command, err)
 	})
 	if err != nil {
 		return fmt.Errorf("start %s %s: %w", testPGProgram, run.command, err)
 	}
-	defer guard.done(pid)
+	defer done()
 	if err := cmd.Wait(); err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
-			return &TestPGTimeout{Command: run.command, Bound: run.bound}
+			return &testPGTimeout{command: run.command, bound: run.bound}
 		}
 		return fmt.Errorf("%s %s: %w", testPGProgram, run.command, err)
 	}

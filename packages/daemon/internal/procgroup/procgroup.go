@@ -156,26 +156,25 @@ func Run(cmd *exec.Cmd, start Starter) error {
 	return cmd.Wait()
 }
 
-const FreshTries = 3
+const freshTries = 3
 
-const GroupRefusal = "EPERM starting a child with Setpgid or Setsid, from its new group or session or from exec; gVisor returns it for the group when a nested PID namespace made a process group with the child's number in a session led from the child's PID namespace (sessions.go, createSession and CreateProcessGroup), and a fresh child has a new number"
+const groupRefusal = "EPERM starting a child with Setpgid, from its new group or from exec; gVisor returns it for the group when a nested PID namespace made a process group with the child's number in a session led from the child's PID namespace (sessions.go, createSession and CreateProcessGroup), and a fresh child has a new number"
 
 const (
-	// The retry and exhaustion lines, with the attempt and FreshTries.
-	RetrySuffix     = "refused on attempt %d of %d; starting a fresh child"
-	ExhaustedSuffix = "refused on attempt %d of %d, each from a fresh child"
+	retrySuffix     = "refused on attempt %d of %d; starting a fresh child"
+	exhaustedSuffix = "refused on attempt %d of %d, each from a fresh child"
 )
 
-func StartFresh(build func() *exec.Cmd, start func(*exec.Cmd) error, retrying func(error)) (*exec.Cmd, error) {
+func StartFresh(build func() *exec.Cmd, start Starter, retrying func(error)) (*exec.Cmd, func(), error) {
 	for try := 1; ; try++ {
 		cmd := build()
-		err := start(cmd)
+		done, err := start(cmd)
 		if err == nil || !errors.Is(err, syscall.EPERM) || !onlyGroupRefuses(cmd.SysProcAttr) {
-			return cmd, err
+			return cmd, done, err
 		}
-		if try == FreshTries {
-			return cmd, fmt.Errorf("%w: %s; "+ExhaustedSuffix, err, GroupRefusal, try, FreshTries)
+		if try == freshTries {
+			return cmd, done, fmt.Errorf("%w: %s; "+exhaustedSuffix, err, groupRefusal, try, freshTries)
 		}
-		retrying(fmt.Errorf("%w: %s; "+RetrySuffix, err, GroupRefusal, try, FreshTries))
+		retrying(fmt.Errorf("%w: %s; "+retrySuffix, err, groupRefusal, try, freshTries))
 	}
 }

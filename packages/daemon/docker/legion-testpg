@@ -2,11 +2,6 @@
 set -eu
 
 name=legion-testpg
-data_name=data
-socket_dir_name=sockets
-timing_file=services-start.jsonl
-start_part=process-start
-ready_part=process-ready
 psql_tries=3
 probe_tries=3
 start_tries=3
@@ -14,17 +9,9 @@ psql_retry_format='%s: psql lost its initial connection (possible gVisor refusal
 psql_gave_up_format='%s: psql lost its initial connection, giving up after %s attempts\n'
 probe_retry_format='%s: new setsid() refusal in %s, trying pg_isready again, %s of %s\n'
 start_retry_format='%s: pg_ctl could not start a server whose setsid() failed, trying pg_ctl start again, %s of %s\n'
-start_failed_format='pg_ctl start failed; %s holds its output'
-timing_failed_format='cannot append pg_ctl startup command %s timing to %s'
-serving_format='%s: serving %s from %s\n'
-already_serving_format='%s: a server already serves %s\n'
-serving_sql="select has_parameter_privilege('deadlock_timeout', 'SET')"
-grant_sql_format='grant usage on schema pg_toast to %s'
-role_exists_sql_format="select 1 from pg_roles where rolname = '%s'"
-database_exists_sql_format="select 1 from pg_database where datname = '%s'"
 dir=${LEGION_TESTPG_DIR:-/var/run/legion/roles/testpg}
-data=$dir/$data_name
-sockets=$dir/$socket_dir_name
+data=$dir/data
+sockets=$dir/sockets
 aside=$dir/data.reset
 init=$dir/data.init
 broken=$dir/data.broken
@@ -164,7 +151,7 @@ need_dsn() {
 }
 
 psql_retry() (
-	stderr=$(mktemp) || exit 1
+	stderr=$(mktemp 2> /dev/null) || exec psql "$@"
 	trap 'rm -f -- "$stderr"' EXIT
 	attempt=1
 	while :; do
@@ -185,7 +172,7 @@ psql_retry() (
 )
 
 serving() {
-	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "$serving_sql" 2> /dev/null)" = t ]
+	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
 log_window() {
@@ -206,6 +193,7 @@ probe() {
 		after=$(stat -c %s -- "$log" 2> /dev/null) || return "$probe_status"
 		[ "$after" -ge "$before" ] || before=0
 		[ "$after" -gt "$before" ] || return "$probe_status"
+		[ "$((after - before))" -le 65536 ] || before=$((after - 65536))
 		complete=$(log_window "$before" "$after" | wc -l)
 		log_window "$before" "$after" | head -n "$complete" |
 			grep -Eq '^.* \[[0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
@@ -232,24 +220,14 @@ ours() {
 
 holders() {
 	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
-	links=$(find /proc -mindepth 2 -maxdepth 2 -name cwd -printf '%h %l\n' 2> /dev/null)
-	if [ -z "$links" ]; then
-		links=$(for entry in /proc/[0-9]*; do
-			cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
-			printf '%s %s\n' "$entry" "$cwd"
-		done)
-	fi
-	while IFS=' ' read -r entry cwd; do
-		pid=${entry#/proc/}
-		case $pid in '' | *[!0-9]*) continue ;; esac
-		[ "$pid" != "$$" ] || continue
+	for entry in /proc/[0-9]*; do
+		[ "${entry#/proc/}" != "$$" ] || continue
+		cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
 		[ "$cwd" = "$target" ] || continue
-		ours "$pid" || continue
-		holder=$pid
+		ours "${entry#/proc/}" || continue
+		holder=${entry#/proc/}
 		return 0
-	done <<EOF
-$links
-EOF
+	done
 	return 1
 }
 
@@ -283,10 +261,10 @@ start_command() {
 	start_ns=$((process_started - process_began))
 	ready_ns=$((process_ready - process_started))
 	if ! printf '{"service":"postgres","part":"%s","seconds":%d.%09d,"pid":%d}\n' \
-		"$start_part" "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
-		"$ready_part" "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
-		>> "$TEST_UNDECLARED_OUTPUTS_DIR/$timing_file"; then
-		message=$(say "$timing_failed_format" "$start_pid" "$TEST_UNDECLARED_OUTPUTS_DIR/$timing_file")
+		process-start "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
+		process-ready "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
+		>> "$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"; then
+		message="cannot append pg_ctl startup command $start_pid timing to $TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"
 		printf '%s\n' "$message" >> "$dir/.process-timing-error" ||
 			die "recording a timing failure in $dir/.process-timing-error failed"
 		printf '%s: %s\n' "$name" "$message" >&2
@@ -294,7 +272,10 @@ start_command() {
 }
 
 start_pg_ctl() (
-	stderr=$(mktemp) || exit 1
+	stderr=$(mktemp 2> /dev/null) || {
+		start_command "$@"
+		exit
+	}
 	trap 'rm -f -- "$stderr"' EXIT
 	attempt=1
 	while :; do
@@ -362,7 +343,7 @@ start() {
 	if ! listening; then
 		logged=$(wc -c < "$log")
 		if ! start_cluster; then
-			recovery_failed "$logged" || die "$(say "$start_failed_format" "$log")"
+			recovery_failed "$logged" || die "pg_ctl start failed; $log holds its output"
 			reason=$(tail -c "+$((logged + 1))" "$log" | grep -E 'FATAL|PANIC' | grep -v 'the database system is' | tail -n 1)
 			rm -rf -- "$broken" || die "removing $broken, which an earlier start left, failed"
 			mv -- "$data" "$broken" || die "moving $data, whose crash recovery failed, aside to $broken failed"
@@ -382,7 +363,7 @@ start() {
 		die "create extension vector in template1 failed; $log holds its output"
 	super -d template1 -c 'create extension if not exists pg_textsearch' >> "$log" 2>&1 ||
 		die "create extension pg_textsearch in template1 failed; $log holds its output"
-	super -tA -d postgres -c "$(say "$role_exists_sql_format" "$user")" 2>> "$log" |
+	super -tA -d postgres -c "select 1 from pg_roles where rolname = '$user'" 2>> "$log" |
 		grep -q 1 ||
 		super -d postgres -c "create role $user login createdb createrole nosuperuser" >> "$log" 2>&1 ||
 		die "create role $user failed; $log holds its output"
@@ -394,10 +375,10 @@ start() {
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
 	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
-	super -d template1 -c "$(say "$grant_sql_format" "$user")" >> "$log" 2>&1 ||
+	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
 		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
 	if [ "$database" != postgres ]; then
-		super -tA -d postgres -c "$(say "$database_exists_sql_format" "$database")" 2>> "$log" |
+		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
 			grep -q 1 ||
 			super -d postgres -c "create database $database owner $user" >> "$log" 2>&1 ||
 			die "create database $database failed; $log holds its output"
@@ -416,14 +397,14 @@ locked() {
 ensure() {
 	need_dsn
 	serving && {
-		say "$already_serving_format" "$name" "$where"
+		echo "$name: a server already serves $where"
 		return 0
 	}
 	locked start-locked
 	serving || sleep 2
 	serving ||
 		die "the server started but $LEGION_TEST_PG_DSN did not answer twice running; it may be slow under load or out of connections (max_connections=$max_connections), or the cluster's role or hba file may be wrong: $log holds the server's output"
-	say "$serving_format" "$name" "$LEGION_TEST_PG_DSN" "$data"
+	echo "$name: serving $LEGION_TEST_PG_DSN from $data"
 }
 
 human() {
