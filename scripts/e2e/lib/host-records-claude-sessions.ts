@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { follow, handed, handled, interests, repeated, tag } from "./host-records-claude-handled";
 import { DatabaseGate } from "./host-records-database-gate";
@@ -20,6 +20,7 @@ import { unseenPost } from "./host-records-unseen-post";
 
 const SESSION_FILE = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/;
 const CLEAR_MS = 3_000;
+/** Where Claude Code keeps the data of a plugin that `--plugin-dir` loads, which a session after `/clear` shares. */
 export const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 
 function sessionsUnder(root: string): string[] {
@@ -34,6 +35,7 @@ async function rows(host: Host, words: string): Promise<number> {
   return matching(await host.stored("transcript"), host.id, words).length;
 }
 
+/** Types `/clear` into the running terminal, and gives the session that Claude Code starts after it. */
 export async function sessionAfterClear(scenarios: Scenarios, host: Host): Promise<Host> {
   const known = new Set(sessionsUnder(host.root));
   await host.prompt("/clear");
@@ -50,6 +52,7 @@ export async function sessionAfterClear(scenarios: Scenarios, host: Host): Promi
   return next;
 }
 
+/** A person's `/clear` in the running terminal: one process, and a session of its own after it. */
 export async function clearedSession(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const topic = `notifications.team.host-records-clear-${randomUUID()}`;
@@ -128,6 +131,7 @@ export async function clearedSession(scenarios: Scenarios, host: Host): Promise<
   await host.capture("before-clear-resumed");
 }
 
+/** In a pod: the old pod goes on with a message after its replacement read the transcript, and before it reads the records. */
 export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const address = driverAddress(host.placement);
@@ -214,6 +218,7 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
   }
 }
 
+/** The upgrade of a session whose older record file is gone, with a post that it was never shown. */
 export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): Promise<void> {
   await unseenPost({
     relay: scenarios.relay,
@@ -225,7 +230,7 @@ export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): P
       await host.kill();
       if (host.placement === "pod") {
         assert.equal(
-          await host.stored("records"),
+          (await host.stored("records")).trim(),
           "",
           "The base image saved a record of this build"
         );
@@ -246,4 +251,77 @@ export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): P
     },
   });
   await host.capture("upgraded-without-record");
+}
+
+/** How long a session stays idle after its first turns, before the person types `/clear`. */
+const IDLE_BEFORE_CLEAR_MS = [0, 1_500, 5_000, 15_000] as const;
+const REACHED_WITHIN_MS = 30_000;
+const LOOKS_FOR_MS = 400_000;
+
+function filesUnder(root: string, wanted: RegExp): string[] {
+  return (readdirSync(root, { recursive: true, withFileTypes: true }) as Json[])
+    .filter((entry) => entry.isFile() && wanted.test(join(entry.parentPath, entry.name)))
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+/** A person types `/clear` soon after a session started. The session after it can be reached at once, as after a later `/clear`. */
+export async function clearedSoon(scenarios: Scenarios, dir: string): Promise<void> {
+  const all: Json[] = [];
+  for (const idleMs of IDLE_BEFORE_CLEAR_MS) {
+    const host = scenarios.host(join(dir, `idle-${idleMs}`), true);
+    const startedAt = Date.now();
+    await host.start();
+    await handled(scenarios, host, "before-the-clear");
+    await Bun.sleep(idleMs);
+    const known = new Set(sessionsUnder(host.root));
+    const clearedAt = Date.now();
+    await host.prompt("/clear");
+    await Bun.sleep(CLEAR_MS);
+    await host.prompt(tag("typed-after-the-clear"));
+    const nextId = await until("a session of its own after /clear", () =>
+      sessionsUnder(host.root).find((session) => !known.has(session))
+    );
+    const isReached = async (id: string): Promise<boolean> =>
+      (await fetch(`${scenarios.rig.listener}/v1/registry/${id}`)).ok;
+    const notes = (): Json[] =>
+      filesUnder(host.root, /\/sessions\/\d+\/session-id$/).map((file) => ({
+        file: file.slice(host.root.length),
+        id: readFileSync(file, "utf8").trim(),
+        changedMs: statSync(file).mtimeMs - clearedAt,
+      }));
+    let reachedMs: number | null = null;
+    let atThirty: Json | undefined;
+    for (const end = clearedAt + LOOKS_FOR_MS; Date.now() < end; await Bun.sleep(100)) {
+      if (await isReached(nextId)) {
+        reachedMs = Date.now() - clearedAt;
+        break;
+      }
+      if (atThirty === undefined && Date.now() - clearedAt > REACHED_WITHIN_MS)
+        atThirty = { notes: notes(), isTheOldOneReached: await isReached(host.id) };
+    }
+    const seen = {
+      idleMs,
+      session: host.id,
+      nextId,
+      clearedAfterTheStartMs: clearedAt - startedAt,
+      reachedMs,
+      atThirty: atThirty ?? null,
+      notes: notes(),
+      isTheOldOneReached: await isReached(host.id),
+      log: filesUnder(host.root, /mcp-logs/).flatMap((file) =>
+        readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => /envoy/.test(line))
+          .slice(-25)
+      ),
+    };
+    all.push(seen);
+    record(join(dir, "cleared-soon.jsonl"), { at: Date.now(), ...seen });
+    await host.capture("after-the-clear");
+    await host.kill();
+  }
+  assert(
+    all.every(({ reachedMs }) => reachedMs !== null && reachedMs <= REACHED_WITHIN_MS),
+    `A session after /clear could not be reached for a long time: ${JSON.stringify(all.map(({ idleMs, reachedMs }) => ({ idleMs, reachedMs })))}`
+  );
 }
