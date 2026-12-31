@@ -4,676 +4,417 @@
 //! The engine decides from a look at a path and acts later. What is at the path then can be another thing: somebody saved a
 //! file there or wrote into it. So nothing is removed or replaced at the place itself. The thing goes to a name of its own
 //! beside the place in one rename ([`take_away`]), or it changes places with what comes in, in one
-//! `renameat2(RENAME_EXCHANGE)` ([`Note::put_in`]). Only there, where nobody else finds it by its name any more, is it compared
-//! with what the decision expects ([`Expect`]). What is as expected goes. What is not goes back to its place without replacing
-//! anything that came there meanwhile, or stays beside it under a name that no step of the engine removes, `NAME.saved-N`,
-//! which a line has to name ([`Outcome::beside`]).
+//! `renameat2(RENAME_EXCHANGE)` ([`Note::put_in`]). Only there, where nobody else finds it any more, is it compared with what
+//! the engine had found ([`Expect`]). The same goes. Anything else comes back to its place where that is free, or stays beside
+//! it as `NAME.saved-N`, which the engine never removes and which a line has to name.
 //!
-//! Each step is noted before it moves anything ([`Note`]). The next engine finds what a killed one left ([`found`]) and
-//! applies the same rule.
+//! A [`Note`] says what lies under a name of its own, so that the next engine finds it after a kill ([`found`]). That one
+//! judges no content. Ours that never came to the place goes, and all else can be somebody's.
 //!
-//! What no look can see: a program that holds the file open and writes into it after the last look, right before it goes. A
-//! comparison of the content says "something else" while another program has the file open for writing, as
-//! [`world::content`] does; a comparison by the look alone does not.
+//! Two writes go unnoticed. A program that has the file open since before it was moved, and writes into it after the look at
+//! it there, writes into a file that goes. And who writes as many bytes as were there and sets the time of the last write back,
+//! all of it between the look right before the move and the move, is not seen where only stamps are compared.
 
+use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
-use crate::world;
+use crate::store::{engine, remove};
+use crate::world::{self, Stamp};
+use crate::{On, Result};
 
-/// What kind of thing a look found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// A file.
-    File,
-    /// A directory.
-    Dir,
-    /// A symbolic link.
-    Link,
-    /// Anything else: a pipe, a socket, a device.
-    Other,
-}
-
-/// What a look at a path found, without following a link at it.
+/// What was at a path: a file, a link or a whole directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// What it is.
-    pub kind: Kind,
-    /// The device of its file system.
-    pub dev: u64,
-    /// Its number on that file system.
-    pub ino: u64,
-    /// Its size.
-    pub size: u64,
-    /// Its kind and rights, as the system gives them.
-    pub mode: u32,
-    /// The time of its last write, in seconds and nanoseconds.
-    pub mtime: (i64, i64),
-    /// The time of its last change, in seconds and nanoseconds. A rename moves it.
-    pub ctime: (i64, i64),
-    /// Where a link leads.
-    pub target: Option<Vec<u8>>,
-    /// For a directory looked at whole ([`Look::whole`]): all that is below it, each by its path below it, a directory before
-    /// what is in it.
-    pub below: Option<Vec<(Vec<u8>, Look)>>,
+    /// Of the thing itself.
+    pub stamp: Stamp,
+    /// Where it leads, for a link.
+    pub target: Option<PathBuf>,
+    /// What is in it, for a directory.
+    pub below: BTreeMap<OsString, Look>,
 }
+
+/// The times right before and right after a move of what was then still as the engine had found it.
+type Within = Option<(SystemTime, SystemTime)>;
 
 impl Look {
-    /// What is at this path: nothing where nothing is there.
+    /// What is at this path now, if anything.
     pub fn at(path: &Path) -> io::Result<Option<Look>> {
-        match fs::symlink_metadata(path) {
-            Ok(there) => Self::of(path, &there).map(Some),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// The same, and for a directory all that is below it.
-    pub fn whole(path: &Path) -> io::Result<Option<Look>> {
-        let Some(mut look) = Self::at(path)? else { return Ok(None) };
-        if look.kind == Kind::Dir {
-            let mut below = Vec::new();
-            walk(path, &[], &mut below)?;
-            look.below = Some(below);
-        }
-        Ok(Some(look))
-    }
-
-    fn of(path: &Path, there: &fs::Metadata) -> io::Result<Look> {
-        let is = there.file_type();
-        let kind = if is.is_symlink() {
-            Kind::Link
-        } else if is.is_dir() {
-            Kind::Dir
-        } else if is.is_file() {
-            Kind::File
-        } else {
-            Kind::Other
+        let there = match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            there => there?,
         };
-        let target = match kind {
-            Kind::Link => Some(fs::read_link(path)?.into_os_string().into_vec()),
-            _ => None,
-        };
-        Ok(Look {
-            kind,
-            dev: there.dev(),
-            ino: there.ino(),
-            size: there.size(),
-            mode: there.mode(),
-            mtime: (there.mtime(), there.mtime_nsec()),
-            ctime: (there.ctime(), there.ctime_nsec()),
-            target,
-            below: None,
-        })
-    }
-
-    /// Whether the other look found the same thing in all but the time of its last change, which a rename moves: the same
-    /// kind, number, size, rights, time of the last write and link target, and for a directory looked at whole the same of all
-    /// below it. A directory that only one of the two looked at whole is not the same.
-    pub fn same_but_ctime(&self, other: &Look) -> bool {
-        let top = |look: &Look| (look.kind, look.dev, look.ino, look.size, look.mode, look.mtime);
-        let below = match (&self.below, &other.below) {
-            (None, None) => true,
-            (Some(mine), Some(theirs)) => {
-                mine.len() == theirs.len()
-                    && mine
-                        .iter()
-                        .zip(theirs)
-                        .all(|((one, mine), (other, theirs))| one == other && mine.same_but_ctime(theirs))
+        let target = there.is_symlink().then(|| fs::read_link(path)).transpose()?;
+        let mut below = BTreeMap::new();
+        if there.is_dir() {
+            for entry in fs::read_dir(path)? {
+                let name = entry?.file_name();
+                let look = Self::at(&path.join(&name))?.ok_or(ErrorKind::NotFound)?;
+                below.insert(name, look);
             }
-            _ => false,
-        };
-        top(self) == top(other) && self.target == other.target && below
-    }
-}
-
-fn walk(dir: &Path, prefix: &[u8], below: &mut Vec<(Vec<u8>, Look)>) -> io::Result<()> {
-    let mut names =
-        fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<io::Result<Vec<_>>>()?;
-    names.sort();
-    for name in names {
-        let path = dir.join(&name);
-        let look = Look::of(&path, &fs::symlink_metadata(&path)?)?;
-        let name = match prefix {
-            [] => name.into_vec(),
-            _ => [prefix, &b"/"[..], name.as_bytes()].concat(),
-        };
-        let is_dir = look.kind == Kind::Dir;
-        below.push((name.clone(), look));
-        if is_dir {
-            walk(&path, &name, below)?;
         }
+        Ok(Some(Look { stamp: Stamp::of(&there), target, below }))
     }
-    Ok(())
+
+    /// Whether a look after a move found the same as this one from before it. The move itself changes one time, of the thing
+    /// that is moved, and none of what is in it.
+    fn is_moved_to(&self, now: &Look, (from, to): (SystemTime, SystemTime)) -> bool {
+        let is_same = self.stamp == now.stamp || world::is_named_between(&self.stamp, &now.stamp, from, to);
+        is_same && self.target == now.target && self.below == now.below
+    }
+
+    /// Removes what this look found, and nothing that came into a directory since.
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        if self.stamp.mode & libc::S_IFMT != libc::S_IFDIR {
+            return fs::remove_file(path);
+        }
+        for (name, look) in &self.below {
+            look.remove(&path.join(name))?;
+        }
+        fs::remove_dir(path)
+    }
 }
 
-/// What the engine expects of a thing at a place: what makes it the one that may go.
-///
-/// A look that differs in anything but the time of the last change decides alone: it is something else. A look that is the same
-/// decides alone only where no content is given; with content, the content decides, read between two looks that have to
-/// be the same, the time of the last change too. Where neither is given, nothing is as expected: what is there is somebody's.
+/// What the engine had found at a place, which may go. By default nothing may.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Expect {
-    /// As this look found it ([`Look::same_but_ctime`]). For a directory, a look at it whole ([`Look::whole`]).
+    /// What still has all these stamps goes without a read. Each file has to be clearly older than the look, as one that
+    /// changed right before it can change once more and keep its stamp.
     pub look: Option<Look>,
-    /// With this content ([`world::content`]; a link by [`world::link_content`]).
+    /// Anything else goes where it has this content ([`world::content`], or [`world::link_content`] for a link).
     pub content: Option<String>,
 }
 
 impl Expect {
-    /// Nothing at the place may go.
-    pub fn nothing() -> Self {
-        Self::default()
+    /// Whether this is surely what is at the path: the same by the stamp of the thing itself, or nothing where nothing was.
+    pub fn is_at(&self, path: &Path) -> bool {
+        match (&self.look, fs::symlink_metadata(path)) {
+            (Some(look), Ok(there)) => look.stamp == Stamp::of(&there),
+            (None, Err(error)) => self.content.is_none() && error.kind() == ErrorKind::NotFound,
+            _ => false,
+        }
     }
 }
 
-/// What becomes of what lies at the place where it is not as expected, when another thing comes in.
+/// What becomes of somebody's thing at a place where ours comes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Other {
-    /// Ours is in, and what lay there stays beside it under a name of its own (for an output that is put back).
+pub enum Other<'a> {
+    /// Ours stays in, and somebody's lies beside it.
     Beside,
-    /// What lay there goes back to its place, and ours goes (for a file of the person's own).
-    Back,
+    /// Somebody's comes back to its place. Ours, with this content, goes.
+    Back(&'a str),
 }
 
-/// What is to be put in at a place, and what may go of what lies there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Swap {
-    /// Ours, under a name of its own beside the place that nobody else knows.
-    pub new: PathBuf,
-    /// The place.
-    pub at: PathBuf,
-    /// What may go of what lies at the place. Where nothing lay there when the engine looked, [`Expect::nothing`].
-    pub there: Expect,
-    /// The content of ours. Ours goes again only where it still has it: somebody can write into it at its place.
-    pub ours: String,
-    /// What becomes of what lies there where it is not as expected.
-    pub other: Other,
-}
-
-/// What became of the thing at a place.
+/// What became of a step.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
-    /// [`take_away`]: what lay at the place went. [`Note::put_in`]: ours is at the place.
+    /// What was at the place is gone ([`take_away`]), or ours is there ([`Note::put_in`]).
     pub done: bool,
-    /// Where something that was not as expected lies now, away from its place, which a line has to name.
+    /// Where somebody's thing lies now, if not at its place. A line has to name it.
+    pub beside: Option<PathBuf>,
+    /// The time right after the move by which ours came to the place, before anything was compared. The move changes the time
+    /// of its last change, and what has a later one was changed by somebody.
+    pub moved: Option<SystemTime>,
+}
+
+/// What a killed engine left under a name of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The place that it was taken from, or was to come to.
+    pub at: PathBuf,
+    /// Where it lies now, if not there.
     pub beside: Option<PathBuf>,
 }
 
-/// What a killed engine left and what became of it now ([`found`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Found {
-    /// The place.
-    pub at: PathBuf,
-    /// The name of its own beside the place under which the engine found it.
-    pub private: PathBuf,
-    /// What became of it. A thing that was taken away and is back at its place is not done.
-    pub outcome: Outcome,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Plan {
-    Take { private: PathBuf, at: PathBuf, expect: Expect },
-    Swap(Swap),
-}
-
-/// A note of a step that moves something away from its place, which is there before the step moves anything and goes when
-/// nothing is left to do. It is locked for as long as this lives, so the next engine ([`found`]) leaves it alone while its
-/// engine lives.
+/// Says what lies under a name of its own. It is locked for as long as this lives, so that another engine leaves both alone.
 #[derive(Debug)]
 pub struct Note {
-    dir: PathBuf,
-    path: PathBuf,
-    _file: fs::File,
-    plan: Plan,
+    private: PathBuf,
+    notes: PathBuf,
+    note: PathBuf,
+    file: fs::File,
 }
-
-const TRIES: usize = 4;
-const SAVED_MAX: u32 = 10_000;
-const FIRST: &str = "away 1";
-static NUMBER: AtomicU64 = AtomicU64::new(0);
 
 impl Note {
-    /// Notes that ours is to come in at a place, before it is built under its name of its own: a killed engine leaves one
-    /// note for both. `notes` is the directory of the notes, which [`found`] reads at the next start.
-    pub fn swap(notes: &Path, swap: Swap) -> io::Result<Note> {
-        Self::write(notes, Plan::Swap(swap))
-    }
-
-    fn write(notes: &Path, plan: Plan) -> io::Result<Note> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        let path = notes.join(format!("away-{}-{number}-{nanos}", std::process::id()));
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-        // Before the text is in it: a note that is locked is one that its engine still works on.
+    /// Before something of ours is built under this name of its own ([`private_name`]). While the note says no more, it is ours or
+    /// a half of it, which the next engine removes. `notes` is the directory that [`found`] reads.
+    pub fn of(notes: &Path, private: &Path) -> io::Result<Note> {
+        let note = notes.join(world::digest(private.as_os_str().as_bytes()));
+        let mut file = fs::File::create(&note)?;
+        // Before the name is in it: a note without one says nothing yet. Only `found` of another engine can hold it now, for a
+        // moment. Where the file system has no locks, that one can take this half, and the engine that builds it then says so.
         let _ = file.lock();
-        file.write_all(plan.text().as_bytes())?;
-        Ok(Note { dir: notes.to_owned(), path, _file: file, plan })
+        file.write_all(private.as_os_str().as_bytes())?;
+        Ok(Note { private: private.to_owned(), notes: notes.to_owned(), note, file })
     }
 
-    /// Removes the note: nothing is left to do, or the step was not taken.
-    pub fn done(self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+    /// Right before a move: from now on it can be somebody's, from this place, unless it is still `ours` ([`which`]).
+    fn moves(&self, at: &Path, ours: &str) -> io::Result<()> {
+        (&self.file).write_all(&[b"\0", at.as_os_str().as_bytes(), b"\0", ours.as_bytes(), b"\0"].concat())
+    }
+
+    /// Once nothing lies there any more, or a line names it. A note that can't go says nothing, as [`found`] finds nothing by
+    /// it.
+    pub fn done(self) {
+        let _ = fs::remove_file(&self.note);
+    }
+
+    /// The same, where this lies beside now. What could get no other name than its own keeps its note, for the next engine.
+    fn ends(self, beside: Option<&Path>) {
+        if beside != Some(&self.private) {
+            self.done();
         }
     }
 
-    /// Ends with this outcome: the note goes where nothing is left to do, else it stays for the next engine.
-    fn end(self, outcome: Outcome, settled: bool) -> io::Result<Outcome> {
-        if settled {
-            self.done()?;
+    /// Puts ours at the place. What was `there` goes, and `other` says what becomes of anything else. Ours is not the caller's
+    /// after this: it is at the place, or gone, as on an error, where nothing at the place was changed.
+    pub fn put_in(self, at: &Path, there: &Expect, other: Other) -> io::Result<Outcome> {
+        let outcome = self.come_in(at, there, other);
+        match &outcome {
+            Err(_) if remove(&self.private).is_err() => {}
+            Err(_) => self.done(),
+            Ok(outcome) => self.ends(outcome.beside.as_deref()),
         }
-        Ok(outcome)
+        outcome
     }
 
-    /// Puts ours in at the place, by one exchange with what lies there, and compares that where it went: what is as expected
-    /// goes, anything else stays beside or goes back to its place ([`Swap::other`]). Where nothing lay at the place, ours goes
-    /// in without replacing anything that came meanwhile.
-    ///
-    /// After this, ours is not the caller's: it is at the place, or gone. On an error nothing was moved, and ours is where it
-    /// was.
-    pub fn put_in(self) -> io::Result<Outcome> {
-        let Plan::Swap(swap) = self.plan.clone() else {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "a note of a thing that goes puts nothing in"));
-        };
-        let Swap { new, at, there, .. } = &swap;
-        let mut exchange_first = there != &Expect::nothing();
+    fn come_in(&self, at: &Path, there: &Expect, other: Other) -> io::Result<Outcome> {
+        const TRIES: usize = 4;
+        let ours = &self.private;
         for _ in 0..TRIES {
-            let tried = match exchange_first {
-                true => renameat2(new, at, libc::RENAME_EXCHANGE),
-                false => renameat2(new, at, libc::RENAME_NOREPLACE),
+            match put_free(ours, at) {
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                put => return put.map(|()| Outcome { done: true, beside: None, moved: Some(SystemTime::now()) }),
+            }
+            self.moves(at, &which(ours)?)?;
+            let within = match moved(at, there, || renameat2(ours, at, libc::RENAME_EXCHANGE)) {
+                // Somebody took it away meanwhile.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) if is_refused(&error) => return self.without_exchange(at, there, other),
+                within => within?,
             };
-            match tried {
-                Ok(()) if exchange_first => return self.exchanged(&swap),
-                Ok(()) => return self.end(Outcome { done: true, beside: None }, true),
-                Err(error) if is_refused(&error) => return self.without_exchange(&swap),
-                // Nothing at the place, or nothing of ours.
-                Err(error)
-                    if exchange_first
-                        && error.kind() == ErrorKind::NotFound
-                        && matches!(Look::at(new), Ok(Some(_))) =>
-                {
-                    exchange_first = false;
-                }
-                // Something came to the place since the engine looked.
-                Err(error) if !exchange_first && error.kind() == ErrorKind::AlreadyExists => exchange_first = true,
-                Err(error) => {
-                    self.done()?;
-                    return Err(error);
-                }
-            }
+            let moved = Some(SystemTime::now());
+            // What was at the place has ours' name of its own now.
+            return Ok(match other {
+                _ if goes(ours, there, within).unwrap_or(false) => Outcome { done: true, beside: None, moved },
+                Other::Beside => Outcome { done: true, beside: Some(save(ours, at)), moved },
+                Other::Back(content) => Outcome { done: false, beside: self.back(at, content), moved: None },
+            });
         }
-        self.done()?;
-        Err(io::Error::other(format!("what is at {} changed {TRIES} times while ours came in", at.display())))
+        Err(io::Error::other(format!("{} came and went {TRIES} times while ours came in", at.display())))
     }
 
-    /// Ours is at the place, and what lay there is under ours' name of its own.
-    fn exchanged(self, swap: &Swap) -> io::Result<Outcome> {
-        let Swap { new, at, there, other, .. } = swap;
-        if let Ok(Some(look)) = as_expected(new, there) {
-            // What was expected and can't go stays for the next engine, which takes it away; it is nobody's.
-            let removed = remove_looked(new, &look).is_ok();
-            return self.end(Outcome { done: true, beside: None }, removed);
+    /// Exchanges them back. What somebody wrote into ours at the place meanwhile lies beside then.
+    fn back(&self, at: &Path, content: &str) -> Option<PathBuf> {
+        let ours = Expect { look: None, content: Some(content.to_owned()) };
+        // Ours was at the place, so what comes from there now can be somebody's.
+        match self.moves(at, "").and_then(|()| renameat2(&self.private, at, libc::RENAME_EXCHANGE)) {
+            Err(_) => give_back(&self.private, at),
+            Ok(()) => (!goes(&self.private, &ours, None).unwrap_or(false)).then(|| save(&self.private, at)),
         }
-        let (outcome, settled) = match other {
-            Other::Beside => match save(new, at) {
-                Ok(saved) => (Outcome { done: true, beside: Some(saved) }, true),
-                Err(_) => (Outcome { done: true, beside: Some(new.clone()) }, false),
-            },
-            Other::Back => back(swap),
-        };
-        self.end(outcome, settled)
     }
 
-    /// Where the file system has no exchange: what lies at the place goes aside first, as [`take_away`] does, and ours comes
-    /// in without replacing anything.
-    fn without_exchange(self, swap: &Swap) -> io::Result<Outcome> {
-        let Swap { new, at, there, ours, other } = swap;
-        let planned = private_name(at, "goes").and_then(|private| {
-            let plan = Plan::Take { private: private.clone(), at: at.clone(), expect: there.clone() };
-            Note::write(&self.dir, plan).map(|take| (private, take))
-        });
-        let (private, take) = match planned {
-            Ok(planned) => planned,
-            Err(error) => {
-                self.done()?;
-                return Err(error);
-            }
-        };
-        match move_aside(at, &private) {
-            Err(error) if error.kind() == ErrorKind::NotFound => take.done()?,
-            Err(error) => {
-                take.done()?;
-                self.done()?;
-                return Err(error);
-            }
-            Ok(()) => {
-                let (outcome, settled) = match as_expected(&private, there) {
-                    Ok(Some(look)) => {
-                        let removed = remove_looked(&private, &look).is_ok();
-                        (put_free_or_drop(new, at, ours, None), removed)
-                    }
-                    _ if *other == Other::Back => {
-                        drop_ours(new, ours);
-                        give_back(&private, at)
-                    }
-                    _ => {
-                        let put = put_free(new, at).is_ok();
-                        let (outcome, settled) = match put {
-                            true => match save(&private, at) {
-                                Ok(saved) => (Outcome { done: true, beside: Some(saved) }, true),
-                                Err(_) => (Outcome { done: true, beside: Some(private.clone()) }, false),
-                            },
-                            false => {
-                                drop_ours(new, ours);
-                                give_back(&private, at)
-                            }
-                        };
-                        (outcome, settled)
-                    }
-                };
-                take.end(Outcome::default(), settled)?;
-                return self.end(outcome, true);
+    /// As on NFS: what is at the place leaves it first, so for a moment nothing is there.
+    fn without_exchange(&self, at: &Path, there: &Expect, other: Other) -> io::Result<Outcome> {
+        let stays =
+            if other == Other::Beside { |private: &Path, at: &Path| Some(save(private, at)) } else { give_back };
+        let went = set_aside(at, &self.notes, there.clone())?.goes_or(stays)?;
+        if went.done || other == Other::Beside {
+            match put_free(&self.private, at) {
+                Err(error) if went.beside.is_none() => return Err(error),
+                Err(_) => {}
+                Ok(()) => return Ok(Outcome { done: true, moved: Some(SystemTime::now()), ..went }),
             }
         }
-        let outcome = put_free_or_drop(new, at, ours, None);
-        self.end(outcome, true)
+        let _ = remove(&self.private);
+        Ok(Outcome { done: false, ..went })
     }
+}
 
-    /// What a killed engine left of this step, and what becomes of it now.
-    fn after_a_kill(self) -> io::Result<Option<Found>> {
-        match self.plan.clone() {
-            Plan::Take { private, at, .. } => {
-                if Look::at(&private)?.is_none() {
-                    self.done()?;
-                    return Ok(None);
-                }
-                // Nobody can tell any more whether it changed before the engine was killed: it goes back to its place, and the
-                // next decision looks at it there.
-                let (outcome, settled) = give_back(&private, &at);
-                self.end(outcome.clone(), settled)?;
-                Ok(Some(Found { at, private, outcome }))
-            }
-            Plan::Swap(swap) => {
-                let Swap { new, at, there, ours, other } = &swap;
-                if Look::at(new)?.is_none() {
-                    self.done()?;
-                    return Ok(None);
-                }
-                // Not exchanged: what is at the place is as the engine expected it, and ours, or a half of it, is under its
-                // name of its own.
-                let not_exchanged = match (&there.look, &there.content) {
-                    (Some(look), _) => Look::whole(at)?.is_some_and(|now| look.same_but_ctime(&now)),
-                    (None, None) => Look::at(at)?.is_none(),
-                    (None, Some(_)) => false,
-                };
-                if not_exchanged || is_still(new, ours).is_some() {
-                    remove_any(new)?;
-                    self.done()?;
-                    return Ok(None);
-                }
-                let (outcome, settled) = match as_expected(new, there) {
-                    Ok(Some(look)) => (Outcome { done: true, beside: None }, remove_looked(new, &look).is_ok()),
-                    _ => match other {
-                        Other::Beside => match save(new, at) {
-                            Ok(saved) => (Outcome { done: true, beside: Some(saved) }, true),
-                            Err(_) => (Outcome { done: true, beside: Some(new.clone()) }, false),
-                        },
-                        Other::Back => back(&swap),
-                    },
-                };
-                self.end(outcome.clone(), settled)?;
-                Ok(Some(Found { at: at.clone(), private: new.clone(), outcome }))
-            }
+/// A thing that was moved from its place to a name of its own. Where this goes before it is decided, the next engine finds it.
+#[derive(Debug)]
+pub struct Aside {
+    note: Note,
+    at: PathBuf,
+    there: Expect,
+    within: Within,
+}
+
+/// Moves what is at the place to a name of its own, so that nobody finds it while the caller decides about it. What was
+/// `there` may go then. On an error nothing was moved. `notes` is the directory that [`found`] reads.
+pub fn set_aside(at: &Path, notes: &Path, there: Expect) -> io::Result<Aside> {
+    let note = Note::of(notes, &private_name(at))?;
+    match note.moves(at, "").and_then(|()| moved(at, &there, || fs::rename(at, &note.private))) {
+        Ok(within) => Ok(Aside { note, at: at.to_owned(), there, within }),
+        Err(error) => {
+            note.done();
+            Err(error)
         }
     }
 }
 
-/// Takes away what lies at `at` where it is as expected: moves it to a name of its own beside the place, compares it there, and
-/// removes it, or puts it back without replacing anything that came to the place meanwhile, or else leaves it beside under a
-/// name that a line has to name. `notes` is the directory of the notes, which [`found`] reads at the next start.
-///
-/// On an error nothing was moved, and the thing is at its place.
-pub fn take_away(at: &Path, notes: &Path, expect: &Expect) -> io::Result<Outcome> {
-    let private = private_name(at, "goes")?;
-    let note = Note::write(notes, Plan::Take { private: private.clone(), at: at.to_owned(), expect: expect.clone() })?;
-    if let Err(error) = move_aside(at, &private) {
-        note.done()?;
-        return Err(error);
+impl Aside {
+    /// Where it lies now.
+    pub fn path(&self) -> &Path {
+        &self.note.private
     }
-    if let Ok(Some(look)) = as_expected(&private, expect)
-        && remove_looked(&private, &look).is_ok()
-    {
-        return note.end(Outcome { done: true, beside: None }, true);
+
+    /// Removes it where it is what was expected, and else does as [`Aside::back`]. An error says why it can't be removed: what is
+    /// left of it is at its place then.
+    pub fn take_away(self) -> io::Result<Outcome> {
+        self.goes_or(give_back)
     }
-    // What went of a directory by now was as expected: the rest goes back.
-    let (outcome, settled) = give_back(&private, at);
-    note.end(outcome, settled)
+
+    /// Puts it back to its place where that is still free, and beside it where not.
+    pub fn back(self) -> Outcome {
+        self.stays(give_back)
+    }
+
+    fn goes_or(self, stays: fn(&Path, &Path) -> Option<PathBuf>) -> io::Result<Outcome> {
+        let went = goes(self.path(), &self.there, self.within);
+        if let Ok(true) = went {
+            self.note.done();
+            return Ok(Outcome { done: true, ..Outcome::default() });
+        }
+        let outcome = self.stays(stays);
+        went.err().filter(|_| outcome.beside.is_none()).map_or(Ok(outcome), Err)
+    }
+
+    fn stays(self, stays: fn(&Path, &Path) -> Option<PathBuf>) -> Outcome {
+        let beside = stays(self.path(), &self.at);
+        self.note.ends(beside.as_deref());
+        Outcome { beside, ..Outcome::default() }
+    }
 }
 
-/// Finds what engines left that were killed while they moved something away from its place in this project, below `root`,
-/// and applies the same rule: a thing that was taken away goes back to its place, or else beside it; what came out of an
-/// exchange goes where it is as expected, and else stays beside or goes back as the step said. A note that a living engine
-/// holds stays as it is.
-pub fn found(notes: &Path, root: &Path) -> io::Result<Vec<Found>> {
+/// [`set_aside`] and [`Aside::take_away`].
+pub fn take_away(at: &Path, notes: &Path, there: &Expect) -> io::Result<Outcome> {
+    set_aside(at, notes, there.clone())?.take_away()
+}
+
+/// What killed engines left below this root. Ours that never came to its place goes, whole or half. What can be somebody's comes
+/// back to its place where that is free, and lies beside it where not, whatever it is. What a living engine works on stays as it is.
+pub fn found(notes: &Path, root: &Path) -> Result<Vec<Found>> {
     let mut found = Vec::new();
-    let entries = match fs::read_dir(notes) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(found),
-        entries => entries?,
-    };
-    for entry in entries {
-        let path = entry?.path();
-        if !path.file_name().is_some_and(|name| name.as_bytes().starts_with(b"away-")) {
-            continue;
-        }
-        let file = match fs::File::open(&path) {
+    for entry in fs::read_dir(notes).on(notes.display())? {
+        let note = entry.on(notes.display())?.path();
+        let mut file = match fs::File::open(&note) {
+            // Its engine is done with it.
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            file => file?,
+            file => file.on(note.display())?,
         };
         if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
             continue;
         }
         let mut text = Vec::new();
-        (&file).read_to_end(&mut text)?;
-        let Some(plan) = std::str::from_utf8(&text).ok().and_then(Plan::read) else {
-            // A note that its engine did not finish: it moved nothing yet.
-            remove_any(&path)?;
-            continue;
-        };
-        let at = match &plan {
-            Plan::Take { at, .. } => at,
-            Plan::Swap(swap) => &swap.at,
-        };
-        if !at.starts_with(root) {
+        file.read_to_end(&mut text).on(note.display())?;
+        let parts: Vec<&[u8]> = text.split(|byte| *byte == 0).collect();
+        let path = |part: &[u8]| PathBuf::from(OsStr::from_bytes(part));
+        let private = path(parts[0]);
+        let is_private = private.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
+        if !is_private || !private.starts_with(root) {
             continue;
         }
-        let note = Note { dir: notes.to_owned(), path, _file: file, plan };
-        found.extend(note.after_a_kill()?);
+        // Where the last move is not whole in the note, it was never made.
+        let last = parts[1..].chunks(3).rfind(|moves| moves.len() == 3);
+        let now = which(&private).ok();
+        match last {
+            Some([at, ours, _]) if now.as_ref().is_none_or(|now| now.as_bytes() != *ours) => {
+                if now.is_some() {
+                    let at = path(at);
+                    let beside = give_back(&private, &at);
+                    let is_named = beside.as_ref() != Some(&private);
+                    found.push(Found { at, beside });
+                    if !is_named {
+                        continue;
+                    }
+                }
+            }
+            _ => remove(&private)?,
+        }
+        remove(&note)?;
     }
     Ok(found)
 }
 
-/// Whether what is at this path holds this content ([`world::content`]). A link at the path counts as a file where it
-/// leads to one, as the store puts a file by a link.
-pub fn holds(path: &Path, content: &str) -> bool {
-    let Ok(there) = fs::symlink_metadata(path) else { return false };
-    let found = match world::kind_of(content).0 {
-        world::Kind::Link if there.is_symlink() => {
-            fs::read_link(path).map(|to| world::link_content(to.as_os_str().as_bytes()))
-        }
-        world::Kind::Tree if there.is_dir() => world::content(path, &mut |object| object.digest()),
-        world::Kind::File | world::Kind::Program if fs::metadata(path).is_ok_and(|there| there.is_file()) => {
-            world::content(path, &mut |object| object.digest())
-        }
-        _ => return false,
-    };
-    found.is_ok_and(|found| found == content)
+/// Which file, link or directory this is, by whatever name.
+fn which(path: &Path) -> io::Result<String> {
+    fs::symlink_metadata(path).map(|there| format!("{}:{}", there.dev(), there.ino()))
 }
 
-/// A name beside the place that nobody else knows, for what goes from it or comes to it: `.NAME.incremental-WORD-PID-N`.
-pub fn private_name(at: &Path, word: &str) -> io::Result<PathBuf> {
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    name_beside(at, |file| {
-        let mut name = OsString::from(".");
-        name.push(file);
-        name.push(format!(".incremental-{word}-{}-{number}", std::process::id()));
-        name
-    })
+/// A name beside the place that nobody else knows.
+pub fn private_name(at: &Path) -> PathBuf {
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    at.with_file_name(format!(".incremental-{}-{}", engine(), NUMBER.fetch_add(1, Ordering::Relaxed)))
 }
 
-fn name_beside(at: &Path, name: impl FnOnce(&OsStr) -> OsString) -> io::Result<PathBuf> {
-    match (at.parent(), at.file_name()) {
-        (Some(dir), Some(file)) => Ok(dir.join(name(file))),
-        _ => Err(io::Error::new(ErrorKind::InvalidInput, format!("{} has no directory", at.display()))),
-    }
+/// Moves what is at the place by this step, right after a look at it.
+fn moved(at: &Path, there: &Expect, step: impl FnOnce() -> io::Result<()>) -> io::Result<Within> {
+    let is_there = there.look.is_some() && there.is_at(at);
+    let from = SystemTime::now();
+    step()?;
+    Ok(is_there.then(|| (from, SystemTime::now())))
 }
 
-/// Whether what is at this path is as expected, and the look by which it is.
-fn as_expected(path: &Path, expect: &Expect) -> io::Result<Option<Look>> {
-    let Some(before) = Look::whole(path)? else { return Ok(None) };
-    match &expect.look {
-        Some(look) if !look.same_but_ctime(&before) => return Ok(None),
-        Some(_) if expect.content.is_none() => return Ok(Some(before)),
-        _ => {}
-    }
-    let Some(content) = &expect.content else { return Ok(None) };
-    if !holds(path, content) {
-        return Ok(None);
-    }
-    // The look before the read says nothing of what was written during it: the one after it has to find the same.
-    Ok(Look::whole(path)?.filter(|after| *after == before))
-}
-
-/// Whether ours, at this path, still has its content, and the look by which it does.
-fn is_still(path: &Path, ours: &str) -> Option<Look> {
-    as_expected(path, &Expect { look: None, content: Some(ours.to_owned()) }).ok().flatten()
-}
-
-/// Removes what a look found: for a directory, what the look found in it and then the directory, which the system refuses
-/// where anything else came into it meanwhile.
-fn remove_looked(path: &Path, look: &Look) -> io::Result<()> {
-    if look.kind != Kind::Dir {
-        return fs::remove_file(path);
-    }
-    for (name, below) in look.below.iter().flatten().rev() {
-        let at = path.join(OsStr::from_bytes(name));
-        match below.kind {
-            Kind::Dir => fs::remove_dir(&at)?,
-            _ => fs::remove_file(&at)?,
-        }
-    }
-    fs::remove_dir(path)
-}
-
-/// Removes what is under a name that only this engine knows.
-fn remove_any(path: &Path) -> io::Result<()> {
-    let removed = match fs::symlink_metadata(path) {
-        Ok(there) if there.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) => Err(error),
-    };
-    match removed {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-/// Ours goes where it still is ours, and else it stays where it is: somebody wrote into it.
-fn drop_ours(new: &Path, ours: &str) -> Option<PathBuf> {
-    match is_still(new, ours) {
-        Some(look) if remove_looked(new, &look).is_ok() => None,
-        _ => Some(new.to_owned()),
-    }
-}
-
-/// Puts ours in without replacing anything; where something came to the place meanwhile, ours goes.
-fn put_free_or_drop(new: &Path, at: &Path, ours: &str, beside: Option<PathBuf>) -> Outcome {
-    match put_free(new, at) {
-        Ok(()) => Outcome { done: true, beside },
-        Err(_) => Outcome { done: false, beside: beside.or_else(|| drop_ours(new, ours)) },
-    }
-}
-
-/// After an exchange, where what came out is somebody's: it goes back to its place, and ours goes, where ours is still as it
-/// was put. Where somebody wrote into ours at the place, that stays there, and what came out stays beside.
-fn back(swap: &Swap) -> (Outcome, bool) {
-    let Swap { new, at, ours, .. } = swap;
-    if is_still(at, ours).is_none() || renameat2(new, at, libc::RENAME_EXCHANGE).is_err() {
-        return match save(new, at) {
-            Ok(saved) => (Outcome { done: false, beside: Some(saved) }, true),
-            Err(_) => (Outcome { done: false, beside: Some(new.clone()) }, false),
+/// Removes what a move brought to this path, where it is as expected. False where it is somebody's, and an error where it can't be
+/// removed.
+fn goes(path: &Path, expect: &Expect, within: Within) -> io::Result<bool> {
+    let Ok(Some(look)) = Look::at(path) else { return Ok(false) };
+    let is_unread = expect.look.as_ref().zip(within).is_some_and(|(then, within)| then.is_moved_to(&look, within));
+    let has = |content: &String| {
+        let now = match &look.target {
+            Some(to) => Ok(world::link_content(to.as_os_str().as_bytes())),
+            None => world::content(path, &mut |object| object.digest()),
         };
+        // What was written during the read has another stamp now.
+        now.is_ok_and(|now| now == *content) && matches!(Look::at(path), Ok(Some(after)) if after == look)
+    };
+    let is_expected = is_unread || expect.content.as_ref().is_some_and(has);
+    if is_expected {
+        look.remove(path)?;
     }
-    match is_still(new, ours) {
-        Some(look) if remove_looked(new, &look).is_ok() => (Outcome { done: false, beside: None }, true),
-        _ => match save(new, at) {
-            Ok(saved) => (Outcome { done: false, beside: Some(saved) }, true),
-            Err(_) => (Outcome { done: false, beside: Some(new.clone()) }, false),
-        },
-    }
+    Ok(is_expected)
 }
 
-/// Puts what is under its name of its own back to its place without replacing anything, or else beside it.
-fn give_back(private: &Path, at: &Path) -> (Outcome, bool) {
-    match put_free(private, at) {
-        Ok(()) => (Outcome { done: false, beside: None }, true),
-        Err(_) => match save(private, at) {
-            Ok(saved) => (Outcome { done: false, beside: Some(saved) }, true),
-            Err(_) => (Outcome { done: false, beside: Some(private.to_owned()) }, false),
-        },
-    }
+/// Puts it back to its place, or beside that where something is there by now. Gives where it lies, if not at its place.
+fn give_back(private: &Path, at: &Path) -> Option<PathBuf> {
+    put_free(private, at).err().map(|_| save(private, at))
 }
 
-/// Gives it the first name `NAME.saved-N` beside the place that is free, which no step of the engine removes.
-fn save(private: &Path, at: &Path) -> io::Result<PathBuf> {
-    for number in 1..=SAVED_MAX {
-        let saved = name_beside(at, |file| {
-            let mut name = file.to_owned();
-            name.push(format!(".saved-{number}"));
-            name
-        })?;
-        match put_free(private, &saved) {
-            Ok(()) => return Ok(saved),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+/// Gives it the first name `NAME.saved-N` that is free. Where it can have none it keeps its own.
+fn save(private: &Path, at: &Path) -> PathBuf {
+    for number in 1u64.. {
+        let mut saved = at.as_os_str().to_owned();
+        saved.push(format!(".saved-{number}"));
+        match put_free(private, Path::new(&saved)) {
+            Ok(()) => return PathBuf::from(saved),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => break,
         }
     }
-    Err(io::Error::new(ErrorKind::AlreadyExists, format!("{SAVED_MAX} names beside {} are taken", at.display())))
+    private.to_owned()
 }
 
-/// Moves it to a name of its own that nobody else knows.
-fn move_aside(from: &Path, to: &Path) -> io::Result<()> {
-    match renameat2(from, to, libc::RENAME_NOREPLACE) {
-        Err(error) if is_refused(&error) => fs::rename(from, to),
-        moved => moved,
-    }
-}
-
-/// Renames without replacing anything: fails with [`ErrorKind::AlreadyExists`] where something is at `to`.
+/// Gives it this name without replacing anything: [`ErrorKind::AlreadyExists`] where something has it.
 fn put_free(from: &Path, to: &Path) -> io::Result<()> {
     match renameat2(from, to, libc::RENAME_NOREPLACE) {
-        Err(error) if is_refused(&error) => {
-            if fs::symlink_metadata(from)?.is_dir() {
-                // No other call puts a directory in without replacing an empty one: only where nothing is there.
-                match fs::symlink_metadata(to) {
-                    Ok(_) => Err(io::Error::from(ErrorKind::AlreadyExists)),
-                    Err(error) if error.kind() == ErrorKind::NotFound => fs::rename(from, to),
-                    Err(error) => Err(error),
-                }
-            } else {
-                fs::hard_link(from, to)?;
-                fs::remove_file(from)
-            }
-        }
-        put => put,
+        Err(error) if is_refused(&error) => {}
+        put => return put,
+    }
+    if !fs::symlink_metadata(from)?.is_dir() {
+        fs::hard_link(from, to)?;
+        return fs::remove_file(from);
+    }
+    // No other call can do it for a directory. An empty one that comes to this name right now is replaced.
+    match fs::symlink_metadata(to) {
+        Err(error) if error.kind() == ErrorKind::NotFound => fs::rename(from, to),
+        there => there.and(Err(ErrorKind::AlreadyExists.into())),
     }
 }
 
@@ -682,203 +423,10 @@ fn renameat2(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both are paths that end with a NUL byte and live for the whole call.
     let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), flags) };
-    match done {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
+    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Whether the system or the file system has no such rename.
 fn is_refused(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP))
-}
-
-impl Plan {
-    fn text(&self) -> String {
-        let mut text = format!("{FIRST}\n");
-        let mut line = |word: &str, value: &str| {
-            let _ = writeln!(text, "{word} {value}");
-        };
-        let (private, at, expect) = match self {
-            Self::Take { private, at, expect } => {
-                line("take", "-");
-                (private, at, expect)
-            }
-            Self::Swap(Swap { new, at, there, ours, other }) => {
-                line("swap", if *other == Other::Back { "back" } else { "beside" });
-                line("ours", &hex(ours.as_bytes()));
-                (new, at, there)
-            }
-        };
-        line("private", &hex(private.as_os_str().as_bytes()));
-        line("at", &hex(at.as_os_str().as_bytes()));
-        if let Some(content) = &expect.content {
-            line("content", &hex(content.as_bytes()));
-        }
-        if let Some(look) = &expect.look {
-            line("look", &look_text(look));
-            if let Some(below) = &look.below {
-                line("whole", &below.len().to_string());
-                for (name, look) in below {
-                    line("in", &format!("{} {}", hex(name), look_text(look)));
-                }
-            }
-        }
-        text.push_str("end\n");
-        text
-    }
-
-    fn read(text: &str) -> Option<Plan> {
-        let mut lines = text.lines();
-        if lines.next()? != FIRST {
-            return None;
-        }
-        let (mut kind, mut ours, mut private, mut at, mut content, mut look) = (None, None, None, None, None, None);
-        let mut below: Option<Vec<(Vec<u8>, Look)>> = None;
-        let (mut count, mut is_ended) = (0, false);
-        for line in lines {
-            let (word, value) = line.split_once(' ').unwrap_or((line, ""));
-            match word {
-                "take" | "swap" => kind = Some((word, value)),
-                "ours" => ours = Some(String::from_utf8(unhex(value)?).ok()?),
-                "private" => private = Some(path_of(value)?),
-                "at" => at = Some(path_of(value)?),
-                "content" => content = Some(String::from_utf8(unhex(value)?).ok()?),
-                "look" => look = Some(read_look(&value.split(' ').collect::<Vec<_>>())?),
-                "whole" => {
-                    count = value.parse().ok()?;
-                    below = Some(Vec::new());
-                }
-                "in" => {
-                    let (name, rest) = value.split_once(' ')?;
-                    below.as_mut()?.push((unhex(name)?, read_look(&rest.split(' ').collect::<Vec<_>>())?));
-                }
-                "end" => is_ended = true,
-                _ => return None,
-            }
-        }
-        if !is_ended || below.as_ref().is_some_and(|below| below.len() != count) {
-            return None;
-        }
-        let look = look.map(|look: Look| Look { below, ..look });
-        let expect = Expect { look, content };
-        let (private, at) = (private?, at?);
-        match kind? {
-            ("take", _) => Some(Plan::Take { private, at, expect }),
-            ("swap", other) => {
-                let other = if other == "back" { Other::Back } else { Other::Beside };
-                Some(Plan::Swap(Swap { new: private, at, there: expect, ours: ours?, other }))
-            }
-            _ => None,
-        }
-    }
-}
-
-fn look_text(look: &Look) -> String {
-    let kind = match look.kind {
-        Kind::File => "f",
-        Kind::Dir => "d",
-        Kind::Link => "l",
-        Kind::Other => "o",
-    };
-    let target = look.target.as_deref().map_or_else(|| "-".to_owned(), hex);
-    let Look { dev, ino, size, mode, mtime, ctime, .. } = look;
-    format!("{kind} {dev} {ino} {size} {mode} {} {} {} {} {target}", mtime.0, mtime.1, ctime.0, ctime.1)
-}
-
-fn read_look(fields: &[&str]) -> Option<Look> {
-    let [kind, dev, ino, size, mode, mtime, mtime_nsec, ctime, ctime_nsec, target] = fields else { return None };
-    let kind = match *kind {
-        "f" => Kind::File,
-        "d" => Kind::Dir,
-        "l" => Kind::Link,
-        "o" => Kind::Other,
-        _ => return None,
-    };
-    let target = match *target {
-        "-" => None,
-        target => Some(unhex(target)?),
-    };
-    Some(Look {
-        kind,
-        dev: dev.parse().ok()?,
-        ino: ino.parse().ok()?,
-        size: size.parse().ok()?,
-        mode: mode.parse().ok()?,
-        mtime: (mtime.parse().ok()?, mtime_nsec.parse().ok()?),
-        ctime: (ctime.parse().ok()?, ctime_nsec.parse().ok()?),
-        target,
-        below: None,
-    })
-}
-
-fn path_of(text: &str) -> Option<PathBuf> {
-    Some(PathBuf::from(OsString::from_vec(unhex(text)?)))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok()).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_note_reads_back_as_it_was_written() {
-        let look = Look {
-            kind: Kind::Dir,
-            dev: 1,
-            ino: 2,
-            size: 3,
-            mode: 0o40755,
-            mtime: (4, 5),
-            ctime: (6, 7),
-            target: None,
-            below: Some(vec![(
-                b"a b/c\n".to_vec(),
-                Look { kind: Kind::Link, target: Some(b"to \xff".to_vec()), below: None, ..look_of_file() },
-            )]),
-        };
-        let swap = Swap {
-            new: PathBuf::from(OsString::from_vec(b"/p/.o\nut.incremental-x".to_vec())),
-            at: PathBuf::from("/p/o ut"),
-            there: Expect { look: Some(look), content: Some("tree abc".to_owned()) },
-            ours: "abc x".to_owned(),
-            other: Other::Back,
-        };
-        assert_eq!(Plan::read(&Plan::Swap(swap.clone()).text()), Some(Plan::Swap(swap)));
-        let take = Plan::Take { private: PathBuf::from("/p/.q"), at: PathBuf::from("/p/q"), expect: Expect::nothing() };
-        assert_eq!(Plan::read(&take.text()), Some(take.clone()));
-        let text = take.text();
-        assert_eq!(
-            Plan::read(text.strip_suffix("end\n").unwrap_or(&text)),
-            None,
-            "a note without its end moved nothing"
-        );
-    }
-
-    fn look_of_file() -> Look {
-        Look {
-            kind: Kind::File,
-            dev: 8,
-            ino: 9,
-            size: 10,
-            mode: 0o100644,
-            mtime: (11, 12),
-            ctime: (13, 14),
-            target: None,
-            below: None,
-        }
-    }
 }

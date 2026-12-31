@@ -1,6 +1,7 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
+use crate::away::{self, Found, Note};
 use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
@@ -28,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A name of this process that no other has, also none on another machine that uses the same store.
-fn engine() -> String {
+pub(crate) fn engine() -> String {
     static SINCE: LazyLock<u128> =
         LazyLock::new(|| SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos());
     // The number of the process is asked each time: a copy after a `fork(2)` has another one, and the rest is the same.
@@ -1860,13 +1861,13 @@ impl Store {
             return Ok(Err(refused));
         }
         // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
-        let _held = note_half(&self.halves(), &beside)?;
+        let note = Note::of(&self.halves(), &beside).on(self.halves().display())?;
         let restored = self.restore_beside(content, path, &beside, dir_goes, by_link);
         // What was built beside goes where the output could not take it: the note stays only where it could not go.
         if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
             return Ok(restored);
         }
-        remove(&note_of(&self.halves(), &beside))?;
+        note.done();
         Ok(restored)
     }
 
@@ -2128,27 +2129,19 @@ impl Store {
         self.dir.join("halves")
     }
 
-    /// Removes what engines left in this project that were killed while they put an output back or wrote a file whole.
+    /// Sees to what engines left in this project that were killed while they put an output back, wrote a file whole or took
+    /// something away. A half goes. Anything else is at its place then, or beside it, and a line says where.
     pub fn clean(&self, root: &Path) -> Result<()> {
-        let dir = self.dir.join("halves");
-        for entry in fs::read_dir(&dir).on(dir.display())? {
-            let note = entry.on(dir.display())?.path();
-            // Another engine may be done with its note by now, or work on its half at this moment.
-            let file = match fs::File::open(&note) {
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                file => file.on(note.display())?,
+        let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+        for Found { at, beside } in away::found(&self.halves(), root)? {
+            let is = match beside {
+                Some(beside) => format!("{} now; delete it if you don't need it", shown(&beside)),
+                None => "at its place now".to_owned(),
             };
-            if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
-                continue;
-            }
-            let mut half = Vec::new();
-            (&file).read_to_end(&mut half).on(note.display())?;
-            let half = PathBuf::from(OsString::from_vec(half));
-            let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
-            if is_half && half.starts_with(root) {
-                remove(&half)?;
-                remove(&note)?;
-            }
+            crate::aside::tell(&format!(
+                "{}: a run was stopped while it replaced this or took it away. What was there, or was to come there, is {is}",
+                shown(&at)
+            ));
         }
         Ok(())
     }
@@ -3434,7 +3427,7 @@ pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let beside = parent.join(format!(".{name}.incremental-{}", engine()));
     remove(&beside)?;
     // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
-    let _held = note_half(halves, &beside)?;
+    let note = Note::of(halves, &beside).on(halves.display())?;
     let write = || {
         let permissions = fs::metadata(path)?.permissions();
         fs::write(&beside, bytes)?;
@@ -3445,29 +3438,8 @@ pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     if written.is_err() {
         remove(&beside)?;
     }
-    remove(&note_of(halves, &beside))?;
+    note.done();
     written
-}
-
-/// Where the note of a half lies.
-fn note_of(halves: &Path, half: &Path) -> PathBuf {
-    halves.join(world::digest(half.as_os_str().as_bytes()))
-}
-
-/// Notes a half before it is there. The note is locked for as long as the file that this gives lives, so also while its
-/// engine does, and [`Store::clean`] of another engine leaves the half alone.
-fn note_half(halves: &Path, half: &Path) -> Result<fs::File> {
-    let note = note_of(halves, half);
-    let write = || -> io::Result<fs::File> {
-        let mut file = fs::File::create(&note)?;
-        // Before the path is in it: a note without one is of an engine that has no half yet. Only [`Store::clean`] of
-        // another engine can hold it now, for a moment. Where the file system has no locks, it can take this half, and the
-        // engine that writes it then says so.
-        let _ = file.lock();
-        file.write_all(half.as_os_str().as_bytes())?;
-        Ok(file)
-    };
-    write().on(note.display())
 }
 
 /// The answer to the question for an output.
