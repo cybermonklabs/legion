@@ -235,6 +235,37 @@ func TestASessionsItemSaysItsStateWhatItHoldsWhatRoutesToItAndItsNewestWords(t *
 	}
 }
 
+func TestAQuestionAboutTheAgentsWorkSaysWhichSessionHoldsWhichClaimAndWhereEachRouteGoes(t *testing.T) {
+	run := ferryRun("The [On-call agent of FERRY](1) watches FERRY-2.")
+	run.yes = map[string]bool{aspectWork: true}
+	run.reads["/api/v2/issues?limit=200&offset=0"] = `{"items":[` +
+		`{"key":"FERRY-2","title":"Alert: queue latency","status":"in_progress","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-6","title":"Alert: disk usage","status":"todo","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-9","title":"Rotate the certificates","status":"in_progress","created_at":"2026-11-01T09:00:00Z",` +
+		`"claim":{"actor":{"kind":"session","id":"s-impl"},"at":"2026-11-17T09:00:00Z"}}],"total":3}`
+	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[` +
+		`{"session_id":"s-impl","title":"Implementer of FERRY-9","state":"live","last_seen":1795003140000},` +
+		`{"session_id":"s-oncall","title":"On-call agent of FERRY","state":"live","last_seen":1795003140000}],"total":2}`
+	ask(t, run, "which agents are working now and on what")
+	if want := `The claims and routes of the agent sessions: "Implementer of FERRY-9" (s-impl) holds the claim of FERRY-9; "On-call agent of FERRY" (s-oncall) holds no claim, ` +
+		`and the updates of FERRY-2 and FERRY-6 go to it: say for each session the claims it holds and the issues whose updates go to it.`; !strings.Contains(factsOf(run), want) {
+		t.Errorf("the facts do not say which session holds which claim and where each route goes, as %q:\n%.3000s", want, factsOf(run))
+	}
+}
+
+func TestASessionTheRosterDoesNotListIsNamedByItsIDOnItsItem(t *testing.T) {
+	run := rosterRun([]string{"s-001"})
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(heldIssue, `"id":"s-x"}`, `"id":"s-x","origin":{"session_title":"Implementer of FERRY-7"}}`, 1)
+	run.reads[claimantStates] = `{"items":[],"total":0,"limit":100,"offset":0}`
+	run.reads[claimantReach] = reachedIssue("s-x", "gone")
+	ask(t, run, "what happened to the agent on FERRY-7")
+	if !slices.ContainsFunc(strings.Split(run.inputs[0], "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session s-x, titled "Implementer of FERRY-7" · gone, so it no longer runs · holds the claim of FERRY-7`)
+	}) {
+		t.Errorf("the session that no longer runs is not named by its id on its item:\n%.3000s", run.inputs[0])
+	}
+}
+
 func TestAQuestionAboutTheWorkOfAnIssueReadsTheThreadsOfItsOpenSubIssues(t *testing.T) {
 	const children = `{"items":[` +
 		`{"key":"FERRY-8","title":"Winter: a landscape timetable","status":"testing","created_at":"2026-11-01T09:00:00Z"},` +
@@ -262,6 +293,29 @@ func TestAQuestionAboutTheWorkOfAnIssueReadsTheThreadsOfItsOpenSubIssues(t *test
 		}
 		if slices.ContainsFunc(readPaths(run), func(path string) bool { return strings.HasPrefix(path, "/api/v2/issues/FERRY-9/") }) {
 			t.Errorf("%s: the closed sub-issue FERRY-9 is read: %v", c.name, readPaths(run))
+		}
+	}
+}
+
+func TestTheSubIssuesInWorkAreTheOnesWhoseThreadsAreRead(t *testing.T) {
+	child := func(n int, status string) string {
+		return fmt.Sprintf(`{"key":"FERRY-%d","title":"Winter part %d","status":%q,"created_at":"2026-11-01T09:00:00Z"}`, n, n, status)
+	}
+	for _, c := range []struct {
+		name, status string
+		reads        bool
+	}{
+		{name: "a sub-issue in testing after four waiting ones", status: "testing", reads: true},
+		{name: "control: a fifth waiting sub-issue", status: "backlog"},
+	} {
+		run := ferryRun("[FERRY-25](1) is in testing.")
+		run.yes = map[string]bool{aspectRecords: true, aspectThis: true, aspectBlockers: true, aspectChildren: true}
+		run.reads["/api/v2/issues?limit=250&parent=FERRY-7"] = `{"items":[` + strings.Join([]string{child(21, "backlog"), child(22, "todo"), child(23, "todo"), child(24, "backlog"), child(25, c.status)}, ",") + `],"total":5}`
+		if _, err := Answer(t.Context(), run, Request{Words: "what holds up the winter work", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(readPaths(run), "/api/v2/issues/FERRY-25/comments?limit=100"); got != c.reads {
+			t.Errorf("%s: the comments of FERRY-25 are read %t, want %t: %v", c.name, got, c.reads, readPaths(run))
 		}
 	}
 }

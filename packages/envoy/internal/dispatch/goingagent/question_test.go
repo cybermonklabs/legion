@@ -374,11 +374,19 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 					t.Errorf("the run's first typed decision asked %v, want %q among the questions of the line and the writes", slices.Sorted(maps.Keys(decisions[0])), id)
 				}
 			}
-			holding := func(id string) int {
-				return slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool { _, held := questions[id]; return held })
+			if _, held := decisions[0]["records"]; held != (tc.line == agentwire.LineAsk) {
+				t.Errorf("the run's first typed decision asked %v; want the answer's first questions in it %t, as a run on the line ask reads its line in the answer's first decision",
+					slices.Sorted(maps.Keys(decisions[0])), tc.line == agentwire.LineAsk)
 			}
-			if answer, change := holding("records"), holding("add:DEMO-1:wontfix"); tc.replies != (answer > 0) || tc.plans != (change > 0) || tc.plans && tc.replies && answer < change {
-				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t, the change's first:\n%s",
+			answer := -1
+			for at, questions := range decisions {
+				if _, held := questions["records"]; held {
+					answer = at
+				}
+			}
+			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool { _, held := questions["add:DEMO-1:wontfix"]; return held })
+			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
+				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t:\n%s",
 					answer, change, tc.replies, tc.plans, strings.Join(said, "\n"))
 			}
 		})

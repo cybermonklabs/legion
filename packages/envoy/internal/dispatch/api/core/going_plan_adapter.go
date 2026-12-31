@@ -175,7 +175,7 @@ var goingRowParts = map[string]string{
 	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
 	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
 	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,
-	"rows.values.allowed": goingPartShape, "rows.values.editable": goingPartShape, "rows.source.field": goingPartShape,
+	"rows.values.allowed": goingPartShape, "rows.values.editable": goingPartShape, "rows.values.head": goingPartShape, "rows.source.field": goingPartShape,
 	"rows.arguments": goingPartPlaced, "rows.before": goingPartPlaced, "rows.after": goingPartPlaced, "rows.values.value": goingPartPlaced,
 	"rows.reason": goingPartWords, "rows.says": goingPartWords, "rows.values.shown": goingPartWords, "rows.source.record": goingPartWords, "rows.source.words": goingPartWords,
 }

@@ -1266,7 +1266,7 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:h-auto md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >

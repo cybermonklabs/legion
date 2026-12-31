@@ -222,14 +222,11 @@ test("the open bar holds the run, so the page draws no chip of its own", async (
   expect(screen.queryByTestId("going-chip")).toBeNull();
 });
 
-test("a run whose end the open bar showed leaves no chip once the bar closes", async () => {
-  open = showPage({ barOpen: true, run: changeRun({ state: "done" }) });
+test("a run that failed while the bar was open on a search, which did not show it, keeps its chip once the bar closes", async () => {
+  open = showPage({ barOpen: true, run: changeRun({ state: "failed" }) });
   await runRead(open);
   open.closeBar();
-  await act(async () => {
-    await new Promise((settled) => setTimeout(settled, 200));
-  });
-  expect(screen.queryByTestId("going-chip")).toBeNull();
+  expect(await chip()).toHaveAttribute("data-state", "failed");
 });
 
 test("a run that still works when the bar closes shows its chip", async () => {
