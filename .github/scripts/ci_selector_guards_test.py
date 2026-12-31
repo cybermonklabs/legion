@@ -352,16 +352,19 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(sorted(tests + [added, '//:gazelle_test', '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
                          result.stdout.splitlines())
 
-    def test_the_dead_code_and_import_checks_follow_the_changed_envoy_package(self):
+    def test_the_dead_code_import_and_refusal_checks_follow_the_changed_package(self):
         selector = runpy.run_path(str(SCRIPT))
-        definitions = {'packages/envoy/checks/dead-code': '100644'}
+        rest = 'packages/envoy/internal/dispatch/api/tests/rest'
+        definitions = {'packages/envoy/checks/dead-code': '100644', rest: '100644'}
         module = {'//packages/envoy/checks/dead-code:deadcode_test'}
-        server = module | {'//packages/envoy/checks/dead-code:unused_test'}
+        server = module | {'//packages/envoy/checks/dead-code:unused_test', f'//{rest}:no_database_test'}
         for changed, expected in (
             ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
             ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
             ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
+            ('packages/envoy/internal/dispatch/asks/routes', server),
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
+            ('packages/daemon', set()),
         ):
             with self.subTest(changed=changed):
                 self.assertEqual(expected, selector['related_targets']({changed}, definitions, set()))

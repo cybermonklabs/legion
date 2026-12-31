@@ -106,6 +106,7 @@ GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+REST_TESTS = DISPATCH + '/api/tests/rest'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 RELATED_TESTS = {
@@ -116,6 +117,7 @@ RELATED_TESTS = {
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
+    REST_TESTS: {'no_database_test'},
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
@@ -337,15 +339,20 @@ def changes_envoy_module(changed):
     return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
 
 
+def changes_dispatch_server(changed):
+    return any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+
+
 def dead_code_targets(changed):
     if not changes_envoy_module(changed):
         return {}
-    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
-    return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
+    return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if changes_dispatch_server(changed) else {'deadcode_test'}}
 
 
 def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
+    if changes_dispatch_server(changed):
+        targets[REST_TESTS] = RELATED_TESTS[REST_TESTS]
     if script_tests:
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
