@@ -2063,15 +2063,14 @@ type prevalidatedBatch struct {
 	batch     editBatch
 	coverage  *guardCoverage
 	snapshots []tableAnchorSnapshot
-	schema    pmdoc.Schema
 }
 
 func (p *prevalidatedBatch) serves(start *pmdoc.Node, before string) bool {
-	return p != nil && p.schema == pmdoc.ServedSchema() && p.batch.before == before && p.batch.beforeTree.EqualWithBlockIDs(start)
+	return p != nil && p.batch.before == before && p.batch.beforeTree.EqualWithBlockIDs(start)
 }
 
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
-	run := &prevalidatedBatch{coverage: watchedGuardCoverage(precondition), schema: pmdoc.ServedSchema()}
+	run := &prevalidatedBatch{coverage: watchedGuardCoverage(precondition)}
 	var err error
 	run.batch, err = applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)

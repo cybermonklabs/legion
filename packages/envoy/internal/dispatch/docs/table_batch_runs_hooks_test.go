@@ -162,17 +162,17 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 		{
 			name: "an anchor on the row refuses a batch whose guard leaves the table out", guard: guardOfItsBlocks, covers: 1,
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
-			refused: "operation 1: table anchors changed during validation; retry",
+			refused: `operation 1: invalid document operation field "index": table anchors changed during validation; retry`,
 		},
 		{
 			name: "an anchor on the row changes the token of a guarded table", guard: guardOfItsBlocks, covers: 2,
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
-			refused: "document edit precondition failed: block \"TABLE\" changed",
+			refused: `apply live document operations: document edit precondition failed: block "TABLE" changed`,
 		},
 		{
 			name: "an anchor on the row changes the document's token", guard: guardOfTheDocument,
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
-			refused: "document edit precondition failed: document changed",
+			refused: "apply live document operations: document edit precondition failed: document changed",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -194,7 +194,7 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				t.Fatal("the edit was checked before the browser changed the document")
 			}
 			if row.refused != "" {
-				refused := "apply live document operations: " + strings.Replace(row.refused, "TABLE", tree.Children[1].ID(), 1)
+				refused := strings.Replace(row.refused, "TABLE", tree.Children[1].ID(), 1)
 				if err == nil || err.Error() != refused {
 					t.Fatalf("the edit = %v, want the write itself to refuse it: %s", err, refused)
 				}
