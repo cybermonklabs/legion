@@ -170,7 +170,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 	}
 	if told != nil {
 		if read != nil {
-			ask.first = read.First
+			ask.first = 0
 		}
 		m.noteExpiryTold(sessionID, streamID, *told, ask)
 	}
@@ -201,7 +201,7 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, sessionID string, 
 	m.runs.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
-		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, first: start.FirstSeq, from: answer.Position.Start})
+		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, first: start.FirstSeq})
 		if err != nil && !errors.Is(context.Cause(ctx), context.Canceled) {
 			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
