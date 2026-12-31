@@ -22,9 +22,26 @@ const ServiceUser = "service"
 
 const StepDownUser = "stepdown"
 
+// CatchupStoreUser and CatchupAnswerUser are the two CONNECT users of the read service, which signs in
+// with one token as both: its storage login holds the natsgrant.CatchupStore grant and its answering
+// login the natsgrant.CatchupAnswer grant.
+const (
+	CatchupStoreUser  = "catchup-store"
+	CatchupAnswerUser = "catchup-answer"
+)
+
 // CaptureReadUser selects an account's capture-read entry and its natsgrant.CaptureRead grant,
 // separately from the default entry.
 const CaptureReadUser = "capture-read"
+
+// RoleServiceUser is the CONNECT user of the role service, whose one connection holds the
+// natsgrant.RoleService grant.
+const RoleServiceUser = "role-service"
+
+// RoleStorageUser is the CONNECT user of the role service's storage identity. It selects an
+// account's role-storage entry, so that one account can also hold the entry of the role service's
+// other sign-in.
+const RoleStorageUser = "role-storage"
 
 // AuditDrillUser and AuditDrillControlUser select an account's audit-drill and audit-drill-control
 // entries, so one account can hold both beside its default entry.
@@ -45,14 +62,16 @@ const HoldCensusUser = "hold-census"
 const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
-// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser,
-// AuditDrillControlUser, HoldCensusUser, or OperatorUserPrefix and one account word of lower-case
-// letters, digits and '_'. Every other user is no service's, so the auth service reads no platform
-// token beside it. Which entry a user asks for, and whether a step declares the store account an
-// operator user names, is the auth service's to decide.
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
+// RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
+// HoldCensusUser, or OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is
+// no service's, so the auth service reads no platform token beside it. Which entry a user asks for,
+// and whether a step declares the store account an operator user names, is the auth service's to
+// decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser, AuditDrillControlUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -76,7 +95,7 @@ const LoginLife = 900 * time.Second
 // that logins that began together need not end together, and it draws nothing in a token's last two
 // minutes, where a client that renews early would sign in again and again. A service's keeper counts
 // each login's end from here, so it logs in again before the shortest login ends whether or not the
-// hub draws. A callout that draws takes its shortest draw from this function, so the two agree.
+// hub draws. A callout that draws must take its shortest draw from this function, so the two agree.
 func ShortestCalloutLife(left time.Duration) time.Duration {
 	if left < 2*time.Minute {
 		return left
@@ -85,12 +104,13 @@ func ShortestCalloutLife(left time.Duration) time.Duration {
 }
 
 // ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
-// (ShortestCalloutLife) a service's keeper starts to log in again at the latest, on the same token or
-// a later one: the hub ends each login at most LoginLife after it began however long the token lives,
-// and NATS renews no login on a live connection. The keeper draws the moment anew for each login, from
-// the last two fifths of the wait until then, so that two copies of a service whose tokens end
-// together do not stay in step and lose their connections together. From the drawn moment the keeper
-// probes once a second until the hub admits a token or the connection logs in again.
+// (ShortestCalloutLife) a service's keeper starts to log in again at the latest, on a token that
+// expires no sooner than its own: the hub ends each login at most LoginLife after it began however
+// long the token lives, and NATS renews no login on a live connection. The keeper draws the moment
+// anew for each login, from the last two fifths of the wait until then, so that two copies of a
+// service whose tokens end together do not stay in step and lose their connections together. From
+// the drawn moment the keeper probes once a second until the hub admits a token or the connection
+// logs in again.
 const ServiceLoginRenewBefore = 2 * time.Minute
 
 const servicePoll = time.Second
@@ -103,8 +123,27 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, ServiceUser)
 }
 
+// CatchupStore is the connection credential of the read service's storage login.
+func CatchupStore(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, CatchupStoreUser)
+}
+
+// CatchupAnswer is the connection credential of the read service's answering login.
+func CatchupAnswer(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, CatchupAnswerUser)
+}
+
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
+}
+
+// RoleService is the connection credential of the role service.
+func RoleService(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleServiceUser)
+}
+
+func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleStorageUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
@@ -142,7 +181,7 @@ func (c *serviceCredential) userInfo() (string, string) {
 			delete(c.presented, each)
 		}
 	}
-	if expiry, err := expiryOf(token); err == nil && expiry.After(now) {
+	if expiry, err := ExpiryOf(token); err == nil && expiry.After(now) {
 		held, seen := c.presented[token]
 		if !seen {
 			held = presentation{first: now, expiry: expiry}
@@ -210,7 +249,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		mine = c.presentedFor(since, loggedIn)
 	}
 	for {
-		expiry, err := expiryOf(mine)
+		expiry, err := ExpiryOf(mine)
 		wait := servicePoll
 		if err == nil {
 			wait = c.renewal(loggedIn, expiry).Sub(c.clk().Now())
@@ -226,7 +265,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 			mine = c.presentedFor(since, c.clk().Now())
 			continue
 		}
-		relogged, live = c.admitLater(ctx, nc, connected, loggedIn, expiry)
+		relogged, live = c.admitLater(ctx, nc, connected, expiry)
 		if !live {
 			return
 		}
@@ -237,18 +276,16 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	}
 }
 
-func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status,
-	loggedIn, expiry time.Time) (relogged, live bool) {
-	ends := c.loginEnd(loggedIn, expiry)
+func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status, expiry time.Time) (relogged, live bool) {
 	usable := func() bool { return nc.Status() == nats.CONNECTED }
 	for {
 		if !usable() {
 			live := awaitLogin(ctx, connected)
 			return live, live
 		}
-		again := ends.Before(expiry) && c.clk().Now().Before(expiry.Add(-ServiceRenewBefore))
+		again := c.clk().Now().Before(expiry.Add(-ServiceRenewBefore))
 		if token, err := c.reader.Read(); err == nil {
-			if offered, err := expiryOf(token); err == nil && (offered.After(expiry) || again && offered.Equal(expiry)) &&
+			if offered, err := ExpiryOf(token); err == nil && (offered.After(expiry) || again && offered.Equal(expiry)) &&
 				usable() && probe(nc, c.user, token) == nil {
 				select {
 				case <-connected:

@@ -99,7 +99,13 @@ func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
 		FileStoreDownRefusal,
+		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
 	}, more...)
+}
+
+func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentContentRefusals(UploadBodyRefusals(append(more, DocumentLiveRefusal,
+		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
 var V2ArtifactList = ListBoundsForAPI{}

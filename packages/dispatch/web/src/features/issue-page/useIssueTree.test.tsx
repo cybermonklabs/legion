@@ -166,10 +166,12 @@ function stubTreeReads(
   }>,
   {
     asks = [],
+    blocks = [task],
     comments = [],
     held,
   }: {
     readonly asks?: readonly IssueAskRow[];
+    readonly blocks?: readonly ArtifactBlock[];
     readonly comments?: readonly Comment[];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
   } = {}
@@ -209,7 +211,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
       await answered("blocks");
-      return [task];
+      return [...blocks];
     }),
     spyOn(api, "whoAmI").mockImplementation(async () => {
       await answered("login");
@@ -828,6 +830,47 @@ test("a published name of an ask is its citation, never its question's markdown"
       { wrapper }
     );
     await waitFor(() => expect(view.result.current).toBe(`${KEY} · question by alice`));
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+test("a need the server names nothing for costs the tree no other name", async () => {
+  const needed = "dispatch://HIDE-1";
+  const defaultTask = "dispatch://HIDE-1/tasks/default/change";
+  const stubs = stubTreeReads(
+    async (refs) => {
+      if (refs.includes(defaultTask))
+        throw new Error("the server holds no node for a default task");
+      return namedTargets(refs);
+    },
+    {
+      blocks: [
+        {
+          ...task,
+          attributes: [
+            { kind: "string", name: "role", value: "implementer" },
+            { kind: "block[]", name: "needs", value: `${needed} ${defaultTask}` },
+          ],
+        },
+      ],
+    }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useIssueTree(issue).root, { wrapper });
+    await waitFor(() => expect(taskWords(view.result.current)).toBe(TASK_WORDS));
+    const drawn = nodesInOrder(view.result.current).find((node) => node.id === `${PLAN}#b-t1`);
+    expect(drawn?.chips.map(({ answered, ref }) => ({ answered, ref }))).toEqual([
+      { answered: true, ref: needed },
+      { answered: false, ref: defaultTask },
+    ]);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
