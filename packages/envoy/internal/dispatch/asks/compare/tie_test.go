@@ -217,6 +217,51 @@ func TestAVerdictWaitsForACreateThatIsNotCommitted(t *testing.T) {
 	}
 }
 
+func TestACreateKeepsAVerdictThatIsNotCommitted(t *testing.T) {
+	w := newWorld(t)
+	own := w.own()
+	for _, test := range []struct {
+		outcome            string
+		question           *string
+		named              []string
+		want, reason, says string
+	}{
+		{outcome: "no_match", named: []string{}, want: "no_match"},
+		{outcome: "refused", question: new("May I push it?"), named: []string{own}, want: "not_made", reason: "time", says: "not_made time"},
+	} {
+		id, ask := uuid.NewString(), uuid.NewString()
+		if _, err := w.database.Pool.Exec(t.Context(), `
+			insert into ask_comparisons (id, created_at, project_key, issue_key, session) values ($1, $2, 'DEMO', 'DEMO-41', $3)`, id, noon, session); err != nil {
+			t.Fatal(err)
+		}
+		ending, creating := w.begin(), w.begin()
+		if _, err := ending.Exec(t.Context(), endByRun, id, test.outcome, "", test.question, noon, test.named, test.named, "", "", 1, 2); err != nil {
+			t.Fatal(err)
+		}
+		answered := make(chan *Tied, 1)
+		go func() {
+			tied, err := w.TieToAsk(context.Background(), creating, Tie{
+				Comparison: id, Ask: ask, Session: session, Project: inDemo, IssueKey: new("DEMO-41"), Viewer: everyone,
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			answered <- tied
+		}()
+		storetest.WaitForStatementBehindBeforeAnswer(t, w.database, ending, endStanding, "the create", answered)
+		w.commit(ending)
+		tied := <-answered
+		w.commit(creating)
+		w.LogTied(context.Background(), tied)
+		if stored, want := w.row(id), (row{Session: session, Outcome: test.want, Reason: test.reason, Ask: ask}); stored != want {
+			t.Errorf("a verdict %s leaves the row %+v, want %+v", test.outcome, stored, want)
+		}
+		if said := w.outcomes(id); said != test.says {
+			t.Errorf("a verdict %s makes the create log %q, want %q", test.outcome, said, test.says)
+		}
+	}
+}
+
 func TestAStartWaitsForACreateThatIsNotCommitted(t *testing.T) {
 	w := newWorld(t)
 	w.Judge = names()

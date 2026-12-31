@@ -109,14 +109,19 @@ func (c *Comparisons) tieByRow(ctx context.Context, tx store.Tx, tie Tie) (*Tied
 }
 
 const endStanding = `
-	update ask_comparisons
-	set outcome = case when $4 or outcome is null then '` + outcomeNotMade + `' else outcome end,
-		reason = case when $4 then '` + reasonUnread + `' when outcome is null then '` + reasonTime + `' else reason end,
+	with before as (
+		select id, outcome from ask_comparisons
+		where id = $1 and session = $2 and ask_id is null
+			and outcome is distinct from '` + outcomeRefused + `' and outcome is distinct from '` + outcomeForced + `'
+		for update
+	)
+	update ask_comparisons tied
+	set outcome = case when $4 or before.outcome is null then '` + outcomeNotMade + `' else before.outcome end,
+		reason = case when $4 then '` + reasonUnread + `' when before.outcome is null then '` + reasonTime + `' else reason end,
 		finished_at = coalesce(finished_at, $5), ask_id = $3
-	where id = $1 and session = $2 and ask_id is null
-		and outcome is distinct from '` + outcomeRefused + `' and outcome is distinct from '` + outcomeForced + `'
-	returning outcome, coalesce(reason, ''), old.outcome is distinct from new.outcome or old.reason is distinct from new.reason,
-		coalesce(project_key, ''), search_ms, model_ms`
+	from before
+	where tied.id = before.id
+	returning tied.outcome, coalesce(reason, ''), $4 or before.outcome is null, coalesce(project_key, ''), search_ms, model_ms`
 
 func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie, then ...string) (*Tied, error) {
 	var tied *Tied
