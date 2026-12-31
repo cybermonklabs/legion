@@ -1066,6 +1066,94 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 	}
 }
 
+func TestADaemonTodoRequestedByAControllerResumesAStoppedChildOnce(t *testing.T) {
+	t.Parallel()
+	const child = "CAPTURE-962"
+	how := "through the daemon"
+	resume := func(name, key string, read bool) (stopped, got *record.Issue) {
+		t.Helper()
+		if !runOrSkip(t, name, "there is no record of "+key+" to hold this test to", func(t *testing.T) {
+			rig := newNativeIssueReconcileRig(t)
+			putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: reconcileRunning, Parent: new(reconcileRunning), Project: "CAPTURE",
+				Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
+				LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			summary := dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
+				Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), LastSeq: 1}
+			rig.client.mu.Lock()
+			rig.client.listed = append(rig.client.listed, summary)
+			rig.client.seedHistory(summary)
+			rig.client.mu.Unlock()
+			parked := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+			rig.consume(t, parked)
+			if key == child {
+				// Dispatch stores a stop notice on each open descendant, even within the same project.
+				notice := func() intake.DispatchIssue {
+					rig.client.mu.Lock()
+					defer rig.client.mu.Unlock()
+					at := slices.IndexFunc(rig.client.listed, func(row dispatch.IssueSummary) bool { return row.Key == child })
+					if at < 0 {
+						t.Fatalf("Dispatch has no child %s to notify of the stop", child)
+					}
+					row := &rig.client.listed[at]
+					row.LastSeq++
+					event := busEvent{ID: rig.client.recordEventNumber(child, row.LastSeq), Key: child, Seq: row.LastSeq,
+						Type: intake.StopReachedEventType, At: parked.CreatedAt,
+						Actor:   map[string]any{"kind": aPerson.Kind, "id": aPerson.ID},
+						Payload: map[string]any{"by": reconcileRunning, "by_seq": parked.Seq, "cause": "backlog"}}
+					rig.client.logs[child] = append(rig.client.logs[child], event.raw())
+					return intake.DispatchIssue{Key: child, Seq: row.LastSeq, Type: intake.StopReachedEventType}
+				}()
+				rig.consume(t, notice)
+				stop := readIssue(t, rig.w.pool, child)
+				if stop == nil || stop.StoppedBy != reconcileRunning || stop.StopSeq != notice.Seq {
+					t.Fatalf("the child stop notice at %d left %+v, want it held by %s at that revision", notice.Seq, stop, reconcileRunning)
+				}
+				rig.consume(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
+			}
+			stopped = readIssue(t, rig.w.pool, key)
+			if stopped.StoppedBy != reconcileRunning {
+				t.Fatalf("premise: %s after the person's backlog of %s is stopped by %q, want %s", key, reconcileRunning, stopped.StoppedBy, reconcileRunning)
+			}
+			toTodo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
+			var todo intake.DispatchIssue
+			recordOwnWriteIn(t, rig.w.pool, record.OwnWriteAsker{Issue: key, ReadingSeq: stopped.LastDispatchSeq, Status: "todo",
+				Requester: claim.RoleController, Operation: "legion:set_status:" + key + ":controller-todo"})
+			todo = rig.client.moveBy(t, key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(child)}, toTodo)
+			edited := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
+			if read {
+				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+				rig.settleNativeAdmission(t)
+			}
+			rig.consume(t, todo)
+			rig.consume(t, edited)
+			got = readIssue(t, rig.w.pool, key)
+		}) {
+			t.FailNow()
+		}
+		return stopped, got
+	}
+	stopped, control := resume("the control: a child, the controller's todo "+how+", with no read before the events", child, false)
+	if control.StoppedBy != "" || control.Generation != stopped.Generation+1 {
+		t.Fatalf("control: the controller's todo %s and the person's in_progress delivered alone left %s generation %d stopped by %q; want generation %d with no stop",
+			how, child, control.Generation, control.StoppedBy, stopped.Generation+1)
+	}
+	_, got := resume("a child, the controller's todo "+how+", with the reconcile's read before the events", child, true)
+	if got.StoppedBy != "" || got.Generation != control.Generation || got.Phase != control.Phase || got.Status != control.Status ||
+		got.DispatchStatus != control.DispatchStatus || got.LastDispatchSeq != control.LastDispatchSeq {
+		t.Fatalf("the controller's todo %s and the person's in_progress delivered after the reconcile read them left %s at %s/%s generation %d, "+
+			"Dispatch's %s at %d, stopped by %q; want it resumed once, as their delivery alone leaves it: %s/%s generation %d, Dispatch's %s at %d",
+			how, child, got.Phase, got.Status, got.Generation, got.DispatchStatus, got.LastDispatchSeq, got.StoppedBy,
+			control.Phase, control.Status, control.Generation, control.DispatchStatus, control.LastDispatchSeq)
+	}
+	for _, read := range []bool{false, true} {
+		stopped, root := resume(fmt.Sprintf("the root, the controller's todo %s, with a read before the events: %t", how, read), reconcileRunning, read)
+		if root.StoppedBy != reconcileRunning || root.Generation != stopped.Generation {
+			t.Fatalf("the controller's todo %s of the stopped root %s, read first: %t, left it at generation %d stopped by %q; want its stop kept at generation %d",
+				how, reconcileRunning, read, root.Generation, root.StoppedBy, stopped.Generation)
+		}
+	}
+}
+
 func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	t.Parallel()
 	w, client, _ := writeBoard(t, "testing", 4, []json.RawMessage{writeEvent(3, "person", "in_progress"), writeEvent(4, "person", "testing")}, nil)
