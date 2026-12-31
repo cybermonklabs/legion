@@ -3955,7 +3955,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		}
 		issue := byKey[owed.Issue]
 		start := record.ReleaseRestart(issue.Key, issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role),
-			held[owed.Claim].ReleaseGeneration())
+			0)
 		if err := a.enqueue(ctx, tx, owed.Issue, start, a.now()); err != nil {
 			return finished, err
 		}

@@ -188,7 +188,7 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Tok
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)
 		l.ClaimGeneration = uint64(claimGeneration)
 		held.State, held.Generation = supervise.ClaimState(state), l.ClaimGeneration
-		l.ReleaseGeneration = held.ReleaseGeneration()
+		l.ReleaseGeneration = 0
 		l.Recorded = recorded && claim.KeyOfProject(project, l.Issue)
 		if l.Recorded {
 			l.Generation = claim.StartGeneration(l.Role, l.Issue, l.Tree, uint64(generation), uint64(treeRun))
