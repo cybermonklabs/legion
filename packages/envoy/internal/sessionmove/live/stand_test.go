@@ -416,7 +416,7 @@ type moveRun struct {
 
 func (m *mover) start(t testing.TB, args ...string) *moveRun {
 	t.Helper()
-	r := &moveRun{mover: m, command: exec.CommandContext(testwait.Context(t), cmdtest.Build(t, "envoy-admin"), append([]string{
+	r := &moveRun{mover: m, command: exec.CommandContext(testwait.Context(t), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../../../cmd/envoy-admin"}), append([]string{
 		"session", "move", m.ID, "--to", "native", "--servers", m.servers, "--sign-in-url", m.stand.signIn, "--token-file", m.token,
 	}, args...)...)}
 	r.command.Stdout, r.command.Stderr = &r.out, &r.errout
