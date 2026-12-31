@@ -371,7 +371,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A next change's implementer on the issue's branch can get `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command resets an existing branch only if its tip is the merged head or one of its ancestors.
-  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` in `internal/workspace/work.go` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).
+  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` and `leftBehind` in `internal/workspace/start_at_branch.go` count it.
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
   Checkers use their assigned checkout and the inputs named in the task brief.

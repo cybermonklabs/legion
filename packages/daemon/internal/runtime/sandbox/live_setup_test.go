@@ -123,7 +123,7 @@ func (r *liveRig) checkSetupNegative() error {
 
 	ctx, stop := context.WithCancel(r.ctx)
 	defer stop()
-	opts := r.runtimeOptions(r.streamAddress(), r.ln)
+	opts := r.runtimeOptions(r.streamAddress())
 	opts.Setup = []string{"/bin/sh", "-c", "exit 7"}
 	rt, err := New(ctx, r.rc, opts)
 	if err != nil {

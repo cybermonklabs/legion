@@ -68,7 +68,7 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	r.history.git("--git-dir="+r.run.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
 	r.history.git("push", "--quiet", "origin", ":main")
 	ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-	if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
+	if _, _, work, err := readWorkOf(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir()); err != nil || len(work) != 0 {
 		t.Fatalf("control: the checkout's read found work %v (%v), want none", work, err)
 	}
 	working, err := r.try()
@@ -79,7 +79,7 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	if got := runSetup(t, working.Clone, "git", "rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"); strings.TrimSpace(got) != "origin/trunk" {
 		t.Errorf("the virtual clone's origin/HEAD is %q, want origin/trunk, GitHub's HEAD", got)
 	}
-	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
+	if _, _, work, err := readWorkOf(readsIn(working.Dir), "jj", working.Dir, t.TempDir()); err != nil || len(work) != 0 {
 		t.Errorf("the virtual workspace's read found work %v (%v), want none, as the checkout's", work, err)
 	}
 }
@@ -233,10 +233,10 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			}
 			ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
 			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
-			if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
+			if _, _, work, err := readWorkOf(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir()); err != nil || slices.Contains(work, at) {
 				t.Fatalf("control: the checkout's read found work %v (%v), want no %s", work, err, at)
 			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+			_, _, work, err := readWorkOf(readsIn(working.Dir), "jj", working.Dir, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

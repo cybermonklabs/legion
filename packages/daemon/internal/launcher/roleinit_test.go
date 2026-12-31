@@ -160,7 +160,7 @@ func TestANamespaceBuiltFromTheCoverBeforeAnyRoleStartedHidesTheRolesTemporaries
 		t.Fatalf("the helper: %v; it said %q", err, said)
 	}
 	if !slices.Contains(said, "cover temp-entries=0") {
-		t.Errorf("a namespace built from the cover before any role made %s sees %q there once a role writes %s: the watchman, the deleter, pack and the workspace read must cover it from their start, as a role's own namespace does",
+		t.Errorf("a namespace built from the cover before any role made %s sees %q there once a role writes %s: the watchman, the deleter and pack must cover it from their start, as a role's own namespace does",
 			plan.Cover.TempDir, said, secret)
 	}
 	if !slices.Contains(said, "cover home-layers-entries=0") {
