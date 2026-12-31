@@ -51,6 +51,7 @@ type copyRecord struct {
 	FileSearch        string                `json:"file_search,omitempty"`
 	SearchSources     map[string]int64      `json:"search_sources,omitempty"`
 	StartedAt         time.Time             `json:"started_at"`
+	ScrubStartedAt    *time.Time            `json:"scrub_started_at,omitempty"`
 	FinishedAt        time.Time             `json:"finished_at"`
 	Clone             copyClone             `json:"clone"`
 	Multiple          int                   `json:"multiple"`

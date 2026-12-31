@@ -26,6 +26,7 @@ import (
 
 type copyOptions struct {
 	CopyID            string
+	ScrubOnly         bool
 	Multiple          int
 	Baselines         copyBaselines
 	MaxMultiple       int
@@ -192,7 +193,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 
 	progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
 	if progress.copyID == "" {
-		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
+		if progress.copyID, err = progress.defaultCopyID(ctx, source.SnapshotTime, opts); err != nil {
+			return nil, err
+		}
 	}
 	ctx, release, err := progress.holdDatabase(ctx)
 	if err != nil {
@@ -227,6 +230,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		if rec.ImageMigrated && rec.WriteDisplayTrees != opts.WriteDisplayTrees {
 			return nil, errors.New("the saved copy's write_display_trees mode differs from this invocation")
+		}
+		if err := rec.requireMultiple(opts); err != nil {
+			return nil, err
 		}
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	}
@@ -303,24 +309,21 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, err
 		}
 		rec.MultipleRule = copyMultipleRule{
-			Rule:         copyRuleGivenMultiple,
-			Floors:       copyFloors(opts.Baselines),
 			SourceCounts: copySourceCounts(rec, func(k copyKindCount) int64 { return k.Clone }, openChecks),
 		}
-		rec.Multiple = opts.Multiple
-		if rec.Multiple <= 0 {
-			if rec.Multiple, err = chooseCopyMultiple(rec.MultipleRule.Floors, rec.MultipleRule.SourceCounts); err != nil {
-				return nil, fmt.Errorf("choose the multiple: %w", err)
-			}
-			rec.MultipleRule.Rule = copyRuleSmallestMultiple
-		}
-		if opts.MaxMultiple > 0 && rec.Multiple > opts.MaxMultiple {
-			return nil, fmt.Errorf("the copy needs multiple %d (%s), above the %d the database's disk was sized for (-max-multiple): give the Postgres pod a claim for multiple %d",
-				rec.Multiple, rec.MultipleRule.Rule, opts.MaxMultiple, rec.Multiple)
+		if err := rec.chooseMultiple(opts); err != nil {
+			return nil, err
 		}
 		rec.CopyID = progress.copyID
 		rec.TimeShiftSeconds = rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds()
 		if rec.ProjectSpans, err = readProjectSpans(ctx, database.Pool); err != nil {
+			return nil, err
+		}
+		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
+			return nil, err
+		}
+	} else if rec.Multiple == 0 && !opts.ScrubOnly {
+		if err := rec.multiplyScrubbed(opts, targetInfo); err != nil {
 			return nil, err
 		}
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
@@ -405,6 +408,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, err
 		}
 		logger.Printf("wrote census markdown: %s", censusPath)
+	}
+	if opts.ScrubOnly {
+		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
+			return nil, err
+		}
+		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database or on a copy of its disk, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
+			rec.CopyID, copyScrubOnlyPrivacy, rec.CopyID)
+		return rec, nil
 	}
 
 	if err := multiplyCopy(ctx, database, rec, opts, progress); err != nil {
@@ -795,6 +806,7 @@ type copyCLIConfig struct {
 	writeTargetsFrom  string
 	writeTargetsTo    string
 	copyID            string
+	scrubOnly         bool
 	candidates        int
 	scrubSeed         uint64
 	probeProjects     bool
@@ -868,6 +880,13 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    of every text, the rows of search_items and its indexes, and vacuum each large
                    table; -index-allowance covers these too. A copy run again under its -copy-id
                    repeats no replica table and no index build that ended.
+  -scrub-only      Do the default's work up to the end of the scrub and its checks, and stop before a
+                   multiple is chosen. Then each copy of the database's disk can take its own: run
+                   the copy again there with the same -copy-id and -multiple N, 1 or more, once. That
+                   run counts the time shift from its own start. Finish every copy of the disk this
+                   way before a server runs on it. Until its multiply ends, the database still holds
+                   production's session titles, session group names and origin directories, so keep it
+                   and each copy of its disk as closed as the dump.
   -probe-projects  Create the probe projects, public, through Dispatch and record expected counts in
                    copy.json.
   -probe-visibility private|public
@@ -925,6 +944,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 		cfg.afterCopyFills = append(cfg.afterCopyFills, name)
 		return nil
 	})
+	fs.BoolVar(&cfg.scrubOnly, "scrub-only", false, "end the copy after its scrub, before its multiple is chosen; a later run with the same -copy-id and -multiple N goes on with it")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -999,6 +1019,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	opts := copyOptions{
 		CountDump:         true,
 		CopyID:            strings.TrimSpace(cfg.copyID),
+		ScrubOnly:         cfg.scrubOnly,
 		Multiple:          cfg.multiple,
 		PublicProjects:    strings.TrimSpace(cfg.publicProjects),
 		OutDir:            strings.TrimSpace(cfg.outDir),
@@ -1050,6 +1071,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if modeCount > 1 {
 		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -probe-visibility, -check-visibility, -rank, or -mark-ready")
+	}
+	if cfg.scrubOnly && modeCount > 0 {
+		return nil, copyOptions{}, errors.New("-scrub-only goes with the multiply alone: it ends that run after its scrub")
 	}
 	if cfg.upkeepCounted && !cfg.checkComplete {
 		return nil, copyOptions{}, errors.New("-upkeep-counted goes with -check-complete")
@@ -1123,13 +1147,16 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	if cfg.multiple < 0 {
 		return nil, copyOptions{}, fmt.Errorf("-multiple must be 0 (choose) or >= 1, got %d", cfg.multiple)
 	}
-	if cfg.multiple == 0 {
+	if cfg.scrubOnly && (cfg.multiple != 0 || cfg.maxMultiple != 0 || opts.Baselines != copyBaselines{}) {
+		return nil, copyOptions{}, errors.New("-scrub-only ends the copy before its multiple is chosen: give -multiple, -max-multiple and the -baseline- flags to the run that goes on with it")
+	}
+	if cfg.multiple == 0 && !cfg.scrubOnly {
 		for _, b := range []struct {
 			flag string
 			n    int64
 		}{{"-baseline-documents", cfg.baselineDocuments}, {"-baseline-comments", cfg.baselineComments}, {"-baseline-asks", cfg.baselineAsks}} {
 			if b.n <= 0 {
-				return nil, copyOptions{}, fmt.Errorf("%s is required: -multiple 0 chooses the multiple from every kind's floor, and that kind's count of 2026-12-01 is read from production, so it has no default", b.flag)
+				return nil, copyOptions{}, fmt.Errorf("%s is required: -multiple 0 chooses the multiple from every kind's floor, and that kind's count of 2026-12-01 is read from production, so it has no default; a copy that -scrub-only ended takes -multiple N instead", b.flag)
 			}
 		}
 	}

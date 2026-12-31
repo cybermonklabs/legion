@@ -84,6 +84,11 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	}
 	need(copyStepCensus, "", 0)
 	need(copyStepScrub, "", 0)
+	if missing == nil {
+		if err := requireMultipleChosen(rec); err != nil {
+			return err
+		}
+	}
 	need(copyStepMaps, "", 0)
 	need(copyStepDropIndex, "", 0)
 	if multiple >= 2 {
