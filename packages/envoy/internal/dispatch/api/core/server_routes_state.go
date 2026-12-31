@@ -8,6 +8,7 @@ type ServerRouteState struct {
 	ApproveRefusal   string              `json:"-" dispatch:"private"`
 	ReadOnlyRefusal  string              `json:"-" dispatch:"private"`
 	PublisherRefusal string              `json:"-" dispatch:"private"`
+	BrokerRoutes     map[string]bool     `json:"-" dispatch:"private"`
 	RouteIndex       []RouteIndexEntry   `json:"-" dispatch:"private"`
 	RouteIndexV2     []RouteIndexV2Entry `json:"-" dispatch:"private"`
 

@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -32,6 +34,16 @@ func miscTourSteps() []TourStep {
 	}
 	window := func() (string, string) {
 		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	}
+	referencedBy := func(surface string, page url.Values) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			query := url.Values{
+				"to": {"dispatch://" + tour.Issue(t).Key}, "surface": {surface},
+				"kind": {"mentions,attached_to"}, "node_kind": {"artifact,block"},
+			}
+			maps.Copy(query, page)
+			return TourRequest{Query: query, As: alice}
+		}
 	}
 	return []TourStep{
 		{
@@ -76,8 +88,8 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"},
+				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session},
@@ -96,8 +108,8 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"},
+				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},
@@ -122,6 +134,18 @@ func miscTourSteps() []TourStep {
 				issue := "dispatch://" + tour.Issue(t).Key
 				return TourRequest{Query: url.Values{"ref": {issue, "dispatch://NOPE-1"}}, As: alice}
 			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-rows", Status: http.StatusOK,
+			Setup: referencedBy("header", nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-rows", Name: "a page past the first on the new page", Status: http.StatusOK,
+			Setup: referencedBy("details", url.Values{"limit": {"1"}, "offset": {"1"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-row-count", Status: http.StatusOK,
+			Setup: referencedBy("details", nil),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/block-schema", Status: http.StatusOK,

@@ -74,6 +74,23 @@ async function closedBy(page: Page, how: Press, popup: Locator, at: { x: number;
   await nextFrames(page);
 }
 
+test("Enter still held after a press on a menu item writes its new lines in the text box the reader goes to", async ({
+  page,
+}) => {
+  await load(page, "mouse");
+  const { trigger, popup } = await show(page, "mouse", "Menu");
+  const comment = page.getByRole("textbox", { name: "Comment", exact: true });
+  await popup.getByRole("menuitem", { name: "Assign" }).focus();
+  await page.keyboard.down("Enter");
+  await expect(popup).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await comment.click();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(comment).toHaveValue("\n\n");
+});
+
 for (const how of ["mouse", "touch"] as const) {
   test.describe(`${how} press`, () => {
     test.use({ hasTouch: how === "touch" });

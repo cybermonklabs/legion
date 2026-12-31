@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -23,7 +22,7 @@ import (
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
-// listings tell the intake's connection from the delivery intakes' and from Dispatch's publisher.
+// listings tell the intake's connection from the delivery intake's and from Dispatch's publisher.
 const intakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from

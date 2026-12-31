@@ -1,4 +1,4 @@
-import { Chip as DesignChip } from "@legion/design/ui";
+import { Chip as DesignChip, Icon } from "@legion/design/ui";
 import { Children, type MouseEvent, type ReactNode, type Ref } from "react";
 import {
   askBlockPill,
@@ -162,6 +162,7 @@ export function Chip({
   return (
     <button
       {...hooks}
+      aria-description={named?.title}
       aria-disabled={ariaDisabled}
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHasPopup}
@@ -181,7 +182,11 @@ export function Chip({
       ) : (
         <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
       )}
-      {named !== undefined ? " ✕" : removable ? <span aria-hidden="true">×</span> : null}
+      {named !== undefined ? (
+        <Icon name="close" />
+      ) : removable ? (
+        <span aria-hidden="true">×</span>
+      ) : null}
     </button>
   );
 }

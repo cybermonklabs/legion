@@ -162,9 +162,14 @@ async function expectRuleLine(page: Page, hand: Hand, rule: string): Promise<voi
   if (isPhone(page)) {
     await expect(line).toBeVisible();
     await expect(line).toHaveText(new RegExp(`^${literal(rule)}`));
-    const drawn = await line.boundingBox();
-    const badge = await badgeOf(hand.frame).boundingBox();
-    expect(drawn !== null && badge !== null && drawn.y >= badge.y + badge.height - 1).toBe(true);
+    const gap = await hand.frame.evaluate((frame) => {
+      const [badge, rule] = ["[data-ask-rewrite]", "[data-ask-rewrite-rule]"].map((part) =>
+        frame.querySelector(part)?.getBoundingClientRect()
+      );
+      if (!badge?.height || !rule?.height) return null;
+      return rule.top - badge.bottom;
+    });
+    expect(gap, "the rule stands under the badge").toBeGreaterThanOrEqual(-1);
   } else {
     await expect(line).toBeHidden();
   }
@@ -203,7 +208,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   const item = items.nth(1);
   await expect(item).toHaveAttribute("data-ask-menu-item", "rewrite-with-instructions");
   await expect(item).toContainText("Rewrite with instructions…");
-  await expect(item.locator("kbd")).toHaveText("⇧R");
+  await expect(item.locator("kbd")).toHaveText("R");
+  await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(1);
   await item.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue("draft");
@@ -220,6 +226,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
     { instructions: TYPED },
     BY_TYPED
   );
+  const editRecord = hand.card.locator("p", { hasText: /^Edited / });
+  if (surface === "reading pane") await expect(editRecord).toHaveCount(0);
 
   await setModelRules([await instructedRule(seeded.askId, SHORTER, BY_TYPED, BY_SHORTER)]);
   await hand.grab();
@@ -264,6 +272,7 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   );
   await expectRuleLine(page, hand, LABEL_RULE);
   await expect(hand.question).toContainText(BY_SHORTER);
+  if (surface === "reading pane") await expect(editRecord).toHaveCount(1);
   await badge.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue(RELABEL);
