@@ -963,9 +963,7 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
-	return v.startEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
-}
+var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep

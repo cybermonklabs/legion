@@ -52,10 +52,9 @@ type StreamedLiveSub struct {
 }
 
 type LiveSubscriptionStream struct {
-	Socket    *LiveSocket `json:"-" dispatch:"private"`
-	Stopped   atomic.Bool `json:"-" dispatch:"private"`
-	Withdrawn atomic.Bool `json:"-" dispatch:"private"`
-	progress  EventWriteProgress
+	Socket   *LiveSocket `json:"-" dispatch:"private"`
+	Stopped  atomic.Bool `json:"-" dispatch:"private"`
+	progress EventWriteProgress
 }
 
 type LiveStreamFrame struct {

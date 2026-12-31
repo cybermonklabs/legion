@@ -86,10 +86,7 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
-			answer = written
-			if event.ID != 0 {
-				appended = append(appended, event)
-			}
+			answer, appended = written, append(appended, event)
 		}
 		if input.Owner != nil {
 			written, event, err := access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)

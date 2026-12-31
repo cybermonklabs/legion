@@ -12,8 +12,5 @@ type PriorityEventPayload struct {
 	Change string `json:"change"`
 }
 
-// PriorityUpdatedEventType is the type of the event of one change of a priority.
-const PriorityUpdatedEventType = "priority.updated"
-
 // PriorityUpdated binds priority.updated writers and readers to its payload type.
-var PriorityUpdated = declareEventPayload[PriorityEventPayload](PriorityUpdatedEventType)
+var PriorityUpdated = declareEventPayload[PriorityEventPayload]("priority.updated")

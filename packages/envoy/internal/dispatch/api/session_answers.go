@@ -25,7 +25,7 @@ const (
 )
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"A session that its recorded projects, or the Envoy listener's list of its projects, place in a private project the caller may not read " +
+	"A session that its recorded projects, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
 	"For any other session, answers and declines on asks with no project, comments on conversation files, and messages with no issue use no " +
 	"further check, so an agent with a personal token keeps its history: a session of a private project that nothing places there yet, " +
