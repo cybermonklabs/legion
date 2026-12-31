@@ -427,7 +427,7 @@ func runs(text string) bool {
 	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	return slices.ContainsFunc(commands, func(path string) bool {
 		command, _ := os.ReadFile(path)
-		return strings.Contains(string(command), text)
+		return strings.Contains(strings.ReplaceAll(string(command), "\x00", " "), text)
 	})
 }
 
