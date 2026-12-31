@@ -451,13 +451,15 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	beforeFailing := apitest.EventHead(t, f.Rig.Database)
 	failing := post(outsider, visibleAgent, "Does this arrive?", "")
 	deliver()
-	reportFailure := func(session, key string) *httptest.ResponseRecorder {
+	report := func(session, key string, attempt int, member, words string) *httptest.ResponseRecorder {
 		request := apitest.JsonRequest(t, http.MethodPost, "/api/v1/messages/"+failing+"/reply",
-			map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "error": "It broke: " + failedWord + "."}, nil)
+			map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "attempt": attempt, member: words}, nil)
 		request.Header.Set("Authorization", "Bearer agent-token")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return serve(request)
 	}
+	const failure = "It broke: " + failedWord + "."
+	reportFailure := func(session, key string) *httptest.ResponseRecorder { return report(session, key, 1, "error", failure) }
 	if response := reportFailure(apitest.SightHiddenSession, "the-successor-s-report"); response.Code != http.StatusOK {
 		t.Fatalf("the hidden agent that took over from the visible one reports a failure: %d %s", response.Code, response.Body.String())
 	}
@@ -542,4 +544,36 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		t.Errorf("HIDDEN is private again: a report repeated under its key from before gets %d %s, want 404", response.Code, response.Body.String())
 	}
 	readAnswers("HIDDEN is private again", false, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
+
+	setVisibility(model.ProjectPublic)
+	tryAgain := func() *httptest.ResponseRecorder {
+		request := outsider.request(t, http.MethodPost, "/api/v1/messages/"+failing+"/deliveries", map[string]any{"delivery": "btw"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, "one-more-attempt")
+		return serve(request)
+	}
+	if response := tryAgain(); response.Code != http.StatusCreated {
+		t.Fatalf("the outsider tries once more to deliver the message: %d %s, want 201", response.Code, response.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, tour.Served)
+	apitest.SeedExec(t, f.Rig.Database, "deliver the second attempt to the visible agent",
+		`update message_deliveries set session_id = $2, state = 'sent' where message_id = $1::uuid and attempt = 2`, failing, visibleAgent)
+	if response := report(apitest.SightHiddenSession, "the-second-report", 2, "error", failure); response.Code != http.StatusOK {
+		t.Fatalf("the hidden agent reports that the second attempt failed: %d %s", response.Code, response.Body.String())
+	}
+	apitest.SeedExec(t, f.Rig.Database, "keep the answer of an attempt that failed while its request waited", `
+		update request_keys set response = convert_to((convert_from(response, 'UTF8')::jsonb || jsonb_build_object('state', 'failed', 'error', $2::text))::text || E'\n', 'UTF8')
+		where idempotency_key = $1`, "one-more-attempt", failure)
+	if response := report(apitest.SightHiddenSession, "the-answer-after-it", 2, "body", "It works now."); response.Code != http.StatusCreated {
+		t.Fatalf("the hidden agent answers after its report: %d %s", response.Code, response.Body.String())
+	}
+	if response := tryAgain(); response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), failedWord) {
+		t.Errorf("control: while HIDDEN is public, the repeat of the second attempt answers %d %s, want its first answer", response.Code, response.Body.String())
+	}
+	setVisibility(model.ProjectPrivate)
+	if response := tryAgain(); response.Code != http.StatusCreated || strings.Contains(response.Body.String(), failedWord) || !strings.Contains(response.Body.String(), frameprojects.HiddenDeliveryError) {
+		t.Errorf("HIDDEN is private: the repeat of an attempt that the hidden agent answered after its report gets %d %s, want it without the agent's words", response.Code, response.Body.String())
+	}
+	if response := serve(outsider.request(t, http.MethodGet, "/api/v1/messages/"+failing, nil)); response.Code != http.StatusOK || strings.Count(response.Body.String(), frameprojects.HiddenDeliveryError) != 1 {
+		t.Errorf("HIDDEN is private: the outsider reads the message with a failed and an answered attempt: %d %s, want a reason at the first alone", response.Code, response.Body.String())
+	}
 }
