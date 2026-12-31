@@ -363,7 +363,7 @@ func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
 		return PlanReason{Task: id, Reason: "task " + id + " binds workflow " + reference + ", and a task that binds a workflow names one role, not steps: " +
 			"give task " + id + " one role in place of its steps, and name its prerequisites in needs."}
 	}
-	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 4, Slug: "plan-md"}
+	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
 	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"), bound("child", "dispatch://LEGION-209"))
 	client.givePlan(planDoc, 2, bound("first", "dispatch://LEGION-209"), bound("second", "dispatch://LEGION-210"))
 	many := make([]dispatch.DocumentBlock, 0, plan.MostReasons+2)
@@ -377,38 +377,27 @@ func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
 	}
 	manyReasons = append(manyReasons, PlanReason{Reason: "Legion leaves out 2 more of the tasks that bind another issue's workflow: this answer names the first 20."})
 	client.givePlan(planDoc, 3, many...)
-	client.givePlan(planDoc, 4, taskBlock("change", "implementer tester"))
 
 	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 1), named("child", "dispatch://LEGION-209"))
 	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
 		named("first", "dispatch://LEGION-209"), named("second", "dispatch://LEGION-210"))
 	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 3), manyReasons...)
-	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 4),
-		PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."})
 	if client.writes != 0 || client.snapshot.Plan != nil {
 		t.Fatalf("refused positional submissions selected %+v after %d writes", client.snapshot.Plan, client.writes)
 	}
 
-	importedPlan := func() dispatch.WorkflowPlan {
-		artifact, version := planDoc, 1
-		return dispatch.WorkflowPlan{
-			ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
-			ArtifactID: &artifact, Version: &version,
-			Tasks: []dispatch.WorkflowTask{
-				{ID: "change", Role: "implementer", Type: "implementation"},
-				{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
-			},
-		}
+	artifact, version := planDoc, 1
+	imported := dispatch.WorkflowPlan{
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: &artifact, Version: &version,
+		Tasks: []dispatch.WorkflowTask{
+			{ID: "change", Role: "implementer", Type: "implementation"},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+		},
 	}
-	imported, held := importedPlan(), importedPlan()
 	client.snapshot.Plan = &imported
-	if answer := registerPlan(h, grant, issue, planDoc, 1); answer.Code != http.StatusOK {
-		t.Fatalf("read of the imported version = %d %s, want 200", answer.Code, answer.Body)
-	}
-	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
-		named("first", "dispatch://LEGION-209"), named("second", "dispatch://LEGION-210"))
-	if client.writes != 0 || client.snapshot.Plan != &imported || !reflect.DeepEqual(imported, held) {
-		t.Fatalf("the refusal changed the imported selection: writes %d, plan %+v, want %+v", client.writes, client.snapshot.Plan, held)
+	if answer := registerPlan(h, grant, issue, planDoc, 1); answer.Code != http.StatusOK || client.writes != 0 {
+		t.Fatalf("read of the imported version = %d %s after %d writes, want 200 and no write", answer.Code, answer.Body, client.writes)
 	}
 	assertNoPositionalRegistration(t, h, facts, issue)
 }

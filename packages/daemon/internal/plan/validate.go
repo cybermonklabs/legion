@@ -675,7 +675,7 @@ func taskReasons(t Task, found *reasons) {
 	if t.PartOf != "" {
 		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
 	}
-	if t.IssueRef != "" && t.Authored == nil {
+	if t.IssueRef != "" {
 		found.add(taskIssue, t.ID, func() string {
 			return fmt.Sprintf("task %s binds workflow %s, and a task that binds a workflow names one role, not steps: give task %s one role in place of its steps, and name its prerequisites in needs.",
 				t.ID, quoted(t.IssueRef), t.ID)
