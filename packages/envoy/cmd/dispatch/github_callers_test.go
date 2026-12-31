@@ -410,18 +410,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			asked := sentTo("/graphql")
-			ended := make(chan struct{})
-			go func() {
-				defer close(ended)
-				loop.Run(ctx)
-			}()
-			testwait.Eventually(t, "the merge-state loop to read the record's pull request", func() bool { return sentTo("/graphql") > asked })
-			settle(t)
-			cancel()
-			testwait.Receive(t, "the merge-state loop to stop", ended)
+			loop.Pass(t.Context())
 		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Sweep)", "merge_window", func(t *testing.T) {
 			_, _ = window.Sweep(t.Context(), true)
@@ -472,7 +461,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.RunFromStart(ctx, importer, architectureLeases, 0)
+				architecture.Run(ctx, importer, architectureLeases, true, 0)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {

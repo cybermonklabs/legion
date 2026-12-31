@@ -115,7 +115,7 @@ func (e guardedEdit) start(t *testing.T) *batchTree {
 	return newBatchTree(tree)
 }
 
-func generateGuardedEdit(t *testing.T, seed uint64) (guardedEdit, *batchTree) {
+func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 	t.Helper()
 	if seed == 0 {
 		edit := guardedEdit{
@@ -126,20 +126,19 @@ func generateGuardedEdit(t *testing.T, seed uint64) (guardedEdit, *batchTree) {
 				{Op: "replace", Find: "Alpha.", With: ":::callout{#c1 kind=\"warning\" title=\"T\"}\nRewritten.\n:::"},
 			},
 		}
-		start := edit.start(t)
+		tree := edit.start(t).node
 		for _, text := range []string{"Intro.", "Alpha."} {
-			edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: blockIDOfText(t, start.node, text), Token: "token"})
+			edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: blockIDOfText(t, tree, text), Token: "token"})
 		}
-		return edit, start
+		return edit
 	}
 	random := rand.New(rand.NewPCG(20261229, seed))
 	edit := guardedEdit{document: oneOf(random, guardedDocuments...), bare: -1}
 	if random.IntN(4) == 0 {
 		edit.bare = random.IntN(12)
 	}
-	start := edit.start(t)
 	var ids, tables, texts []string
-	pmdoc.Walk(start.node, func(node *pmdoc.Node) bool {
+	pmdoc.Walk(edit.start(t).node, func(node *pmdoc.Node) bool {
 		if id := node.ID(); id != "" {
 			ids = append(ids, id)
 			if node.Type == "table" {
@@ -164,7 +163,7 @@ func generateGuardedEdit(t *testing.T, seed uint64) (guardedEdit, *batchTree) {
 	for _, id := range named {
 		edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: id, Token: "token"})
 	}
-	return edit, start
+	return edit
 }
 
 type guardedAnswer struct {
@@ -214,32 +213,14 @@ func answerWithNumberedBlocks(batch editBatch, unguarded []model.EditBlockPrecon
 }
 
 //nolint:paralleltest // it sets the block ids that the whole process mints (pmdoc.SetBlockIDGenerator).
-func TestOneRunCoversAGuardAsTwoRunsDoOnSeeds0To999(t *testing.T) {
-	requireOneRunToCoverAGuardAsTwoRunsDo(t, 0, 1000)
-}
-
-//nolint:paralleltest // it sets the block ids that the whole process mints (pmdoc.SetBlockIDGenerator).
-func TestOneRunCoversAGuardAsTwoRunsDoOnSeeds1000To1999(t *testing.T) {
-	requireOneRunToCoverAGuardAsTwoRunsDo(t, 1000, 2000)
-}
-
-//nolint:paralleltest // it sets the block ids that the whole process mints (pmdoc.SetBlockIDGenerator).
-func TestOneRunCoversAGuardAsTwoRunsDoOnSeeds2000To2999(t *testing.T) {
-	requireOneRunToCoverAGuardAsTwoRunsDo(t, 2000, 3000)
-}
-
-//nolint:paralleltest // it sets the block ids that the whole process mints (pmdoc.SetBlockIDGenerator).
-func TestOneRunCoversAGuardAsTwoRunsDoOnSeeds3000To3999(t *testing.T) {
-	requireOneRunToCoverAGuardAsTwoRunsDo(t, 3000, 4000)
-}
-
-func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
-	t.Helper()
+func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
+	const edits = 4000
 	const before = "sha256:before"
 	stored, unguarded, refusedByTheGuard, refusedByBoth := 0, 0, 0, 0
-	for seed := first; seed < past; seed++ {
-		edit, start := generateGuardedEdit(t, seed)
+	for seed := range uint64(edits) {
+		edit := generateGuardedEdit(t, seed)
+		start := edit.start(t)
 		batch, ran := applyBatch(start, edit.ops, nil, before, notInTransaction)
 		left, covered := requirePreconditionCoverage(start, edit.ops, edit.guard, before, notInTransaction)
 		want := answerWithNumberedBlocks(batch, left, cmp.Or(ran, covered))
@@ -260,12 +241,11 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 			refusedByBoth++
 		}
 	}
-	edits := int(past - first)
 	t.Logf("%d edits: %d stored, %d of them with an unguarded block; %d refused by the guard alone, %d by the guard and otherwise by an operation",
 		edits, stored, unguarded, refusedByTheGuard, refusedByBoth)
-	if stored < edits/20 || first == 0 && unguarded == 0 || refusedByTheGuard < edits/20 || refusedByBoth < edits/20 {
-		t.Errorf("of the %d edits from seed %d on %d are stored, %d of them with an unguarded block, %d are refused by the guard alone and %d by the guard and otherwise by an operation; want a twentieth of each, and from seed 0, the one edit written by hand, an unguarded block",
-			edits, first, stored, unguarded, refusedByTheGuard, refusedByBoth)
+	if stored < edits/20 || unguarded == 0 || refusedByTheGuard < edits/20 || refusedByBoth < edits/20 {
+		t.Errorf("of %d edits %d are stored, %d of them with an unguarded block, %d are refused by the guard alone and %d by the guard and otherwise by an operation; want a twentieth of each, and an unguarded block",
+			edits, stored, unguarded, refusedByTheGuard, refusedByBoth)
 	}
 }
 

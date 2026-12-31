@@ -137,6 +137,7 @@ var kinds = []kind{
 		sight: func(r *http.Request, reader Reader, repository string, match []string) (Sight, error) {
 			return reader.Commit(r.Context(), repository, match[checksGroup])
 		},
+		answeredSight: answerNamesNoTitle,
 		missing: func(match []string) proxyResponse {
 			return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+match[checksGroup], "checks/runs#list-check-runs-for-a-git-reference")
 		},
@@ -150,6 +151,7 @@ var kinds = []kind{
 		sight: func(r *http.Request, reader Reader, repository string, _ []string) (Sight, error) {
 			return reader.Commit(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
 		},
+		answeredSight: answerNamesNoTitle,
 		missing: func([]string) proxyResponse {
 			return proxyResponse{status: http.StatusOK, contentType: "application/json", body: []byte(`{"total_count":0,"workflow_runs":[]}` + "\n")}
 		},
@@ -352,7 +354,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if answeredFailure(w, r, target, answer, err) {
 		return
 	}
-	if reader != nil && read.answeredSight != nil && answer.status == http.StatusOK {
+	if reader != nil && answer.status == http.StatusOK {
 		unseen := func(answer proxyResponse) bool {
 			sight, err := read.answeredSight(r.Context(), reader, name, answer)
 			return answeredUnseen(w, r, read, name, match, sight, err)
@@ -378,17 +380,15 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	answer.write(w)
 }
 
-func (p proxyRead) kept() bool { return p.failedStatus != 0 || p.failedErr != nil }
-
 func (p proxyRead) write(w http.ResponseWriter) {
-	if p.kept() {
+	if p.failedStatus != 0 || p.failedErr != nil {
 		w.Header().Set("Age", strconv.FormatInt(int64(p.keptAge/time.Second), 10))
 	}
 	p.proxyResponse.write(w)
 }
 
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
-	if answer.kept() {
+	if answer.failedStatus != 0 || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		if answer.failedErr != nil {

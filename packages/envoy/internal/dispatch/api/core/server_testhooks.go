@@ -38,11 +38,8 @@ type TestHooks struct {
 	// end-to-end run can hold a write open at that point and kill the process there, or end it in
 	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
 	// which takes the transaction too.
-	BeforeDeliveryCommit   func(ctx context.Context, postKind, postID string) error
-	ListenerRosterUncached bool
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 }
-
-func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
 
 type ServerHooks struct {
 	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 
@@ -26,7 +25,10 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
+	ciReconcileInterval := cireconcile.Interval
+	if boot.CIReconcileInterval > 0 {
+		ciReconcileInterval = boot.CIReconcileInterval
+	}
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {

@@ -162,7 +162,9 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)
 	}
-	s.serviceSeams.runAfterEditNoticeIDs(ids)
+	if s.afterEditNoticeIDs != nil {
+		s.afterEditNoticeIDs(ids)
+	}
 	sent := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -212,7 +214,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err != nil {
 		return false, fmt.Errorf("read due edit notice: %w", err)
 	}
-	s.serviceSeams.runAfterEditNoticeRead(artifactID)
+	if s.afterEditNoticeRead != nil {
+		s.afterEditNoticeRead(artifactID)
+	}
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)

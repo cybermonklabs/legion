@@ -43,8 +43,8 @@ func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame 
 	}
 	held := m.privateScope(sessionID)
 	scope := checkedCopyScope(sessionID, origin, frame)
-	if project, refused, record := privateRecordFrame(scope); record {
-		return m.privateRecordAccess(held, refused, []string{project}, func(reader *privateReader) frameVerdict {
+	if verdict, record := privateRecordVerdict(scope, held.receives); record {
+		return m.privateRecordAccess(held, verdict, func(reader *privateReader) frameVerdict {
 			return reader.cut(sessionID, scope.readableText())
 		})
 	}
@@ -76,17 +76,14 @@ func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 	return entryScope(entry).mail()
 }
 
-func (m *sessionRelays) privateRecordAccess(held mailAccess, refused frameVerdict, projects []string, checkEvent func(*privateReader) frameVerdict) frameVerdict {
+func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdict, checkEvent func(*privateReader) frameVerdict) frameVerdict {
 	switch {
-	case refused.action != framePass:
-		return refused
-	case !slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(held.receives, project) }):
-		if !held.known {
-			return frameGivesBack()
-		}
-		return frameDrops(withheldPrivateProject)
-	case m.private == nil:
-		return framePasses()
+	case verdict.action != framePass && verdict.reason != withheldPrivateProject:
+		return verdict
+	case verdict.action != framePass && !held.known:
+		return frameGivesBack()
+	case verdict.action != framePass || m.private == nil:
+		return verdict
 	}
 	private, readable := m.private.current()
 	return privateEventVerdict(held, private, readable, checkEvent)

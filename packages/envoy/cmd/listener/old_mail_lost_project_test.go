@@ -414,7 +414,9 @@ func TestAnAgentThatLostOneOfTwoPrivateProjectsReceivesTheOthersMail(t *testing.
 	other, _ := r.storeEvent(t, otherEvent)
 	public, _ := r.storeEvent(t, infraEvent)
 	requireFrames(t, stand.receive(t, 2), other, public)
-	r.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's message alone")
+	if withheld := r.withheld(t, withheldPrivateProject); withheld != 1 {
+		t.Errorf("private frames withheld = %d, want PRIV's message alone", withheld)
+	}
 }
 
 func TestARoleClaimGivesAReturnedMembersAgentItsMailAgain(t *testing.T) {
@@ -501,7 +503,9 @@ func TestARefusedRegistrationWithoutAnInterestRowTakesDispatchsNo(t *testing.T) 
 			r.storeEvent(t, privEvent)
 			public, publicSeq := r.storeEvent(t, infraEvent)
 			requireMarkerFirst(t, id+" after the refusal", stand, public)
-			r.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's message, after the refusal")
+			if got := r.withheld(t, withheldPrivateProject); got != 1 {
+				t.Fatalf("private frames dropped after the refusal = %d, want the one of PRIV", got)
+			}
 			awaitConsumer(t, "the private message to leave the agent's consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
 				return info.AckFloor.Stream >= publicSeq && info.NumAckPending == 0
 			})

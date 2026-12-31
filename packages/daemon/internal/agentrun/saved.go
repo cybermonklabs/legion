@@ -126,13 +126,15 @@ func (r *runner) readAnswer(saved *savedRequest) {
 }
 
 func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
-	data, err := r.readSaved(key + launcherwire.SavedAnswerSuffix)
-	if err != nil {
-		return launcherwire.SavedAnswer{}, err
-	}
+	return decodeAnswer(r.readSaved(key + launcherwire.SavedAnswerSuffix))
+}
+
+func decodeAnswer(data []byte, err error) (launcherwire.SavedAnswer, error) {
 	var answer launcherwire.SavedAnswer
-	err = json.Unmarshal(data, &answer)
-	return answer, err
+	if err != nil {
+		return answer, err
+	}
+	return answer, json.Unmarshal(data, &answer)
 }
 
 func (r *runner) readSaved(name string) ([]byte, error) {
@@ -274,8 +276,7 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	name, op := key+launcherwire.SavedAnswerSuffix, "link"
 	err = unix.Linkat(dirfd, temporary, dirfd, name, 0)
 	if errors.Is(err, unix.EEXIST) {
-		held, unread := readIn(dir, name)
-		if unread == nil && json.Unmarshal(held, new(launcherwire.SavedAnswer)) == nil {
+		if _, unread := decodeAnswer(readIn(dir, name)); unread == nil {
 			return false, nil
 		}
 		op, err = "rename", unix.Renameat(dirfd, temporary, dirfd, name)

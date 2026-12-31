@@ -402,29 +402,16 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 		}
 	}
 	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.roleRule())
+	released := release.Released
 	h.scanCause = release.ScanCause
-	h.logReleased(release.Released)
-	return release.Released, err
-}
-
-func (h *edgeTopicHold) logReleased(roles []string) {
 	line := "edge listener released a role claim of a project the session's token does not list"
 	if h.private != nil {
 		line = "listener released a role claim of a private project the session's token does not name"
 	}
-	for _, role := range roles {
+	for _, role := range released {
 		h.logger.Warn(line, slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
 	}
-}
-
-func (h *edgeTopicHold) refusedRoles(ctx context.Context, registry *store.Registry) (map[string]store.RoleClaim, error) {
-	if h == nil || h.private == nil {
-		return nil, nil
-	}
-	if unnamed, err := h.private.unnamed(); err != nil || len(unnamed) == 0 {
-		return nil, nil
-	}
-	return registry.RefusedRoleClaims(ctx, h.sessionID, h.roleRule())
+	return released, err
 }
 
 func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
@@ -828,9 +815,8 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			continue
 		}
 		projects, admitted := d.consumers.admissions.of(item.SessionID)
-		names, narrowing := entryNames(d.sessions, item.SessionID, projects)
 		repositories, complete := d.repositories.standing(projects)
-		if !admitted || !names || narrowing || !complete {
+		if !admitted || !complete {
 			if failing[item.SessionID] {
 				unremoved[item.SessionID] = true
 			}

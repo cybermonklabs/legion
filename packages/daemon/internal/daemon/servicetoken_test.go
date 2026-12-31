@@ -96,14 +96,15 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-func tokenHub(t *testing.T, verify testnatscallout.Verifier) (*testnatscallout.Hub, jetstream.Stream) {
+func tokenHub(t *testing.T, verify testnatscallout.Verifier) (*testnatscallout.Hub, *nats.Conn, jetstream.Stream) {
 	t.Helper()
 	hub := testnatscallout.Start(t, tokenServices, verify)
-	js, err := jetstream.New(hub.Admin(t))
+	admin := hub.Admin(t)
+	js, err := jetstream.New(admin)
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	return hub, createDaemonNotificationStream(t, js)
+	return hub, admin, createDaemonNotificationStream(t, js)
 }
 
 type hubConnection struct {
@@ -193,7 +194,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 
 func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T) {
 	t.Parallel()
-	hub, stream := tokenHub(t, readServiceToken)
+	hub, _, stream := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := daemonGrantConfig(hub.URL())
 	credential, err := natsauth.DaemonCredential("", tokenFile(t, token), cfg.NatsURLs, "", lookup(nil))
@@ -257,7 +258,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
-	hub, _ := tokenHub(t, readServiceToken)
+	hub, _, _ := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
@@ -352,8 +353,9 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	retired := "legion-go-" + r.cfg.Project + "-github"
 	for _, row := range rows {
-		if !row.Intake {
+		if !row.Intake || row.Name == retired {
 			continue
 		}
 		testwait.Eventually(r.t, "the scoped daemon to pull from "+row.Name, func() bool {
@@ -418,7 +420,7 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	calls := quickAppMints()
 	verifier := &refusingVerifier{}
 	verifier.refuseNext(3)
-	hub, _ := tokenHub(t, verifier.verify)
+	hub, _, _ := tokenHub(t, verifier.verify)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)

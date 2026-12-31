@@ -239,7 +239,6 @@ import {
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
-import { useNotedPresses } from "./second-press";
 import {
   EVERYONE_FILTER_VALUE,
   type InboxSection,
@@ -1025,7 +1024,6 @@ export function Inbox({
  * component alone: what it draws re-renders only when the writes it provides change.
  */
 export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
-  useNotedPresses();
   const handOns = useAskHandOnWrites();
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();

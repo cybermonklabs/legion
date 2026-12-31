@@ -12,7 +12,6 @@ import {
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
-import { Avatar } from "./Avatar";
 import {
   duplicateText,
   isSafeRetry,
@@ -197,31 +196,45 @@ export function DeliveryRetry({
   );
 }
 
-interface TargetedMessageProps {
+interface TargetedMessageCardProps {
   readonly answeredBy?: Actor;
-  readonly author?: Actor;
+  readonly body: ReactNode;
   readonly capabilities: RetryCapabilities;
-  readonly children: ReactNode;
+  readonly current?: boolean;
   readonly deleted: PostDeletion | null;
   readonly deliveries: readonly TargetedMessageAttempt[];
+  readonly header: ReactNode;
   readonly onReply?: () => void;
   readonly onRetry?: (delivery: MessageDeliveryMode) => void;
   readonly replyDisabled?: boolean;
+  readonly register?: DwellRef;
   readonly retrying?: boolean;
   readonly targetName: AgentPart;
+  readonly thread?: ReactNode;
+  readonly turnID: string;
 }
 
 export function TargetedMessageCard({
-  children,
+  answeredBy,
+  body,
+  capabilities,
   current = false,
+  deleted,
+  deliveries,
+  header,
+  onReply,
+  onRetry,
   register,
+  replyDisabled = false,
+  retrying = false,
+  targetName,
+  thread,
   turnID,
-}: {
-  readonly children: ReactNode;
-  readonly current?: boolean;
-  readonly register?: DwellRef;
-  readonly turnID: string;
-}): ReactNode {
+}: TargetedMessageCardProps): ReactNode {
+  const retry =
+    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
+      ? onRetry
+      : undefined;
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -229,33 +242,9 @@ export function TargetedMessageCard({
       data-turn={turnID}
       ref={register}
     >
-      {children}
-    </li>
-  );
-}
-
-export function TargetedMessage({
-  answeredBy,
-  author,
-  capabilities,
-  children,
-  deleted,
-  deliveries,
-  onReply,
-  onRetry,
-  replyDisabled = false,
-  retrying = false,
-  targetName,
-}: TargetedMessageProps): ReactNode {
-  const retry =
-    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
-      ? onRetry
-      : undefined;
-  return (
-    <>
       <div className="flex gap-3">
-        {author === undefined ? null : <Avatar actor={author} />}
-        <div className="min-w-0 flex-1">{children}</div>
+        {header}
+        <div className="min-w-0 flex-1">{body}</div>
         {onReply === undefined || deleted !== null ? null : (
           <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}
@@ -275,6 +264,7 @@ export function TargetedMessage({
           targetName={targetName}
         />
       )}
-    </>
+      {thread}
+    </li>
   );
 }

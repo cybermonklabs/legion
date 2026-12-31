@@ -28,6 +28,7 @@ import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../l
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
@@ -75,9 +76,6 @@ import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
-const ActivityTab = React.lazy(() =>
-  import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
-);
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
@@ -770,11 +768,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-activity-panel"
         shown={activeTab === "activity"}
       >
-        {activatedTabs.activity ? (
-          <React.Suspense fallback={<p className={textMutedOnCanvas}>Loading activity…</p>}>
-            <ActivityTab issueKey={issueKey} state={state.data} />
-          </React.Suspense>
-        ) : null}
+        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
       </KeptPanel>
       {treeViews !== "today" ? (
         treeViewPanel("decisions")

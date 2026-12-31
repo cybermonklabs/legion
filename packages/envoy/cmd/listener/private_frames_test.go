@@ -75,8 +75,10 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			if row.withheld {
 				standIn.noneBefore(t, marker)
-				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event")
-				awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1, refusalSeries(metrics.Other): 0})
+				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
+					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
+				}
+				requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1, refusalSeries(metrics.Other): 0})
 				return
 			}
 			frames := receiveFrames(t, standIn, 2)
@@ -663,7 +665,9 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 			if !row.withheld {
 				return
 			}
-			rig.awaitWithheld(t, withheldPrivateProject, 2, "PRIV's two frames")
+			testwait.Eventually(t, "the relay to count PRIV's two frames withheld", func() bool {
+				return rig.withheld(t, withheldPrivateProject) == 2
+			})
 			after, _ := rig.storeEvent(t, infraEvent)
 			standIn.noneBefore(t, after)
 		})
@@ -853,8 +857,10 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	_, droppedSeq := rig.storeEvent(t, privEvent)
 	second, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, second)
-	rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event while the project is private")
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1})
+	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
+		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
+	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1})
 	testwait.Until(t, "the consumer's acknowledgement floor to pass the dropped frame", func() (*natsgo.ConsumerInfo, bool) {
 		info := consumerInfo(t, rig, privIntruder)
 		return info, info.AckFloor.Stream > droppedSeq
@@ -937,7 +943,9 @@ func TestTheSessionsDispatchFormOfAPrivateProjectItsTokenDoesNotNameIsWithheld(t
 				t.Errorf("the session received %v, want %v", got, want)
 			}
 			if row.withheld {
-				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's comment to the agent")
+				if withheld := rig.withheld(t, withheldPrivateProject); withheld != 1 {
+					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, withheld)
+				}
 			}
 		})
 	}
@@ -973,7 +981,9 @@ func TestThePrivateRoleFrameGateRunsAfterTheClaimRead(t *testing.T) {
 	letGo()
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	rig.awaitWithheld(t, withheldPrivateProject, 1, "the message of PRIV's role")
+	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
+		t.Errorf("withheld private frames = %d, want 1", got)
+	}
 }
 
 func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {

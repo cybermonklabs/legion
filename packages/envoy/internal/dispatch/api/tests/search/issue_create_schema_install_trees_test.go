@@ -3,7 +3,6 @@
 package search_test
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,8 +22,17 @@ func TestAnIssueCreateHoldsItsTreesAgainAfterAnInstallOvertakesIt(t *testing.T) 
 	parent, blocker := keys[0], keys[1]
 	requireHeld := func(when string, want bool) {
 		for name, root := range map[string]string{"parent": parent, "blocker": blocker} {
-			if held := otherTransactionHolds(t, database, advisorystore.DependencyTreeLockNamespace, root); held != want {
-				t.Errorf("%s, the tree of the %s is held: %t, want %t", when, name, held, want)
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Errorf("begin the competing tree lock: %v", err)
+				return
+			}
+			var free bool
+			err = tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock($1, hashtext($2))`,
+				advisorystore.DependencyTreeLockNamespace, root).Scan(&free)
+			_ = tx.Rollback(t.Context())
+			if err != nil || free == want {
+				t.Errorf("%s, the tree of the %s is held: %t, want %t (%v)", when, name, !free, want, err)
 			}
 		}
 	}
@@ -38,7 +46,7 @@ func TestAnIssueCreateHoldsItsTreesAgainAfterAnInstallOvertakesIt(t *testing.T) 
 	service := deps.Docs.(*docs.Service)
 	service.OnWriteStepForTest(func(*docs.Ledger) {
 		steps[passes]++
-		requireHeld(fmt.Sprintf("in pass %d", passes), true)
+		requireHeld([]string{"", "in the first pass", "in the second pass"}[passes], true)
 		if passes == 1 {
 			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 				t.Errorf("install before the seed: %v", err)

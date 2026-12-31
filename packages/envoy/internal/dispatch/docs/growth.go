@@ -258,7 +258,9 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
 				ErrDocumentTooLarge, items, s.roomItemLimit)
 		}
-		s.serviceSeams.runAfterSettleItemsCounted()
+		if s.afterSettleItemsCounted != nil {
+			s.afterSettleItemsCounted()
+		}
 		err = doc.TransactE(func(transaction *crdt.Transaction) error {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("make the server's own write once its items were counted: %w", err)

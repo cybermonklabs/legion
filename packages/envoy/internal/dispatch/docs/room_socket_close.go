@@ -34,7 +34,9 @@ func (s *Service) awaitClosedSockets(room string, instance *roomInstance) {
 	if len(ends) == 0 {
 		return
 	}
-	s.serviceSeams.runAwaitingCloseFrames(room)
+	if s.awaitingCloseFrames != nil {
+		s.awaitingCloseFrames(room)
+	}
 	timer := time.NewTimer(s.closeFrameWait())
 	defer timer.Stop()
 	for _, end := range ends {

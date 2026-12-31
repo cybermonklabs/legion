@@ -121,20 +121,24 @@ func privateRecordFacts(project string, verdict frameVerdict) session.ExpiryAcce
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
-		return m.edgeJudges(sessionID, func(projects []string) frameVerdict {
-			return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
-		})
+		projects, verdict := m.edgeProjects(sessionID)
+		if verdict.action != framePass {
+			return verdict
+		}
+		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
 	}
 	if m.private == nil && !facts.PrivateRecord {
 		return framePasses()
 	}
 	held := m.privateScope(sessionID)
 	if facts.PrivateRecord {
-		refused := framePasses()
+		verdict := framePasses()
 		if facts.Unread != "" {
-			refused = frameDrops(facts.Unread)
+			verdict = frameDrops(facts.Unread)
+		} else if !slices.ContainsFunc(facts.Projects, func(project string) bool { return slices.Contains(held.receives, project) }) {
+			verdict = frameDrops(withheldPrivateProject)
 		}
-		return m.privateRecordAccess(held, refused, facts.Projects, recordedAsks(facts))
+		return m.privateRecordAccess(held, verdict, recordedAsks(facts))
 	}
 	if verdict := privateListVerdict(facts.OriginFamily, m.private.present); verdict.action != framePass {
 		return verdict

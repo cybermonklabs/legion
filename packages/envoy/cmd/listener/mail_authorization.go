@@ -85,12 +85,12 @@ func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *s
 	caller, _ := brokerCaller(r)
 	readOnly := errors.New("registration continuity checked")
 	var checked session.Admission
-	admission, err := known.AdmitRegistration(ctx, sessionID, requestPrincipal(r), nil, func(held session.Admission) (session.StandingEntry, error) {
+	admission, err := known.AdmitRegistration(ctx, sessionID, requestPrincipal(r), nil, func(held session.Admission) error {
 		if err := registrationContinuity(held, caller, caller.KeyThumbprint, proof); err != nil {
-			return nil, err
+			return err
 		}
 		checked = held
-		return nil, readOnly
+		return readOnly
 	})
 	if errors.Is(err, readOnly) {
 		return checked, nil

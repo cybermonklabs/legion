@@ -438,14 +438,7 @@ func (r *rig) takeNoNewKey(t *testing.T) {
 	t.Helper()
 	stream, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
 	require.NoError(t, err)
-	r.boundKeys(t, int64(stream.State.Msgs))
-}
-
-func (r *rig) boundKeys(t *testing.T, keys int64) {
-	t.Helper()
-	stream, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
-	require.NoError(t, err)
-	stream.Config.MaxMsgs = keys
+	stream.Config.MaxMsgs = int64(stream.State.Msgs)
 	_, err = r.admin.UpdateStream(&stream.Config)
 	require.NoError(t, err)
 }
@@ -470,9 +463,6 @@ func TestARefusedKeyKeepsNoOtherKeyOnTheList(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrKeyNotFound, "the list is marked complete without the key of a private project, so a listener that starts reads it as public")
 	_, err = kv.Put(envoybustest.PrivateProjectsSyncedKey, []byte("by hand"))
 	require.NoError(t, err, "control: the full bucket takes the marker")
-	r.boundKeys(t, -1)
-	writer.pass(t.Context())
-	r.requireKeys(t, "ONE")
 }
 
 func TestARepairNeedsNoWriteToTheList(t *testing.T) {

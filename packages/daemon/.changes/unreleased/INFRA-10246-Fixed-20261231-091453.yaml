@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The pod part of the role prompts (`roles/pod.md`) now says that no close or pod update reads the
-  workspace or keeps the pod for unpushed work.
-time: 2026-12-31T09:14:53Z
-custom:
-    Issue: INFRA-10246

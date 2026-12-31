@@ -46,8 +46,10 @@ func prepareStartup(build buildOptions) *startupState {
 			os.Exit(1)
 		}
 	}
-	processes.HeartbeatInterval = cmp.Or(boot.ProcessHeartbeat, processes.HeartbeatInterval)
-	processes.LiveWindow = cmp.Or(3*boot.ProcessHeartbeat, processes.LiveWindow)
+	if boot.ProcessHeartbeat > 0 {
+		processes.HeartbeatInterval = boot.ProcessHeartbeat
+		processes.LiveWindow = 3 * boot.ProcessHeartbeat
+	}
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
@@ -105,6 +107,7 @@ func prepareStartup(build buildOptions) *startupState {
 		signals:              signals,
 		stopSignals:          stopSignals,
 		grace:                build.grace,
+		marks:                build.marks,
 		holds:                build.holds,
 		ctx:                  ctx,
 		cancelWork:           cancelWork,

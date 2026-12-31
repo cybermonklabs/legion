@@ -16,9 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -188,7 +188,9 @@ func (state *startupState) prepareServer() {
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
 			bounds := searchFillBounds(boot.SearchFillLockTimeout)
-			bounds.client = cmp.Or(boot.SearchFillReadTimeout, bounds.client)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
+			}
 			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 		} else {
@@ -201,7 +203,7 @@ func (state *startupState) prepareServer() {
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
-					TestHooks:      boot.searchFillTestHooks(),
+					ShortTestHold:  boot.SearchFillShortHold,
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
 				}); err != nil {
 					slog.Error("dispatch: start the keyword fill", "error", err)
@@ -351,7 +353,7 @@ func (state *startupState) serve() {
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
 		// kept for one release: decisions-step
-		if !boot.DecisionsStepHeld() {
+		if !boot.HoldDecisionsStep {
 			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}
@@ -360,9 +362,6 @@ func (state *startupState) serve() {
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
-	})
-	testerWaitsStopped := runner.startTrackedJob(jobTesterWaitNotices, func() {
-		api.RunTesterWaitNotices(ctx, appCtx.APIDeps(), 0)
 	})
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
@@ -384,7 +383,6 @@ func (state *startupState) serve() {
 		waitCancel()
 		state.waitMergeReads()
 		waitForJob(upkeepStopped)
-		waitForJob(testerWaitsStopped)
 		waitForJob(embeddingStopped)
 		state.waitPush()
 	}

@@ -20,10 +20,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	if err != nil {
 		return nil, err
 	}
-	nativeSession, err := NativeSession(sessionID, contextID)
-	if err != nil {
-		return nil, err
-	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -65,7 +61,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
-	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
@@ -87,6 +82,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		grants["Dispatch("+id+")"] = Dispatch(id, storeWords)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
+		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
 		if roleDispatch, err := RoleDispatch(id); err == nil {
 			grants["RoleDispatch("+id+")"] = roleDispatch
 		}

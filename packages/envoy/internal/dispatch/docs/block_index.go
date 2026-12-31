@@ -463,7 +463,9 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
-	s.serviceSeams.runBeforeIndexCheck(owner)
+	if s.beforeIndexCheck != nil {
+		s.beforeIndexCheck(owner)
+	}
 	return pmdoc.ServedSchema() != schema
 }
 
@@ -934,8 +936,13 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		}
 	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
-	if err := s.serviceSeams.runAfterBlockIndexWrite(document.id, err); err != nil {
+	if err != nil {
 		return false, false, err
+	}
+	if s.afterBlockIndexWrite != nil {
+		if err := s.afterBlockIndexWrite(document.id); err != nil {
+			return false, false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err

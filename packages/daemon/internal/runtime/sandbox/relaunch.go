@@ -554,7 +554,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
-	loc.OutsideTask = spec.TaskScope
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}

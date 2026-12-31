@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -971,8 +970,8 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure(t *testing.T) {
-	logs := &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
 	deps, registry := countingRefusals(Deps{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -981,8 +980,8 @@ func TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure(t *testing.T) {
 	if verdict := judgeSend(ctx, deps, cut, "expired copy"); verdict != (sendVerdict{outcome: sendReleased}) {
 		t.Errorf("a send the pass's own stop ended is judged %+v, want it released at once", verdict)
 	}
-	if lines := logs.Lines(cut.Error()); lines != "" {
-		t.Errorf("a send the pass's own stop ended logged %q, want no line with its error", lines)
+	if lines := recorder.Records(); len(lines) != 0 {
+		t.Errorf("a send the pass's own stop ended logged %v, want nothing", lines)
 	}
 	if reasons := failureReasons(t, registry); strings.Contains(reasons, "envoy_dispatch_outbox_publish_failures_total{") {
 		t.Errorf("a send the pass's own stop ended counted a publish failure:\n%s", reasons)

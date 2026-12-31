@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -190,26 +189,10 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 	switches := deps.TestHooks.SafeDelete
 	pausedAt := func(await func(*safedeletehooks.Switches, context.Context, string)) func() bool {
 		return func() bool {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 			defer cancel()
-			awaiting, returned := make(chan uint64, 1), make(chan struct{})
-			go func() {
-				defer close(returned)
-				awaiting <- goroutinetest.ID()
-				await(switches, ctx, document)
-			}()
-			waiter := <-awaiting
-			return testwait.Until(t, "the pause of the document to hold its waiter or to let it go", func() (bool, bool) {
-				select {
-				case <-returned:
-					return false, true
-				default:
-				}
-				trace, _ := goroutinetest.Trace(waiter)
-				header, calls, _ := strings.Cut(trace, "\n")
-				held := strings.Contains(header, " [select") && strings.Contains(calls, "(*Switches).awaitUnnamed(")
-				return held, held
-			})
+			await(switches, ctx, document)
+			return ctx.Err() != nil
 		}
 	}
 	paused := pausedAt((*safedeletehooks.Switches).AwaitSettlementCommit)

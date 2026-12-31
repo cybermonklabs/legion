@@ -690,7 +690,9 @@ func TestALostProjectsRecordWaitsWhileTheKnownStoreIsClosedAndIsNeverDelivered(t
 	}
 	awaitAcked(t, rig.consumers, sessionID, marker.seq)
 	rig.noneThroughMarker(t, standIn, sessionID)
-	rig.awaitWithheld(t, withheldPrivateProject, 1, "the record that waited")
+	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
+		t.Fatalf("dropped records = %d, want the one that waited", got)
+	}
 }
 
 func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t *testing.T) {

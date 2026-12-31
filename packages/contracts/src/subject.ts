@@ -192,12 +192,6 @@ export function roleSubject(project: string, role: string) {
   return `${ROLE_TOPIC_PREFIX}${project}.${role}`;
 }
 
-export const ENVOY_KEPT_TOPIC_PREFIX = "notifications.envoy.kept." as const;
-
-export function keptRoleSubject(role: string): string {
-  return `${ENVOY_KEPT_TOPIC_PREFIX}role.${role}`;
-}
-
 export type GithubSubject<
   Owner extends string = string,
   Repo extends string = string,
@@ -257,12 +251,6 @@ export function githubSubject<Owner extends string, Repo extends string, Kind ex
 ): GithubSubject<Owner, Repo, Kind>;
 export function githubSubject(owner: string, repo: string, kind: string) {
   return `${githubRepositoryPrefix(owner, repo)}.${kind}`;
-}
-
-export const GITHUB_CI_REPAIR = "repair" as const;
-
-export function githubCIRepairSubject(owner: string, repo: string): string {
-  return `${githubSubject(owner, repo, GITHUB_CI_KIND)}.${GITHUB_CI_REPAIR}`;
 }
 
 export type SlackSubject<

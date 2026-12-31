@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -36,8 +37,7 @@ type ListAnswerBytes []byte
 
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-
-	listAnswersTestHooks
+	writes atomic.Uint64
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -49,7 +49,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
-	c.afterKeptAnswer()
+	c.writes.Add(1)
 	return true
 }
 
@@ -63,6 +63,13 @@ func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
 
 func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
 	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.Etag)+len(key.Sight)) + listAnswerEntryBytes
+}
+
+func (c *ListAnswerCache) answered() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.writes.Load()
 }
 
 func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {

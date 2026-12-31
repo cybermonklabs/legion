@@ -139,6 +139,7 @@ type AppContextOptions struct {
 	DefineBound              time.Duration
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
+	ListenerRosterUncached   bool
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -237,6 +238,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DefineBound:              opts.DefineBound,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
+		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
@@ -424,6 +426,14 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 	return r.resolveClientAddress(handler), background
 }
 
+// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
+// and answers the API server's background work, so a mux that keeps what is mounted on it reads
+// the server's routes from the mounting itself.
+func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
+	_, background := mountOn(ctx, mux, mount, set)
+	return background
+}
+
 func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
 	r := newRouter(ctx)
 	r.noRooms = !set.Has(roles.Rooms)
@@ -484,8 +494,6 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	http.SetCookie(w, oauthStateCookieFor(value, oauthStateMaxAge, !r.ctx.InsecureCookie))
 	http.Redirect(w, req, authURL, http.StatusFound)
 }
-
-func init() { apirefusal.Forwards(issuerRefusalFields) }
 
 func issuerRefusalFields(code string, err error) []any {
 	fields := append([]any{"code", code, "operation", "GET /auth/callback"}, apirefusal.LogFields(err)...)
@@ -725,7 +733,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
-	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
+	if isReservedPath(normalized, serverRoots) {
 		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
@@ -1068,9 +1076,9 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	switch {
-	case form.Names() == apirefusal.V2:
+	case form == apirefusal.V2:
 		code = apicode.NoRoute
-	case underAPIV1(req) && !awaitsAPIV1Route(req):
+	case underAPIV1(req.URL.Path) && !awaitsAPIV1Route(req):
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
 		if webcaps.RequestNamesPageBuild(req) {
 			message, hint = apiV1EndedPageMessage, message
@@ -1179,24 +1187,10 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 var apiV2Roots = []string{"/api/v2"}
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if underAPI(req, apiV2Roots) {
-		return apirefusal.V2Problem
+	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
+		return apirefusal.V2
 	}
 	return apirefusal.V1
-}
-
-func underAPI(req *http.Request, roots []string) bool {
-	return namesRoot(filepath.Clean("/"+req.URL.EscapedPath()), roots)
-}
-
-func namesRoot(escapedPath string, roots []string) bool {
-	segments := strings.SplitN(escapedPath, "/", 4)
-	if len(segments) < 3 {
-		return false
-	}
-	first, firstErr := url.PathUnescape(segments[1])
-	second, secondErr := url.PathUnescape(segments[2])
-	return firstErr == nil && secondErr == nil && slices.Contains(roots, "/"+first+"/"+second)
 }
 
 // RefuseWhileStarting answers an application request before the server opens its routes, and after
@@ -1226,7 +1220,7 @@ const apiV1EndedPageMessage = "Dispatch was updated and no longer takes this req
 
 func deprecateAPIV1(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if underAPIV1(req) {
+		if underAPIV1(req.URL.Path) {
 			w.Header().Set("Deprecation", apiV1Deprecation)
 			w.Header().Set("Link", apiV1Index)
 		}
@@ -1256,8 +1250,8 @@ func awaitsAPIV1Route(req *http.Request) bool {
 	return pattern != ""
 }
 
-func underAPIV1(req *http.Request) bool {
-	return strings.HasPrefix(req.URL.Path, "/api/v1") && underAPI(req, apiV1Roots)
+func underAPIV1(path string) bool {
+	return strings.HasPrefix(path, "/api/v1") && isReservedPath(filepath.Clean(path), apiV1Roots)
 }
 
 func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, reason error) {

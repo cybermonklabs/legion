@@ -35,7 +35,7 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 		}
 	})
 	seedServiceText(t, service, artifactID, actAnswerSpec)
-	armSettlement(service, artifactID)
+	service.SettleNow(artifactID)
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "settlement to index both blocks", func() (readOrError[int], bool) {
 		var rows readOrError[int]

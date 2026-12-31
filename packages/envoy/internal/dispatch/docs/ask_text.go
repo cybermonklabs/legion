@@ -70,7 +70,9 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		if held.cold {
 			held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
 		}
-		s.serviceSeams.runAfterAskedRead(artifactID)
+		if s.afterAskedRead != nil {
+			s.afterAskedRead(artifactID)
+		}
 		return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
 	})
 }

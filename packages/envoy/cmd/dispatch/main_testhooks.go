@@ -69,7 +69,6 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
-	built.TestHooks.ListenerRosterUncached = boot.ListenerRosterUncached
 	if testHooksOff {
 		return
 	}

@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The `envoy_publish` tool's description says that the listener refuses every topic under
-  `notifications.envoy.`.
-time: 2026-12-31T07:30:00Z
-custom:
-  Issue: INFRA-9582

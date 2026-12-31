@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
@@ -8,30 +8,39 @@ import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
 interface SendStateProps {
-  readonly children: ReactNode;
+  readonly conflictReadRefusal: ReactElement | null;
+  readonly discardLabel: string | undefined;
   readonly footId: string;
+  readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
+  readonly keptCheckRefusal: ReactElement | null;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
   readonly landedElsewhere: DraftHomes["landedElsewhere"];
+  readonly notice: ReactNode;
+  readonly onDiscard: () => void;
   readonly outline?: {
     readonly kept?: { readonly issue: string; readonly statement: string };
   };
   readonly outlineReason: string | undefined;
+  readonly pastedElsewhereRefusal: ReactElement | null;
   readonly quietTone: string;
+  readonly readBack: ReactNode;
+  readonly sendRefusal: ReactElement | null;
+  readonly uploadStatus: ReactNode;
 }
 
 export function ComposerOutlineUploadStatus({
-  children,
   madeUnanswered,
   pending,
   quietTone,
+  refusal,
   uploadedUnanswered,
   uploading,
 }: {
-  readonly children: ReactNode;
   readonly madeUnanswered: boolean;
   readonly pending: boolean;
   readonly quietTone: string;
+  readonly refusal: ReactNode;
   readonly uploadedUnanswered: string;
   readonly uploading: string;
 }): ReactNode {
@@ -42,7 +51,7 @@ export function ComposerOutlineUploadStatus({
           {uploading}
         </p>
       ) : null}
-      {children}
+      {refusal}
       {madeUnanswered ? (
         <p className={`text-sm ${quietTone}`} data-testid="landed-without-answer" role="status">
           {uploadedUnanswered}
@@ -52,20 +61,20 @@ export function ComposerOutlineUploadStatus({
   );
 }
 
-export function ComposerRefusalRow({
-  children,
+function ComposerRefusalRow({
   discardLabel,
   keepFocusOnPress,
   onDiscard,
   outline,
-}: Pick<SendStateProps, "children" | "outline"> & {
-  readonly discardLabel: string | undefined;
-  readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
-  readonly onDiscard: () => void;
-}): ReactNode {
+  sendRefusal,
+}: Pick<
+  SendStateProps,
+  "discardLabel" | "keepFocusOnPress" | "onDiscard" | "outline" | "sendRefusal"
+>): ReactNode {
+  if (sendRefusal === null) return null;
   return (
     <div className="flex flex-wrap items-center gap-3">
-      {children}
+      {sendRefusal}
       {discardLabel === undefined ? null : (
         <button
           className={`text-sm font-medium underline ${
@@ -83,24 +92,36 @@ export function ComposerRefusalRow({
 }
 
 export function ComposerSendState({
-  children,
+  conflictReadRefusal,
+  discardLabel,
   footId,
+  keepFocusOnPress,
+  keptCheckRefusal,
   keptReplyWords,
   keptWithLine,
   landedElsewhere,
+  notice,
+  onDiscard,
   outline,
   outlineReason,
+  pastedElsewhereRefusal,
   quietTone,
+  readBack,
+  sendRefusal,
+  uploadStatus,
 }: SendStateProps): ReactNode {
   const kept = outline?.kept;
   return (
     <>
+      {uploadStatus}
+      {pastedElsewhereRefusal}
       {landedElsewhere.map(({ key, text }) => (
         <p className={`text-sm ${quietTone}`} key={key} role="status">
           {text}
         </p>
       ))}
-      {children}
+      {notice}
+      {readBack}
       {}
       {keptWithLine.map((away) => (
         <p className={`text-sm ${quietTone}`} key={awayKey(away)} role="status">
@@ -117,6 +138,15 @@ export function ComposerSendState({
           {outlineReason}
         </p>
       )}
+      {conflictReadRefusal}
+      {keptCheckRefusal}
+      <ComposerRefusalRow
+        discardLabel={discardLabel}
+        keepFocusOnPress={keepFocusOnPress}
+        onDiscard={onDiscard}
+        outline={outline}
+        sendRefusal={sendRefusal}
+      />
     </>
   );
 }

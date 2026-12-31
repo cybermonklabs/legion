@@ -1,5 +1,0 @@
-kind: Fixed
-body: On a phone, the second of two quick taps in the Inbox no longer approves or answers anything, also when it lands beside the first or when the first tap only opened the item. A double click on Cancel, or beside the dialog in which you decline to answer, no longer sends what you typed or picked. In Pending changes, a second Enter right after Retry, Discard or Stop trying on one change no longer sends, discards or stops the next one.
-time: 2026-12-31T12:34:05Z
-custom:
-  Issue: INFRA-6758

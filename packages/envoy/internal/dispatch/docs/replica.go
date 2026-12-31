@@ -260,7 +260,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
-		r.notes.keep(r, note)
+		r.noted(note)
 		value = note
 	}()
 	root := crdt.SharedType(fragment)

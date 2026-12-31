@@ -124,7 +124,9 @@ func (s *Service) lookUpState(room string, create bool) *roomState {
 			value, _ = s.rooms.LoadOrStore(room, newRoomState())
 		}
 		state := value.(*roomState)
-		s.serviceSeams.runAfterStateLookup(room)
+		if s.afterStateLookup != nil {
+			s.afterStateLookup(room)
+		}
 		state.mu.Lock()
 		if !state.released {
 			return state
@@ -145,7 +147,9 @@ func (s *Service) releaseIfUnused(room string) {
 }
 
 func (s *Service) releaseUnloadedRoom(_ context.Context, room string) {
-	s.serviceSeams.runBeforeUnloadEndsLoad(room)
+	if s.beforeUnloadEndsLoad != nil {
+		s.beforeUnloadEndsLoad(room)
+	}
 	s.roomUnloaded(room, nil)
 	if state := s.lockExistingState(room); state != nil {
 		if state.warmed != nil && s.loadEnded(state.warmed.load) {

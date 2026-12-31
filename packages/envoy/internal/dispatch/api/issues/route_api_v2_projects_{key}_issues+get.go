@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:         core.V2IssueList,
 		Authorities:  []core.AuthorityRuleForAPI{core.IssuePinnedAuthority, core.IssueUnreadAuthority},
 		AbsentFields: core.IssueListAbsentFields(),
-		Refusals:     core.IssueListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal),
+		Refusals:     core.IssueListRefusals(core.ProjectMissingRefusal, core.AsOfUnreadableRefusal, core.FormNotServedAtACutRefusal),
 		RefusalForm:  core.RefusalProblem,
 	}
 })

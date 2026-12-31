@@ -149,7 +149,6 @@ var errNoStateInABubble = errors.New("the schedule's test opens no state")
 const sweepTime = 10 * time.Second
 
 type sweepLease struct {
-	sweep   func()
 	mu      sync.Mutex
 	took    []time.Time
 	gave    []time.Time
@@ -166,7 +165,7 @@ func (l *sweepLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	l.periods = append(l.periods, period)
 	l.mu.Unlock()
 	pass(ctx)
-	l.sweep()
+	time.Sleep(sweepTime)
 	l.mu.Lock()
 	l.gave = append(l.gave, time.Now())
 	l.mu.Unlock()
@@ -219,7 +218,7 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 			redeliver.FixJitter(t, draws.draw)
 			synctest.Test(t, func(t *testing.T) {
 				logs := &lockedBuffer{}
-				lease := &sweepLease{sweep: func() { time.Sleep(sweepTime) }}
+				lease := &sweepLease{}
 				sweeper := &redeliver.Sweeper{
 					Open: func(context.Context) (envoybustest.KeyValue, error) {
 						return envoybustest.KeyValue{}, errNoStateInABubble

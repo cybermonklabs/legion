@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  GET /api/v2/reference-reads also takes the ten /api/v2 reads that replace the /api/v1 reads it names, each answered as that read alone answers. A read whose required query is missing, such as GET /api/v2/asks without source, is that member's 400 INVALID_QUERY, whose message names every read the route takes. GET /api/v1/reference-reads takes what it took. GET /api/v2/artifacts/{id}/spec-form answers what GET /api/v1/artifacts/{id}/spec-form answers, refuses with problems, and is named as that route's successor.
-time: 2026-12-31T03:16:55Z
-custom:
-  Issue: INFRA-10464

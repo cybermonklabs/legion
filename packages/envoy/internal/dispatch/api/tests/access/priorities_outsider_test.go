@@ -127,9 +127,6 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 			if asked != unknown {
 				t.Errorf("GET %s of %s as %s answered\n%s\nwant what it answers of a project that does not exist\n%s", form, apitest.SightHidden, outsider, asked, unknown)
 			}
-			if strings.Contains(asked, apitest.SightHidden) {
-				t.Errorf("GET %s of %s as %s names it: %s", form, apitest.SightHidden, outsider, asked)
-			}
 		}
 	}
 

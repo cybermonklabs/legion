@@ -223,44 +223,16 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
-    "dependency_deadlocks_test": _part(
-        ["dependency_deadlocks"],
-        check = _SKIPS_CHECK,
-    ),
     "dependency_kinds_test": _part(
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
-    "dependency_private_issue_test": _part(
-        ["dependency_private_issue"],
-        check = _SKIPS_CHECK,
-    ),
-    "dependency_private_links_and_imports_test": _part(
-        ["dependency_private_links_and_imports"],
-        check = _SKIPS_CHECK,
-    ),
-    "dependency_races_test": _part(
-        ["dependency_races"],
-        check = _SKIPS_CHECK,
-    ),
-    "dependency_random_writes_test": _part(
-        ["dependency_random_writes"],
-        check = _SKIPS_CHECK,
-    ),
-    "dependency_repeats_test": _part(
-        ["dependency_repeats"],
-        check = _SKIPS_CHECK,
-    ),
-    "dependency_status_races_test": _part(
-        ["dependency_status_races"],
+    "dependency_lock_test": _part(
+        ["dependency_lock"],
         check = _SKIPS_CHECK,
     ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
-        check = _SKIPS_CHECK,
-    ),
-    "dependency_unrelated_trees_test": _part(
-        ["dependency_unrelated_trees"],
         check = _SKIPS_CHECK,
     ),
     "dispatch_cli_test": _part(

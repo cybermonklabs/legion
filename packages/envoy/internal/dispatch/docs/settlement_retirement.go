@@ -33,15 +33,20 @@ func (s *Service) retireSettlementRoom(room string) {
 	var retireErr error
 	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
 	err := s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		s.serviceSeams.runRetireEntered(room)
+		if s.retireEntered != nil {
+			s.retireEntered(room)
+		}
 		_, retireErr = s.srv.retireInstance(ctx, room, held, func() bool {
-			reserved = s.reserveRetirement(room, held)
-			s.serviceSeams.runAfterRetireReserved(room, reserved)
+			if reserved = s.reserveRetirement(room, held); reserved != nil && s.afterRetireReserved != nil {
+				s.afterRetireReserved(room)
+			}
 			return reserved != nil
 		})
 	})
 	if reserved != nil {
-		s.serviceSeams.runAfterRetireLeft(room)
+		if s.afterRetireLeft != nil {
+			s.afterRetireLeft(room)
+		}
 		s.endRetirement(room, reserved)
 	}
 	if err == nil || errors.Is(err, websocket.ErrNoChanges) {
@@ -82,7 +87,9 @@ func (s *Service) endRetirement(room string, state *roomState) {
 }
 
 func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-chan struct{}) error {
-	s.serviceSeams.runAwaitingRetirement(room)
+	if s.awaitingRetirement != nil {
+		s.awaitingRetirement(room)
+	}
 	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring)
 }
 

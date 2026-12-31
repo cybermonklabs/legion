@@ -35,7 +35,6 @@ type outputChecker struct {
 	unchanged             map[string]bool
 	moved                 map[string]bool // whether importsMoved holds, by package path
 	failed                map[string]error
-	imports               map[string][]string
 	stack                 []string
 	faults                []error
 	blocked               []error
@@ -58,16 +57,13 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 		return io.NopCloser(bytes.NewReader(src)), nil
 	}
 
-	apiPath := (&pkg{path: l.path}).apiPath()
 	check := &outputChecker{
-		apiPath: apiPath, moduleDir: root, modulePath: apiPath, ctx: ctx, fset: l.fset,
+		apiPath: l.path, moduleDir: root, modulePath: l.path, ctx: ctx, fset: l.fset,
 		staged: map[string][]string{l.path: nil}, changes: output,
 		overlay: map[string]*types.Package{}, unchanged: map[string]bool{}, moved: map[string]bool{}, failed: map[string]error{},
-		imports: map[string][]string{},
 	}
-	l.imports = check.imports
-	if dir, module, ok := moduleOf(root, apiPath); ok {
-		check.moduleDir, check.modulePath = dir, module
+	if module, ok := strings.CutSuffix(l.path, "/internal/dispatch/api"); ok {
+		check.moduleDir, check.modulePath = filepath.Join(root, "..", "..", ".."), module
 	}
 	existing := map[string]bool{}
 	for name := range output {
@@ -101,22 +97,8 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 	}
 
 	check.baseline, check.exports = l.importer(), l.exports
-	paths := map[string]bool{}
-	for path := range check.staged {
-		paths[path] = l.module || check.inAPI(path)
-	}
-	if l.module {
-		// A package that the move does not change can still use a name that is gone.
-		for path := range l.exports {
-			moved, err := check.importsMoved(path)
-			if err != nil {
-				return err
-			}
-			paths[path] = paths[path] || moved
-		}
-	}
-	for _, path := range sorted(paths) {
-		if !paths[path] {
+	for _, path := range sorted(check.staged) {
+		if !check.inAPI(path) {
 			continue // checked where a package of the API imports it
 		}
 		_, err := check.Import(path)
@@ -251,7 +233,6 @@ func (c *outputChecker) checkPackage(path, dir string) (*types.Package, error) {
 				continue
 			}
 			seen[dependency] = true
-			c.imports[path] = append(c.imports[path], dependency)
 			if _, err := c.Import(dependency); err != nil {
 				incomplete = true
 				pos := c.fset.Position(spec.Path.Pos())
@@ -280,9 +261,10 @@ func (c *outputChecker) checkPackage(path, dir string) (*types.Package, error) {
 			c.faults = append(c.faults, fmt.Errorf("%s: %w", path, err))
 		},
 	}
-	// Error keeps each fault, so a package with one still serves those that import it: one run then
-	// shows the faults of all of them.
-	pkg, _ := conf.Check(path, c.fset, files, nil)
+	pkg, err := conf.Check(path, c.fset, files, nil)
+	if err != nil {
+		return nil, errOutputIncomplete
+	}
 	c.overlay[path] = pkg
 	return pkg, nil
 }

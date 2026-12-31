@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -89,10 +88,10 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.URL.Path == "/api/v2/me":
+		case r.URL.Path == "/api/v1/whoami":
 			_ = json.NewEncoder(w).Encode(d.whoami)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
-			_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+			_, _ = io.WriteString(w, "[]")
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/legion/daemon"):
 			_, _ = io.WriteString(w, "null")
 		default:
@@ -111,7 +110,7 @@ func (d *credentialDispatch) received() []credentialRequest {
 
 func daemonWhoami(project string) map[string]any {
 	return map[string]any{
-		"kind": "agent", "person": "ada@example.com", "project": project, "scopes": []string{},
+		"kind": "agent", "owner": "ada@example.com", "project": project, "scopes": []string{},
 		"service": nil, "session": dispatch.DaemonSession(project),
 	}
 }
@@ -230,13 +229,13 @@ func TestTheBootRefusesAnEntryDispatchWouldRefuse(t *testing.T) {
 		want   string
 	}{
 		"another session": {func(w map[string]any) { w["session"] = "example-worker" },
-			`GET /api/v2/me answers the session "example-worker" for the daemon's broker token, not legion-daemon:EXAMPLE`},
+			`GET /api/v1/whoami answers the session "example-worker" for the daemon's broker token, not legion-daemon:EXAMPLE`},
 		"no session": {func(w map[string]any) { w["session"] = nil },
-			"GET /api/v2/me answers the session null for the daemon's broker token, not legion-daemon:EXAMPLE"},
+			"GET /api/v1/whoami answers the session null for the daemon's broker token, not legion-daemon:EXAMPLE"},
 		"another project": {func(w map[string]any) { w["project"] = "OTHER" },
-			`GET /api/v2/me answers the project "OTHER" for the daemon's broker token, not EXAMPLE`},
-		"no person": {func(w map[string]any) { w["person"] = nil },
-			"GET /api/v2/me answers the person null for the daemon's broker token"},
+			`GET /api/v1/whoami answers the project "OTHER" for the daemon's broker token, not EXAMPLE`},
+		"no owner": {func(w map[string]any) { w["owner"] = nil },
+			"GET /api/v1/whoami answers the owner null for the daemon's broker token"},
 		"the daemon's own": {func(map[string]any) {}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -327,7 +326,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}
@@ -349,7 +348,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	}
 	want := strconv.Itoa(api.DaemonAPIVersion())
 	for i, request := range requests {
-		wantRequest := "GET /api/v2/me"
+		wantRequest := "GET /api/v1/whoami"
 		if i == 1 {
 			wantRequest = "GET /api/v2/projects/EXAMPLE/legion/daemon"
 		}

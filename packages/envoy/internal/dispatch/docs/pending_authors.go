@@ -161,12 +161,7 @@ func (s *Service) readCreditBound(ctx context.Context, room string, through uint
 		return bound
 	}
 	after := ledgerFrom(ctx).flushOf(room, point.cursor).storedThrough(point.seq, bound.add)
-	_, window, classes := s.unstoredClasses(room, point.cursor, after, point.seq)
-	if len(classes) == 0 {
-		return bound
-	}
-	s.serviceSeams.runBeforeCaptureMeasure(room)
-	stored := storedClasses(room, window, classes)
+	_, classes, stored := s.measureUnstored(room, point.cursor, after, point.seq, s.beforeCaptureMeasure)
 	for index, class := range classes {
 		bound.add(class, stored[index].credit)
 	}

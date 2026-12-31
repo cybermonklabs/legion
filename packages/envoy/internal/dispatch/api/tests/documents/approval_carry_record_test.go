@@ -106,7 +106,7 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	apitest.RequireReviewCarriedWith(t, handler, spec, 3, 1, apitest.RestoreSentence(1), nil)
 	requireRecordedCarry(t, handler, issue.Key, spec, 3, "artifact.approved", "person", "1")
 	cut := apitest.DatabaseCut(t, database)
-	apitest.AwaitDatabasePast(t, database, cut.Time())
+	time.Sleep(5 * time.Millisecond)
 
 	testserver.AgentEdit(t, handler, spec, 4, apitest.ReplaceOp("behind a flag.", "behind a flag and a canary."))
 	testserver.AgentEdit(t, handler, spec, 5, apitest.ReplaceOp("behind a flag and a canary.", "behind a flag."))

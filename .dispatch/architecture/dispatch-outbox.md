@@ -12,7 +12,6 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-posts: build
-  dispatch-projects: build
   dispatch-store: build
   dispatch-text: build
   envoy: build

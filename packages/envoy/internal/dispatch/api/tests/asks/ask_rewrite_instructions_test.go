@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -291,7 +292,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	}
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
-	apitest.WaitUntil(t, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+	apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
 
 	requests := rig.RewriteRequests()
 	if len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>") {
@@ -323,7 +324,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if got := rig.InstructionsOf(id); got != nil {
 		t.Fatalf("the next run starts with the instructions %q of the run before, want none", *got)
 	}
-	apitest.WaitUntil(t, "the next run's ask.edited", func() bool { return len(rig.Edits(id)) == 3 })
+	apitest.PollUntil(t, 20*time.Second, "the next run's ask.edited", func() bool { return len(rig.Edits(id)) == 3 })
 	if edit := rig.Edits(id)[2]; edit.Rewrite == nil || edit.Rewrite.Reason != "" {
 		t.Fatalf("the next run's ask.edited rewrite is %+v, want no reason", edit.Rewrite)
 	}

@@ -4,6 +4,8 @@ type (
 	//go:fix inline
 	CallerRule = Caller
 	//go:fix inline
+	callerKind = CallerKind
+	//go:fix inline
 	writeScope = WriteScope
 	//go:fix inline
 	IdRoute = IDRoute

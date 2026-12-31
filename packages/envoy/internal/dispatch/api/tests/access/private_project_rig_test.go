@@ -716,8 +716,6 @@ func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownR
 		seen:   apitest.ReviewDocument(t, f.Rig.Handler, seen.PrimaryArtifactID, login, "approved", "").ID,
 		hidden: apitest.ReviewDocument(t, f.Rig.Handler, hidden.PrimaryArtifactID, login, "approved", "").ID,
 	}
-	apitest.SeedExec(t, f.Rig.Database, "place HIDDEN's architect in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
-		hiddenArchitect.ID, apitest.SightHidden)
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
 		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
 		values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,

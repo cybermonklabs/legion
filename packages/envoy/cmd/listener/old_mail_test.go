@@ -183,7 +183,9 @@ func TestAFreshEmptyMailScopeDrainsMoreThan1024PrivateFrames(t *testing.T) {
 	awaitConsumer(t, "all refused private frames to leave the consumer", rig.privateRig, sessionID, func(info *natsgo.ConsumerInfo) bool {
 		return info.AckFloor.Stream > lastPrivate && info.NumAckPending == 0
 	})
-	rig.awaitWithheld(t, withheldPrivateProject, 1025, "every private frame")
+	if got := rig.withheld(t, withheldPrivateProject); got != 1025 {
+		t.Fatalf("dropped private frames = %d, want 1025", got)
+	}
 }
 
 func TestAnAgedMailScopeKeepsMoreThan1024FramesUntilRegistration(t *testing.T) {

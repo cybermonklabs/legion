@@ -408,13 +408,13 @@ func TestAReadThatGetsNoAnswerEndsAtItsBound(t *testing.T) {
 
 type slowWalk struct {
 	endlessWalk
-	take  func()
+	takes time.Duration
 	walks int
 }
 
 func (w *slowWalk) NextKeptMessage(_ context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	w.walks++
-	w.take()
+	time.Sleep(w.takes)
 	return envoybustest.StoredMessage{}, searched, natsgo.ErrMsgNotFound
 }
 
@@ -425,7 +425,7 @@ func TestAKeepPastItsRolesReadingTimeIsLeftToTheSweepWithOneWarningARole(t *test
 	synctest.Test(t, func(t *testing.T) {
 		const role, other = "kept-out-of-time", "kept-out-of-time-too"
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: "ses_kept_out_of_time"}
-		walk := &slowWalk{take: func() { time.Sleep(3 * time.Second) }}
+		walk := &slowWalk{takes: 3 * time.Second}
 		deps := Deps{KeptLanes: walk, RoleClaims: holder, Sessions: holder}
 		handed := newKeptHandovers()
 		warned := func() (of []string) {

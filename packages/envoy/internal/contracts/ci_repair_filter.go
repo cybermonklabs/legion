@@ -5,5 +5,5 @@ package contracts
 // durable listener-ci-repairs (bus.ListenerCIRepairsDurableConfig), which folds Dispatch's repair
 // and backfill answers onto the CI records the listener holds.
 func GithubCIRepairFilter() string {
-	return GithubTopicPrefix + "*.*." + GithubCIKind + "." + GithubCIRepair
+	return GithubTopicPrefix + "*.*." + githubCIToken + "." + GithubCIRepair
 }

@@ -504,7 +504,7 @@ func (c *publishedCatchUp) rollsBackAndForward() {
 	}
 }
 
-// A copy that an earlier release left goes out and settles under the key of its original, twice.
+// A receipt timeout queues a copy, which goes out and settles under the key of its original, twice.
 // What it forgot comes back at the first end alone, whatever happens before the message ends again.
 func TestWhatACopyForgotComesBackWhenItsCatchUpEndsUnread(t *testing.T) {
 	t.Parallel()
@@ -544,10 +544,16 @@ func (c *publishedCatchUp) keeps(decision record.ParkedDecision) {
 func whatACopyForgotComesBack(t *testing.T, reason string, beforeTheCopy func(*publishedCatchUp) (record.ParkedDecision, int), afterTheCopy func(*publishedCatchUp)) {
 	t.Helper()
 	c := newPublishedCatchUp(t)
-	c.sent.key = rowKey(t, c.pool, c.row.ID)
+	c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
 	copied := *c
-	copied.row.ID = earlierCopy{issue: "INFRA-12", sent: c.notice, key: c.sent.key, of: c.row.ID, due: c.clock}.
-		inPlaceOfItsNotice(t, c.pool, c.runner.records)
+	rows := catchUpRows(t, c.pool, "INFRA-12")
+	if len(rows) != 1 || c.copiesOf(c.row.ID) != 1 {
+		t.Fatalf("UNKNOWN: the outbox holds %d catch-ups, %d of them copies, want the one copy", len(rows), c.copiesOf(c.row.ID))
+	}
+	copied.row = rows[0]
+	if _, err := c.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", copied.row.ID, c.clock); err != nil {
+		t.Fatalf("let the copy be due: %v", err)
+	}
 	answer, untold := c.answer, 0
 	if beforeTheCopy != nil {
 		answer, untold = beforeTheCopy(c)

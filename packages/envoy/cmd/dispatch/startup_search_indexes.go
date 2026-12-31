@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -13,7 +12,7 @@ import (
 
 type searchIndexLines struct{ built, background, deferred, readFailed, sizeFailed, buildFailed string }
 
-func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, boot bootConfig, lines searchIndexLines) bool {
+func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, forceBackground bool, lines searchIndexLines) bool {
 	ready, err := database.SearchIndexesReady(ctx)
 	if err != nil {
 		slog.Error(lines.readFailed, "error", err)
@@ -27,7 +26,6 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, bo
 		slog.Error(lines.sizeFailed, "error", err)
 		return true
 	}
-	forceBackground := boot.forcesSearchIndexBackground()
 	if limit := database.LargeTableBytes(); forceBackground || size > limit {
 		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit, "test_hook", forceBackground)
 		return true
@@ -46,7 +44,7 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, bo
 	return true
 }
 
-func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, boot bootConfig) bool {
+func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, forceBackground bool) bool {
 	lines := searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine, deferred: searchIndexesDeferredLine,
 		readFailed: searchIndexesReadFailedLine,
@@ -56,7 +54,7 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner
 		lines.background, lines.deferred, lines.readFailed = searchIndexesWorkerBuildsLine, searchIndexesWorkerDeferredLine, searchIndexesWorkerReadFailedLine
 		lines.sizeFailed, lines.buildFailed = searchIndexesWorkerSizeFailedLine, searchIndexesWorkerBuildFailedLine
 	}
-	return buildSearchIndexesWhereSmall(ctx, database, boot, lines)
+	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, lines)
 }
 
 const (
@@ -112,5 +110,8 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 }
 
 func (startup *startupState) searchIndexBuildRetry() time.Duration {
-	return cmp.Or(startup.boot.SearchIndexRetry, search.SearchIndexBuildRetry)
+	if startup.boot.SearchIndexRetry > 0 {
+		return startup.boot.SearchIndexRetry
+	}
+	return search.SearchIndexBuildRetry
 }

@@ -25,11 +25,10 @@ import (
 )
 
 type closedProjectTasks struct {
-	issue     string
-	team      string
-	client    dispatch.TaskWorkflowClient
-	tasks     []dispatch.TaskRelease
-	issueOpen bool
+	issue  string
+	team   string
+	client dispatch.TaskWorkflowClient
+	tasks  []dispatch.TaskRelease
 }
 
 type heldTaskRelease struct {
@@ -74,7 +73,7 @@ func (r *projectReleaser) closeIssueTasks(ctx context.Context, run *releaseRun, 
 	if snapshot.Issue != issue {
 		return closed, fmt.Errorf("Dispatch returned task custody for %s instead of %s", snapshot.Issue, issue)
 	}
-	closed.team, closed.client, closed.issueOpen = team, client, snapshot.Open
+	closed.team, closed.client = team, client
 	for _, slot := range snapshot.Tasks {
 		if slot.TeamRun != team || slot.Attempt == "" || slot.Cancelled {
 			continue
@@ -150,7 +149,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 
 func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
 	for _, receipt := range closed.tasks {
-		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt, closed.issueOpen); err != nil {
+		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt); err != nil {
 			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
 		}
 	}
@@ -185,7 +184,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 			return err
 		}
 		if owned {
-			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
+			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
 				return err
 			}
 		}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -74,7 +75,11 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 			var waiting []string
 			if known && read.err == nil {
 				waiting = read.facts.BlockedBy
-				if read.readyTaskWork && read.facts.Eligible && record.MatchesTaskReturn(issue, read.boundParent) {
+				localParent := intake.ParentKey(issue.Parent)
+				root := issue.Key == issue.Tree
+				if read.readyTaskWork && read.facts.Eligible && issue.Status != "todo" &&
+					(root && read.boundParent == "" && issue.HandedOver ||
+						!root && read.boundParent != "" && read.boundParent == localParent) {
 					facts.ReadyTaskWork[issue.Key] = true
 				}
 			}

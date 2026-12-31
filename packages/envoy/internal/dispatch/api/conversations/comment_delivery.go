@@ -110,7 +110,6 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
 	checked        bool
-	anyPrivate     bool
 }
 
 type PreparedDelivery struct {
@@ -136,7 +135,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = core.Deref(target.SessionID)
 	}
-	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate)
+	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,7 +63,9 @@ type silenceBounds struct {
 }
 
 func shutdownProbes(probe time.Duration) silenceBounds {
-	probe = cmp.Or(probe, store.HealthProbeTimeout)
+	if probe <= 0 {
+		return silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval}
+	}
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
 

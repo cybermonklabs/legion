@@ -346,11 +346,6 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", token, err)
 		}
-		if c.Pending != nil {
-			if err := st.PutDelivery(ctx, token, *c.Pending); err != nil {
-				t.Fatalf("put the pending delivery of %s: %v", token, err)
-			}
-		}
 		writePrompt(t, cfg, token)
 		tokens = append(tokens, token)
 	}
@@ -396,18 +391,6 @@ func liveClaim(i int, token claim.Token, contract int) supervise.Claim {
 			Tmux: &runtime.TmuxLocator{Window: fmt.Sprintf("@%d", i), Pane: fmt.Sprintf("%%%d", i)},
 		},
 	}
-}
-
-// staleClaimOwingWork is an idle claim whose process runs an older plugin and owes a task it has
-// not taken: the work that moves such a process to this daemon's plugin.
-func staleClaimOwingWork(i int, token claim.Token) supervise.Claim {
-	c := liveClaim(i, token, podUpdateContract-1)
-	c.State, c.Pending = supervise.StateIdle, owedTask(token)
-	return c
-}
-
-func owedTask(token claim.Token) *supervise.Delivery {
-	return &supervise.Delivery{ID: "owed-" + string(token), Task: "the next task", QueuedAt: time.Now().UTC()}
 }
 
 func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer, tune func(*overrides)) *daemon {
@@ -1131,7 +1114,11 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
-	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, staleClaimOwingWork)
+	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
+		c := liveClaim(i, token, podUpdateContract-1)
+		c.State = supervise.StateIdle
+		return c
+	})
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
@@ -1216,7 +1203,11 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	t.Parallel()
 	cfg := waveConfig(t)
 	cfg.WorkerWakesPerMinute = 0
-	tokens := waveClaims(t, cfg, claim.RoleImplementer, staleClaimOwingWork)
+	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
+		c := liveClaim(i, token, podUpdateContract-1)
+		c.State = supervise.StateIdle
+		return c
+	})
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
@@ -1242,7 +1233,6 @@ func staleController(t *testing.T, cfg config.Config) claim.Token {
 	token := claim.ControllerToken(project)
 	c := liveClaim(0, token, podUpdateContract-1)
 	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
-	c.Pending = owedTask(token)
 	c.LaunchProfile = runtime.RebuiltRoleProfile
 	putClaim(t, cfg, c)
 	return token
@@ -1307,7 +1297,11 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 	cfg := waveConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	stale := 3 * testWakeRate
-	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, stale, staleClaimOwingWork)
+	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, stale, func(i int, token claim.Token) supervise.Claim {
+		c := liveClaim(i, token, podUpdateContract-1)
+		c.State = supervise.StateIdle
+		return c
+	})
 	controller := staleController(t, cfg)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1376,11 +1370,13 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 	cfg := waveConfig(t)
 	inATurn := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, 2*testWakeRate,
 		func(i int, token claim.Token) supervise.Claim {
-			c := liveClaim(i, token, podUpdateContract-1)
-			c.Pending = owedTask(token)
-			return c
+			return liveClaim(i, token, podUpdateContract-1)
 		})
-	idle := waveClaimsFrom(t, cfg, claim.RoleImplementer, 2*testWakeRate+1, 2*testWakeRate, staleClaimOwingWork)
+	idle := waveClaimsFrom(t, cfg, claim.RoleImplementer, 2*testWakeRate+1, 2*testWakeRate, func(i int, token claim.Token) supervise.Claim {
+		c := liveClaim(i, token, podUpdateContract-1)
+		c.State = supervise.StateIdle
+		return c
+	})
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	release := rt.holdLaunches()

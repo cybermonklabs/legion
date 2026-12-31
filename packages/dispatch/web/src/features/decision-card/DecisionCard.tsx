@@ -51,10 +51,8 @@ import {
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
 import {
-  type ChangeCancel,
   type ChangeSend,
   fieldAfterChangeError,
-  useChangeCancel,
   useChangeField,
   writeKeptWords,
 } from "./useChangeSend";
@@ -150,13 +148,17 @@ export interface CardChangeAct {
   readonly quoteTree?: DisplayTree;
 }
 
+export interface CardHeading {
+  readonly content?: RenderedPlainHeadline;
+  readonly node: ReactNode;
+  readonly words: string;
+}
+
 export interface DecisionCardProps {
   readonly authorLine: boolean;
   readonly change?: CardChangeAct;
-  readonly children: ReactNode;
   readonly decision: CardDecision;
-  readonly heading: string;
-  readonly headingContent?: RenderedPlainHeadline;
+  readonly heading: CardHeading;
   readonly issueKey?: string;
   readonly keep?: CardKeepAct;
   readonly marks?: Pick<PageWords, "authorText" | "pageChrome">;
@@ -217,10 +219,8 @@ function StatementLink({
 export function DecisionCard({
   authorLine,
   change,
-  children,
   decision,
   heading,
-  headingContent,
   issueKey,
   keep,
   marks,
@@ -267,19 +267,17 @@ export function DecisionCard({
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
-            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its type of 15 px on lines of 24 px (INFRA-8370 R3)
             className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (
-              children
+              heading.node
             ) : (
               <Link className={tones.link} to={paths.decision} {...marks?.authorText}>
-                {headingContent ?? heading}
+                {heading.content ?? heading.words}
               </Link>
             )}
           </h3>
           <p
-            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
             className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
           >
             <span
@@ -372,7 +370,7 @@ export function DecisionCard({
             issueKey={issueKey}
             keep={keep}
             marks={marks}
-            name={heading}
+            name={heading.words}
             palette={palette}
           />
         ) : null}
@@ -404,13 +402,12 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
-  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2" ref={acts}>
+    <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <button
@@ -517,10 +514,9 @@ function DecisionActs({
           marks={marks}
           name={name}
           onBody={field.write}
-          onDone={cancel}
+          onDone={close}
           onSend={() => change.change(field.words, close, { refused })}
           palette={palette}
-          ref={formLeft}
         />
       ) : null}
     </div>
@@ -537,7 +533,6 @@ function ChangeForm({
   onDone,
   onSend,
   palette,
-  ref,
 }: {
   body: string;
   change: CardChangeAct;
@@ -548,7 +543,6 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
-  ref: ChangeCancel<HTMLDivElement>["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
@@ -564,7 +558,6 @@ function ChangeForm({
       aria-label={`${DECISION_ACT_WORDS.change} ${name}`}
       className="space-y-2"
       onSubmit={submit}
-      ref={ref}
       {...marks?.authorText}
     >
       <blockquote className={`border-l-2 pl-2 text-sm ${tones.quote}`} data-testid="decision-quote">

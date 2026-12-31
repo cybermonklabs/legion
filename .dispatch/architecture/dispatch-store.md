@@ -9,7 +9,7 @@ depends_on:
   dispatch-duty: build
   dispatch-github: build
   dispatch-lib: build
-  dispatch-model: build
+  dispatch-model: runtime
   dispatch-platform: build
   dispatch-pmdoc: build
   dispatch-text: build

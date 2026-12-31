@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -48,10 +47,13 @@ func (r dedicatedRepairRig) startDedicated() (stop func()) {
 
 func (r dedicatedRepairRig) awaitFloor(stream, durable string, seq uint64) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("%s.%s to acknowledge %d", stream, durable, seq), func() (string, bool) {
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
 		info, err := r.js.ConsumerInfo(stream, durable)
-		return fmt.Sprintf("%+v, %v\n%s", info, err, r.logs.String()), err == nil && info.AckFloor.Stream >= seq
-	})
+		return err == nil && info.AckFloor.Stream >= seq
+	}) {
+		info, err := r.js.ConsumerInfo(stream, durable)
+		r.t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, r.logs.String())
+	}
 }
 
 func (r dedicatedRepairRig) copyEpoch() int64 {
@@ -87,14 +89,14 @@ func (r dedicatedRepairRig) runRepair() {
 
 func (r dedicatedRepairRig) repairUntilRead() {
 	r.t.Helper()
-	testwait.Until(r.t, "the receipt-backed recovery to read from GitHub", func() (string, bool) {
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
 		r.runRepair()
-		if len(r.paths()) > 0 {
-			return "", true
-		}
+		return len(r.paths()) > 0
+	}) {
 		var receipts, ranges int
 		err := r.pool.QueryRow(r.t.Context(), `select (select count(*) from ci_receipt_debts),
 			(select count(*) from ci_loss_recovery)`).Scan(&receipts, &ranges)
-		return fmt.Sprintf("receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s", receipts, ranges, err, r.logs.String(), r.stepLogs.String()), false
-	})
+		r.t.Fatalf("receipt-backed recovery read nothing: receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s",
+			receipts, ranges, err, r.logs.String(), r.stepLogs.String())
+	}
 }

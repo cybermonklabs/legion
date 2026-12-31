@@ -305,13 +305,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
 	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time, taskReady func(record.Issue) bool,
 ) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
-	return judgeLine(ctx, tx, store, project, issues, slots, facts, rows, now, taskReady, false)
-}
-
-func judgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
-	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time, taskReady func(record.Issue) bool,
-	useObservedTaskWork bool,
-) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
 	facts.Now = now
 	if rows == nil {
 		rows = map[string]Row{}
@@ -326,18 +319,6 @@ func judgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	rows, err := loadMissing(ctx, tx, store, project, judged, rows)
 	if err != nil {
 		return rows, facts, nil, nil, err
-	}
-	facts.VisibleBlockers, err = store.VisibleBlockers(ctx, tx, project)
-	if err != nil {
-		return rows, facts, nil, nil, err
-	}
-	if useObservedTaskWork {
-		facts.ReadyTaskWork = make(map[string]bool)
-		for _, issue := range issues {
-			if facts.VisibleBlockers[issue.Key].ShowsReadyTaskWork(issue) {
-				facts.ReadyTaskWork[issue.Key] = true
-			}
-		}
 	}
 	facts.Held = HeldIssues(rows, issues)
 	if taskReady != nil {
@@ -355,6 +336,10 @@ func judgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		return rows, facts, nil, nil, err
 	}
 	facts.RankState, err = store.RankState(ctx, tx, project)
+	if err != nil {
+		return rows, facts, nil, nil, err
+	}
+	facts.VisibleBlockers, err = store.VisibleBlockers(ctx, tx, project)
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}

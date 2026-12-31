@@ -1379,8 +1379,6 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 		rows[unreadableLiveAsk] = append(rows[unreadableLiveAsk], unreadableLiveRow{
 			name: "the question on " + files, relationship: conversation.relationship, id: conversation.ask, author: conversation.session, askKind: "question"})
 	}
-	l.server.exec(t, "the project of session "+unreadableLiveStranger,
-		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLiveStranger, capabilityLiveProject)
 	return rows
 }
 

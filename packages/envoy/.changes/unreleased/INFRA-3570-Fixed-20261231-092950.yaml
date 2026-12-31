@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch keeps the answer to a task's release Open sent with an Idempotency-Key. A retry under the same key returns the first answer, a refusal included, and changes nothing, so a refused Open that is retried after the task's job ends still gets its refusal and the holding team keeps the task. An Open under a new key, or without a key as the Legion daemon sends it today, is decided on current state.
-time: 2026-12-31T09:29:50Z
-custom:
-    Issue: INFRA-3570

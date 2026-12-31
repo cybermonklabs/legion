@@ -31,7 +31,7 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 
 func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	t.Helper()
-	apitest.InstallDependencyWitness(t, tour.Database)
+	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
 }
 

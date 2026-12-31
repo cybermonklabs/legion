@@ -307,11 +307,8 @@ for (const outcome of ["Escape", "failure", "success"]) {
         await expect(summary).toBeFocused();
         await expect(summary).toHaveValue("Version draft");
       }
-      const covered = page.getByRole("textbox", { includeHidden: true, name: "Document editor" });
-      await expect(covered).toContainText("Handoff @date");
-      await expect(
-        page.getByRole("dialog", { exact: true, includeHidden: true, name: "Pick a date" })
-      ).toHaveCount(0);
+      await expect(editor).toContainText("Handoff @date");
+      await expect(dateDialog(editor)).toHaveCount(0);
     } finally {
       release.resolve();
     }

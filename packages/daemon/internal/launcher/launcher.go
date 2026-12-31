@@ -72,8 +72,6 @@ type Config struct {
 	newCensus                                            func(memoryguard.CensusConfig) *memoryguard.Census
 	podTrimmer                                           func(context.Context, *trimmer)
 	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir string
-	ghExtensions                                         string
-	volumeCommandBound                                   time.Duration
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher

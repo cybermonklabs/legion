@@ -133,7 +133,11 @@ func (r *recordReader) recordSeq(key string) uint64 {
 }
 
 func (r *recordReader) word(key string, words []string) string {
-	return oneOf(r, key, words)
+	var value string
+	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
+		r.fail("%s %q is none of %v", key, value, words)
+	}
+	return value
 }
 
 type ContextWatermark struct {

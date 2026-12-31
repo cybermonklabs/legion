@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -227,8 +226,7 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
-		slog.Info("dispatch: GitHub could not prove a deploy's commit",
-			append([]any{"repo", repo, "commit", input.Commit}, apirefusal.LogFields(readErr)...)...)
+		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
 	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.Deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {

@@ -45,8 +45,8 @@ The document-only arm records a pass at the observed default-branch revision and
 Without a readable typed writer or the attributed finalization, the case reports `UNKNOWN` and writes no completion record.
 The separate open-child probe checks the earlier transitions and records verified close as `UNKNOWN`.
 `outside-verified-close` requires one outside grant and one refused take, a report from the winning worker and verified close by the source daemon after the protected merge check.
-`launch-identity` confirms a launch using the recorded pull request event while GitHub would give a different repository ID.
-It checks that Dispatch stores the event's repository ID, pull request ID and head, that a single worker starts, and that its report is accepted.
+`launch-identity` makes GitHub's answers for the repository and for the pull request name different repositories while the first launch is confirmed.
+The launch must wait with its event settled and no process, then start once at the pull request's head when the answers agree, with no event of the issue in between.
 `review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.

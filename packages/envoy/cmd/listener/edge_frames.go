@@ -113,14 +113,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	if scope.refusal != "" {
 		return frameDrops(scope.refusal)
 	}
-	if project, refused, record := privateRecordFrame(scope); record {
+	if verdict, record := privateRecordVerdict(scope, projects); record {
 		switch {
-		case refused.action != framePass:
-			return refused
-		case !slices.Contains(projects, project):
-			return frameDrops(withheldProjectNotHeld)
+		case verdict.action == framePass:
+			return cutForProjects(scope, projects)
+		case verdict.reason == withheldPrivateProject:
+			verdict.reason = withheldProjectNotHeld
 		}
-		return cutForProjects(scope, projects)
+		return verdict
 	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
@@ -311,136 +311,64 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]*edgeAdmission
-	underWay map[string]int
-	claimed  map[string]claimDuringRegistration
-	turns    uint64
-}
-
-type claimDuringRegistration struct {
-	projects []string
-	landed   bool
 }
 
 type edgeAdmission struct {
 	projects []string
-	revision uint64
 	at       time.Time
-	turn     uint64
+	unstored bool
 }
 
 const edgeAdmissionGrace = relayPruneInterval
 
-func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (ended func()) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.put(sessionID, projects, 0, a.nextTurn())
-	if a.underWay == nil {
-		a.underWay = map[string]int{}
-	}
-	a.underWay[sessionID]++
+func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+	a.put(sessionID, &edgeAdmission{projects: slices.Clone(projects), at: time.Now()})
+}
+
+func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (stored func()) {
+	admission := &edgeAdmission{projects: slices.Clone(projects), at: time.Now(), unstored: true}
+	a.put(sessionID, admission)
 	return func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.underWay[sessionID]--; a.underWay[sessionID] == 0 {
-			delete(a.underWay, sessionID)
-		}
+		admission.unstored = false
 	}
 }
 
-func (a *edgeAdmissions) admitAt(sessionID string, projects []string, revision uint64) {
+func (a *edgeAdmissions) put(sessionID string, admission *edgeAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.putAt(sessionID, projects, revision, a.nextTurn())
-}
-
-func (a *edgeAdmissions) admitClaim(sessionID string, projects []string, revision uint64, landed bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.underWay[sessionID] == 0 {
-		a.putClaim(sessionID, projects, revision, landed)
-		return
-	}
-	if a.claimed == nil {
-		a.claimed = map[string]claimDuringRegistration{}
-	}
-	a.claimed[sessionID] = claimDuringRegistration{projects: slices.Clone(projects), landed: landed || a.claimed[sessionID].landed}
-}
-
-func (a *edgeAdmissions) admitClaimedMeanwhile(sessionID string, named func(projects []string) (revision uint64, stored bool)) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	claim, claimed := a.claimed[sessionID]
-	if !claimed || a.underWay[sessionID] != 0 {
-		return false
-	}
-	delete(a.claimed, sessionID)
-	revision, stored := named(claim.projects)
-	if stored {
-		a.putClaim(sessionID, claim.projects, revision, claim.landed)
-	}
-	return stored
-}
-
-func (a *edgeAdmissions) putClaim(sessionID string, projects []string, revision uint64, landed bool) {
-	turn := a.turnOf(sessionID)
-	if landed {
-		turn = a.nextTurn()
-	}
-	a.putAt(sessionID, projects, revision, turn)
-}
-
-func (a *edgeAdmissions) putAt(sessionID string, projects []string, revision, turn uint64) {
-	if admission, admitted := a.admitted[sessionID]; !admitted || admission.revision <= revision {
-		a.put(sessionID, projects, revision, turn)
-	}
-}
-
-func (a *edgeAdmissions) put(sessionID string, projects []string, revision, turn uint64) {
 	if a.admitted == nil {
 		a.admitted = map[string]*edgeAdmission{}
 	}
-	a.admitted[sessionID] = &edgeAdmission{projects: slices.Clone(projects), revision: revision, at: time.Now(), turn: turn}
+	a.admitted[sessionID] = admission
 }
 
-func (a *edgeAdmissions) nextTurn() uint64 {
-	a.turns++
-	return a.turns
-}
-
-func (a *edgeAdmissions) turnOf(sessionID string) uint64 {
-	if admission, admitted := a.admitted[sessionID]; admitted {
-		return admission.turn
-	}
-	return 0
-}
-
-func (a *edgeAdmissions) held(sessionID string) (turn uint64) {
+func (a *edgeAdmissions) held(sessionID string) *edgeAdmission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.turnOf(sessionID)
+	return a.admitted[sessionID]
 }
 
-func (a *edgeAdmissions) stands(sessionID string, held uint64) bool {
+func (a *edgeAdmissions) stands(sessionID string, held *edgeAdmission) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.standsLocked(sessionID, held)
 }
 
-func (a *edgeAdmissions) standsLocked(sessionID string, held uint64) bool {
+func (a *edgeAdmissions) standsLocked(sessionID string, held *edgeAdmission) bool {
 	admission, admitted := a.admitted[sessionID]
-	return !admitted || admission.turn == held && a.underWay[sessionID] == 0
+	return !admitted || admission == held && !admission.unstored
 }
 
-func (a *edgeAdmissions) narrow(sessionID string, held uint64, named []string, revision uint64) bool {
+func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, named []string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	admission, admitted := a.admitted[sessionID]
-	ofAnOlderEntry := admitted && a.underWay[sessionID] == 0 && admission.revision < revision
-	if !ofAnOlderEntry && !a.standsLocked(sessionID, held) {
+	if !a.standsLocked(sessionID, held) {
 		return false
 	}
-	if admitted {
-		admission.projects, admission.revision = session.KeptProjects(admission.projects, named), max(admission.revision, revision)
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		admission.projects = session.KeptProjects(admission.projects, named)
 	}
 	return true
 }

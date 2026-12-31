@@ -4070,9 +4070,6 @@
         "incarnation": {
           "type": "string"
         },
-        "outsideTask": {
-          "type": "boolean"
-        },
         "runtime": {
           "type": "string"
         },

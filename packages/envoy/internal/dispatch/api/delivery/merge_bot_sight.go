@@ -37,7 +37,7 @@ func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer
 	for number, sight := range sights {
 		hidden[number] = sight.Hidden
 	}
-	return mergeBotSightOf(viewer, hidden, ranked), nil
+	return MergeBotSightOf(viewer, hidden, ranked), nil
 }
 
 func readMergeBotBatchSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, ranked []mergebot.Member, numbers []int) (mergeBotSight, error) {
@@ -73,13 +73,24 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 	return reads.StagingMembers(ctx, repo, stagings)
 }
 
-func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
+func MergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
 	for _, pull := range ranked {
 		if !mergeBotSees(viewer, pull.Rank) {
 			hidden[pull.Number] = true
 		}
 	}
 	return mergeBotSight{viewer: viewer, hidden: hidden}
+}
+
+func (s mergeBotSight) hidesInBatch(number int) bool {
+	return s.hidden[number] || number <= 0 && s.missesProject
+}
+
+func (s mergeBotSight) hidesTests(named []int, batch []mergeBotShadowMemberV2) bool {
+	if len(batch) == 0 {
+		return s.missesProject
+	}
+	return slices.ContainsFunc(named, s.hidesInBatch) || slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidesInBatch(member.Number) })
 }
 
 func (s mergeBotSight) hidesBranch(branch string) bool {
@@ -94,9 +105,7 @@ func (s mergeBotSight) refusal(merge mergebot.MergeAction) string {
 }
 
 func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
-	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool {
-		return s.hidden[member.Number] || member.Number <= 0 && s.missesProject
-	})
+	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool { return s.hidesInBatch(member.Number) })
 	if batchHidden {
 		staging.Retried = []string{}
 		for _, push := range staging.Pushes {
@@ -136,7 +145,7 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }
 
-func mergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
+func MergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
 	var pulls []mergebot.Member
 	for _, group := range groups {
 		pulls = append(pulls, group.Members...)

@@ -2,7 +2,6 @@
 title: Dispatch agents
 parent: dispatch-server
 depends_on:
-  clock: build
   contracts: build
   dispatch-api: build
   dispatch-asks: build

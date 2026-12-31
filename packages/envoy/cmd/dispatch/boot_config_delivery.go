@@ -30,6 +30,8 @@ type deliveryBootConfig struct {
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
 	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
+	ReconcileAtStart               bool
+	MergeBotFast                   bool
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

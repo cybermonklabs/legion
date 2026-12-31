@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const manySource = "9d000000-0000-4000-8000-000000000001"
@@ -114,7 +113,7 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 // Each reply here takes an eighth of the limit, so a page of a fixed size would run out of time and start again.
 func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	t.Parallel()
-	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.RuntimeParams["deadlock_timeout"] = "4s" })
+	database := openTestStore(t)
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	fillClock(t, database)
 	seedContentProjects(t, database)
@@ -142,7 +141,7 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ranOut != 0 {
-		t.Errorf("%d transactions ran out of time, want each page to fit: a page's replies sleep for half of the limit of %v at most, and the other half is for a slow machine", ranOut, limit)
+		t.Errorf("%d transactions ran out of time, want each page to fit", ranOut)
 	}
 	requireRowSecurityExpectedKeys(t, database, quoting.tables)
 }

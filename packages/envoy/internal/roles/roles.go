@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -83,9 +84,13 @@ func (e *ReadError) Error() string {
 
 func (e *ReadError) Unwrap() error { return e.Err }
 
-const PatternString = contracts.RoleNamePattern
+const PatternString = `^[a-z0-9][a-z0-9_-]*$`
 
-func Valid(role string) bool { return contracts.ValidRoleName(role) }
+var pattern = regexp.MustCompile(PatternString)
+
+func Valid(role string) bool {
+	return pattern.MatchString(role)
+}
 
 const ForwardFenceAge = 55 * time.Minute
 
@@ -99,7 +104,10 @@ func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duratio
 	return !resolvedAt.IsZero() && storedAt.Sub(resolvedAt) >= ForwardFenceAge+ackWindow
 }
 
-func ValidClaimKey(key string) bool { return contracts.ValidRoleClaimKey(key) }
+func ValidClaimKey(key string) bool {
+	project, role := contracts.ParseRoleClaimKey(key)
+	return Valid(role) && contracts.RoleClaimKey(project, role) == key
+}
 
 func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLookup, role string) (Resolution, error) {
 	if err := ctx.Err(); err != nil {

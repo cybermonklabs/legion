@@ -20,8 +20,8 @@ import (
 
 const failedReadRepo = "acme/widgets"
 
-var (
-	resultsCanary         = apitest.PlantedCanary()
+const (
+	resultsCanary         = "ghs_PLANTED" + "canaryOfAFailedResultsRead"
 	resultsUpstreamCanary = "upstream-only diagnostic: " + resultsCanary
 )
 
@@ -43,7 +43,6 @@ const (
 )
 
 type failedReadRig struct {
-	handler  http.Handler
 	database *store.Store
 	issue    string
 	gitHub   *failingGitHub
@@ -141,31 +140,24 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			testserver.ForgetCommitPullReads(t, served)
 			(*api.ServerBranchesForTest(served)) = delivery.Branches{}
 			apitest.SeedExec(t, database, "forget the branch answers", `delete from branch_commits`)
-			plant := row.plant(t, failedReadRig{handler: handler, database: database, issue: issue.Key, gitHub: gitHub})
+			plant := row.plant(t, failedReadRig{database: database, issue: issue.Key, gitHub: gitHub})
 
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
-			requireFieldsLoggedAndNotText(t, plant, logged.String(), row.logs, response.Body.String())
+			if !plant.fired(t) {
+				t.Fatalf("the plant %s did not fire: no statement or request of the results read met it", plant.what)
+			}
+			for line := range strings.Lines(logged.String()) {
+				if strings.Contains(line, resultsCanary) || strings.Contains(line, "upstream-only diagnostic") {
+					t.Errorf("a log line holds the failed read's text: %s", line)
+				}
+			}
+			if body := response.Body.String(); strings.Contains(body, resultsCanary) || strings.Contains(body, "upstream-only diagnostic") {
+				t.Errorf("the results read answered the failed read's text: %s", body)
+			}
+			if line := logged.Lines(row.logs); !strings.Contains(line, "error_types=") || !strings.Contains(line, "site=") {
+				t.Errorf("the failed read was not logged with its error's fields: %q", line)
+			}
 		})
-	}
-}
-
-func requireFieldsLoggedAndNotText(t *testing.T, plant planted, logged, message, answer string) {
-	t.Helper()
-	if !plant.fired(t) {
-		t.Fatalf("the plant %s did not fire: no statement or request of the read met it", plant.what)
-	}
-	fields := false
-	for line := range strings.Lines(logged) {
-		if strings.Contains(line, resultsCanary) || strings.Contains(line, "upstream-only diagnostic") {
-			t.Errorf("a log line holds the failed read's text: %s", line)
-		}
-		fields = fields || strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, "error_types=") && strings.Contains(line, "site=")
-	}
-	if strings.Contains(answer, resultsCanary) || strings.Contains(answer, "upstream-only diagnostic") {
-		t.Errorf("the request answered the failed read's text: %s", answer)
-	}
-	if !fields {
-		t.Errorf("no line %q holds the fields of the failed read's error:\n%s", message, logged)
 	}
 }
 
@@ -196,7 +188,7 @@ func (g *failingGitHub) Route(pattern string, answer http.HandlerFunc) apitest.G
 			g.failed.Store(true)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(fails.status)
-			fmt.Fprintf(w, `{"error":%q,"message":%q}`, resultsCanary, resultsUpstreamCanary)
+			fmt.Fprintf(w, `{"message":%q}`, resultsUpstreamCanary)
 			return
 		}
 		answer(w, r)

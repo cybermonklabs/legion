@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -14,11 +13,7 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 		byName[route.Method+" "+route.Pattern] = route
 	}
 	mux := http.NewServeMux()
-	names := slices.Clone(graph.ReferenceReadRoutes)
-	for _, read := range graph.ReferenceReadRoutesV2 {
-		names = append(names, read.Route)
-	}
-	for _, name := range names {
+	for _, name := range graph.ReferenceReadRoutes {
 		route, held := byName[name]
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the table does not hold")

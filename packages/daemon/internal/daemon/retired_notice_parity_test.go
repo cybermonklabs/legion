@@ -16,6 +16,7 @@ import (
 )
 
 type overNoticeResult struct {
+	queued    []string
 	remaining int
 	delivered int
 	log       string
@@ -46,12 +47,16 @@ func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 		project: "legion", now: func() time.Time { return now }}
 	notice := record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "approved the head"}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, now))
+	answerUnconfirmed(t, runner, 78, "LEGION-2", notice, "ses_arch")
+	queued := queuedNotices(t, pool)
+	copied := notice
+	copied.Resends, copied.ResendOf = 1, 78
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", copied, now))
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_, delivered := publisher.snapshot()
-	return overNoticeResult{remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
+	return overNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
 }
 
 func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
@@ -61,7 +66,7 @@ func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
 	if !reflect.DeepEqual(retained, evicted) {
 		t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 	}
-	if evicted.remaining != 0 || evicted.delivered != 0 {
+	if len(evicted.queued) != 0 || evicted.remaining != 0 || evicted.delivered != 0 {
 		t.Fatalf("the over architect's notice was not ended undelivered: %+v", evicted)
 	}
 }

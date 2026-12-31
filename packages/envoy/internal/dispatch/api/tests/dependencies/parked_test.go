@@ -25,36 +25,34 @@ type stoppedMark struct{}
 
 var waitsForLock = regexp.MustCompile(`(?i)\bpg_advisory_(xact_)?lock(_shared)?\(|\bfor (no key )?update\b|\bfor (key )?share\b`)
 
-type sentStatement struct {
+type lockWait struct {
 	sql   string
 	noted bool
 }
 
-func (s sentStatement) canWait() bool {
-	return strings.HasPrefix(s.sql, "begin") || waitsForLock.MatchString(s.sql)
-}
-
-type statements struct {
+type lockWaits struct {
 	mu          sync.Mutex
-	open        map[uint32][]sentStatement
-	beforeTrees []sentStatement
+	open        map[uint32][]lockWait
+	beforeTrees []lockWait
 }
 
-func (sent *statements) add(ctx context.Context, pid uint32, sql string) {
-	sent.mu.Lock()
-	defer sent.mu.Unlock()
+func (waits *lockWaits) add(ctx context.Context, pid uint32, sql string) {
+	waits.mu.Lock()
+	defer waits.mu.Unlock()
 	if strings.HasPrefix(sql, "begin") {
-		sent.open[pid] = nil
+		waits.open[pid] = nil
 	}
-	sent.open[pid] = append(sent.open[pid], sentStatement{sql, core.IsDependencyWriteForTest(ctx)})
+	if waitsForLock.MatchString(sql) {
+		waits.open[pid] = append(waits.open[pid], lockWait{strings.Join(strings.Fields(sql), " "), core.IsDependencyWriteForTest(ctx)})
+	}
 	if takesATree(sql) {
-		sent.beforeTrees = append(sent.beforeTrees, sent.open[pid]...)
-		sent.open[pid] = nil
+		waits.beforeTrees = append(waits.beforeTrees, waits.open[pid]...)
+		waits.open[pid] = nil
 	}
 }
 
 type writing struct {
-	sent    statements
+	waits   lockWaits
 	stops   func(sql string, args []any) bool
 	stopped atomic.Bool
 	backend atomic.Uint32
@@ -80,7 +78,7 @@ func holdsItsTrees() func(string, []any) bool {
 
 func start(t *testing.T, handler http.Handler, request *http.Request, stops func(string, []any) bool) *writing {
 	t.Helper()
-	w := &writing{sent: statements{open: map[uint32][]sentStatement{}}, stops: stops, arrived: make(chan uint32, 1), resumed: make(chan struct{}), answer: make(chan *httptest.ResponseRecorder, 1)}
+	w := &writing{waits: lockWaits{open: map[uint32][]lockWait{}}, stops: stops, arrived: make(chan uint32, 1), resumed: make(chan struct{}), answer: make(chan *httptest.ResponseRecorder, 1)}
 	w.resume = sync.OnceFunc(func() { close(w.resumed) })
 	t.Cleanup(w.resume)
 	request = request.WithContext(context.WithValue(request.Context(), parkedMark{}, w))
@@ -165,7 +163,7 @@ func (parkingTracer) mark(ctx context.Context, conn *pgx.Conn, sql string, args 
 		return ctx
 	}
 	pid := conn.PgConn().PID()
-	w.sent.add(ctx, pid, sql)
+	w.waits.add(ctx, pid, sql)
 	if strings.HasPrefix(sql, "begin") {
 		w.backend.Store(pid)
 	}

@@ -11,6 +11,7 @@ import (
 )
 
 type buildOptions struct {
+	marks                []eventline.Option
 	limits               delivery.IntakeLimits
 	grace                time.Duration
 	githubRateFirstAfter time.Duration
@@ -33,7 +34,7 @@ func main() {
 	build := mustBuildSettings()
 	logOutsideTurns()
 	if len(os.Args) > 1 {
-		os.Exit(subcommandMain(os.Args[1:], build.holds.eventMarks()))
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
 	} else {
 		serveDispatch(build)
 	}
@@ -42,7 +43,7 @@ func main() {
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
 	startup.holds.beforeLines()
-	startLines(startup.holds.eventMarks())
+	startLines(startup.marks)
 	startup.holds.afterLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)

@@ -157,6 +157,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 		FileSearch:                     FileSearchAll,
 		searchIndexStepTimeout:         5 * time.Second,
 		searchIndexStepLockTimeout:     6 * time.Second,
+		searchIndexStepIdleTimeout:     7 * time.Second,
 		beforeSearchIndexStepCommit:    func(context.Context, pgx.Tx) error { return nil },
 		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
 		beforeBaseline:                 hook,
