@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -94,6 +94,7 @@
+@@ -104,6 +104,7 @@
  	closed   bool
  	drained  chan struct{}
  	readErr  error
@@ -8,7 +8,7 @@
  }
  
  // New creates a writer; zero QuietOpen and RequestTimeout use one and the client's own limit.
-@@ -181,7 +182,9 @@
+@@ -191,7 +192,9 @@
  
  func (w *Writer) run(s *session, quiet bool, req request, pos position) {
  	pos.read = pos.read.upTo(req)

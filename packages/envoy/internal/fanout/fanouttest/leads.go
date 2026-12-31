@@ -191,6 +191,14 @@ func (r *Rig) Ready(ctx context.Context, server string, apart time.Duration, sta
 
 const leadWithin = 2 * time.Second
 
+// askLeader bounds one request of a caller that asks again: no server answers a request that comes between
+// two leaders.
+func askLeader(ctx context.Context, ask func(context.Context) error) error {
+	asking, stop := context.WithTimeout(ctx, leadWithin)
+	defer stop()
+	return ask(asking)
+}
+
 // MoveLeads gives server the lead of each of the rig's streams, and returns who leads them once it has all
 // three.
 func (r *Rig) MoveLeads(ctx context.Context, server string) (Leads, error) {
@@ -215,7 +223,10 @@ func (r *Rig) MoveLeads(ctx context.Context, server string) (Leads, error) {
 			last = leads.NotLed(server)
 			for _, stream := range rigStreams {
 				if leads.Streams[stream].Leader != server {
-					if _, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.LEADER.STEPDOWN."+stream, body); err != nil {
+					if err := askLeader(ctx, func(ctx context.Context) error {
+						_, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.LEADER.STEPDOWN."+stream, body)
+						return err
+					}); err != nil {
 						last = err.Error()
 					}
 				}

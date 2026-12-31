@@ -74,9 +74,19 @@ type session struct {
 type position struct {
 	seq    uint64
 	at     int64
+	known  uint64
+	met    uint64
 	unread uint64
 	looked bool
 	read   entries
+}
+
+// overtaken says whether another owner may have written something later of req's stay already. A gap does
+// not say where in the log it belongs, and the words of two projects can share a number.
+func (p *position) overtaken(req request) bool {
+	return slices.ContainsFunc(p.read, func(e Result) bool {
+		return e.Answer.Seq > p.known && e.Answer.Seq <= p.met && e.stay() == req.stay() && (e.isGap() || e.isRemoval() && e.number() == req.message.Seq)
+	})
 }
 
 // Writer serializes each session while writing independent sessions concurrently.
@@ -126,7 +136,7 @@ func (w *Writer) Known(name string, seq uint64, at int64) {
 	if s.busy && !s.blocked {
 		return
 	}
-	s.position = position{seq: seq, at: at, unread: seq}
+	s.position = position{seq: seq, at: at, known: seq, unread: seq}
 	if s.blocked {
 		s.blocked = false
 		if len(s.queue) > 0 && !s.busy {
@@ -324,8 +334,9 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			return covered, pos
 		}
 		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
-		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && (later || !pos.looked) {
-			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, later) })
+		toTheEnd := later || pos.overtaken(req)
+		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && (toTheEnd || !pos.looked) {
+			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
 			if err != nil {
 				r.Err = err
 				return r, pos
@@ -383,7 +394,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			return r, pos
 		}
 		if len(read) > 0 {
-			pos.seq, pos.at = read[0].Answer.Seq, read[0].At
+			pos.seq, pos.at, pos.met = read[0].Answer.Seq, read[0].At, read[0].Answer.Seq
 		}
 		pos.read = append(pos.read, read...)
 	}

@@ -52,6 +52,8 @@ A word that stands only in an earlier stay, below that entry, is written once mo
 A copy whose session already holds an entry of a later stay is not written: another process has moved the session on.
 The writer asks `Owned` once and ends the copy with `Unknown`, with `Owned`'s error too where it gives one.
 For a `project_removed` word it first reads on down to the mailbox's oldest entry: whoever wrote the later stay had settled the word, perhaps by the one of an earlier stay.
+It does so too where another owner wrote a gap, or a word with the same number, of the word's own stay: either can come after the word.
+Written behind such a gap, the word would become the newest entry that a row names, and the next owner would write the gap again.
 
 Each settled request receives one callback.
 The `Answer`, `Before`, `At` and `Header` of a proved copy name the entry that stands, possibly later than the queued input in `Copy`.
@@ -102,5 +104,6 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`known-words-not-read`: the words below the known number are not read|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`words-behind-a-gap-not-read`: that read ends at a gap|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`own-word-not-kept`: forgets a word that it wrote itself|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
+|`written-behind-another-owners-gap`: does not read on where another owner wrote a gap or a word of the same number|`TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt`|
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|

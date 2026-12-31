@@ -1,8 +1,8 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -385,7 +385,7 @@
+@@ -396,7 +396,7 @@
  		if len(read) > 0 {
- 			pos.seq, pos.at = read[0].Answer.Seq, read[0].At
+ 			pos.seq, pos.at, pos.met = read[0].Answer.Seq, read[0].At, read[0].Answer.Seq
  		}
 -		pos.read = append(pos.read, read...)
 +		pos.read = append(pos.read, read[:min(1, len(read))]...)

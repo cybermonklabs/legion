@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -394,7 +394,7 @@
+@@ -405,7 +405,7 @@
  	switch {
  	case unanswered.Is(failed):
  		return Unknown, w.pause(wait, session)
