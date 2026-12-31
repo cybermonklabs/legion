@@ -46,6 +46,9 @@ Such a message ends undelivered, as one above the listener's own limit does.
    The label says that the daemon of that image was tested against the role service itself.
    Where an image has no such label, or a lower number, leave `role_service` out.
 
+   Its release also has to hold the migration whose name ends in `readmitted_approval_step_key`.
+   Without that, the daemon can lose an approval: where a root with two gated steps is admitted again and its architect has to hear of both approvals, the daemon keeps only one of them.
+
    A hub can keep the programs of a stack in NATS accounts of their own, one kind of program after another.
    Where the deployment's list of the kinds that have moved names any kind, it has to name `daemon` too.
    Without that, the role service stands in an account that the daemon does not reach, and the daemon's start waits without an end.
@@ -56,6 +59,16 @@ Such a message ends undelivered, as one above the listener's own limit does.
    Read the daemon's log after that start.
    Step 4 is not complete if it says `role service: it answers, and does not say who holds the controller's role; the start goes on`, and then `controller liveness: no answer says who holds the controller role` again and again.
    Take `role_service` out again in that case.
+
+6. Right before the group of roles that holds the Legion roles moves, wait until this query finds no message in the daemon's database:
+
+   ```sql
+   select id, issue, kind, created_at from outbox where first_publish is not null;
+   ```
+
+   It finds each message that the daemon has begun to send and that has got no decision yet.
+   The role service knows only the messages that it stored itself.
+   So where a listener delivered such a message before the move and its answer was lost, the daemon sends it again after the move, and its role can get it twice.
 
 | Right of the daemon | Subject |
 | --- | --- |

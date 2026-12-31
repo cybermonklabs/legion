@@ -110,11 +110,7 @@ func startPrograms(t *testing.T) *programs {
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, 1))
-	for name, config := range rolestoretest.Configs() {
-		if _, err := p.stream.StreamInfo(name); errors.Is(err, nats.ErrStreamNotFound) {
-			rolestoretest.Make(t, cluster, admin, config)
-		}
-	}
+	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
 
 	p.startAuthService(t, keys)
