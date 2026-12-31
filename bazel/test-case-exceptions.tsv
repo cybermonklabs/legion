@@ -21831,6 +21831,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHeavyBodiesCountedHelper"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderCorpus"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300	-
