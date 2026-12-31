@@ -453,7 +453,7 @@ const untriedCommentAttemptSQL = `exists (
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,
 ) (model.CommentDelivery, error) {
-	return settleDeliveryAttempt(ctx, s, bound,
+	return settleDeliveryAttempt(ctx, s, comment.ID, bound,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			return core.ScanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries set state = 'failed', claimed_at = null,
