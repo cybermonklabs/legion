@@ -253,12 +253,6 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
 		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
 	}
-	if drained, _ := rig.runner.drain(rig.ctx, doorChild, record.LaneKinds(record.LaneLifecycle)); !drained {
-		t.Fatal("the child's lifecycle outbox did not settle the linger's end")
-	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation {
-		t.Fatalf("the child after settling the linger's end = %+v, want its architect still failed at launch %d", got, failed.Generation)
-	}
 
 	fillSlotsWithOtherTrees(rig)
 	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
@@ -271,6 +265,17 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 	}
 	registerReopenedRootGate(rig)
 	wantSlot(rig, doorRoot, false)
+	var pendingEnd int
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`, doorChild).Scan(&pendingEnd); err != nil || pendingEnd != 1 {
+		t.Fatalf("the reopened tree has %d queued ends for the child's architect (%v), want one", pendingEnd, err)
+	}
+	if drained, _ := rig.runner.drain(rig.ctx, doorChild, record.LaneKinds(record.LaneLifecycle)); !drained {
+		t.Fatal("the child's lifecycle outbox did not settle the linger's delayed end")
+	}
+	rig.settle()
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`, doorChild).Scan(&pendingEnd); err != nil || pendingEnd != 0 {
+		t.Fatalf("the reopened tree still has %d queued ends for the child's architect (%v), want none", pendingEnd, err)
+	}
 	if got := readIssue(t, rig.pool, doorChild); got.Generation != child.Generation || got.StoppedBy != "" {
 		t.Fatalf("the child after reopening its tree = %+v, want the original generation %d without a stop", got, child.Generation)
 	}
