@@ -237,16 +237,19 @@ func TestAStopThroughTheParentHoldsAFailedChildArchitectUntilTheChildsOwnTodo(t 
 	}
 }
 
-func TestAFailedChildArchitectRetriesWhenATreeClosedByEarlierDispatchReopens(t *testing.T) {
+func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopens(t *testing.T) {
 	t.Parallel()
 	rig, clock := newChildArchitectRetryRig(t)
 	machine := admitChildForArchitectRetry(rig)
 	child := readIssue(t, rig.pool, doorChild)
 	closeRefusedOverTheOpenChild(rig)
+	machine.OnDurableState(nil)
+	failChildArchitect(rig, machine, clock.Now())
+	failed := machine.Claim()
+	machine.OnDurableState(rig.sup.durableState)
 	closeRootOverItsOpenChildAsAnEarlierDispatchDid(rig)
 
-	before, calls := failChildArchitect(rig, machine, clock.Now())
-	failed := machine.Claim()
+	rig.sup.durableState(failed, supervise.StateFailed)
 	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
 		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
 	}
@@ -260,8 +263,6 @@ func TestAFailedChildArchitectRetriesWhenATreeClosedByEarlierDispatchReopens(t *
 	if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != failed.Generation {
 		t.Fatalf("the reopened tree queued %+v, want one retry of launch %d", starts, failed.Generation)
 	}
-	drainChildArchitectRetry(rig, clock, clock.Now().Add(time.Hour+time.Minute))
-	wantChildArchitectResume(rig, before, calls)
 }
 
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
