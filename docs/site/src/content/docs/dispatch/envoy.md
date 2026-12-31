@@ -1611,7 +1611,13 @@ unlisted consumers on the stream, so only its own filter keeps another project's
 It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
-whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
+whole stream and of every subject a push consumer can deliver to.
+The wide grant may create such a consumer under any name, and it goes on delivering after the entry is narrowed.
+So read the consumers of `ENVOY_NOTIFICATIONS` (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`), and look at each that has a delivery subject.
+Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
+Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
+The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
+The daemon's `_INBOX.>` subscription
 also receives every reply any client on the server gets, key-value reads and watch updates
 included, such as the listener's `envoy_roles` and `envoy_sessions` watchers. Under a `daemon/-/-`
 entry NATS itself refuses a daemon the stored notices of a project outside its account's exchange
