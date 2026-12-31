@@ -1,14 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type { Artifact, CommentRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -243,6 +243,113 @@ test("bringing the mark into view moves no focus", async () => {
   } finally {
     view.unmount();
     restoreLayout();
+  }
+});
+
+const ANCHORED_REPLY = "Three is enough.";
+
+function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await inner(root, { ...options, anchoredBlock: undefined });
+    root.innerHTML = DRAWN_DOCUMENT;
+    const slot = document.createElement("div");
+    root.append(slot);
+    options.anchoredBlock?.onHostChange({ blockId: "budget", key: 1, slot });
+    return handle;
+  };
+}
+
+function anchoredRead(): CommentRead {
+  const turn = (id: string, body: string) => ({
+    author: { id: "bob", kind: "user" },
+    body,
+    created_at: "2026-10-12T00:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    suggestion: null,
+  });
+  return {
+    comment: turn("comment-1", "The retry budget"),
+    replies: [turn("comment-2", ANCHORED_REPLY)],
+  } as unknown as CommentRead;
+}
+
+test("a comment anchored in a document has one level-two heading with its subject while the document is read, and in the drawn document while its own read is out, refused and drawn", async () => {
+  const opened = Promise.withResolvers<void>();
+  getArtifact.mockImplementation(async (id) => {
+    await opened.promise;
+    return spec(id);
+  });
+  const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
+  getComment.mockImplementation(() => {
+    const read = Promise.withResolvers<CommentRead>();
+    reads.push(read);
+    return read.promise;
+  });
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const headings = () =>
+      within(pane)
+        .queryAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent)
+        .filter((words) => words !== "Rollout");
+    expect(pane.querySelector("[data-inbox-document-loading]")).not.toBeNull();
+    expect(headings(), "the document is being read").toEqual(["The retry budget"]);
+
+    await waitFor(() => expect(getArtifact).toHaveBeenCalled());
+    await act(async () => opened.resolve());
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await within(pane).findByRole("status", { name: "Opening the thread" })).toBeVisible();
+    expect(pane.querySelector("[data-inbox-document-loading]")).toBeNull();
+    expect(headings(), "the thread is being read").toEqual(["The retry budget"]);
+
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads.at(-1)?.reject(new Error("the read is refused")));
+    const failure = await within(pane).findByRole("alert");
+    expect(headings(), "the thread's read is refused").toEqual(["The retry budget"]);
+
+    act(() => within(failure).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads.at(-1)?.resolve(anchoredRead()));
+    expect(await within(pane).findByText(ANCHORED_REPLY)).toBeVisible();
+    expect(headings(), "the conversation is drawn").toEqual(["The retry budget"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the column of an anchored comment holds its reply box's room while the thread is read, gives it back when the read is refused, and draws the box in it", async () => {
+  const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
+  getComment.mockImplementation(() => {
+    const read = Promise.withResolvers<CommentRead>();
+    reads.push(read);
+    return read.promise;
+  });
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const foot = () => pane.querySelector<HTMLElement>("[data-held-foot]");
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await within(pane).findByRole("status", { name: "Opening the thread" })).toBeVisible();
+    expect(foot()).not.toBeNull();
+    expect(within(pane).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads.at(-1)?.reject(new Error("the read is refused")));
+    const failure = await within(pane).findByRole("alert");
+    expect(foot()).toBeNull();
+
+    act(() => within(failure).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads.at(-1)?.resolve(anchoredRead()));
+    expect(await within(pane).findByText(ANCHORED_REPLY)).toBeVisible();
+    expect(foot()).toContainElement(within(pane).getByRole("textbox", { name: "Reply" }));
+  } finally {
+    view.unmount();
   }
 });
 
