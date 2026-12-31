@@ -136,7 +136,8 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 ## Readiness and issue acceptance
 
 A candidate needs GitHub's review decision, effective required checks, and conflict result at
-its current head and target base. A queue entry alone does not satisfy this test. For a stacked
+its current head and target base. After a push to the default branch the last read counts until a
+newer one replaces it. A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
 picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
@@ -324,11 +325,15 @@ In event serving the results routes, `?at=` included, read the same record as th
 
 The bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
 missing conflict result does not admit a head. The observation must name the
-current head, the target branch, and that branch's current commit.
+current head and the target branch. To choose a group, the last observation
+before a push to the default branch counts until a newer one replaces it. To
+land a member, and for a stacked layer, the observation must also name the
+target branch's current commit.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
-There is no per-process startup cutoff or extra mergeability refresh. An
-observation on another head or target base cannot authorize work. A complete
+There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
+asks GitHub again 5 seconds later. An observation on another head or target
+branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
 
 ## Exact groups and staging refs
@@ -594,8 +599,8 @@ A moved head keeps the staging's existing run-verdict rule: the landing rereads 
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
 its staged head, or absent from the window's read because it merged, keeps the run's verdict the
 same way. In drain and land mode, a member absent from the window's read is not ready.
-Every other still-current staged head needs an admission and fresh GitHub readiness at that
-head and base. Linked issue acceptance and `before_merge` results are reread using the
+Every other still-current staged head needs an admission and GitHub readiness at that head, and
+to land, a read at that base too. Linked issue acceptance and `before_merge` results are reread using the
 member's own base. If only conflict-worker answers are missing, or only another pull request's
 facts are missing within the window's read bound, the bot keeps the same staging and completed
 run for the next judgment. It starts no replacement and merges no member on the pending judgment.

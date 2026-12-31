@@ -229,10 +229,10 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 }
 
 // windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, which
-// the readiness repair reads again with no event to come: Retries counts such reads in a row, and
-// RetryAt, on the repair's clock, is the earliest time the repair reads them again
-// (windowReadinessRetry).
+// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
+// no conflict result, which the readiness repair reads again with no event to come: Retries counts
+// such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
+// again (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -413,6 +414,11 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		}
 		for _, l := range left {
 			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
+				return false, err
+			}
+		}
+		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, delivery.MergeWindowRefreshChannel, repo); err != nil {
 				return false, err
 			}
 		}
