@@ -255,8 +255,9 @@ func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptes
 func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	requireStatus(t, answer, http.StatusServiceUnavailable, what)
-	if !strings.Contains(answer.Body.String(), "private_projects_unknown") || answer.Header().Get("Retry-After") != "1" {
-		t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
+	var refusal listenerwire.EdgeRefusal
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Code != "private_projects_unknown" || refusal.Reason != "private_projects_unknown" || answer.Header().Get("Retry-After") != "1" {
+		t.Errorf("%s answered %s (Retry-After %q), want code and reason private_projects_unknown and Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
 	}
 }
 
