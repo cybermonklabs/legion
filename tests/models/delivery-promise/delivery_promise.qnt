@@ -1535,7 +1535,9 @@ module deliveredTrace {
   action step = traceStep(settledWith("delivered"))
 }
 
-module retentionTrace {
+module /* replay module */ retentionTrace
+{
+  pure val projectionControl: int = "wrong type"
   import promise.*
   action init = initProfile("absence")
   action step = traceStep(settledWith("retention"))
