@@ -31,6 +31,13 @@ inputs:
       register setup-go's go problem matcher; a job that sets this runs no actions/setup-go.
     required: false
     default: "false"
+  tested-build-service:
+    description: >-
+      'true' where Build and test signs in to the build service from this checkout (its BUILD_SERVICE
+      switch): host-go's Bazel commands then give Build and test's startup option, so Bazel keeps
+      the server they start. Leave it 'false' where the tested checkout is another directory.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -110,6 +117,8 @@ runs:
       id: host-go
       name: Make the Go SDK Bazel uses the job's host go
       shell: bash
+      env:
+        LEGION_TESTED_BUILD_SERVICE: ${{ inputs.tested-build-service }}
       run: |
         bash "$GITHUB_ACTION_PATH/host-go.sh"
         echo "::add-matcher::$GITHUB_ACTION_PATH/go-matcher.json"

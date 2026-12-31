@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
+"""Run ci-required.py BASE_SHA TESTED_SHA [required|larger|medium] from the tested checkout.
+
+Required mode needs GITHUB_WORKSPACE to point to the comparison base checkout.
+"""
 
 import ast
 import json
@@ -215,6 +218,19 @@ def build_service():
     return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
 
 
+def head_startup():
+    """Build and test's Bazel startup options, for a query in the tested checkout.
+
+    Build and test signs in to the build service when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE,
+    the same switch) and the job may request an OIDC token, and then ci-build-and-test.sh gives its Bazel server an
+    8 GiB heap. A query here starts that checkout's server first, so with the same option Bazel keeps that server for
+    the tests instead of restarting it. The plan's switch (build_service) decides the selection, not this.
+    """
+    signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+        os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+    return ['--host_jvm_args=-Xmx8g'] if signs_in else []
+
+
 def tree_files(commit):
     definitions, paths = {}, {}
     for entry in git('ls-tree', '-rtz', '--full-tree', commit).split('\0')[:-1]:
@@ -277,11 +293,11 @@ def is_proof_selection_input(path):
         parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
-def changed_inputs(base, head):
-    return classify_changed_inputs(base, head)
+def changed_inputs(base, head, *, exclude_docs=False):
+    return classify_changed_inputs(base, head, exclude_docs=exclude_docs)
 
 
-def classify_changed_inputs(base, head, *, larger=False):
+def classify_changed_inputs(base, head, *, larger=False, exclude_docs=False):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
     if git('rev-parse', 'HEAD').strip() != head:
@@ -334,13 +350,17 @@ def classify_changed_inputs(base, head, *, larger=False):
                 sys.exit(f'No regular BUILD file owns {path!r}')
             if not bazel_package_name(package):
                 sys.exit(f'Cannot query package {package!r} safely')
+            guide = is_guide(path, package)
+            if exclude_docs and (guide or PurePosixPath(path).name == 'README.md' or
+                                 (path.startswith('docs/') and path.endswith(('.md', '.mdx')))):
+                continue
             packages.add(package)
             # A boundary change moves inputs below it, without changing the parent BUILD.
             if boundary and (not larger or package == parents[0]):
                 build_packages.add(package)
             if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
                 script_tests.add('broker_role_inputs_test')
-            if is_guide(path, package):
+            if guide:
                 script_tests.add('bun_test_semantic_line_breaks_guides')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
@@ -560,23 +580,26 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
-        sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
+        sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
         rules = f'attr("size", {query_word(sizes)}, kind(".*_test rule$", $pool))'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     bazel = base_bazel or os.environ.get('BAZEL') or 'bazel'
+    startup = [] if cwd else head_startup()
     config = ['--config=ci'] if mode == 'larger' else []
+    query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
     rows = []
     for pool, scope in scoped_query_targets(patterns):
         query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
         result = subprocess.run([
-            bazel, 'query', *config, *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going',
+            bazel, *startup, 'query', *config, *query_scope_options(cwd, scope),
+            '--package_path=%workspace%', '--nokeep_going',
             '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
-            '--noproto:rule_inputs_and_outputs', query,
+            '--noproto:rule_inputs_and_outputs', *query_flags, query,
         ], cwd=cwd, text=True, capture_output=True)
         sys.stderr.write(result.stderr)
         result.check_returncode()
         rows.extend(result.stdout.splitlines())
-    loaded, labels = set(), set()
+    loaded, labels, skipped = set(), set(), {}
     for row in rows:
         entry = json.loads(row)
         rule = entry.get('rule')
@@ -594,15 +617,20 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             if rule['ruleClass'].endswith('_test'):
                 labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
-            tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in related or extra) and not any(
-                'manual' in attr.get('stringListValue', []) for attr in tags
-            ):
-                labels.add(label)
+            tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
+                    for tag in attr.get('stringListValue', [])}
+            if (package in changed or label in related or extra) and 'manual' not in tags:
+                blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
+                if blocked:
+                    skipped[label] = ', '.join(sorted(blocked))
+                else:
+                    labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
     if packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
+    for label, tags in sorted(skipped.items()):
+        print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
 
 
@@ -884,7 +912,7 @@ def query_starlark_loads(target, cwd):
 def proof_bazel_query(query, cwd, scope):
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--config=ci',
+        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query', '--config=ci',
         *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=label', query,
     ], cwd=cwd, text=True)
@@ -924,9 +952,11 @@ def gazelle_changed(base, head):
 
 
 def select(base, head, mode='required'):
-    status_pipe = vet_status_pipe()
+    status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_packages,
-     notes_changed, old_paths, script_tests) = classify_changed_inputs(base, head, larger=mode == 'larger')
+     notes_changed, old_paths, script_tests) = classify_changed_inputs(
+        base, head, larger=mode == 'larger', exclude_docs=mode == 'medium',
+    )
     build_changed = bool(build_packages)
     related, previous, guarded = set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
@@ -943,7 +973,7 @@ def select(base, head, mode='required'):
                        if label[2:].partition(':')[0] not in packages}
         previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests, triggered.keys())
     workspace_tests = ()
-    if workspace_changed(base, head):
+    if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     if mode == 'larger':
         moved_loads, moved_proofs = moved_starlark_loads(base, old_tree, new_tree, old_paths, paths)
@@ -990,6 +1020,11 @@ def select(base, head, mode='required'):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
+    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger', 'medium')):
         sys.exit(__doc__)
-    select(*sys.argv[1:])
+    try:
+        select(*sys.argv[1:])
+    except (SystemExit, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+        if sys.argv[3:] != ['medium']:
+            raise
+        sys.exit(f'UNKNOWN: {error}')
