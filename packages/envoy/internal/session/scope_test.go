@@ -1033,14 +1033,14 @@ func TestAClearedRecordNamesTheEntryThatStoodAtItsClear(t *testing.T) {
 			if reads != len(row.reads) {
 				t.Errorf("the admission read the entry %d times, want %d", reads, len(row.reads))
 			}
-			unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
+			_, unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
 			if err != nil || unnamed.Since.IsZero() || unnamed.replaces != row.want {
 				t.Errorf("the cleared record of %v names entry %q (%v), want %q", unnamed.Since, unnamed.replaces, err, row.want)
 			}
 			if err := known.RecordRegistrationWithin(ctx, admission, scoped(sessionID, other, []string{"INFRA"}), nil); err != nil {
 				t.Errorf("record the admitted registration: %v", err)
 			}
-			if after, err := known.JudgeRegistration(ctx, sessionID, other, nil); err != nil || !after.Since.IsZero() {
+			if _, after, err := known.JudgeRegistration(ctx, sessionID, other, nil); err != nil || !after.Since.IsZero() {
 				t.Errorf("the recorded registration is judged unnamed since %v (%v)", after.Since, err)
 			}
 		})
@@ -1080,7 +1080,7 @@ func TestListenersOfTwoBuildsLeaveNoMoreThanTheEarlierOne(t *testing.T) {
 			if _, err := known.AdmitRegistration(ctx, sessionID, other, nil, func(Admission) (StandingEntry, error) { return standing, nil }); err != nil {
 				t.Fatalf("admit another person's registration: %v", err)
 			}
-			unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
+			_, unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
 			if err != nil || unnamed.Since.IsZero() {
 				t.Fatalf("the cleared record is judged %+v (%v), want one that names no principal", unnamed, err)
 			}
@@ -1144,7 +1144,7 @@ func TestAClaimRecordsNoScopeOnAClearedRecord(t *testing.T) {
 			if record, found, err := known.Read(ctx, sessionID); err != nil || !found || record.PrincipalRecorded || record.ScopeRecorded() {
 				t.Errorf("the record reads principal recorded %t, scope recorded %t (found %t, %v), want neither", record.PrincipalRecorded, record.ScopeRecorded(), found, err)
 			}
-			if unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil); err != nil || unnamed.replaces != claim.AdmissionToken {
+			if _, unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil); err != nil || unnamed.replaces != claim.AdmissionToken {
 				t.Errorf("the record names entry %q after the claim (%v), want %q", unnamed.replaces, err, claim.AdmissionToken)
 			}
 		})

@@ -824,14 +824,18 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // entry.NarrowedUntil is the mark that this registration's own narrowing wrote, 0 for none
 // (NarrowTokenProjectsWithin). The write takes that mark away, and keeps any other the stored
 // registration carries, since the registration that wrote it may still run (stampClaim).
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
+//
+// Each of checks judges the entry that the write replaces, on every attempt. An entry that one
+// refuses in this registry's copy is read from the leader and judged again, and the refusal of the
+// leader's entry is the error, with nothing written.
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent, checks ...EntryCheck) (revision uint64, updatedAt int64, err error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if next.ToldResumeGap == nil && found {
 			next.ToldResumeGap = cur.ToldResumeGap
 		}
 		return next
-	}, sent)
+	}, sent, checks)
 }
 
 // PutSettingTold is PutWithin writing entry's told resume point (SessionEntry.ToldResumeGap) as it
@@ -841,14 +845,14 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // registration with the point is compared again rather than read as told. Where another write
 // since recorded another point, or none, the write keeps the stored one, as that write's answer
 // told it.
-func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
+func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent, checks ...EntryCheck) (revision uint64, updatedAt int64, err error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if found && !sameToldPoint(cur.ToldResumeGap, recorded) {
 			next.ToldResumeGap = cur.ToldResumeGap
 		}
 		return next
-	}, sent)
+	}, sent, checks)
 }
 
 func sameToldPoint(a, b *ToldResumePoint) bool {
@@ -858,7 +862,7 @@ func sameToldPoint(a, b *ToldResumePoint) bool {
 	return *a == *b
 }
 
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent) (uint64, int64, error) {
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent, checks []EntryCheck) (uint64, int64, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -868,6 +872,13 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
 				return 0, 0, err
 			}
+		}
+		if err := checkEntry(checks, cur, found); err != nil {
+			if fromLeader {
+				return 0, 0, err
+			}
+			read, fromLeader = true, true
+			continue
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
@@ -1158,8 +1169,11 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // cmd/listener's roleSetHandler stamps the claim it writes next at that time
 // (store.RoleClaimRequest.RegisteredAt says why) and fences the claim's credential and scope writes
 // to the registration (ClaimCredentialWithin, KnownSessions.RecordClaimScopeWithin).
-func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
-	return r.putClearingGap(ctx, sessionID, machineID, false, selfSubscribed)
+//
+// Each of checks judges the record that a pass reads before the pass writes over it, and the one
+// that the last read finds. The refusal of one is the error, with nothing written.
+func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, checks ...EntryCheck) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
+	return r.putClearingGap(ctx, sessionID, machineID, false, selfSubscribed, checks)
 }
 
 // PutClearingGapKeepingMachine is PutClearingGap for a listener that relays no session
@@ -1167,11 +1181,11 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 // first two cases) keeps the machine it names, and gets machineID only where it names none, so the
 // listener that relays the session goes on relaying it; and the read after the last lost write
 // takes the session's own record naming any machine as carrying the change.
-func (r *SessionRegistry) PutClearingGapKeepingMachine(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
-	return r.putClearingGap(ctx, sessionID, machineID, true, selfSubscribed)
+func (r *SessionRegistry) PutClearingGapKeepingMachine(ctx context.Context, sessionID, machineID string, selfSubscribed bool, checks ...EntryCheck) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
+	return r.putClearingGap(ctx, sessionID, machineID, true, selfSubscribed, checks)
 }
 
-func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machineID string, keepMachine, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
+func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machineID string, keepMachine, selfSubscribed bool, checks []EntryCheck) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	if machineID == "" {
 		return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
@@ -1181,6 +1195,9 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		stored, revision, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
+		}
+		if err := checkEntry(checks, stored, found); err != nil {
+			return SessionEntry{}, false, ClaimRegistration{}, err
 		}
 		// Every record but the two the switch keeps - none at all, a marker, one the server wrote -
 		// is written bare: the machine, the self-subscription and the time stamped below, and no
@@ -1228,6 +1245,9 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 	}
 	if stored, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
 		(stored.MachineID == machineID || (keepMachine && stored.MachineID != "")) && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
+		if err := checkEntry(checks, stored, found); err != nil {
+			return SessionEntry{}, false, ClaimRegistration{}, err
+		}
 		return stored, true, claimRegistrationOf(stored), nil
 	}
 	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
@@ -1271,24 +1291,98 @@ func admissionIdentity(nonce, field, value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type admissionIdentities struct{ nonce, principal, key string }
+
+func admissionOf(token string) (admission admissionIdentities, named bool) {
+	parts := strings.Split(token, ":")
+	if len(parts) != 4 || parts[0] != "a1" {
+		return admissionIdentities{}, false
+	}
+	return admissionIdentities{nonce: parts[1], principal: parts[2], key: parts[3]}, true
+}
+
+func (a admissionIdentities) ofPrincipal(principal string) bool {
+	return admissionIdentity(a.nonce, "principal", principal) == a.principal
+}
+
+func (a admissionIdentities) ofKey(key string) bool {
+	return admissionIdentity(a.nonce, "key", key) == a.key
+}
+
+func (a admissionIdentities) names(principal, key string) bool {
+	return a.ofPrincipal(principal) || key != "" && a.ofKey(key)
+}
+
+// EntryOwner is what a session's entry says of who may change the session, to one caller.
+type EntryOwner uint8
+
+const (
+	// OwnerNone says that no key holds the session yet: a role claim alone wrote the entry, or the
+	// session registered without a broker token.
+	OwnerNone EntryOwner = iota
+	// OwnerUnnamed says that the entry carries an earlier release's admission token, which names
+	// nobody.
+	OwnerUnnamed
+	// OwnerCaller says that the entry's admission token names the caller's principal or its key.
+	OwnerCaller
+	// OwnerUnkeyed says that the entry's admission token names another principal, and no key.
+	OwnerUnkeyed
+	// OwnerAnother says that the entry's admission token names another principal and another key.
+	OwnerAnother
+)
+
+// OwnerFor judges a caller of this principal and key, none for a caller without one, by the entry's
+// admission token alone. BrokerToken tells a registration without a broker token from one whose key
+// an earlier build left out, and only where the token names no key: a role claim sets that mark too.
+func (e SessionEntry) OwnerFor(principal, key string) EntryOwner {
+	if e.AdmissionToken == "" {
+		return OwnerNone
+	}
+	admission, named := admissionOf(e.AdmissionToken)
+	switch {
+	case !named:
+		return OwnerUnnamed
+	case admission.names(principal, key):
+		return OwnerCaller
+	case admission.ofKey("") && (!e.BrokerToken || admission.ofPrincipal("")):
+		return OwnerNone
+	case admission.ofKey(""):
+		return OwnerUnkeyed
+	}
+	return OwnerAnother
+}
+
+// EntryCheck judges the entry that a write replaces or a deletion removes, and answers the error to
+// refuse it with, nil to go on. A session with no entry is not judged.
+type EntryCheck func(stored SessionEntry) error
+
+func checkEntry(checks []EntryCheck, stored SessionEntry, found bool) error {
+	if !found {
+		return nil
+	}
+	for _, check := range checks {
+		if err := check(stored); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // AuthoritySettled checks whether a bound token names the caller or the checked record.
 // Legacy tokens stay unbound and follow the known-record continuity rule.
 func (c ClaimRegistration) AuthoritySettled(admission Admission, principal, key string) bool {
 	if !strings.HasPrefix(c.AdmissionToken, "a1:") {
 		return true
 	}
-	parts := strings.Split(c.AdmissionToken, ":")
-	if len(parts) != 4 {
+	token, named := admissionOf(c.AdmissionToken)
+	if !named {
 		return false
 	}
-	matches := func(field, value, digest string) bool {
-		return admissionIdentity(parts[1], field, value) == digest
-	}
-	if matches("principal", principal, parts[2]) || (key != "" && matches("key", key, parts[3])) {
+	if token.names(principal, key) {
 		return true
 	}
 	record := leaderRegistration(admission.head)
-	return matches("principal", record.Principal, parts[2]) && matches("key", record.KeyThumbprint, parts[3])
+	return token.ofPrincipal(record.Principal) && token.ofKey(record.KeyThumbprint)
 }
 
 func claimRegistrationOf(entry SessionEntry) ClaimRegistration {
@@ -1347,6 +1441,7 @@ type EntryCredential struct {
 	brokerToken    bool
 	projects       TokenProjects
 	narrowedUntil  int64
+	updatedAt      int64
 }
 
 func (c EntryCredential) stands(entry SessionEntry) bool {
@@ -1362,6 +1457,12 @@ func (c EntryCredential) SameRegistration(entry SessionEntry) bool {
 // for no entry.
 func (c EntryCredential) AdmissionToken() string { return c.admissionToken }
 
+// Registration is what the entry says of its registration alone: the admission token, the
+// broker-token mark and the registration time. It is the zero value where there is no entry.
+func (c EntryCredential) Registration() SessionEntry {
+	return SessionEntry{AdmissionToken: c.admissionToken, BrokerToken: c.brokerToken, UpdatedAt: c.updatedAt}
+}
+
 func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) (EntryCredential, error) {
 	kv, _ := r.watcher.Handle()
 	entry, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
@@ -1372,7 +1473,7 @@ func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) 
 		return EntryCredential{}, nil
 	}
 	return EntryCredential{StoredAt: read.Entry.Created(), found: true, admissionToken: entry.AdmissionToken,
-		brokerToken: entry.BrokerToken, projects: entry.TokenProjects(), narrowedUntil: entry.NarrowedUntil}, nil
+		brokerToken: entry.BrokerToken, projects: entry.TokenProjects(), narrowedUntil: entry.NarrowedUntil, updatedAt: entry.UpdatedAt}, nil
 }
 
 // ErrCredentialReplaced says a session's entry records another credential than the one read.
@@ -1626,6 +1727,19 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	return r.leaderSeam.storedByWriter(ctx, r, sessionID)
+}
+
+// ReadEntry reads sessionID's entry from the leader of the bucket's stream, and answers false where
+// the bucket holds no writer's record of it. It answers a read that the leader refuses as an error,
+// where StoredByWriter answers it as no entry, so that a caller which judges by the entry never takes
+// one that it could not read for none.
+func (r *SessionRegistry) ReadEntry(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
+	kv, _ := r.watcher.Handle()
+	entry, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+	if err != nil {
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
+	}
+	return entry, found, nil
 }
 
 func (r *SessionRegistry) readStoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {

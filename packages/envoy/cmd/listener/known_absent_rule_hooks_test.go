@@ -1,0 +1,337 @@
+//go:build testhooks
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// beside answers another listener on c's bus, with its own stores and locks, that takes c's tokens.
+func (l storelessListener) beside(t *testing.T, c *accessCase) *accessCase {
+	t.Helper()
+	if l.edge {
+		other := c.anotherEdge(t, "test-machine")
+		presenceWithoutBucket(other.rig.sessionConsumerRig, other.rig.harness.client.JS())
+		other.openStore(t)
+		return other
+	}
+	private := newPrivateRigWith(t, privateRigOptions{url: c.rig.url, noBucket: true})
+	private.read(t)
+	private.broker, private.caller, private.brokers = c.rig.broker, c.rig.caller, c.private.brokers
+	presenceWithoutBucket(private.sessionConsumerRig, private.harness.client.JS())
+	private.rebuildRoutes()
+	return &accessCase{private: private, rig: private.edgeRig}
+}
+
+func (c *accessCase) reopenSessions(t *testing.T, wrap func(bus.KeyValue) bus.KeyValue) {
+	t.Helper()
+	sessions, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionClock(c.rig.harness.sessionClock.Now), session.WithSessionBucketWrap(wrap))
+	if err != nil {
+		t.Fatalf("open the listener's session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
+	c.rig.deps.sessions = sessions
+}
+
+// TestAStrangersRequestThatPassedItsCheckChangesNothing: a stranger's request passes its first check
+// while the session has no entry that names the session's key. Before the request writes the entry or
+// deletes it, the session registers with its own key through another listener. The stranger's request
+// is refused, the entry and the presence record stay the session's, and an edge listener's memory
+// names what it named before the request.
+func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
+	t.Parallel()
+	none := func(*testing.T, *accessCase, *accessCase, storelessSession, keyHolder) {}
+	withoutAKey := func(t *testing.T, c, _ *accessCase, s storelessSession, _ keyHolder) {
+		t.Helper()
+		entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: s.id, Projects: []string{}, AdmissionToken: session.NewAdmissionToken("", "")}
+		if _, _, err := c.rig.deps.sessions.PutWithin(testwait.Context(t), s.id, entry, nil); err != nil {
+			t.Fatalf("store the entry of a registration without a key: %v", err)
+		}
+		if _, err := c.rig.deps.registry.Upsert(store.Interest{SessionID: s.id, MachineID: "test-machine"}, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
+			t.Fatalf("store the session's topics: %v", err)
+		}
+	}
+	strangersOwn := func(t *testing.T, c, other *accessCase, s storelessSession, stranger keyHolder) {
+		t.Helper()
+		requireStatus(t, s.registers(t, c, stranger, stranger.token(c, s.id, "INFRA"), "INFRA"), http.StatusOK, "the stranger's registration of a session with no entry")
+		c.endEntries()
+		other.endEntries()
+	}
+	for _, listener := range storelessListeners {
+		for _, row := range []struct {
+			name    string
+			start   func(t *testing.T, c, other *accessCase, s storelessSession, stranger keyHolder)
+			request sessionRequest
+		}{
+			{name: "a registration of a session with no entry", start: none, request: registrationRequest},
+			{name: "a registration of a session that registered without a key", start: withoutAKey, request: registrationRequest},
+			{name: "a role claim for a session that registered without a key", start: withoutAKey, request: claimRequest},
+			{name: "a deletion of the stranger's own entry, past its lifetime", start: strangersOwn, request: deletionRequest},
+		} {
+			t.Run(listener.String()+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				c := listener.start(t)
+				other := listener.beside(t, c)
+				writes := &bucketWriteProbe{}
+				c.reopenSessions(t, writes.wrap)
+				listener.lose(t, c, other)
+				owner, stranger := ownerOf(c), strangerTo(t)
+				s, projects := storelessSession{"ses_storeless_raced", []string{"OSS"}}, []string{"INFRA"}
+				row.start(t, c, other, s, stranger)
+				ownToken, strangersToken := owner.token(c, s.id, s.projects...), stranger.token(c, s.id, projects...)
+
+				var overtaken atomic.Bool
+				var own *httptest.ResponseRecorder
+				var registered session.SessionEntry
+				var present uint64
+				var readErr error
+				writes.set(func() {
+					writes.beforeSend = func(_, key string) error {
+						if key != s.id || !overtaken.CompareAndSwap(false, true) {
+							return nil
+						}
+						own = s.registers(t, other, owner, ownToken, s.projects...)
+						registered, _, readErr = other.rig.harness.sessions.StoredByWriter(testwait.Context(t), s.id)
+						present = s.presence(t, other)
+						return nil
+					}
+				})
+				before, _ := c.rig.relays.delivery.admissions.of(s.id)
+				answer := row.request.send(t, c, stranger, strangersToken, s, projects)
+				if !overtaken.Load() {
+					t.Fatalf("UNKNOWN: the stranger's request sent no write of the session's entry, so nothing overtook it: status %d (%s)", answer.Code, answer.Body.String())
+				}
+				requireStatus(t, own, http.StatusOK, "the session's registration through the other listener")
+				if readErr != nil || !slices.Equal(registered.Projects, s.projects) {
+					t.Fatalf("UNKNOWN: the session's registration left the entry %+v (%v), want one that names %v", registered, readErr, s.projects)
+				}
+
+				requireStoreMissing(t, answer, row.name)
+				role := s.askedRole(projects)
+				after := s.state(t, c, role)
+				if !after.Found || !slices.Equal(after.Projects, s.projects) || after.AdmissionToken != registered.AdmissionToken {
+					t.Errorf("the entry (found %t) names %v under %q, want the session's own: %v under %q", after.Found, after.Projects, after.AdmissionToken, s.projects, registered.AdmissionToken)
+				}
+				if holder := after.Holders[role]; holder != "" {
+					t.Errorf("%s is held by %q, want nobody", role, holder)
+				}
+				if !slices.Equal(after.Admitted, before) {
+					t.Errorf("the edge listener's memory names %v, want %v as before the stranger's request", after.Admitted, before)
+				}
+				if present == 0 || after.Presence != present {
+					t.Errorf("the session's presence record is at revision %d, want the %d that its own registration wrote", after.Presence, present)
+				}
+			})
+		}
+	}
+}
+
+// TestADeletionRemovesNoEntryThatTheLeaderRefusesToRead: a deletion that cannot read the entry it
+// removes cannot tell whose it is. It is refused, a stranger's and also the session's own, whose first
+// check still read the entry.
+func TestADeletionRemovesNoEntryThatTheLeaderRefusesToRead(t *testing.T) {
+	t.Parallel()
+	for _, listener := range storelessListeners {
+		for _, own := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/the session's own: %t", listener, own), func(t *testing.T) {
+				t.Parallel()
+				removesNothingUnread(t, listener, own)
+			})
+		}
+	}
+}
+
+func removesNothingUnread(t *testing.T, listener storelessListener, own bool) {
+	t.Helper()
+	c := listener.start(t)
+	owner, by, answered := ownerOf(c), strangerTo(t), 0
+	if own {
+		by, answered = owner, 1
+	}
+	reads := &knownLeaderReads{}
+	reads.openBucket(t, c.rig.url, bus.SessionBucket)
+	c.reopenSessions(t, reads.wrap)
+	s := storelessSession{"ses_storeless_unread", []string{"OSS", "PRIV"}}
+	s.startWith(t, c, owner.token(c, s.id, s.projects...))
+	listener.lose(t, c)
+	token := by.token(c, s.id, s.projects...)
+
+	var refused atomic.Int64
+	reads.arm(s.id, func(_ context.Context, n int) error {
+		if n <= answered {
+			return nil
+		}
+		refused.Add(1)
+		return fmt.Errorf("read the session's entry: %w", bus.ErrRefused)
+	}, nil)
+	deletionRequest.requireRefused(t, c, by, token, s, s.projects)
+	if refused.Load() == 0 {
+		t.Fatal("UNKNOWN: no leader read of the entry was refused")
+	}
+}
+
+// TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead: neither the list that a
+// registration needs nor the session's known-session record can be read. The session's own
+// registration renews its entry, and a stranger's does not.
+func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edge: %t", edge), func(t *testing.T) {
+			t.Parallel()
+			c := storelessListener{edge: edge}.start(t)
+			reads := &knownLeaderReads{}
+			c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+			reads.open(t, c.rig.url)
+			c.reroute(t)
+			owner, stranger := ownerOf(c), strangerTo(t)
+			s := storelessSession{"ses_storeless_outage", []string{"OSS"}}
+			s.startWith(t, c, owner.token(c, s.id, s.projects...))
+			asked := c.blind()
+			reads.arm(s.id, func(context.Context, int) error {
+				return errors.New("the leader of the known sessions does not answer")
+			}, nil)
+
+			before := s.state(t, c)
+			for _, row := range []struct {
+				name   string
+				by     keyHolder
+				renews bool
+			}{{"a stranger's registration", stranger, false}, {"the session's own registration", owner, true}} {
+				answer := row.by.call(t, c, row.by.token(c, s.id, s.projects...), http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", asked))
+				requireStatus(t, answer, http.StatusServiceUnavailable, row.name)
+				after := s.state(t, c)
+				if renewed := after.UpdatedAt > before.UpdatedAt && after.Presence > before.Presence; renewed != row.renews {
+					t.Errorf("%s moved the entry's time from %d to %d and the presence record from %d to %d, want both renewed: %t",
+						row.name, before.UpdatedAt, after.UpdatedAt, before.Presence, after.Presence, row.renews)
+				}
+			}
+		})
+	}
+}
+
+// TestARefusedRegistrationFreesNoRoleThatANewerOneHolds: a session holds a role of PRIV. A
+// registration without PRIV is refused, and a newer one with PRIV is stored before the refused one
+// starts to free the role. A third session claims the role whenever it finds it free. The role stays
+// with the first session.
+func TestARefusedRegistrationFreesNoRoleThatANewerOneHolds(t *testing.T) {
+	t.Parallel()
+	const peer = "ses_access_peer"
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	var refusing, stored, claimed atomic.Bool
+	entries := &bucketWriteProbe{}
+	c.reopenSessions(t, entries.wrap)
+	c.registerForProof(t, "INFRA", "PRIV")
+	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("INFRA", "PRIV"), accessSession), http.StatusOK, "the session's claim")
+	peerToken := c.rig.personToken(peer, "PRIV")
+	requireStatus(t, c.rig.subscribe(t, peerToken, peer), http.StatusOK, "the third session's registration")
+
+	entries.set(func() {
+		entries.after = func(write observedBucketWrite) {
+			if write.key == accessSession && refusing.Load() && stored.CompareAndSwap(false, true) {
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				c.storeNewerEntry(t, "INFRA", "PRIV")
+			}
+		}
+	})
+	swapRegistryRoleHandle(t, c.rig.deps.registry, func(base bus.KeyValue) bus.KeyValue {
+		claims := &roleWriteKV{KeyValue: base.Legacy(), base: base, role: accessRole, before: func(release bool) {
+			if !release && refusing.Load() && claimed.CompareAndSwap(false, true) {
+				c.claimWith(t, c.rig.caller, peerToken, peer)
+			}
+		}}
+		return bus.NewKeyValue(claims, watchHandleFor(claims, base.WatchHandle()), base.Streams())
+	})
+
+	refusing.Store(true)
+	requireStatus(t, c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...), http.StatusForbidden, "the registration that asks for a project its token does not name")
+	refusing.Store(false)
+	if !stored.Load() {
+		t.Fatal("UNKNOWN: the refused registration did not narrow the entry, so no newer registration was stored before it freed the role")
+	}
+	c.requireStoredProjects(t, "INFRA", "PRIV")
+	c.requireHolder(t, accessRole, accessSession)
+}
+
+// TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile: acme/two leaves PRIV and is INFRA's now.
+// An edge listener's pass judges that it leaves a session of PRIV, and before the pass removes the
+// topic, the session registers with INFRA as well. The topic stays, and an event stored before the
+// pass ends arrives. In the control no registration comes, and the topic leaves.
+func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		registers bool
+	}{
+		{"the session registers with the repository's project", true},
+		{"control: no registration", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := newClaimCase(t, true)
+			c.rig.repositories.serve("INFRA", "PRIV")
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			rows := &bucketWriteProbe{}
+			registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
+			if err != nil {
+				t.Fatalf("open the listener's interest registry: %v", err)
+			}
+			t.Cleanup(registry.StopWatch)
+			waitForRegistry(t, registry)
+			c.rig.deps.registry = registry
+			c.rig.tick(t)
+			c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), edgeRowTwo)...)
+			c.requireNone(t)
+			c.rig.repositories.answer("PRIV", "acme/pub")
+			c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
+			c.rig.tick(t)
+
+			var held atomic.Bool
+			removing, letGo := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(letGo) })
+			t.Cleanup(release)
+			rows.set(func() {
+				rows.beforeUpdate = func(key string) {
+					if key == accessSession && held.CompareAndSwap(false, true) {
+						close(removing)
+						<-letGo
+					}
+				}
+			})
+			passes := c.rig.reader.passes.Load()
+			c.rig.ticks <- time.Now()
+			testwait.Receive(t, "the pass to remove the topic of acme/two", removing)
+			var stored contracts.Envelope
+			if row.registers {
+				answer := c.rig.subscribe(t, c.token("INFRA", "PRIV"), accessSession, append(c.topics("INFRA", "PRIV"), edgeRowTwo)...)
+				requireStatus(t, answer, http.StatusOK, "the registration with INFRA")
+				stored = c.rig.storeGithubEvent(t, "acme/two", "pr.1")
+			}
+			release()
+			testwait.Eventually(t, "the pass to end", func() bool { return c.rig.reader.passes.Load() > passes })
+
+			if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != row.registers {
+				t.Fatalf("the session follows %v after the pass; want %s among them: %t", topics, edgeRowTwo, row.registers)
+			}
+			if row.registers {
+				requireFrames(t, c.standIn.receive(t, 1), stored)
+			}
+		})
+	}
+}

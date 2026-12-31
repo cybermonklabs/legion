@@ -394,15 +394,19 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				rig.deps.registry.RecordRenewalFailures(privOwner, errors.New("a renewal that failed before"), []string{privRole}, nil)
 				recorded, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour)
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
-				requireStatus(t, answer, http.StatusServiceUnavailable, "cleanup with unread registration authority")
-				if asked.blind {
+				want, retry := http.StatusServiceUnavailable, "1"
+				if unopened {
+					want, retry = http.StatusForbidden, ""
+				}
+				requireStatus(t, answer, want, "cleanup with unread registration authority")
+				if asked.blind && !unopened {
 					requirePrivateListOutage(t, answer, "a registration while neither the list nor the known record can be read")
 				}
 				if after, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !reflect.DeepEqual(after, recorded) {
 					t.Errorf("the unread record permitted a new renewal failure of %s: before %+v, after %+v", privRole, recorded, after)
 				}
-				if answer.Header().Get("Retry-After") != "1" {
-					t.Errorf("the unread authority answer has Retry-After %q", answer.Header().Get("Retry-After"))
+				if got := answer.Header().Get("Retry-After"); got != retry {
+					t.Errorf("the unread authority answer %d has Retry-After %q, want %q", answer.Code, got, retry)
 				}
 				if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 					t.Errorf("the unread record permitted mutation: before %+v, after %+v", before, after)

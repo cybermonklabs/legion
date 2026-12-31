@@ -263,7 +263,7 @@ func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
 				t.Errorf("the claim wrote on the other person's record: revision %d, want %d", now, left)
 			}
 			if !row.recorded {
-				unnamed, err := s.known.JudgeRegistration(ctx, stopScopeSession, stopScopePrincipal, nil)
+				_, unnamed, err := s.known.JudgeRegistration(ctx, stopScopeSession, stopScopePrincipal, nil)
 				if err != nil {
 					t.Fatalf("judge a registration while the other person's runs: %v", err)
 				}
