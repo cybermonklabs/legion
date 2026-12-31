@@ -331,7 +331,10 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    data = [
+        "lib/hub-file.sh",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",
     tools = ["jq"],
 )
@@ -983,6 +986,7 @@ sh_binary(
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )

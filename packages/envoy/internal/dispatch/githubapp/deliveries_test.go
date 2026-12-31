@@ -292,12 +292,9 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 			if header == nil {
 				header = http.Header{}
 			}
-			limited, secondary := githubapp.GraphQLRateLimitAt(want.status, header, []byte(want.body), now)
+			limited, secondary := githubapp.GraphQLRateLimit(want.status, header, []byte(want.body), now)
 			if (limited != nil) != want.limited {
 				t.Fatalf("the answer read as limited = %v (%v), want %v", limited != nil, limited, want.limited)
-			}
-			if wrapped, wrappedSecondary := githubapp.GraphQLRateLimit(want.status, header, []byte(want.body)); (wrapped != nil) != (limited != nil) || wrappedSecondary != secondary {
-				t.Errorf("GraphQLRateLimit read the answer as limited = %v and secondary = %v, want %v and %v, as the reading at the row's moment does", wrapped != nil, wrappedSecondary, limited != nil, secondary)
 			}
 			if limited == nil {
 				return

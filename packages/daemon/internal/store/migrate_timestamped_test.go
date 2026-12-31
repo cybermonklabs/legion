@@ -338,11 +338,10 @@ func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
 
 func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 	t.Parallel()
-	const importStage = taskPreparationRemovedVersion - 1
 	const donor = 20261228153503
 	ctx := t.Context()
 	st := emptyStore(t)
-	migrateThrough(t, st, importStage-1)
+	migrateThrough(t, st, taskWorkflowImportsVersion-1)
 	applyVersion(t, st, donor)
 	if _, err := st.Pool().Exec(ctx, `insert into issues
 		(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
@@ -351,7 +350,7 @@ func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 		       ('LEGION-903', 'LEGION-901', 'LEGION-902', 'LEGION', 'Stopped descendant', 'testing', 1, 'in_progress', 'C', 4, 'LEGION-902')`); err != nil {
 		t.Fatal(err)
 	}
-	if got := migrateThrough(t, st, importStage); got != 1 {
+	if got := migrateThrough(t, st, taskWorkflowImportsVersion); got != 1 {
 		t.Fatalf("upgrade applied %d migrations, want only task import staging", got)
 	}
 	if _, err := st.Migrate(ctx); err != nil {

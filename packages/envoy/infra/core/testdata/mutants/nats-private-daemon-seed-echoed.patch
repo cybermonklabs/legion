@@ -1,0 +1,15 @@
+# nats-private-daemon-seed-echoed: a seed given as the name of the daemons' login is written into the error.
+# package: ./infra/core/
+# must fail: TestASeedInAnInputIsRefusedUnechoed/privateProjectsDaemon
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -247,9 +247,6 @@
+ 	if bus.HoldsSeed(a.NoAuthUser) {
+ 		return "noAuthUser"
+ 	}
+-	if bus.HoldsSeed(a.PrivateProjectsDaemon) {
+-		return "privateProjectsDaemon"
+-	}
+ 	if a.Callout != nil {
+ 		return a.Callout.seedField()
+ 	}
