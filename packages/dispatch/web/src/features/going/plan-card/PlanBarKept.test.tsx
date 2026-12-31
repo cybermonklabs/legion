@@ -488,13 +488,13 @@ test("a chip on the page opens the run it names, not the list of kept runs", asy
     await flush();
     expect(screen.queryByTestId("plan-run")).toBeNull();
     act(() => {
-      askOpenRun("run-1");
+      askOpenRun("run-1", "bar");
     });
     await flush();
     expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain(
       "3 changes on 2 issues"
     );
-    expect(openRunAsked()).toBeUndefined();
+    expect(openRunAsked("bar")).toBeUndefined();
   } finally {
     bar.restore();
   }
@@ -507,7 +507,7 @@ test("a chip naming a run the person does not keep opens nothing", async () => {
     bar.reopen();
     await flush();
     act(() => {
-      askOpenRun("run-9");
+      askOpenRun("run-9", "bar");
     });
     await flush();
     expect(screen.queryByTestId("plan-run")).toBeNull();

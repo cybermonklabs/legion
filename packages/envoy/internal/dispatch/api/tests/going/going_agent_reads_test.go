@@ -471,7 +471,7 @@ func TestAnInProcessReadOfTheAgentIsJudgedAsTheRunsPerson(t *testing.T) {
 		t.Helper()
 		run, token := rig.working(t, login, "what does "+issue+" say?")
 		answer, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: 1,
-			Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress, Arguments: json.RawMessage(`{"issue":"` + issue + `"}`)})
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, "/api/v2/issues/"+issue)})
 		if err != nil {
 			t.Fatalf("the agent's read of %s for %s: %v", issue, login, err)
 		}

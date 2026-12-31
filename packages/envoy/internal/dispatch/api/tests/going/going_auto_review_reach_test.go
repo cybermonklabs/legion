@@ -22,10 +22,12 @@ import (
 
 // TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue: a move of an issue to the backlog, the icebox
 // or triage, and a removal of its legion label, stop each open descendant (stopCauseOf), so the row
-// waits where an agent session claims a child. Where the person can read the child the reason is
-// agent_session; where they cannot, it is unsure, which names no issue and no session. The claim is
-// read again inside the write: a claim taken after the plan puts the row back and nothing is
-// written. A park of an issue whose child nobody claims passes and is written.
+// waits where an agent session claims a child, and where a child's status says work is under way
+// whoever claims it: the Legion daemon works an issue with no claim and hears the stop itself. Where
+// the person can read the child the reason is agent_session; where they cannot, it is unsure, which
+// names no issue and no session. The claim and the status are read again inside the write: a claim
+// taken, or work started, after the plan puts the row back and nothing is written. A park of an
+// issue whose child nobody claims and nobody started passes and is written.
 func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 	t.Parallel()
 	park := map[string]any{"status": "backlog"}
@@ -35,17 +37,22 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 		labelled bool
 		private  bool
 		claim    string
+		status   string
 		want     string
 	}{
-		{"a park, a session claims the child", park, false, false, "before", core.ReviewAgentSessionForTest},
-		{"a move to the icebox, a session claims the child", map[string]any{"status": "icebox"}, false, false, "before", core.ReviewAgentSessionForTest},
-		{"a move to triage, a session claims the child", map[string]any{"status": "triage"}, false, false, "before", core.ReviewAgentSessionForTest},
-		{"a removal of the legion label, a session claims the child", map[string]any{"labels": []string{}}, true, false, "before", core.ReviewAgentSessionForTest},
-		{"a park, a session claims a child the person cannot read", park, false, true, "before", core.ReviewUnsureForTest},
-		{"a removal of the legion label, a session claims a child the person cannot read", map[string]any{"labels": []string{}}, true, true, "before", core.ReviewUnsureForTest},
-		{"a park, a session claims the child after the plan", park, false, false, "after", core.ReviewAgentSessionForTest},
-		{"a park, a session claims a child the person cannot read after the plan", park, false, true, "after", core.ReviewUnsureForTest},
-		{"a park, nobody claims the child", park, false, false, "", core.ReviewAskedForTest},
+		{"a park, a session claims the child", park, false, false, "before", "", core.ReviewAgentSessionForTest},
+		{"a move to the icebox, a session claims the child", map[string]any{"status": "icebox"}, false, false, "before", "", core.ReviewAgentSessionForTest},
+		{"a move to triage, a session claims the child", map[string]any{"status": "triage"}, false, false, "before", "", core.ReviewAgentSessionForTest},
+		{"a removal of the legion label, a session claims the child", map[string]any{"labels": []string{}}, true, false, "before", "", core.ReviewAgentSessionForTest},
+		{"a park, a session claims a child the person cannot read", park, false, true, "before", "", core.ReviewUnsureForTest},
+		{"a removal of the legion label, a session claims a child the person cannot read", map[string]any{"labels": []string{}}, true, true, "before", "", core.ReviewUnsureForTest},
+		{"a park, a session claims the child after the plan", park, false, false, "after", "", core.ReviewAgentSessionForTest},
+		{"a park, a session claims a child the person cannot read after the plan", park, false, true, "after", "", core.ReviewUnsureForTest},
+		{"a park, the child is in progress and nobody claims it", park, false, false, "before", "in_progress", core.ReviewAgentSessionForTest},
+		{"a removal of the legion label, the child is in review and nobody claims it", map[string]any{"labels": []string{}}, true, false, "before", "needs_review", core.ReviewAgentSessionForTest},
+		{"a park, a child the person cannot read is in testing and nobody claims it", park, false, true, "before", "testing", core.ReviewUnsureForTest},
+		{"a park, the child goes into its retro after the plan and nobody claims it", park, false, false, "after", "retro", core.ReviewAgentSessionForTest},
+		{"a park, nobody claims the child", park, false, false, "", "", core.ReviewAskedForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -59,6 +66,10 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 				apitest.SeedExec(t, w.Db, "hand the parent to Legion", `update issues set labels = array['legion'] where key = $1`, parent)
 			}
 			claim := func() {
+				if tc.status != "" {
+					apitest.SeedExec(t, w.Db, "work on the child is under way with no claim", `update issues set status = $2 where key = $1`, child, tc.status)
+					return
+				}
 				apitest.SeedExec(t, w.Db, "a session claims the child", `update issues set claimed_by = '{"kind":"session","id":"s-child"}'::jsonb,
 					claimed_at = now() where key = $1`, child)
 			}

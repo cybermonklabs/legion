@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -16,6 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no " +
 			"source from 404 SOURCE_NOT_FOUND; 404 PROJECT_NOT_FOUND for a project that does not exist. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
+		Going:    goingapi.Declared{Row: "Remove an architecture source of", Words: goingSourceWords},
 		Handler:  (&server{Server: s}).deleteArchitectureSourceV2,
 		Resource: "architecture-sources", Kind: core.KindItemForAPI, Key: "{owner}/{repo}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

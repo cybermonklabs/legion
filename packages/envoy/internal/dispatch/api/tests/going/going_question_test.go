@@ -302,6 +302,52 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	}
 }
 
+// TestARunsReadsAndItsPlanRowsAreCallsOfOneTool: a run that answers a question and then plans a
+// change calls one tool, dispatch, for both: each read it saved names dispatch with the method GET
+// and a path, and each row of its plan names dispatch with the method of its write. The walk fails
+// when the run saved no read or planned no row, since it would then show nothing.
+func TestARunsReadsAndItsPlanRowsAreCallsOfOneTool(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
+		"", testserver.AgentWrites(writer))
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	w.Reaches(t, path, "waiting")
+	run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+	type call struct{ Tool, Method, Path string }
+	calls := func(query string) []call {
+		t.Helper()
+		rows, err := w.Db.Pool.Query(t.Context(), query, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[call])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	reads := calls(`select coalesce(body->'call'->>'tool', ''), coalesce(body->'call'->'arguments'->>'method', ''),
+		coalesce(body->'call'->'arguments'->>'path', '') from going_run_steps where run_id = $1::uuid and kind = 'tool' order by step`)
+	writes := calls(`select coalesce(change->>'tool', ''), coalesce(change->'arguments'->>'method', ''),
+		coalesce(change->'arguments'->>'path', '') from going_plan_rows where run_id = $1::uuid order by plan, row`)
+	if len(reads) == 0 || len(writes) == 0 {
+		t.Fatalf("the run saved the reads %+v and planned the rows %+v; want at least one of each", reads, writes)
+	}
+	for _, read := range reads {
+		if read.Tool != agentwire.ToolDispatch || read.Method != http.MethodGet || !strings.HasPrefix(read.Path, "/api/v2/") {
+			t.Errorf("the run saved the read %+v, want a GET of an /api/v2 path through %s", read, agentwire.ToolDispatch)
+		}
+	}
+	for _, write := range writes {
+		if write.Tool != agentwire.ToolDispatch || write.Method == http.MethodGet || !strings.HasPrefix(write.Path, "/api/v2/issues/"+issue) {
+			t.Errorf("the run planned the row %+v, want a write of %s through %s", write, issue, agentwire.ToolDispatch)
+		}
+	}
+}
+
 func TestARunWithNoLineOrTheLineAskSettlesItsOwnAndGoesOverToDoForAChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

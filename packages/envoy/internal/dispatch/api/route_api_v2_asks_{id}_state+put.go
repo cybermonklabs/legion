@@ -83,8 +83,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		)...),
 		RefusalForm: core.RefusalProblem,
-		Going: goingapi.Declared{Arms: []goingapi.Arm{
-			{Value: "answered", Own: goingapi.OwnAnswer}, {Value: "declined", Own: goingapi.OwnAnswer},
-		}},
+		Going: goingapi.Declared{
+			Arms: []goingapi.Arm{
+				{Value: "answered", Own: goingapi.OwnAnswer, Row: "Answer"}, {Value: "declined", Own: goingapi.OwnAnswer, Row: "Decline"},
+				{Value: "resolved", Row: "Resolve"}, {Value: "retracted", Row: "Withdraw"},
+			},
+			Words: map[string]string{"text": "answer"},
+		},
 	}
 })

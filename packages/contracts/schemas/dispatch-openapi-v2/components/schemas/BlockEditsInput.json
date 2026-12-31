@@ -10,6 +10,14 @@
         }
       ]
     },
+    "delete_count": {
+      "description": "The document's count of deletes (the delete_count its text read answers) the edits were made at; absent is 0. Edits made at another count are refused 409 and store nothing.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "edits": {
       "description": "The top-level blocks to replace, each named once, in any order.",
       "items": {

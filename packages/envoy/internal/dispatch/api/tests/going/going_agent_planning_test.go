@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -27,7 +26,7 @@ import (
 func plannerRead(t *testing.T, listener *core.AgentListener, run agentwire.ClaimedRun, step int, path string) agentwire.CallAnswer {
 	t.Helper()
 	answer, refusal := core.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
-		Kind: agentwire.KindRoute, Read: path})
+		Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
 	if refusal != nil || answer.Status != http.StatusOK {
 		t.Fatalf("read %s: status %d, %v", path, answer.Status, refusal)
 	}
@@ -129,7 +128,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = faulty
+			testserver.GoingWritesOf(w.Server).Put(faulty)
 			_, listener := testserver.AgentOf(w.Server, t.Context())
 			claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
 			if refusal != nil || claim.Run == nil || len(claim.Run.Rows) != 1 {
