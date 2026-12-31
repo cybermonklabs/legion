@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"fmt"
 	"context"
 	"net/http"
 	"slices"
@@ -245,6 +246,12 @@ func queuedHash(t *testing.T, db *store.Store, kind, id string) string {
 }
 
 func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
+	for copy := range 40 {
+		t.Run(fmt.Sprint(copy), coverageAgeOnce)
+	}
+}
+
+func coverageAgeOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	ctx := t.Context()
