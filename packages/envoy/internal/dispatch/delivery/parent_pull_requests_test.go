@@ -469,6 +469,127 @@ func TestAForkKeptRowPagesItsCommitListOnlyWhereMainsRowPagedIt(t *testing.T) {
 	}
 }
 
+// TestTheMergeWindowsReadsKeepAForkKeptRowAsItStood: main's merge window read the fork's own number,
+// which GitHub refused, and left the row main kept under the fork as it stood. The window's reads
+// of that row keep it so (keepStored): a title that now names the issue does not credit it by title
+// and body, as it would for the reconcile's refresh (forkKeptFacts), and no commit list is paged.
+// A write that credits another issue while the window's read is at GitHub is what stands, and the
+// read keeps it: no write overtook the read, so the read stamps the row and leaves it complete.
+//
+// Mutants: apply forkKeptFacts to the window's reads too (Gemini r19 finding 1); judge whether a
+// write overtook the read before the read's kept attribution is filled in (Gemini r19 finding 2).
+func TestTheMergeWindowsReadsKeepAForkKeptRowAsItStood(t *testing.T) {
+	t.Parallel()
+	const number = 22433
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 10)
+	sha := fmt.Sprintf("%040d", number)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
+	})
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	var mu sync.Mutex
+	title := "Fix the popup"
+	pull := func() map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return parentPullJSON(number, title, "popup-fix", sha, "open")
+	}
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull()})
+	})
+	var commitReads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/upstream/widgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}}})
+	})
+	var during func()
+	fake.handle(fmt.Sprintf("GET /repos/upstream/widgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		write := during
+		during = nil
+		mu.Unlock()
+		if write != nil {
+			write()
+		}
+		mustEncode(t, w, pull())
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	client := fake.newTestClient()
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	unread := `update pull_request_heads set checked_at = null, commit_keys_head = null, commit_keys_base = null,
+		commit_keys = null, commit_trailer_keys = null where repo = $1 and number = $2`
+	if _, err := pool.Exec(ctx, unread, parentRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, number, time.Now()); err != nil {
+		t.Fatalf("refresh (%s, %d): %v", parentRepo, number, err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, number); creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) {
+		t.Fatalf("control: the refresh left (%s, %d) = %q by %q, want %s by its commit trailer", parentRepo, number, creditedTo(row.issueKey), row.source, issue)
+	}
+	var rule int
+	if err := pool.QueryRow(ctx, `select attribution_rule from pull_request_heads where repo = $1 and number = $2`, parentRepo, number).Scan(&rule); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	title += " " + issue
+	mu.Unlock()
+	commitReads.Store(0)
+	for _, own := range []struct {
+		step string
+		mode headReadMode
+	}{
+		{"the merge window's owed read", headReadMode{owedRead: true, ownPullRequest: true}},
+		{"the merge window's own read", headReadMode{ownPullRequest: true}},
+	} {
+		if _, err := pool.Exec(ctx, unread, parentRepo, number); err != nil {
+			t.Fatal(err)
+		}
+		a := NewAttributor()
+		if _, err := a.freshPullRequestHead(ctx, a.waits, pool, client, nil, nil, parentRepo, number, time.Now(), own.mode); err != nil {
+			t.Fatalf("%s of (%s, %d): %v", own.step, parentRepo, number, err)
+		}
+		row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+		var after int
+		if err := pool.QueryRow(ctx, `select attribution_rule from pull_request_heads where repo = $1 and number = $2`, parentRepo, number).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) || !row.complete || row.checkedAt == nil || after != rule {
+			t.Errorf("%s: (%s, %d) = %q by %q, complete %v, read %v, rule %d; want %s by its commit trailer, complete, stamped, at rule %d: as main's refused read left it",
+				own.step, parentRepo, number, creditedTo(row.issueKey), row.source, row.complete, row.checkedAt != nil, after, issue, rule)
+		}
+		if got := commitReads.Load(); got != 0 {
+			t.Errorf("%s: the commits of #%d were paged %d times, want none", own.step, number, got)
+		}
+	}
+	other := seedHeadIssue(t, ctx, pool, 11)
+	if _, err := pool.Exec(ctx, unread, parentRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	during = func() {
+		if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`, parentRepo, number, other); err != nil {
+			t.Errorf("credit %s during the read: %v", other, err)
+		}
+	}
+	mu.Unlock()
+	a := NewAttributor()
+	if _, err := a.freshPullRequestHead(ctx, a.waits, pool, client, nil, nil, parentRepo, number, time.Now(), headReadMode{ownPullRequest: true}); err != nil {
+		t.Fatalf("the merge window's own read during another write: %v", err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, number); creditedTo(row.issueKey) != other || !row.complete || row.checkedAt == nil {
+		t.Errorf("the merge window's own read during another write left (%s, %d) = %q, complete %v, read %v; want %s, the write's, complete and stamped",
+			parentRepo, number, creditedTo(row.issueKey), row.complete, row.checkedAt != nil, other)
+	}
+}
+
 // TestAReadThroughAskedUnderTheParentKeepsTheForksCredit shows that a read of a commit asked under
 // the parent, whose pull request's head is the fork a stored row holds as its head repository,
 // answers the attribution held to that fork from the commit keys a read of the fork's commits

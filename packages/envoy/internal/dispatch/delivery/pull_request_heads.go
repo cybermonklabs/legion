@@ -557,6 +557,25 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	if head.keep != nil {
+		kept, err := readKeptHead(ctx, tx, repo, head.Number, head.HeadSHA, head.BaseRef, *head.keep)
+		if err != nil {
+			return headWritten{}, err
+		}
+		switch {
+		case kept != nil && kept.stands:
+			// The read stamps the row, as main's refused read stamped it, and keeps its rule. What
+			// it keeps is the attribution that stands under the lock, so a write that changed the
+			// issue since the read began did not overtake it.
+			head.IssueKey, head.AttributionSource, head.AttributionComplete = kept.issueKey, kept.source, kept.complete
+			head.keptRule = &kept.rule
+			readIssue, readSource = kept.issueKey, kept.source
+		case kept != nil:
+			head.IssueKey, head.AttributionSource, head.AttributionComplete, head.CheckedAt = kept.issueKey, kept.source, kept.complete, kept.checkedAt
+		default:
+			head.AttributionComplete, head.CheckedAt = false, nil
+		}
+	}
 	overtaken := stored && identity != nil && identity.in.source == identityGitHubRead && identity.first.fork &&
 		identity.in.stored.issueKey != locked.issueKey && !sameText(left, readIssue)
 	var observed identityOut
@@ -576,22 +595,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	inspectHold := identity == nil && repo == head.Repo
 	head.Repo = repo
-	if head.keep != nil {
-		kept, err := readKeptHead(ctx, tx, head.Repo, head.Number, head.HeadSHA, head.BaseRef, *head.keep)
-		if err != nil {
-			return headWritten{}, err
-		}
-		switch {
-		case kept != nil && kept.stands:
-			// The read stamps the row, as main's refused read stamped it, and keeps its rule.
-			head.IssueKey, head.AttributionSource, head.AttributionComplete = kept.issueKey, kept.source, kept.complete
-			head.keptRule = &kept.rule
-		case kept != nil:
-			head.IssueKey, head.AttributionSource, head.AttributionComplete, head.CheckedAt = kept.issueKey, kept.source, kept.complete, kept.checkedAt
-		default:
-			head.AttributionComplete, head.CheckedAt = false, nil
-		}
-	}
 	if !stored {
 		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
 		if err != nil {
@@ -3657,12 +3660,15 @@ func (a *Attributor) readPullRequestHead(
 			refused.urlTargetUnread = true
 			return refused, true, nil
 		}
-		if fork != "" {
+		switch {
+		case fork == "":
+		case ownPullRequest:
+			// Main's merge window read the fork's own number, which GitHub refused, and left the row
+			// as it stood: no title or body of this read judges it (heldFacts drops them).
+			read.keepsStored = true
+		default:
 			read.facts = forkKeptFacts(read.facts, payload)
-			switch {
-			case ownPullRequest:
-				read.keepsStored = true
-			case !keysStored:
+			if !keysStored {
 				heldTo = fork
 			}
 		}
