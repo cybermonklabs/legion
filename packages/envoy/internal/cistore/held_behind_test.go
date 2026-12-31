@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -60,7 +61,7 @@ func newBehindRigOver(t *testing.T, url string) *behindRig {
 	settledRecord(t, r.other, head{"acme", "gadgets", "1", heldCommit2}, r.fake)
 	base := r.s.watcher.KV()
 	r.s.watcher.Stop()
-	r.s.watcher = kvwatch.New("cistore", base, ciCache{r.s}, kvwatch.WithBeforeApply(r.beforeApply), kvwatch.WithStreamProbeInterval(0),
+	r.s.watcher = kvwatch.New("cistore", base, ciCache{r.s}, kvwatch.WithBeforeApply(r.beforeApply), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithNow(func() time.Time { return time.Now().Add(time.Duration(r.ahead.Load())) }))
 	r.s.watcher.Start()
 	t.Cleanup(r.s.StopWatch)

@@ -44,7 +44,7 @@ func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	url := testnats.URL(t)
 	cfg.clientOptions = append([]bus.ConnectOption{bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, cfg.clientOptions...)
 	rig := newCauseRig(t, url, false, cfg)
-	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	held := kvwatch.WithStreamProbeEvery(backgroundReadsHeld)
 	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, held)
