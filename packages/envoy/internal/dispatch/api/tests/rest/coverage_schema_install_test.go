@@ -22,6 +22,7 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 		t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
 			withoutKind := coverageRequirementKindSchema(t, nil)
 			withKind := coverageRequirementKindSchema(t, "behavior")
+			withOtherKind := coverageRequirementKindSchema(t, "structure")
 			pmdoctest.UseBlockSchema(t, withoutKind)
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 			issue := apitest.CreateInteractionIssue(t, handler, "COVSCHEMA", "Coverage under one schema", ":::requirement{#r}\nThe issue page lists every open ask.\n:::\n")
@@ -40,7 +41,7 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 				}
 				next := withKind
 				if reads == 2 {
-					next = withoutKind
+					next = withOtherKind
 				}
 				if err := pmdoc.Install(next); err != nil {
 					t.Error(err)

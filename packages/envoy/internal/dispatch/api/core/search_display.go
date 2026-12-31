@@ -1,17 +1,61 @@
 package core
 
 import (
-	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+type searchSnippetRead struct {
+	headline, source, headlineParts, textParts *string
+	start, stop                                string
+	pairFree                                   bool
+	windowStart                                int
+	originText                                 *string
+	originPieces                               []string
+}
+
+func (read searchSnippetRead) draw(result *displaymodel.SearchResult, trees bool) {
+	headline := Deref(read.headline)
+	mode := texttrees.ModeOfKind(result.Kind)
+	source := Deref(read.source)
+	setBackInto := source
+	if !read.pairFree {
+		setBackInto = ""
+	}
+	if read.headlineParts != nil && read.textParts != nil && read.pairFree && strings.Contains(*read.headlineParts, read.start) {
+		if parts, ok := pmdoc.PartsHeadline(*read.headlineParts, *read.textParts, setBackInto, read.start, read.stop); ok {
+			headline = parts
+		}
+	}
+	snippet := pmdoc.SearchSnippet(headline, setBackInto, read.start, read.stop, mode)
+	result.Snippet = markSnippet(snippet.Markdown, read.start, read.stop)
+	if !trees {
+		return
+	}
+	var tree json.RawMessage
+	var eligible []int
+	var err error
+	if result.Kind == "ask" && read.originText != nil && read.originPieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, source, read.start, read.stop, mode,
+			pmdoc.SearchSource{Text: Deref(read.originText), WindowStart: read.windowStart, Pieces: read.originPieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
+		tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, read.start, read.stop, mode), nil
+	}
+	result.SnippetTree = displaymodel.DisplayTree(tree)
+	result.SnippetTreeTaskComments = eligible
+}
 
 type SearchDisplayCapture struct {
 	mu    sync.Mutex
@@ -19,11 +63,8 @@ type SearchDisplayCapture struct {
 }
 
 type searchDisplayRead struct {
-	documents []searchDocumentDisplay
-	visible   map[string]bool
-	project   bool
-	snippet   searchSnippetQuery
-	scanned   *displaymodel.SearchResponse
+	snippets []searchSnippetRead
+	scanned  *displaymodel.SearchResponse
 }
 
 func (c *SearchDisplayCapture) add(results []displaymodel.SearchResult, read searchDisplayRead) {
@@ -60,90 +101,10 @@ func (c *SearchDisplayCapture) noteScanned(response displaymodel.SearchResponse)
 	c.reads[at] = read
 }
 
-func (s *Server) captureSearchDisplay(ctx context.Context, q store.Queryer, documents []searchDocumentDisplay, snippet searchSnippetQuery) (searchDisplayRead, error) {
-	read := searchDisplayRead{documents: documents, snippet: snippet}
-	var issues []string
-	hasPlan := false
-	for _, document := range documents {
-		if !document.document {
-			continue
-		}
-		markdown := Deref(document.read.originText)
-		if strings.Contains(markdown, savedPlanTaskOpener) {
-			hasPlan = true
-		}
-		for {
-			_, rest, found := strings.Cut(markdown, savedPlanTaskOpener)
-			if !found {
-				break
-			}
-			line := rest
-			if end := strings.IndexAny(line, "\r\n"); end >= 0 {
-				line = line[:end]
-			}
-			_, attrs, ok := pmdoc.ParseTypedDirectiveOpen(savedPlanTaskOpener + strings.TrimRight(line, "\r\t "))
-			if ok {
-				for _, name := range []string{"needs", "issue"} {
-					value, _ := attrs[name].(string)
-					for _, ref := range strings.Fields(value) {
-						if issue := savedPlanBindingIssue(ref); issue != "" {
-							issues = append(issues, issue)
-						}
-					}
-				}
-			}
-			markdown = rest
-		}
+func (read searchDisplayRead) draw(results []displaymodel.SearchResult, trees bool) []displaymodel.SearchResult {
+	drawn := slices.Clone(results)
+	for index, snippet := range read.snippets {
+		snippet.draw(&drawn[index], trees)
 	}
-	if !hasPlan {
-		return read, nil
-	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return searchDisplayRead{}, err
-	}
-	if access.SeesEveryRow(viewer) {
-		return read, nil
-	}
-	read.project = true
-	seen, err := SeenIssueKeys(WithHeldViewer(ctx, viewer), q, issues)
-	if err != nil {
-		return searchDisplayRead{}, err
-	}
-	read.visible = make(map[string]bool, len(seen))
-	for _, issue := range seen {
-		read.visible[issue] = true
-	}
-	return read, nil
-}
-
-func (s *Server) drawSearchCapture(ctx context.Context, query store.Queryer, captured searchDisplayRead, parameters SearchParameters, results []displaymodel.SearchResult) error {
-	var changedTexts []string
-	var changedResults []int
-	for _, document := range captured.documents {
-		read := document.read
-		original := Deref(read.originText)
-		projected := original
-		plan := document.document && strings.Contains(original, savedPlanTaskOpener)
-		if plan && captured.project {
-			openings, _, err := savedPlanOpenings(original, nil)
-			if err != nil {
-				return err
-			}
-			projected = renderVisiblePlanMarkdown(original, openings, captured.visible).markdown
-		}
-		if projected != original {
-			changedTexts = append(changedTexts, projected)
-			changedResults = append(changedResults, document.index)
-			continue
-		}
-		if plan && !strings.Contains(Deref(read.source), pmdoc.TaskFormComment) {
-			read.originText = nil
-		}
-		read.draw(&results[document.index], parameters.Trees)
-	}
-	if len(changedTexts) == 0 {
-		return nil
-	}
-	return drawProjectedSearchSnippets(asof.WithoutCut(ctx), query, parameters, captured.snippet, changedTexts, changedResults, results)
+	return drawn
 }

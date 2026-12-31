@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -168,7 +169,10 @@ type refusalCodeSeen struct {
 	code apicode.Code
 }
 
-func (w *refusalCodeSeen) RecordRefusalCode(code apicode.Code, _ int) { w.code = code }
+func (w *refusalCodeSeen) RecordRefusalCode(code apicode.Code, callStatus int) {
+	w.code = code
+	apirefusal.RecordCode(w.ResponseWriter, code, callStatus)
+}
 
 func (w *refusalCodeSeen) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 

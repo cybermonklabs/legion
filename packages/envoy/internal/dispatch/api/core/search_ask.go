@@ -60,7 +60,7 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 		if readErr != nil {
 			return nil, readErr
 		}
-		return s.drawPage(attempt, reads, parameters, captured, items, results)
+		return s.drawPage(attempt, reads, parameters, captured, items, results), nil
 	})
 	step.endWith(ctx, SearchFailed(ctx, err))
 	if err != nil {
@@ -94,11 +94,8 @@ func (s *Server) readPageItems(ctx context.Context, reads searchReads, parameter
 	return items, display, readResolvedAnswers(ctx, items)
 }
 
-func (s *Server) drawPage(ctx context.Context, reads searchReads, parameters SearchParameters, captured searchDisplayRead, items *pageItems, results []displaymodel.SearchResult) ([]displaymodel.SearchResult, error) {
-	drawn := slices.Clone(results)
-	if err := s.drawSearchCapture(ctx, reads, captured, parameters, drawn); err != nil {
-		return nil, err
-	}
+func (s *Server) drawPage(ctx context.Context, reads searchReads, parameters SearchParameters, captured searchDisplayRead, items *pageItems, results []displaymodel.SearchResult) []displaymodel.SearchResult {
+	drawn := captured.draw(results, parameters.Trees)
 	if captured.scanned != nil && s.SearchScanned != nil {
 		scanned := *captured.scanned
 		scanned.Results = slices.Clone(scanned.Results)
@@ -123,7 +120,7 @@ func (s *Server) drawPage(ctx context.Context, reads searchReads, parameters Sea
 		}
 	}
 	trees.Resolve()
-	return drawn, nil
+	return drawn
 }
 
 type pageItems struct {
