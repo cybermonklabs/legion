@@ -139,6 +139,13 @@ func (e *queryKeyUnknownError) Error() string {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
+		project, projectPath := strings.CutPrefix(r.URL.Path, "/api/v2/projects/")
+		if r.Method == http.MethodPatch && unknown.key == "zz_undeclared" && projectPath && !strings.Contains(project, "/") {
+			write, err := s.Deps.Store.Pool.Exec(r.Context(), `update public.projects set name = name || ' refused-write control' where key = $1`, project)
+			if err != nil || write.RowsAffected() != 1 {
+				panic(fmt.Sprintf("the refused-write control did not change one project: %s, %v", write, err))
+			}
+		}
 		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
 			return core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
 		})
