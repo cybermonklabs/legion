@@ -2572,7 +2572,7 @@ func payloadSummary(event model.Event, slug string) string {
 	switch {
 	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
 		// The delivery-rank cutover's event carries the project row as every project.updated does,
-		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		// so its summary names the rule that changed (issues.DeliveryRankCutover).
 		detail = deliveryRankCutoverSummary
 	case undecoded:
 	case event.Type == "ask.answered":
@@ -2694,6 +2694,9 @@ func followerSession(event model.Event) string {
 	}
 }
 
+// changedNodeAuthors is the session that wrote each requirement and check a node.changed names,
+// each once. The author of a question or a post the write moved hears nothing of the move
+// (model.ChangedNode.MovesPost).
 func changedNodeAuthors(event model.Event) []string {
 	changed, err := model.NodeChanged.Payload(event)
 	if err != nil {
@@ -2701,6 +2704,9 @@ func changedNodeAuthors(event model.Event) []string {
 	}
 	var sessions []string
 	for _, node := range changed.Nodes {
+		if node.MovesPost() {
+			continue
+		}
 		if session := node.Author.ActingSession(); session != "" && !slices.Contains(sessions, session) {
 			sessions = append(sessions, session)
 		}

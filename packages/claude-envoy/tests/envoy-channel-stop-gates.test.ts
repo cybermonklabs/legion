@@ -23,6 +23,7 @@ import {
 } from "../src/envoy-channel-server"
 import { inboundOffChannelSession } from "../src/envoy-off"
 import { startLegionClaim } from "../src/legion-claim"
+import { readRecordedTakes } from "../src/recorded-takes"
 import {
   readPersistedRole,
   roleStateFile,
@@ -48,7 +49,6 @@ import { personSendFrame } from "./dispatch-frames"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { recordedTakes } from "./recorded-takes"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
@@ -732,7 +732,7 @@ test("control: a live view read that fails with no stop begun says so on stderr"
 
 test("a stop closes the mod link before it ends the session, so the error of a command that still runs is posted and its message recorded", async () => {
   useRowGuard(ROW_TIMEOUT_MS)
-  const sessionId = "ses_command_at_stop"
+  const sessionId = "33333333-3333-4333-8333-333333333333"
   const messageId = "44444444-4444-4444-8444-444444444444"
   const replies: string[] = []
   const errorPosted = Promise.withResolvers<void>()
@@ -764,6 +764,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
     sessionId,
     env: (stateDirectory) => ({
       CLAUDE_CODE_SESSION_ID: sessionId,
+      CLAUDE_CONFIG_DIR: stateDirectory,
       CLAUDE_PLUGIN_DATA: stateDirectory,
       DISPATCH_URL: dispatch.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
@@ -793,6 +794,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
       eventId: "evt-command-at-stop",
       messageId,
       body: "/compact",
+      issuedAt: Date.now(),
     }),
     reply: "_INBOX.1",
   })
@@ -809,5 +811,5 @@ test("a stop closes the mod link before it ends the session, so the error of a c
 
   expect(run.stderr()).not.toContain("session deregistration failed")
   expect(replies).toEqual([expect.stringContaining("mod link closed")])
-  expect(await recordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
+  expect(await readRecordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
 })
