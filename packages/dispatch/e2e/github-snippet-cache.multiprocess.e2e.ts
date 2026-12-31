@@ -801,6 +801,7 @@ test("browser gets only remaining lifetime", async ({ page }) => {
       await expect((await redrawComment(page, drawn)).locator(figure)).toHaveCount(1);
       expect(asked.length, "reads of a kept answer inside its remaining hour").toBe(1);
       await page.clock.fastForward(minutes(3));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
       const gate = Promise.withResolvers<void>();
       let held = 0;
       const sourceRoute = (url: URL) =>
