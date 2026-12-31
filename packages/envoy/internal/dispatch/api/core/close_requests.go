@@ -131,20 +131,18 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 	return answer
 }
 
-// ForgetFailedCloseLookups drops, for each issue of the request, each GitHub answer that was not
-// whole and each merged pull request that the request read and stored, so that the attempt after a
-// stale one asks again for what storage does not hold. It also drops what startAttempt drops. Every
-// other answer GitHub gave stays.
+// ForgetFailedCloseLookups drops, for each issue of the request, what each repeat of a close asks
+// GitHub for again: startAttempt says which answers.
 func ForgetFailedCloseLookups(ctx context.Context) {
 	for _, answers := range closeSharedOf(ctx).answers {
-		answers.forgetStale()
+		answers.startAttempt()
 	}
 }
 
 // ForgetFailedCloseLookupsOf does what ForgetFailedCloseLookups does for one issue, whose checks a state
 // write reads again because its Verification document changed.
 func ForgetFailedCloseLookupsOf(ctx context.Context, issue string) {
-	closeSharedOf(ctx).answersOf(issue).forgetStale()
+	closeSharedOf(ctx).answersOf(issue).startAttempt()
 }
 
 // ForgetCloseLookups drops every answer of the request, so that the attempt of a dry run after a
@@ -154,19 +152,17 @@ func ForgetCloseLookups(ctx context.Context) {
 	*closeSharedOf(ctx) = closeShared{}
 }
 
-func (a *closeAnswers) forgetStale() {
-	a.startAttempt()
-	a.forgetFailures()
-	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool { return refresh.outcome == mergeStored })
-}
-
-// startAttempt drops the answers that a confirmation compares with a newer one, which would make
-// each later attempt stale again, the default branches of a read-only read, which no confirmation
-// compares, the check runs, which can turn while an attempt runs, and the commit lists, which hold
-// failed reads too.
+// startAttempt drops each answer that was not whole and each merged pull request that the request
+// read and stored, so that every repeat of a close asks again for what storage does not hold. It
+// also drops the answers that a confirmation compares with a newer one, which would make each later
+// attempt stale again, the default branches of a read-only read, which no confirmation compares, the
+// check runs, which can turn while an attempt runs, and the commit lists, which hold failed reads
+// too. Every other answer GitHub gave stays.
 func (a *closeAnswers) startAttempt() {
+	a.forgetFailures()
 	a.defaults, a.exact, a.confirmed, a.runs = nil, nil, nil, nil
 	a.messages, a.carried = delivery.CommitMessageReads{}, delivery.BranchCarry{}
+	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool { return refresh.outcome == mergeStored })
 }
 
 // readUnder starts a check read of the issue under schema. A read that repeats one that a schema

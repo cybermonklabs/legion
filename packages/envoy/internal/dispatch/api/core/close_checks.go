@@ -1064,7 +1064,7 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 			}
 			switch {
 			case errors.Is(err, ErrStaleCloseChecks):
-				request.answersOf(key).forgetStale()
+				request.answersOf(key).startAttempt()
 				if read := reads[key]; counts.Refusal != nil && read != nil && read.Refusal != nil {
 					counts.Refusal = read.Refusal
 				}

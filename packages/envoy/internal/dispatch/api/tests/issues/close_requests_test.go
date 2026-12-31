@@ -648,7 +648,7 @@ func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
 		merge  = "7d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
 		passed = "7d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
 	)
-	for _, lookup := range []string{"comparison", "pull requests of a commit"} {
+	for _, lookup := range []string{"comparison", "comparison with the merge", "pull request", "pull requests of a commit"} {
 		for _, path := range closeRequestPaths {
 			t.Run(lookup+"/"+path.name, func(t *testing.T) {
 				t.Parallel()
@@ -665,9 +665,12 @@ func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
 					asked.Add(1)
 					return moves != nil
 				}
+				var issue string
 				options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", func(base, sha string) (int, string) {
 					switch {
 					case base == "main" && sha == passed && fails("comparison"):
+						return http.StatusBadGateway, "Bad Gateway"
+					case base == passed && sha == merge && fails("comparison with the merge"):
 						return http.StatusBadGateway, "Bad Gateway"
 					case base == "main" && (sha == merge || sha == passed), base == passed && sha == merge:
 						return http.StatusOK, "behind"
@@ -680,9 +683,16 @@ func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
 						return
 					}
 					fmt.Fprint(w, `[]`)
-				}})
+				}}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: func(w http.ResponseWriter, _ *http.Request) {
+					if fails("pull request") {
+						w.WriteHeader(http.StatusBadGateway)
+						fmt.Fprint(w, `{"message":"bad gateway"}`)
+						return
+					}
+					core.WriteJSON(w, http.StatusOK, apitest.AfterMergePull(issue, 12, head, "legion/"+strings.ToLower(issue), "main", merge, "2026-11-21T12:00:00Z"))
+				}}, closeCommitList)
 				handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-				issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A lookup fails while another write makes the attempt stale").Key
+				issue = testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A lookup fails while another write makes the attempt stale").Key
 				apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
 				apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 12, head, issue, "main", merge)
 				if lookup == "pull requests of a commit" {
@@ -691,6 +701,13 @@ func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
 				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
 				testserver.CloseCheckResult(t, handler, issue, "k9", "pass", passed)
 				apitest.SeedExec(t, database, "no branch answer of the pass's commit is stored", `delete from branch_commits where sha = $1`, passed)
+				apitest.SeedExec(t, database, "no comparison with the merge is stored", `delete from commit_holds`)
+				if lookup == "pull request" {
+					apitest.SeedExec(t, database, "leave the merge commit of the issue's pull request unread", `
+						update pull_request_heads set merge_commit_sha = '', merged_at = null, attribution_rule = 0, event_at = null
+						where repo = $1 and number = 12
+					`, apitest.CloseCheckRepo)
+				}
 				testserver.ForgetCommitPullReads(t, served)
 				if lookup == "pull requests of a commit" {
 					closeUnstoredPredicate(t, database, apitest.CloseCheckRepo, passed, issue)
@@ -752,43 +769,63 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 func TestACloseReadsListenerRecordsAndCheckRunsAgainInEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
-		t.Run(path.name, func(t *testing.T) {
-			t.Parallel()
-			runs := apitest.NewCheckRunsFake()
-			runs.Record = apitest.NewListenerCIRig(t)
-			handler, database, served := closeCheckRunsServed(t, runs.Serve, runs.Record)
-			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A head whose jobs and suite facts change between attempts").Key
-			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
-			merged := apitest.CloseCheckStoredMerge(t, database, issue)
-			listed := []map[string]any{apitest.CompletedRun(20, apitest.CiCheckRun, "success"), apitest.CompletedRun(21, apitest.CiMapRace, "failure")}
-			runs.Set(merged, listed...)
-			apitest.RecordListenerCIRuns(t, runs.Record, apitest.CloseCheckRepo, 12, merged, listed)
-			if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
-				t.Fatalf("before the close k1 stands %+v, want yes from go-test's pass", stands)
-			}
-			before := runs.Reads(merged)
-			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
-			stale := (*api.ServerCloseConfirmingForTest(served))
-			var changed atomic.Bool
-			(*api.ServerCloseConfirmingForTest(served)) = func(ctx context.Context, key string) func() {
-				if changed.CompareAndSwap(false, true) {
+		for _, changes := range []string{"the listener's record", "the job map"} {
+			t.Run(path.name+"/"+changes, func(t *testing.T) {
+				t.Parallel()
+				runs := apitest.NewCheckRunsFake()
+				runs.Record = apitest.NewListenerCIRig(t)
+				handler, database, served := closeCheckRunsServed(t, runs.Serve, runs.Record)
+				issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A head whose jobs or suite facts change between attempts").Key
+				apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
+				merged := apitest.CloseCheckStoredMerge(t, database, issue)
+				const unit = "go / unit"
+				listed := []map[string]any{
+					apitest.CompletedRun(20, apitest.CiCheckRun, "success"), apitest.CompletedRun(21, apitest.CiMapRace, "failure"), apitest.CompletedRun(22, unit, "success"),
+				}
+				runs.Set(merged, listed...)
+				apitest.RecordListenerCIRuns(t, runs.Record, apitest.CloseCheckRepo, 12, merged, listed)
+				answer := "k1 (no"
+				leavesTheCheck := func() {
 					apitest.FoldListenerCIWorkflowRun(t, runs.Record, apitest.CloseCheckRepo, 12, merged, apitest.CiWorkflowRun{
 						Suite: 20, Path: apitest.CiWorkflowPath, Event: "workflow_dispatch", RunID: 20, Attempt: 1, StartedAt: apitest.CiSuiteStartedAt,
 					})
-					apitest.StoreCIChecksMap(t, database, apitest.CloseCheckRepo, apitest.CiMapCommit, nil, nil, map[string][]string{apitest.CiCheckRun: {apitest.CiMapRace}})
 				}
-				return stale(ctx, key)
-			}
-			reads := closeRequestLiveReads(served)
+				maps := func(job string) {
+					apitest.StoreCIChecksMap(t, database, apitest.CloseCheckRepo, apitest.CiMapCommit, nil, nil, map[string][]string{apitest.CiCheckRun: {job}})
+				}
+				if changes == "the job map" {
+					answer = "k1 (no, fail)"
+					leavesTheCheck()
+					maps(unit)
+				}
+				if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+					t.Fatalf("before the close k1 stands %+v, want yes from a job that passed", stands)
+				}
+				before := runs.Reads(merged)
+				confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
+				stale := (*api.ServerCloseConfirmingForTest(served))
+				var changed atomic.Bool
+				(*api.ServerCloseConfirmingForTest(served)) = func(ctx context.Context, key string) func() {
+					switch {
+					case !changed.CompareAndSwap(false, true):
+					case changes == "the job map":
+						maps(apitest.CiMapRace)
+					default:
+						leavesTheCheck()
+					}
+					return stale(ctx, key)
+				}
+				reads := closeRequestLiveReads(served)
 
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
-			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
-				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
-			}
-			if got := runs.Reads(merged) - before; int64(got) != reads.Load() {
-				t.Errorf("the close listed the check runs of %s at %s %d times in %d attempts, want once in each", apitest.CloseCheckRepo, merged, got, reads.Load())
-			}
-		})
+				apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, answer)
+				if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
+					t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
+				}
+				if got := runs.Reads(merged) - before; int64(got) != reads.Load() {
+					t.Errorf("the close listed the check runs of %s at %s %d times in %d attempts, want once in each", apitest.CloseCheckRepo, merged, got, reads.Load())
+				}
+			})
+		}
 	}
 }
 

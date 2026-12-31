@@ -1134,8 +1134,8 @@ The four share one module, which pins their dependency versions, and one image; 
   What the checks of a close never read from the database comes from there too, such as the default branch and the listener's own CI records.
   A refusal is also confirmed with the other answers that the request holds and storage lacks; of those, a pass rests only on the answer that GitHub knows no pull request at a result's commit.
   An issue takes no GitHub answer that was given for another member of its group.
-  Each new attempt asks GitHub again for exact branches, check runs and each other answer that was not whole, with one exception.
-  While this process holds a lookup of a commit's pull requests as failed, for at most five minutes from its start, no attempt repeats it.
+  Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it asks GitHub again for exact branches, check runs and each other answer that was not whole, with one exception.
+  While this process holds a lookup of a commit's pull requests as failed, for at most five minutes from its start, no repeat asks for it.
   It takes a default branch as this process last read it, at most five minutes ago, and otherwise asks again.
   A state write does the same for an issue that it reads again because its Verification document changed.
   The verified POST asks for each exact branch a second time before its transaction.
