@@ -144,7 +144,11 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - In either Oh My Pi plugin bundle, define a module-level schema as `/* @__PURE__ */ lazySchema("Name", () => …)` using `src/lazy-schema.ts`, unless a role's start builds the schema.
   The declaration keeps schema construction off the startup path.
-  Startup checks live in `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts` and `packages/pi-legion/extensions/legion.test.ts`.
+  zod reads every option of a discriminated union at its first parse, so one that a start parses goes by its discriminator instead, to one lazy schema for each value, as `recordSchemas` in `packages/envoy-client/src/host/records.ts` does.
+  `extensions/schemas-at-import.test.ts` of each plugin lists the definitions that may build a schema as the plugin's entry loads, and refuses any other.
+  Both plugins bundle a copy of the shared source, so a definition that one plugin's start uses is on the other's list too, wherever the other's entry loads it.
+  `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts` and `packages/pi-legion/extensions/legion.test.ts` drive a start, and refuse a lazy schema that each start uses.
+  A resumed session also uses the lazy schemas of what its transcript holds, so pi-envoy's test of one names those that it may use.
 
 - Library modules are free of effects at load so the bundler can drop modules whose exports it does not read.
   The exceptions in `package.json`'s `sideEffects` list are the test preload `src/held-secrets-test-preload.ts`, which registers cleanup, and `src/export-surface.ts`, which runs the export check as a script.

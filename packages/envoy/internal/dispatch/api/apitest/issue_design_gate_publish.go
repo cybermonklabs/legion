@@ -13,7 +13,7 @@ func PublishDesignGatesResponse(t *testing.T, handler http.Handler, issueKey str
 	return AgentRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issueKey+"/design-gates", body, "agent-token")
 }
 
-func SetIssueStatus(t *testing.T, handler http.Handler, issueKey, status string) {
+func SetIssueStatus(t testing.TB, handler http.Handler, issueKey, status string) {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issueKey,
 		map[string]string{"status": status}, "alice")
