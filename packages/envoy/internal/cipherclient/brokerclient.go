@@ -186,9 +186,6 @@ func (e *RefusedError) PrintableText() string {
 		identity = "the identity traded"
 	}
 	text := withCode(fmt.Sprintf("the broker turned down %s with HTTP %d", identity, e.Status), e.Code)
-	if e.Description != "" {
-		text += ": " + e.Description
-	}
 	return text
 }
 
@@ -584,7 +581,7 @@ func retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
 		return "the secrets broker refused a trade, which a later trade may cure",
-			[]any{"status", refused.Status, "code", refused.Code}
+			[]any{"status", refused.Status}
 	}
 	const unanswered = "a trade got no usable answer from the secrets broker"
 	var outage *UnavailableError
