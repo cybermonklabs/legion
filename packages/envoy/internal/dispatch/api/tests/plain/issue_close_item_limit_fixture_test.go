@@ -72,6 +72,11 @@ func openFullCloseFixture(t *testing.T) *fullCloseFixture {
 			t.Fatalf("read the live fixture dump for %s: %v", name, err)
 		}
 		fixture.database = storetest.OpenSnapshotTemplate(t, name)
+		changed, err := fixture.database.Pool.Exec(t.Context(),
+			`update issues set title = title || ' changed by the comparison control' where key = $1`, fixture.issue)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("comparison control changed %d issue rows, want one: %v", changed.RowsAffected(), err)
+		}
 		began := time.Now()
 		if !bytes.Equal(fixture.before, fullCloseDump(t, fixture.database)) {
 			t.Fatalf("the clone of %s differs from the live fill's database dump", name)
