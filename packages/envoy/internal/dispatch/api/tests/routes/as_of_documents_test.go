@@ -407,7 +407,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 // which reads the issue's other document too.
 func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations(t, "asks")}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]

@@ -864,7 +864,8 @@ const deliveredPosts = apitest.DeliveredPosts
 // its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{ForbiddenRelations: slices.Concat(unindexedWriteRelations, postWriteRelations)}
+	postTables := []string{"comments", "messages", "comment_deliveries", "events"}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations(t, postTables...)}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
@@ -899,14 +900,52 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			apitest.RunCutBulk(t, database, "write the posts of another agent", unindexedWrites([]string{"comments", "messages", "comment_deliveries", "events"},
+			apitest.RunCutBulk(t, database, "write the posts of another agent", unindexedWrites(postTables,
 				apitest.CutBulkStatement{Text: deliveredPosts, Arguments: []any{other, added, from, "another-agent", true}}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
 	}
+	var triggerNames []string
+	for _, table := range postTables {
+		for _, trigger := range unindexedWriteTriggers[table] {
+			triggerNames = append(triggerNames, table+"."+trigger.name)
+		}
+	}
+	triggerModes := func() map[string]string {
+		t.Helper()
+		var modes map[string]string
+		var missingRelations []string
+		err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(jsonb_object_agg(c.relname || '.' || t.tgname, t.tgenabled::text), '{}'::jsonb),
+			       array(select name from unnest($2::text[]) as supplied(name)
+			              where to_regclass('public.' || quote_ident(name)) is null)
+			from pg_trigger t
+			join pg_class c on c.oid = t.tgrelid
+			join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname = 'public' and (c.relname || '.' || t.tgname) = any($1::text[])`,
+			triggerNames, recorder.ForbiddenRelations).Scan(&modes, &missingRelations)
+		if err != nil {
+			t.Fatalf("read the modes of the post triggers: %v", err)
+		}
+		if len(modes) == 0 || len(modes) != len(triggerNames) || len(missingRelations) != 0 {
+			t.Fatalf("read %d of %d post trigger modes, with missing write relations %v", len(modes), len(triggerNames), missingRelations)
+		}
+		return modes
+	}
+	beforeModes := triggerModes()
 	lengthen()
+	afterModes := triggerModes()
+	var modeChanges []string
+	for _, name := range slices.Sorted(maps.Keys(beforeModes)) {
+		if afterModes[name] != beforeModes[name] {
+			modeChanges = append(modeChanges, fmt.Sprintf("%s %s to %s", name, beforeModes[name], afterModes[name]))
+		}
+	}
+	if len(modeChanges) != 0 {
+		t.Fatalf("the posts write changed trigger modes: %s", strings.Join(modeChanges, ", "))
+	}
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
@@ -925,7 +964,7 @@ const askedQuestions = apitest.AskedQuestions
 // as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations(t, "asks")}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
@@ -1038,21 +1077,66 @@ const askedOnEachIssue = `
 		false, at, at
 	from ask`
 
-var unindexedWriteRelations = []string{"search_items_queue", "search_term_queue", "user_threads", "meaning_vectors_owner_repairs"}
+type unindexedWriteTrigger struct {
+	name   string
+	writes []string
+	always bool
+}
 
-// postWriteRelations are the relations that the triggers unindexedWriteTriggers adds for the posts
-// alone write: the comment lists' marks and watermarks, the blocks and references a post owes, and
-// the sessions of an issue.
-var postWriteRelations = []string{"comment_list_marks", "comment_watermarks", "comment_block_state", "message_block_state", "refs_forms_owed", "refs_grammar_owed", "issue_sessions"}
+var unindexedWriteTriggers = map[string][]unindexedWriteTrigger{
+	"asks": {
+		{name: "asks_search_items_queue", writes: []string{"search_items_queue"}},
+		{name: "asks_search_term_queue", writes: []string{"search_term_queue"}},
+		{name: "meaning_vectors_ask_insert", writes: []string{"meaning_vectors_owner_repairs"}},
+		{name: "user_threads_ask", writes: []string{"user_threads"}},
+	},
+	"comments": {
+		{name: "comments_search_items_queue", writes: []string{"search_items_queue"}},
+		{name: "comments_search_term_queue", writes: []string{"search_term_queue"}},
+		{name: "meaning_vectors_comment_insert", writes: []string{"meaning_vectors_owner_repairs"}},
+		{name: "user_threads_comment", writes: []string{"user_threads"}},
+		{name: "comments_item_blocks_owed", writes: []string{"comment_block_state"}},
+		{name: "comments_refs_forms_owed_insert", writes: []string{"refs_forms_owed"}},
+		{name: "comments_refs_grammar_owed_insert", writes: []string{"refs_grammar_owed"}},
+		{name: "comments_scope_marks", writes: []string{"comment_list_marks", "comment_watermarks"}, always: true},
+		{name: "comments_watermark", writes: []string{"comment_list_marks", "comment_watermarks"}, always: true},
+	},
+	"messages": {
+		{name: "messages_search_items_queue", writes: []string{"search_items_queue"}},
+		{name: "messages_search_term_queue", writes: []string{"search_term_queue"}},
+		{name: "meaning_vectors_message_insert", writes: []string{"meaning_vectors_owner_repairs"}},
+		{name: "user_threads_message", writes: []string{"user_threads"}},
+		{name: "messages_item_blocks_owed", writes: []string{"message_block_state"}},
+		{name: "messages_refs_forms_owed", writes: []string{"refs_forms_owed"}},
+		{name: "messages_refs_grammar_owed", writes: []string{"refs_grammar_owed"}},
+		{name: "messages_scope_marks", writes: []string{"comment_list_marks", "comment_watermarks"}, always: true},
+	},
+	"comment_deliveries": {
+		{name: "comment_deliveries_watermark", writes: []string{"comment_list_marks", "comment_watermarks"}, always: true},
+	},
+	"events": {
+		{name: "events_issue_sessions_inserted", writes: []string{"issue_sessions"}},
+	},
+}
 
-var unindexedWriteTriggers = map[string][]string{
-	"asks": {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
-	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment",
-		"comments_item_blocks_owed", "comments_refs_forms_owed_insert", "comments_refs_grammar_owed_insert", "comments_scope_marks", "comments_watermark"},
-	"messages": {"messages_search_items_queue", "messages_search_term_queue", "meaning_vectors_message_insert", "user_threads_message",
-		"messages_item_blocks_owed", "messages_refs_forms_owed", "messages_refs_grammar_owed", "messages_scope_marks"},
-	"comment_deliveries": {"comment_deliveries_watermark"},
-	"events":             {"events_issue_sessions_inserted"},
+func unindexedWriteRelations(t *testing.T, tables ...string) []string {
+	t.Helper()
+	relations := map[string]bool{}
+	for _, table := range tables {
+		triggers := unindexedWriteTriggers[table]
+		if len(triggers) == 0 {
+			t.Fatalf("no unindexed write triggers are listed for %s", table)
+		}
+		for _, trigger := range triggers {
+			if len(trigger.writes) == 0 {
+				t.Fatalf("no write relations are listed for trigger %s.%s", table, trigger.name)
+			}
+			for _, written := range trigger.writes {
+				relations[written] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(relations))
 }
 
 // unindexedWrites runs writes, a lengthen's rows that no read is built from, between turning
@@ -1063,7 +1147,11 @@ func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apit
 		for _, table := range tables {
 			var clauses []string
 			for _, trigger := range unindexedWriteTriggers[table] {
-				clauses = append(clauses, how+" trigger "+trigger)
+				command := how
+				if how == "enable" && trigger.always {
+					command = "enable always"
+				}
+				clauses = append(clauses, command+" trigger "+trigger.name)
 			}
 			statements = append(statements, apitest.CutBulkStatement{Text: "alter table " + table + " " + strings.Join(clauses, ", ")})
 		}
