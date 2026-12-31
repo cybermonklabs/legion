@@ -210,10 +210,7 @@ func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
 		r.viewAs(ana, "write").prompt("m-2", "Go on.")
 		pass(time.Minute)
 		r.dies()
-		lines := r.view("watch").messages()
-		note := `"": The stop ended your background subagent One` + stopped
-		if len(lines) != 3 || !strings.HasPrefix(lines[1], note) || lines[2] != message("m-2", "Go on.", ana, went) {
-			t.Errorf("after the restart the messages are %q, want the note without a writer and then the message by ana", lines)
-		}
+		wantLines(t, r.view("watch").messages()[1:],
+			message("job:One", "The stop ended your background subagent One"+stopped, "legion", went), message("m-2", "Go on.", ana, went))
 	})
 }

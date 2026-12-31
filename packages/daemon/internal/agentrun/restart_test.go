@@ -789,6 +789,7 @@ func TestMessageWaitsWhileTheConversationCannotBeRead(t *testing.T) {
 				r, turn := diedInTheTurnOfM1(t, finish)
 				wrotePrompt(t, r, turn, "Do it.")
 				var fails atomic.Bool
+				fails.Store(true)
 				r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &fails} }
 				r.launch()
 				if !during {
@@ -799,7 +800,6 @@ func TestMessageWaitsWhileTheConversationCannotBeRead(t *testing.T) {
 				if running := r.running() != ""; running != during {
 					t.Fatalf("another turn runs: %t, want %t", running, during)
 				}
-				fails.Store(true)
 				if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
 					t.Fatalf("nobody can say whether the conversation shows m1, and it got the answer %+v", answer)
 				}

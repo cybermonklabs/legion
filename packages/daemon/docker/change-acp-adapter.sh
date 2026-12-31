@@ -4,11 +4,11 @@
 # is not the one that this script knows.
 set -eu
 change() { # <file> <old text> <new text>
-	awk -v old="$2" -v new="$3" '
-		{ while (i = index($0, old)) { printf "%s", substr($0, 1, i - 1) new; $0 = substr($0, i + length(old)); n++ } print }
-		END { if (n != 1) { print "change-acp-adapter: this text is there " n + 0 " times, not once: " old >"/dev/stderr"; exit 1 } }' "$1" >"$1.new"
-	cat "$1.new" >"$1" # not mv: the file stays executable
-	rm "$1.new"
+    awk -v old="$2" -v new="$3" '
+        { while (i = index($0, old)) { printf "%s", substr($0, 1, i - 1) new; $0 = substr($0, i + length(old)); n++ } print }
+        END { if (n != 1) { print "change-acp-adapter: this text is there " n + 0 " times, not once: " old >"/dev/stderr"; exit 1 } }' "$1" >"$1.new"
+    cat "$1.new" >"$1" # not mv: the file stays executable
+    rm "$1.new"
 }
 # The program saves a message under the ID that the launcher gives in _meta, and the answer to initialize says so.
 key='"dev.theorem.legion/messageId"'
@@ -16,16 +16,16 @@ id="params._meta?.[$key]"
 claude=$1/node_modules/@agentclientprotocol/claude-agent-acp/dist/v1/acp-agent.js
 codex=$1/node_modules/@agentclientprotocol/codex-acp/dist/index.js
 if [ -f "$claude" ]; then
-	change "$claude" 'const promptUuid = randomUUID()' "const promptUuid = $id ?? randomUUID()"
-	change "$claude" 'const steeredUuid = randomUUID()' "const steeredUuid = $id ?? randomUUID()"
-	change "$claude" 'sessionRead: subagentForm(' "$key: true, sessionRead: subagentForm("
+    change "$claude" 'const promptUuid = randomUUID()' "const promptUuid = $id ?? randomUUID()"
+    change "$claude" 'const steeredUuid = randomUUID()' "const steeredUuid = $id ?? randomUUID()"
+    change "$claude" 'sessionRead: subagentForm(' "$key: true, sessionRead: subagentForm("
 elif [ -f "$codex" ]; then
-	change "$codex" 'insertion?.clientUserMessageId,' "insertion?.clientUserMessageId ?? $id,"
-	change "$codex" 'insertion?.messageId ?? randomUUID' "insertion?.messageId ?? $id ?? randomUUID"
-	# The adapter builds the parameters of a steering request anew, and drops each other key of _meta.
-	change "$codex" '_meta: { steering: { idleBehavior } }' '_meta: { ...meta3, steering: { idleBehavior } }'
-	change "$codex" '[SESSION_READ_META_KEY]: sessionReadCapability(),' "$key: true, [SESSION_READ_META_KEY]: sessionReadCapability(),"
+    change "$codex" 'insertion?.clientUserMessageId,' "insertion?.clientUserMessageId ?? $id,"
+    change "$codex" 'insertion?.messageId ?? randomUUID' "insertion?.messageId ?? $id ?? randomUUID"
+    # The adapter builds the parameters of a steering request anew, and drops each other key of _meta.
+    change "$codex" '_meta: { steering: { idleBehavior } }' '_meta: { ...meta3, steering: { idleBehavior } }'
+    change "$codex" '[SESSION_READ_META_KEY]: sessionReadCapability(),' "$key: true, [SESSION_READ_META_KEY]: sessionReadCapability(),"
 else
-	echo "change-acp-adapter: no adapter in $1" >&2
-	exit 1
+    echo "change-acp-adapter: no adapter in $1" >&2
+    exit 1
 fi
