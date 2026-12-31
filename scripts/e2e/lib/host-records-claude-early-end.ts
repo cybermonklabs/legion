@@ -5222,7 +5222,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
   reportsItsSessions(host, own, SLOW_SECONDS);
   const log = join(host.root, "claude-debug.log");
   const linesOfTheServers = (): string[] =>
-    (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).filter((line) => /Server stderr/.test(line) && /already serves|two processes|link to Claude Code|links? /.test(line)).map((line) => line.slice(0, 300));
+    [...(existsSync(log) ? readFileSync(log, "utf8") : "").matchAll(/envoy-channel: [^\n]*?(?:already serves|two processes|link to)[^\n]{0,200}/g)].map(([line]) => String(line));
   if (registry !== undefined) {
     hasThePluginFromAMarketplace(scenarios, host, registry, false);
     registry.release(OLDER, scenarios.rig.plugin, false);
@@ -5235,17 +5235,25 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
     const servers = [{ afterMs: 0, now: serversNow() }];
     registry.release(NEWER, scenarios.rig.plugin, false);
     const commands = [await inAnotherTerminal(scenarios, host, ["marketplace", "update", MARKET]), await inAnotherTerminal(scenarios, host, ["update", INSTALLED])];
-    const typedAt = Date.now();
+    const linesBefore = linesOfTheServers().length;
     await host.prompt("/reload-plugins");
+    const typedAt = Date.now();
+    let lookedAt = typedAt;
+    let longestGapMs = 0;
     for (const end = typedAt + 20_000; Date.now() < end; await Bun.sleep(20)) {
       const now = serversNow();
+      longestGapMs = Math.max(longestGapMs, Date.now() - lookedAt);
+      lookedAt = Date.now();
       if (JSON.stringify(now) !== JSON.stringify(servers.at(-1)!.now)) servers.push({ afterMs: Date.now() - typedAt, now });
     }
-    const update = { commands, servers, log: linesOfTheServers(), hasOverlap: servers.some(({ now }) => now.length > 1) };
+    const lines = linesOfTheServers().slice(linesBefore);
+    // Two servers at one time are no sign of a second terminal to the product. Only its own line tells that it noted one.
+    const update = { commands, servers, longestGapMs, log: lines, hasOverlap: servers.some(({ now }) => now.length > 1), hasNoted: lines.some((line) => /already serves|two processes/.test(line)) };
     record(join(dir, "updated-before-a-slow-hook.jsonl"), { at: Date.now(), ...update });
     const last = servers.at(-1)!.now;
     if (last.length !== 1 || !String(last[0]!.script).includes(`/${NEWER}/`)) throw new Refusal(`The newer version's server does not run alone after the update: ${JSON.stringify(update)}`);
     await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
+    await answered(scenarios, host, `after-the-update-${randomUUID()}`);
   }
   const known = new Set([host.id]);
   const socketsAtFirst = serverStandings(host).flatMap(({ listens }) => listens);
@@ -5323,13 +5331,24 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
     };
     const sent: { name: string; words: string; at: number }[] = [];
     const ids = new Map<string, string>();
-    const onScreenAt = new Map<string, number>();
+    const takes = new Map<string, number[]>();
+    // A message can stand in Claude Code's queue, go away with the screen of the old conversation, or stand cut, so each change is kept with its screen.
+    const looksOf = new Map<string, { at: number; stands: "whole" | "begun" | "no" }[]>();
+    const standsOn = (screen: string, words: string): "whole" | "begun" | "no" => (screen.includes(words) ? "whole" : screen.includes(words.slice(0, -37)) ? "begun" : "no");
     const looking = (async (): Promise<void> => {
       for (; !isOver; await Bun.sleep(300)) {
-        const open = sent.filter(({ words }) => !onScreenAt.has(words));
-        if (open.length === 0) continue;
-        const screen = unspaced(await host.file("output"));
-        for (const { words } of open) if (screen.includes(words)) onScreenAt.set(words, Date.now());
+        if (sent.length === 0) continue;
+        const shown = await host.file("output").catch(() => "");
+        if (shown === "") continue;
+        const at = Date.now();
+        const screen = unspaced(shown);
+        for (const { name: which, words } of sent) {
+          const looks = looksOf.get(words) ?? [];
+          const stands = standsOn(screen, words);
+          if (stands === (looks.at(-1)?.stands ?? "no")) continue;
+          looksOf.set(words, [...looks, { at, stands }]);
+          writeFileSync(join(own, `screen-${which}-after-${name}-${looks.length + 1}-${stands}.txt`), shown);
+        }
       }
     })();
     void looking.catch(() => undefined);
@@ -5340,7 +5359,10 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
       await relay.publish(session, agent.words);
       await sentByAPerson(relay, { to: session, body: person.words, end: Date.now() + shows }, () => readBy(person.words).length > 0, {
         refused: (reason) => refusals.push(reason),
-        taken: (id) => ids.set(person.name, id),
+        taken: (id) => {
+          ids.set(person.name, id);
+          takes.set(person.words, [...(takes.get(person.words) ?? []), Date.now()]);
+        },
       });
       await soon(() => readBy(agent.words).length > 0, Math.max(0, agent.at + shows - Date.now()));
     };
@@ -5413,7 +5435,8 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
       messages: sent.map(({ name: which, words, at }) => ({
         which,
         sentAfterMs: at - namedAt,
-        onScreenAfterMs: onScreenAt.has(words) ? onScreenAt.get(words)! - at : null,
+        onScreen: (looksOf.get(words) ?? []).map(({ at: seenAt, stands }) => ({ afterMs: seenAt - at, stands })),
+        takenAfterMs: (takes.get(words) ?? []).map((each) => each - at),
         readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
         rows: transcript === "" ? 0 : matching(transcript, session, words).length,
         most: whatTheAgentHad(scenarios, words, asked),
@@ -5498,6 +5521,7 @@ export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isT
   onlyInATerminal(isTerminal);
   if (!["0", "1"].includes(HOOK_UPDATED)) throw new Refusal(`The row does not know this setting: HOST_RECORDS_HOOK_UPDATED=${HOOK_UPDATED}`);
   if (HOOK_UPDATED === "0") return changesWithASlowStartHook(scenarios, dir);
+  if ([HOOK_BESIDE, HOOK_RESTART].includes("1")) throw new Refusal("The updated plugin does not outlive a second start");
   const releases = mkdtempSync(join(tmpdir(), "hr-releases-"));
   const registry = ownRegistry(releases);
   try {
