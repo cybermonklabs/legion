@@ -404,7 +404,7 @@ func (r *liveRig) checkImageProbeCapabilityRefusal() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
 	}
-	opts := r.runtimeOptions(r.streamAddress(), r.ln)
+	opts := r.runtimeOptions(r.streamAddress())
 	env := maps.Clone(r.pod.Env)
 	if env == nil {
 		env = map[string]string{}
@@ -449,7 +449,7 @@ func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 	} else if !strings.Contains(err.Error(), "(NotFound)") {
 		return err
 	}
-	opts := r.runtimeOptions(r.streamAddress(), r.ln)
+	opts := r.runtimeOptions(r.streamAddress())
 	opts.Pod.Volumes = append(slices.Clone(r.pod.Volumes), corev1.Volume{Name: "operator-missing", VolumeSource: corev1.VolumeSource{
 		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: missing}},
 	}})

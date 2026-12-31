@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -103,7 +102,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
 	return cmd
 }
 
@@ -173,32 +172,6 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if err := launcher.VolumeTrimDelete(cover(), *microVM, os.Stdin, stdout); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return 0
-	})
-	return cmd
-}
-
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
-
-func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
-	stderr = redact.Writer(stderr)
-	cmd := &cobra.Command{
-		Use:    strings.TrimPrefix(workspaceReadUsage, "usage: legion launcher "),
-		Short:  "the launcher's read of the issue's workspace, in a namespace of its own (the launcher runs it, never a person)",
-		Hidden: true,
-		Args:   clicmd.NoArguments,
-	}
-	cover := launcher.RoleCoverFlags(cmd.Flags())
-	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
-	issue := cmd.Flags().String("issue", "", "the issue whose tasks' working copies, beside its workspace, the read records first")
-	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
-	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
-	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
-	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

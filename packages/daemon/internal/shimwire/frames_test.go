@@ -506,6 +506,23 @@ func TestTheRetiredUnpushedFramesDecodeAsUnknownFrames(t *testing.T) {
 	}
 }
 
+func TestTheRetiredWorkspaceWorkFramesDecodeAsUnknownFrames(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{
+		`{"type":"workspace-work","id":"read-1","issue":"ACME-945","timeoutMs":30000,"allHeads":true,"mergedHeads":["` + strings.Repeat("a", 40) + `"]}`,
+		`{"type":"workspace-work-result","id":"read-1","ok":true,"head":"` + strings.Repeat("b", 40) + `","changed":true,"count":0}`,
+	} {
+		frame, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
+		}
+		raw, ok := frame.(Raw)
+		if !ok || string(raw.JSON) != line {
+			t.Errorf("Decode(%s) = %#v, want the line kept verbatim as a frame this package does not model", line, frame)
+		}
+	}
+}
+
 func TestAVolumeReportOverAListCapIsRefused(t *testing.T) {
 	at := LauncherVolumeReport{
 		Trimmer: "trim-9f3c", Episode: 1, RaisedBy: VolumeEpisodeFirst,
@@ -1039,15 +1056,15 @@ func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing
 	const opening = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"`
 	bare := LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
 	earlier := bare
-	earlier.ResumesBySession, earlier.ReadsWorkspace, earlier.CredentialWait = true, true, true
+	earlier.ResumesBySession, earlier.CredentialWait = true, true
 	this := earlier
 	this.ActsAfterGiveUp = true
 	for _, tc := range []struct {
 		hello LauncherHello
 		line  string
 	}{
-		{this, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true,"actsAfterGiveUp":true}`},
-		{earlier, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true}`},
+		{this, opening + `,"resumesBySession":true,"credentialWait":true,"actsAfterGiveUp":true}`},
+		{earlier, opening + `,"resumesBySession":true,"credentialWait":true}`},
 		{bare, opening + `}`},
 	} {
 		line, err := json.Marshal(tc.hello)
@@ -1064,6 +1081,14 @@ func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing
 		if !reflect.DeepEqual(decoded, tc.hello) {
 			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.hello)
 		}
+	}
+	older := opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true}`
+	decoded, err := Decode([]byte(older))
+	if err != nil {
+		t.Fatalf("Decode(%s): %v", older, err)
+	}
+	if !reflect.DeepEqual(decoded, earlier) {
+		t.Fatalf("Decode(%s) = %#v, want %#v: an older launcher's hello still says it reads a workspace, and this end reads the rest of it", older, decoded, earlier)
 	}
 }
 

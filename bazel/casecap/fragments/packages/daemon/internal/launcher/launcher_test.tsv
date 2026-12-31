@@ -25,7 +25,6 @@
 ["TestADeletersReplyAtItsBoundIsKeptWholeAndOneByteMoreIsCut"]	300
 ["TestADeletersReplyIsKeptToItsBoundAndTheNextReplyIsReadWhole"]	300
 ["TestADroppedConnectionLeavesTheSettingsInForceAndHoldsTheReport"]	300
-["TestAFallbackReadPreservesEditsAndPrivateRevsets"]	300
 ["TestAFifoWhereACacheRootBelongsIsSkippedAndDoesNotBlockTheSweep"]	300
 ["TestAFileBesideTheDirectoriesOfAChildIsASizeOfItsOwn"]	300
 ["TestAFileExactlyAnHourOrADayOldIsNotOverItAndOneASecondOlderIs"]	300
@@ -56,7 +55,6 @@
 ["TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone"]	300
 ["TestAMicroVMLauncherSendsItsKillReportsOnKernelKillsAndAGVisorLauncherOnGuardSettings"]	300
 ["TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted"]	300
-["TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted"]	300
 ["TestAMicroVMRoleCannotReachAnotherRolesOrTheLaunchersProcessesThroughProc"]	300
 ["TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole"]	300
 ["TestAMicroVMRoleInitRunByHandStartsNothing"]	300
@@ -170,7 +168,6 @@
 ["TestAStartAfterTheContainersStopIsRefused"]	300
 ["TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential"]	300
 ["TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential"]	300
-["TestAStopEndsTheWaitOfItsGenerationsStartPastAWorkspaceReadBetweenThem"]	300
 ["TestAStopInAnEntrysPreDeleteReReadEndsTheSweepWithTheEntryWhole"]	300
 ["TestAStopOfAReapedGenerationSignalsNothing"]	300
 ["TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning"]	300
@@ -221,11 +218,9 @@
 ["TestAWalkAnHourOldIsMadeAgainAndOneASecondYoungerIsNot"]	300
 ["TestAWalkThatMetARefusedReadSaysWhereAndNotThatItEndedEarly"]	300
 ["TestAWalkThatWasCutSaysSoWithWhatItDidNotReach"]	300
-["TestAWorkspaceReadRunsNoProgramThatReachesTheAdminSocket"]	300
 ["TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRoleForm"]	300
 ["TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent"]	300
 ["TestAZombieOfThePodIsNoRefusal"]	300
-["TestAdminSignerHelper"]	300
 ["TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedAtASizeItsDepthDoesNotSet"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedWithTheRoleChosenNameQuoted"]	300
@@ -424,7 +419,6 @@
 ["TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps"]	300
 ["TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess"]	300
 ["TestTheClockCheckKnowsAClockOfThisWatchmanFromAnEarlierOnes"]	300
-["TestTheContainedWorkspaceReadLeavesOutTheMergedHeads"]	300
 ["TestTheContainersLogKeepsEveryLineWholeAcrossGenerations"]	300
 ["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300
 ["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]	300
@@ -466,15 +460,11 @@
 ["TestTheKindGuardReadsEveryEntryWithLstat"]	300
 ["TestTheLauncherHelloSaysItResumesBySession"]	300
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
-["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300
-["TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink"]	300
-["TestTheLauncherReadsTheWorkspaceItRunsIn"]	300
 ["TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking"]	300
 ["TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory"]	300
 ["TestTheLaunchersFirstPassKeepsEveryLockWhileAGitItCannotReadRuns"]	300
 ["TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout"]	300
 ["TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck"]	300
-["TestTheLaunchersWorkspaceReadReachesNoLauncherToken"]	300
 ["TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts"]	300
 ["TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches"]	300
 ["TestTheLeakCheckInstallSurvivesPID1sReaper"]	300
@@ -489,7 +479,6 @@
 ["TestThePodsTrimmerSweepsAgainWhenTheSettingsComeBack"]	300
 ["TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre"]	300
 ["TestTheProtectedPathsAndTheReclaimableRootsNestOnlyAsExceptions"]	300
-["TestTheReadsOutputIsKeptOnlyUpToTheAnswersLimit"]	300
 ["TestTheReaperLeavesTheSweepsDeleterToItsOwnWait"]	300
 ["TestTheReaperSparesEveryManagersGenerationAndReapsTheRest"]	300
 ["TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace"]	300
@@ -572,6 +561,4 @@
 ["TestVolumeTrimDeleteHelper"]	300
 ["TestVolumeTrimHandleHelper"]	300
 ["TestWatchmanHelper"]	300
-["TestWorkspaceReadAdminHelper"]	300
-["TestWorkspaceReadHelper"]	300
 ["TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt"]	300

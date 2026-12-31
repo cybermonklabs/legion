@@ -82,10 +82,10 @@ func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 				}
 				return strings.TrimSpace(string(out)), nil
 			}
-			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
+			if err := snapshotTaskCopies(runIn, jj, next.Dir, "WIDGETS-42"); err != nil {
 				t.Fatal(err)
 			}
-			_, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
+			_, changed, work, err := readWorkOf(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
