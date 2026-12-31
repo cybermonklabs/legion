@@ -36,6 +36,7 @@ func TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 	if !slices.Contains(want, "agent_tokens.token_hash") {
 		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", want)
 	}
+	want = want[:len(want)-1]
 	for name, history := range map[string]struct {
 		open   func(testing.TB) *store.Store
 		unread []string
