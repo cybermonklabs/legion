@@ -499,6 +499,7 @@ go_library(
         "mix_request.go",
         "mix_routes.go",
         "mix_schedule.go",
+        "mix_target_check.go",
         "mix_target_pool.go",
         "mix_targets.go",
         "mix_topup.go",
@@ -2829,6 +2830,7 @@ go_test(
 # gazelle:exclude mix_search_input_test.go
 # gazelle:exclude mix_search_test.go
 # gazelle:exclude mix_targets_test.go
+# gazelle:exclude mix_target_check_test.go
 # gazelle:exclude mix_target_identity_test.go
 # gazelle:exclude mix_topup_test.go
 # gazelle:exclude mix_trees_test.go
@@ -2900,6 +2902,7 @@ go_test(
         "mix_replay_test.go",
         "mix_search_input_test.go",
         "mix_search_test.go",
+        "mix_target_check_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
         "mix_topup_test.go",
