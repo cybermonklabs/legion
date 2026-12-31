@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -463,9 +464,11 @@ func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	launches := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, repository: rig.w.issueLaunchRepository}
-	spec, err := launches.SpawnSpec(ctx, rig.machine.Claim())
+	implementer := supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer), Project: "legion", Tree: rig.issue.Tree, Issue: key,
+		Role: claim.RoleImplementer, Generation: 2}
+	spec, err := launches.SpawnSpec(ctx, implementer)
 	if err != nil {
-		t.Fatalf("build a launch of %s in its retained Sandbox: %v", rig.token, err)
+		t.Fatalf("build a launch of %s in its retained Sandbox: %v", implementer.Token, err)
 	}
 	if spec.Repository.String() != renameFrom {
 		t.Errorf("the launch works %s, want %s, the name its kept checkout is under", spec.Repository, renameFrom)
