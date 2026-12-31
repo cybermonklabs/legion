@@ -69,7 +69,7 @@ class AlpineToolsMirrorTest(unittest.TestCase):
             root = Path(temporary)
             source = root / 'download.sh'
             source.write_text('curl https://example.org/tool.zip\n'
-                              'curl https://dl-cdn.' 'alpinelinux.org/alpine/v3.22/main/arm/tool.apk\n'
+                              'curl https://dl-cdn.' 'alpinelinux.org/' 'alpine/v3.22/main/arm/tool.apk\n'
                               'curl https://mirror.example/' 'alpine/v3.22/main/arm/other.apk\n')
             stderr = io.StringIO()
             with patch.object(mirror.subprocess, 'check_output', return_value=b'download.sh\0'), redirect_stderr(stderr):
