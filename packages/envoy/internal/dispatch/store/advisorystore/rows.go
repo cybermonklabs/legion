@@ -318,8 +318,8 @@ const (
 	repositoryDefaultBranchSQL    = `select pg_advisory_xact_lock(` + repositoryDefaultBranchKey + `)
 		from (values ($1::text)) named(repo)`
 	repositoryHeadWritesShared = `
-		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
-		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`
+		select pg_advisory_xact_lock_shared(key)
+		from (select distinct ` + repositoryDefaultBranchKey + ` as key from unnest($1::text[]) named(repo) order by key offset 0) locked`
 )
 
 const (
@@ -638,11 +638,10 @@ var (
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:          "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
-		ChanceMeeting:   chance64,
-		KeyCapturedAt:   "993265ea",
-		Statements:      []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
-		takesKeysByText: true,
+		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
