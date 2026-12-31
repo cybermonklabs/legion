@@ -1045,10 +1045,10 @@ func heldUntilRemovedAhead(before, served []contractShape, entry numberedFixture
 	}
 	if !committed {
 		for _, answer := range slices.Sorted(maps.Keys(firstAnswerChange)) {
-			held := func(record contractShape) bool { return record.Answer == answer }
-			if firstAnswerChange[answer] == changeRemove && (slices.ContainsFunc(before, held) || slices.ContainsFunc(served, held)) {
-				return nil, fmt.Errorf("entry %s has no committed fixture, so what it changed of the %s answer, which a later entry retires, is not known: restore its committed fixture and write it again with -update-entry=<id>",
-					entry.name, answer)
+			if firstAnswerChange[answer] == changeRemove {
+				return nil, fmt.Errorf("entry %s has no committed fixture, and a later entry retires the %s answer, so this build cannot tell what %s changed of that answer: "+
+					"restore its committed fixture if it had one and write it again with -update-entry=<id>, or give a new entry an id after every entry with a fixture (scripts/daemon-contract-entry.sh)",
+					entry.name, answer, entry.name)
 			}
 		}
 	}

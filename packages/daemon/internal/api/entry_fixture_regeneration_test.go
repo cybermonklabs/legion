@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,6 +32,15 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 	if len(entries) == 0 || len(entries) < committed {
 		t.Fatalf("this build registers %d entries and %s commits %d fixtures: the sweep writes every committed fixture again", len(entries), packageEntryFixtures, committed)
 	}
+	var missing []string
+	for _, entry := range entries {
+		if _, err := os.Stat(entryFixturePath(packageEntryFixtures, entry)); err != nil {
+			missing = append(missing, err.Error())
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("the sweep writes each entry's fixture from the committed fixtures, and %d are missing: %s. Write them with `go test ./internal/api -update`", len(missing), strings.Join(missing, "; "))
+	}
 	served, walked, base := servedShapes(t), walkedRequests(t), lastNumberedRecords(t)
 	var ran, compared atomic.Int64
 	t.Cleanup(func() {
@@ -40,7 +50,7 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 			t.Errorf("the sweep ran the subtest of none of the %d entries", len(entries))
 		case got != want:
 			t.Errorf("the sweep compared the fixtures of %d of the %d entries whose subtests ran", got, want)
-		case !subtestsFiltered() && got != int64(committed):
+		case !subtestsFiltered(t.Name()) && got != int64(committed):
 			t.Errorf("the sweep compared %d fixtures with no subtest filter, and %s commits %d", got, packageEntryFixtures, committed)
 		}
 	})
@@ -82,13 +92,81 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 	}
 }
 
-func subtestsFiltered() bool {
+func subtestsFiltered(test string) bool {
 	for _, name := range []string{"test.run", "test.skip"} {
-		if pattern := flag.Lookup(name); pattern != nil && strings.Contains(pattern.Value.String(), "/") {
+		if pattern := flag.Lookup(name); pattern != nil && filtersSubtestsOf(pattern.Value.String(), test) {
 			return true
 		}
 	}
 	return false
+}
+
+func filtersSubtestsOf(pattern, test string) bool {
+	filters := func(levels []string) bool {
+		if len(levels) < 2 {
+			return false
+		}
+		matched, err := regexp.MatchString(levels[0], test)
+		return err != nil || matched
+	}
+	var levels []string
+	brackets, parens := 0, 0
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '[':
+			brackets++
+		case ']':
+			brackets = max(brackets-1, 0)
+		case '(':
+			if brackets == 0 {
+				parens++
+			}
+		case ')':
+			if brackets == 0 {
+				parens--
+			}
+		case '\\':
+			i++
+		case '/', '|':
+			if brackets != 0 || parens != 0 {
+				continue
+			}
+			levels = append(levels, pattern[:i])
+			if pattern[i] == '|' {
+				if filters(levels) {
+					return true
+				}
+				levels = nil
+			}
+			pattern, i = pattern[i+1:], -1
+		}
+	}
+	return filters(append(levels, pattern))
+}
+
+func TestTheSweepCountsEveryFixtureUnlessAPatternFiltersItsSubtests(t *testing.T) {
+	t.Parallel()
+	const sweep = "TestEveryEntryRegeneratesItsCommittedFixture"
+	tests := []struct {
+		pattern string
+		filters bool
+	}{
+		{pattern: "", filters: false},
+		{pattern: "^(TestA|" + sweep + ")$", filters: false},
+		{pattern: "TestOther/case", filters: false},
+		{pattern: "^(TestOther|TestAlsoOther)$/case", filters: false},
+		{pattern: "[/|]x/case", filters: false},
+		{pattern: `Test\/Other/case`, filters: false},
+		{pattern: "TestOther/case|" + sweep, filters: false},
+		{pattern: sweep + "/20261220155657", filters: true},
+		{pattern: "^(TestOther|" + sweep + ")$/20261220155657", filters: true},
+		{pattern: "TestOther|" + sweep + "/20261220155657", filters: true},
+	}
+	for _, tt := range tests {
+		if got := filtersSubtestsOf(tt.pattern, sweep); got != tt.filters {
+			t.Errorf("filtersSubtestsOf(%q) = %v, want %v", tt.pattern, got, tt.filters)
+		}
+	}
 }
 
 func TestHistoricalFixtureKeepsChangesBeforeAnAnswerIsRetired(t *testing.T) {
@@ -308,8 +386,9 @@ func TestHistoricalFixtureKeepsChangesBeforeAnAnswerIsRetired(t *testing.T) {
 		}
 		delete(served, shapeKey{contract: entries[0].Number, answer: retired})
 		err = writeEntryFixtures(t, from, t.TempDir(), entries, registered, base, served, nil, requests, writes)
-		if err == nil || !strings.Contains(err.Error(), string(retired)) {
-			t.Fatalf("writing the earlier fixture with the retirement committed and no shape served = %v, want an error naming %s", err, retired)
+		earlier := fmt.Sprintf("%d_%s", entries[0].ID, entries[0].Slug)
+		if err == nil || !strings.Contains(err.Error(), earlier+" has no committed fixture") || !strings.Contains(err.Error(), string(retired)) {
+			t.Fatalf("writing the earlier fixture with the retirement committed and no shape served = %v, want an error that %s has no committed fixture, naming %s", err, earlier, retired)
 		}
 	})
 	t.Run("An entry without its committed fixture does not guess a retired answer's shape", func(t *testing.T) {
