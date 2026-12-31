@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
@@ -161,7 +162,16 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamCo
 
 func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t *testing.T) {
 	t.Parallel()
+	caseStart := time.Now()
+	started := caseStart
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("outbox-handoff phase=%q elapsed=%v total=%v at=%s",
+			name, now.Sub(started), now.Sub(caseStart), now.UTC().Format(time.RFC3339Nano))
+		started = now
+	}
 	builds := newTwoBuilds(t)
+	phase("shared build templates and case database and NATS")
 	dispatchSlots.reserve(t, 2)
 	conn := testnats.Connect(t, builds.nats)
 	defer conn.Close()
@@ -169,23 +179,32 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("process slot and stream connection")
 	previous := builds.startPrevious(t, nil)
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
+	phase("previous starts and takes outbox hold")
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "ROLL")
 	previous.createProject(t, project, "The outbox across a roll")
 	issue, _ := previous.createIssueIn(t, project, "Across the roll", "")
 	waitForEveryEventPublished(t, builds.database)
+	phase("current starts and initial fixture publishes")
 
 	sentByPrevious := sendKilledBeforeMark(t, builds, js, current, previous, issue, "Sent by the previous build.")
+	phase("previous sends and dies before marking")
 	current.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByPrevious)
+	phase("current takes over and stores previous event once")
 
 	previous = builds.startPrevious(t, nil)
+	phase("previous restarts")
 	sentByCurrent := sendKilledBeforeMark(t, builds, js, previous, current, issue, "Sent by this tree's build.")
+	phase("current sends and dies before marking")
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByCurrent)
+	phase("previous takes over and stores current event once")
 	stop(t, previous)
+	phase("final process stops")
 }

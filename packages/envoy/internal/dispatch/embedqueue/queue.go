@@ -44,6 +44,7 @@ type Deps struct {
 	coverageParked func(awaitingAnswer bool)
 	scanWaiting    func(at time.Time, ok bool)
 	pace           *embed.RateLimitedEmbedder
+	traceDrain     bool
 }
 
 func (d Deps) clock() clock.Clock {
@@ -88,8 +89,23 @@ func (d Deps) embedDocuments(ctx context.Context, texts []string) ([][]float32, 
 	}
 	var vectors [][]float32
 	var err error
+	sleep := d.clock().Sleep
+	if d.traceDrain {
+		start := time.Now()
+		var pacing time.Duration
+		sleep = func(ctx context.Context, delay time.Duration) error {
+			began := time.Now()
+			err := d.clock().Sleep(ctx, delay)
+			pacing += time.Since(began)
+			return err
+		}
+		defer func() {
+			slog.Info("dispatch embedqueue: probe request", "holder", d.Holder, "started", start,
+				"texts", len(texts), "pacing", pacing, "elapsed", time.Since(start), "error", err != nil)
+		}()
+	}
 	if d.pace != nil {
-		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, d.clock().Sleep)
+		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, sleep)
 	} else {
 		vectors, err = embed.Bounded(d.Embedder, callBound, d.clock()).Embed(ctx, texts, embed.InputDocument)
 	}
@@ -244,7 +260,12 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
 			result.throttledGroups = append(result.throttledGroups, groupResult.throttledGroups...)
 			continue
 		}
+		storeStarted := time.Now()
 		committed, permanent, cErr := commitEmbeddings(ctx, deps, group.rows, vectors)
+		if deps.traceDrain {
+			slog.Info("dispatch embedqueue: probe store", "holder", deps.Holder, "started", storeStarted,
+				"rows", len(group.rows), "committed", committed, "elapsed", time.Since(storeStarted), "error", cErr != nil)
+		}
 		if cErr != nil {
 			return bisectResult{err: cErr}
 		}
@@ -393,6 +414,7 @@ func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pen
 }
 
 func reserveTokens(ctx context.Context, deps Deps, tokens, ceilingPerMinute int) {
+	requested := time.Now()
 	var available float64
 	if err := deps.Store.Pool.QueryRow(ctx, `
 		update embeddings_rate_limit
@@ -403,9 +425,16 @@ func reserveTokens(ctx context.Context, deps Deps, tokens, ceilingPerMinute int)
 		slog.Error("dispatch embedqueue: background token-budget reservation failed", "error", err)
 		return
 	}
+	reserved := time.Now()
+	var wait time.Duration
 	if available < 0 {
-		wait := time.Duration(-available / (float64(ceilingPerMinute) / 60.0) * float64(time.Second))
+		wait = time.Duration(-available / (float64(ceilingPerMinute) / 60.0) * float64(time.Second))
 		_ = deps.clock().Sleep(ctx, wait)
+	}
+	if deps.traceDrain {
+		slog.Info("dispatch embedqueue: probe token reservation", "holder", deps.Holder, "started", requested,
+			"tokens", tokens, "available", available, "sql_time", reserved.Sub(requested),
+			"wait_requested", wait, "wait_elapsed", time.Since(reserved))
 	}
 }
 

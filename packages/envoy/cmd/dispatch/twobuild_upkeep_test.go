@@ -283,7 +283,7 @@ func upkeepPhaseClock(t *testing.T) func(string) {
 	return func(phase string) {
 		t.Helper()
 		end := time.Now()
-		t.Logf("upkeep test=%q phase=%q elapsed=%v", t.Name(), phase, end.Sub(start))
+		t.Logf("upkeep test=%q phase=%q elapsed=%v at=%s", t.Name(), phase, end.Sub(start), end.UTC().Format(time.RFC3339Nano))
 		start = end
 	}
 }
@@ -758,18 +758,38 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	stop(t, p)
 	phase("first server stop")
 	env, _ := upkeepModel(t, "")
+	env["DISPATCH_PROBE_EMBED_DRAIN"] = "1"
 	p = startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: env})
 	p.waitHealthy(t)
 	phase("second server start")
 	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
 	phase("first seeded vector")
+	lastPending, lastDue := -1, -1
+	var longestRead time.Duration
 	testwait.Until(t, "the model to finish the seed's other waiting items", func() (withOutput[int], bool) {
-		var pending int
-		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from embedding_queue where not dead`).Scan(&pending))
+		readStart := time.Now()
+		var pending, due, distant int
+		var nextSeconds float64
+		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `
+			select count(*),
+			       count(*) filter (where next_attempt_at <= now()),
+			       count(*) filter (where next_attempt_at > now() + interval '1 minute'),
+			       coalesce(extract(epoch from min(next_attempt_at) - now()), 0)::double precision
+			from embedding_queue where not dead`).Scan(&pending, &due, &distant, &nextSeconds))
+		longestRead = max(longestRead, time.Since(readStart))
+		if pending != lastPending || due != lastDue {
+			t.Logf("upkeep queue test=%q at=%s pending=%d due=%d distant=%d next_s=%.3f read=%v",
+				t.Name(), time.Now().UTC().Format(time.RFC3339Nano), pending, due, distant, nextSeconds, time.Since(readStart))
+			lastPending, lastDue = pending, due
+		}
 		return readWith(pending, p.Output), pending == 0
 	})
 	phase("remaining seeded vectors")
+	t.Logf("upkeep queue test=%q longest_read=%v", t.Name(), longestRead)
+	for _, line := range p.logLines("dispatch embedqueue:") {
+		t.Logf("upkeep worker test=%q %s", t.Name(), line)
+	}
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireUpkeepItemsMatchSource(t, db, headShape)
@@ -1170,12 +1190,17 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 	t.Helper()
 	calls := new(atomic.Int64)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received := time.Now()
 		var request struct {
 			Texts []string `json:"texts"`
 		}
 		if !readModelRequest(t, w, r, &request) {
 			return
 		}
+		defer func() {
+			t.Logf("upkeep model test=%q at=%s texts=%d serve=%v",
+				t.Name(), received.UTC().Format(time.RFC3339Nano), len(request.Texts), time.Since(received))
+		}()
 		w.Header().Set("Content-Type", "application/json")
 		for _, text := range request.Texts {
 			if reject != "" && strings.Contains(text, reject) {

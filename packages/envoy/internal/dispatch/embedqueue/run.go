@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"os"
 	"sync"
 	"time"
 
@@ -35,6 +36,7 @@ func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
 	}
+	deps.traceDrain = os.Getenv("DISPATCH_PROBE_EMBED_DRAIN") == "1"
 	for ctx.Err() == nil {
 		gate, err := upkeep.ReadGate(ctx, deps.Leases)
 		if err == nil && gate.On {
@@ -147,7 +149,14 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 
 const nextPendingDue = `select min(next_attempt_at) from embedding_queue where not dead`
 
-func scanPass(ctx context.Context, deps Deps) time.Time {
+func scanPass(ctx context.Context, deps Deps) (next time.Time) {
+	if deps.traceDrain {
+		start := time.Now()
+		defer func() {
+			slog.Info("dispatch embedqueue: probe scan", "holder", deps.Holder, "started", start,
+				"elapsed", time.Since(start), "next", next)
+		}()
+	}
 	err := scan(ctx, deps)
 	floor := deps.clock().Now().Add(retryInterval)
 	if err != nil {
@@ -190,7 +199,9 @@ func scan(ctx context.Context, deps Deps) error {
 	after := scanStart
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
+			pickStarted := time.Now()
 			ready, err := deps.batchReady(ctx)
+			pickReady := time.Now()
 			var rows []pendingRow
 			var scanned, settled int
 			if err == nil && ready {
@@ -201,11 +212,18 @@ func scan(ctx context.Context, deps Deps) error {
 					after = last
 				}
 			}
+			pickScanned := time.Now()
 			if err == nil {
 				rows, err = withoutHeldOwners(ctx, deps, rows)
 			}
 			if err == nil {
 				rows, settled, err = settleStored(ctx, deps, rows)
+			}
+			if deps.traceDrain {
+				slog.Info("dispatch embedqueue: probe selection", "holder", deps.Holder, "started", pickStarted,
+					"ready", ready, "ready_time", pickReady.Sub(pickStarted), "read_time", pickScanned.Sub(pickReady),
+					"owner_and_settle_time", time.Since(pickScanned), "scanned", scanned, "selected", len(rows),
+					"settled", settled, "error", err != nil)
 			}
 			if err != nil {
 				firstErr, stop = err, true

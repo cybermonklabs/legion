@@ -512,14 +512,26 @@ func corpusFiles(t *testing.T, dir string) []string {
 
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
+	caseStart := time.Now()
+	started := caseStart
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("corpus fixture phase=%q elapsed=%v total=%v", name, now.Sub(started), now.Sub(caseStart))
+		started = now
+	}
 	build := openPreviousBuild(t)
 	previousRecordsRoomState := hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
 	t.Logf("previous build %s records document room state: %t", build.commit, previousRecordsRoomState)
+	phase("previous build and room schema check")
 	builds := newTwoBuildsOf(t, build)
+	phase("combined build database and NATS")
 	dispatchSlots.reserve(t, 2)
+	phase("two process slots")
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
+	phase("previous build starts")
 	builds.startCurrent(t, env)
+	phase("current build starts")
 	sides := builds.documentSides(t)
 	requests := testwait.Context(t)
 	for _, side := range sides {
@@ -534,15 +546,26 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 		projects[index] = uniqueProjectKey(t, "DOC")
 		writer.process.createProject(t, projects[index], "Two builds")
 	}
+	phase("both projects and manifests ready")
 	for index, writer := range sides {
 		reader := sides[1-index]
 		running.Go(func() {
 			t.Run(directions[index]+" corpus", func(t *testing.T) {
+				begin := time.Now()
+				defer func() {
+					end := time.Now()
+					t.Logf("corpus direction=%q start=%v elapsed=%v", directions[index], begin.Sub(caseStart), end.Sub(begin))
+				}()
 				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
 			})
 		})
 		running.Go(func() {
 			t.Run(directions[index], func(t *testing.T) {
+				begin := time.Now()
+				defer func() {
+					end := time.Now()
+					t.Logf("corpus sibling=%q start=%v elapsed=%v", directions[index], begin.Sub(caseStart), end.Sub(begin))
+				}()
 				project := projects[index]
 				t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
 					requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project, previousRecordsRoomState)
@@ -557,11 +580,13 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 		})
 	}
 	running.Wait()
+	phase("both corpus directions and their sibling checks")
 	for index, requireRebuiltEdges := range afterCorpus {
 		if requireRebuiltEdges != nil {
 			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
 		}
 	}
+	phase("reference rebuild checks")
 }
 
 func (m blockManifest) readsLinkedImages() bool {
