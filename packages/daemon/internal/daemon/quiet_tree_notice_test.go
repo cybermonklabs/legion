@@ -1,26 +1,26 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestQuietTreeNoticeAndGoalCheckReachTheirOwnRoles(t *testing.T) {
+// TestAQuietTreeNoticeReachesTheRootsArchitectAndNotTheController publishes the notice of a stopped tree on its
+// root architect's topic, beside the architect's goal check, and nothing on the registered controller's topic: a
+// controller's only automatic messages are its feeds.
+func TestAQuietTreeNoticeReachesTheRootsArchitectAndNotTheController(t *testing.T) {
 	t.Parallel()
 	rig := newGoalTimerRig(t, "", false)
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
@@ -35,6 +35,12 @@ func TestQuietTreeNoticeAndGoalCheckReachTheirOwnRoles(t *testing.T) {
 	rig.advance(goalHour)
 	rig.drain()
 	rig.wantPublications("the original goal timer", goalRootA, due)
+	topic := architectTopic(t, goalRootA)
+	stalled := rig.publisher.stalled()
+	if len(stalled) != 1 || stalled[0].topic != topic || stalled[0].notice.Role != claim.RoleArchitect ||
+		!strings.HasPrefix(stalled[0].notice.Reason, goalRootA+" has stopped.") {
+		t.Fatalf("quiet-tree notices published %+v, want one on %s naming %s", stalled, topic, goalRootA)
+	}
 
 	listener := newControllerRoleListener()
 	listener.answer("ses_controller", notify.StateLive)
@@ -44,31 +50,19 @@ func TestQuietTreeNoticeAndGoalCheckReachTheirOwnRoles(t *testing.T) {
 	if drained, _ := rig.runner.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindControllerNotice}); !drained {
 		t.Fatal("the controller notice queue did not drain")
 	}
-	var stalled []controllerRolePublish
-	for _, published := range listener.publishes() {
-		if published.Payload == nil {
-			continue
-		}
-		var notice record.Notice
-		if err := json.Unmarshal([]byte(*published.Payload), &notice); err != nil {
-			t.Fatalf("decode a controller publication: %v", err)
-		}
-		if notice.Kind == "tree-stalled" {
-			stalled = append(stalled, published)
-		}
+	if published := listener.publishes(); len(published) != 0 {
+		t.Fatalf("the controller's role topic took %+v, want nothing: a stopped tree is its root architect's to hear of", published)
 	}
-	if len(stalled) != 1 || stalled[0].Topic != controllerRoleTopic || stalled[0].DedupeKey == "" ||
-		!strings.Contains(*stalled[0].Payload, goalRootA) {
-		t.Fatalf("quiet-tree notice receipts=%v, want one on %s naming %s after the architect received the goal check", stalled, controllerRoleTopic, goalRootA)
-	}
-	t.Logf("goal timer sent one notice to %s and the listener accepted %q on %s for ses_controller", architectTopic(t, goalRootA), stalled[0].Message, stalled[0].Topic)
+	t.Logf("the quiet-tree notice reached %s and the controller's topic took nothing", topic)
 }
 
-func TestQuietTreeNoticeWithManyPullRequestsReachesTheController(t *testing.T) {
+// TestAQuietTreeNoticeWithManyPullRequestsReachesTheRootsArchitect tells the root's architect of a stopped tree
+// whose pull requests overrun the notice's reason, with no controller registered: the reason keeps the root, the
+// architect's instructions and a count of the details it leaves out, and the publish stays within the budget.
+func TestAQuietTreeNoticeWithManyPullRequestsReachesTheRootsArchitect(t *testing.T) {
 	t.Parallel()
 	const publishBudget = 18 << 10
 	rig := newGoalTimerRig(t, "", false)
-	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	rig.seedStarted(goalRootA)
 	repo := "acme/" + strings.Repeat("w", 95)
 	rig.tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -88,72 +82,27 @@ func TestQuietTreeNoticeWithManyPullRequestsReachesTheController(t *testing.T) {
 	})
 	rig.apply(intake.ControllerTick{})
 	rig.advance(goalHour)
+	rig.drain()
 
-	listener := newControllerRoleListener()
-	listener.answer("ses_controller", notify.StateLive)
-	var publishBytes, refusedBytes atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if len(body) > publishBudget {
-				refusedBytes.Store(int64(len(body)))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				_, _ = w.Write([]byte(`{"error":"bus: the message is too large: publish exceeds the payload budget"}`))
-				return
-			}
-			var publish controllerRolePublish
-			var notice record.Notice
-			if json.Unmarshal(body, &publish) == nil && publish.Payload != nil &&
-				json.Unmarshal([]byte(*publish.Payload), &notice) == nil && notice.Kind == record.TreeStalledNotice {
-				publishBytes.Store(int64(len(body)))
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-		}
-		listener.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	rig.runner.notices = notify.New(server.URL, "")
-	if drained, _ := rig.runner.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindControllerNotice}); !drained {
-		t.Fatal("the controller notice queue did not drain")
+	topic := architectTopic(t, goalRootA)
+	stalled := rig.publisher.stalled()
+	if len(stalled) != 1 || stalled[0].topic != topic || stalled[0].notice.Role != claim.RoleArchitect {
+		t.Fatalf("quiet-tree notices published %+v, want one on %s", stalled, topic)
 	}
-
-	var count int
-	var receipt controllerRolePublish
-	var reason string
-	for _, published := range listener.publishes() {
-		if published.Payload == nil {
-			continue
-		}
-		var notice record.Notice
-		if err := json.Unmarshal([]byte(*published.Payload), &notice); err != nil {
-			t.Fatalf("decode a controller publication: %v", err)
-		}
-		if notice.Kind == record.TreeStalledNotice {
-			count++
-			receipt, reason = published, notice.Reason
-		}
-	}
-	if count != 1 || refusedBytes.Load() != 0 {
-		t.Fatalf("controller accepted %d quiet-tree notices for %s, want one. Last refused publish: %d bytes (budget %d)",
-			count, goalRootA, refusedBytes.Load(), publishBudget)
-	}
-	if receipt.Topic != controllerRoleTopic || receipt.DedupeKey == "" {
-		t.Fatalf("quiet-tree notice topic=%q dedupe key=%q, want %q and a key", receipt.Topic, receipt.DedupeKey, controllerRoleTopic)
-	}
+	reason := stalled[0].notice.Reason
 	if !strings.HasPrefix(reason, goalRootA+" has stopped.") ||
-		!strings.HasSuffix(reason, "Read the tree and decide what it needs. You can ask a role what it waits on. You can park the tree.") {
-		t.Fatal("delivered quiet-tree notice lost the root or the instructions for the controller")
+		!strings.HasSuffix(reason, "Read the tree and decide what it needs. You can ask a role what it waits on.") {
+		t.Fatalf("delivered quiet-tree notice %q lost the root or the instructions for the architect", reason)
 	}
 	if !regexp.MustCompile(`\b[1-9][0-9]* details? omitted\b`).MatchString(reason) {
 		t.Fatal("delivered quiet-tree notice has no positive count of omitted details")
 	}
-	if size := publishBytes.Load(); size < int64(len(reason)) || size > publishBudget {
-		t.Fatalf("listener read %d quiet-tree publish bytes, want at least %d and at most %d", size, len(reason), publishBudget)
+	payload, err := json.Marshal(stalled[0].notice)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("the controller accepted the %d-byte publish request with %d bytes of reason", publishBytes.Load(), len(reason))
+	if len(payload) > publishBudget {
+		t.Fatalf("the quiet-tree notice's payload is %d bytes, want at most %d", len(payload), publishBudget)
+	}
+	t.Logf("the root's architect took a %d-byte quiet-tree notice with %d bytes of reason", len(payload), len(reason))
 }
