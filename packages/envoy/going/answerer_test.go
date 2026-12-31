@@ -224,6 +224,7 @@ type reads struct {
 	named   map[string]going.Hit
 	asked   [][]string
 	fields  map[string]string
+	bodied  []going.Hit
 
 	incomplete bool
 }
@@ -242,6 +243,7 @@ func (r *reads) request(words string, stream *answerStream) going.Request {
 			return going.Found{Hits: r.hits, Incomplete: r.incomplete}, nil
 		},
 		Bodies: func(_ context.Context, hits []going.Hit) (map[string]going.Body, error) {
+			r.bodied = append(r.bodied, hits...)
 			found := make(map[string]going.Body, len(hits))
 			for _, hit := range hits {
 				passage, hasPassage := r.bodies[hit.Key()]
