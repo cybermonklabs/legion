@@ -254,7 +254,8 @@ func (t *classedTx) takeViewer(ctx context.Context, options pgx.TxOptions, insta
 			return fmt.Errorf("store: resolve the transaction viewer: %w", err)
 		}
 	}
-	return observeRequestViewer(ctx, t, beginText(options))
+	_, err := observeRequestViewer(ctx, t, beginText(options))
+	return err
 }
 
 func (t *classedTx) resolveViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {
@@ -292,10 +293,10 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements)
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
-	observation := observeViewedBatch(ctx, queued[0].SQL)
+	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
 	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
 	conn, err := checkedConn(ctx, p.pool)
 	if err != nil {
@@ -306,13 +307,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 		_ = results.Close()
 		return nil, err
 	}
-	for _, observed := range observation {
-		if err := observed.Fn(results); err != nil {
-			_ = results.Close()
-			return nil, err
-		}
-	}
-	return results, nil
+	return readObservation(results)
 }
 
 type viewedStatement interface {
@@ -348,11 +343,7 @@ func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, viewer
 	if err != nil || viewer == nil {
 		return tx, err
 	}
-	if err := observeRequestViewer(ctx, tx, sql); err != nil {
-		rollbackBounded(ctx, tx)
-		return nil, err
-	}
-	return tx, nil
+	return observeRequestViewer(ctx, tx, sql)
 }
 
 func queues(args []any) bool {

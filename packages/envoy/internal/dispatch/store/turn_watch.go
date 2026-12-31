@@ -90,9 +90,11 @@ func watchLocks(q any, owners []Owner) {
 	}
 }
 
-func watchWait(q any, sql string) {
+func watchWaits(q any, queued []*pgx.QueuedQuery) {
 	if watch := watchedTurns.Load(); watch != nil {
-		watch.waits(q, sql)
+		for _, query := range queued {
+			watch.waits(q, query.SQL)
+		}
 	}
 }
 

@@ -644,6 +644,14 @@ const (
 
 type RelatedCandidateForTest = relatedCandidate
 
+func ReadRelatedTermCountsForTest(
+	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	viewer model.Viewer,
+) (int, map[string]int, error) {
+	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	return counts.items, counts.df, err
+}
+
 type RelatedMatchesForTest = relatedMatches
 
 type SearchEmbedCallForTest = searchEmbedCall
@@ -657,7 +665,6 @@ var (
 	DuplicateScoreQueryForTest               = duplicateScoreQuery
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
-	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -668,6 +675,7 @@ var (
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
+	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
