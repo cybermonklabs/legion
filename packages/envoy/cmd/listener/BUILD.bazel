@@ -1204,6 +1204,7 @@ go_test(
         "private_list_age_clocks_test.go",
         "private_list_age_test.go",
         "private_list_outage_test.go",
+        "private_projects_server_written_test.go",
         "private_projects_test.go",
         "private_record_durable_test.go",
         "private_records_hooks_test.go",

@@ -164,6 +164,80 @@ func (s restoredStart) awaitRegistered(t *testing.T) {
 	})
 }
 
+func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusOK)
+	answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartAdmin))
+	answered := time.Now()
+	if answer.status != http.StatusOK {
+		t.Fatalf("the switch answers %d %s, want 200:\n%s", answer.status, answer.body, process.Output.String())
+	}
+	process.requireReadsAsMissing(t, "ONE")
+	_, js := streamCheckBus(t, restored.admin)
+	bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatalf("open the private-projects bucket: %v", err)
+	}
+	key, err := bucket.Get("ONE")
+	if err != nil {
+		t.Fatalf("the switch answered 200, and the bucket holds no key of ONE: %v", err)
+	}
+	if stood := answered.Sub(key.Created()); stood < 3*time.Second {
+		t.Errorf("the switch answered %s after its key was written, want 3s, in which each listener reads it", stood)
+	}
+}
+
+func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
+	t.Parallel()
+	switchTo := func(t *testing.T, process *dispatchProcess) (httpAnswer, time.Duration) {
+		t.Helper()
+		sent := time.Now()
+		answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartOwner))
+		return answer, time.Since(sent)
+	}
+	t.Run("Dispatch runs without NATS", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t)
+		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+		process, first := restored.start(t, "")
+		first.require(t, process, http.StatusOK)
+		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
+			t.Errorf("the switch answers %d %s, want 200", answer.status, answer.body)
+		}
+		process.requireReadsAsMissing(t, "ONE")
+	})
+	t.Run("NATS is silent", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t)
+		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+		proxy := testnats.StartProxy(t, restored.nats)
+		process, first := restored.start(t, proxy.URL())
+		first.require(t, process, http.StatusOK)
+		proxy.Freeze()
+		answer, took := switchTo(t, process)
+		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_BEHIND" || took < 10*time.Second {
+			t.Errorf("the switch answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND after 10s", answer.status, answer.body, took)
+		}
+		process.requireReadsAsMissing(t, "ONE")
+		proxy.Restore()
+		_, js := streamCheckBus(t, restored.admin)
+		bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
+		if err != nil {
+			t.Fatalf("open the private-projects bucket: %v", err)
+		}
+		testwait.Eventually(t, "the bucket to hold ONE with no further switch", func() bool {
+			_, err := bucket.Get("ONE")
+			return err == nil
+		})
+		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
+			t.Errorf("the switch sent once more answers %d %s, want 200", answer.status, answer.body)
+		}
+	})
+}
+
 func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("a project made private since the backup", func(t *testing.T) {
