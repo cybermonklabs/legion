@@ -195,12 +195,11 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 			r.giveBack(ctx, lane, item, firstPause)
 		}
 	}()
-	message := item.Message()
-	result := r.process(lease.ctx, lane, retries, message, handlers, probe)
+	result := r.process(lease.ctx, lane, retries, item, handlers, probe)
 	stopped = true
 	if !lease.stop() {
 		if result.id == "" {
-			result.id = delivery.LogID(message.Attributes[delivery.AttrID])
+			result.id = delivery.LogID(item.Message().Attributes[delivery.AttrID])
 		}
 		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", result.id)
 		return
@@ -226,7 +225,7 @@ type handlerResult struct {
 	setAside bool
 }
 
-func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, message delivery.Message, handlers chan struct{}, probe bool) (result handlerResult) {
+func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, handlers chan struct{}, probe bool) (result handlerResult) {
 	if handlers != nil {
 		select {
 		case handlers <- struct{}{}:
@@ -234,15 +233,11 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 		case <-ctx.Done():
 			return result
 		}
-		// A delivery can have been leased while the lane was healthy and waited
-		// for a handler until it entered single-delivery retry mode.
-		if !probe && retries.limit() == 1 {
-			return result
-		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || (handlers != nil && !probe && retries.limit() == 1) {
 		return result
 	}
+	message := item.Message()
 	stored, err := delivery.Read(message)
 	var reason string
 	if err != nil {
@@ -253,7 +248,7 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 		result.id = delivery.LogID(exactID)
 		result.key = retryKey(stored, exactID)
 		reason = r.preflight(stored, exactID, result.id)
-		if reason == "" && ctx.Err() == nil {
+		if reason == "" && ctx.Err() == nil && (handlers == nil || probe || retries.limit() != 1) {
 			status := r.dispatch(ctx, lane, stored, result.id)
 			if ctx.Err() == nil {
 				result.handled = success(status)

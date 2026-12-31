@@ -1585,7 +1585,7 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		for _, carried := range bus.StreamCarriedSubjects() {
 			sends = append(sends, instance(carried))
 		}
-		sends = append(sends, native.CatchupPrefix+"p1.session.s1")
+		sends = append(sends, native.CatchupPrefix+"p1.session.s1", "$KV.envoy_webhook_handled.github.queue-replay")
 		for _, k := range todayOwnKeys(rigListener) {
 			sends = append(sends, k.subject())
 		}

@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,4 +116,65 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 	if err != nil || len(returned) != 1 || returned[0].Message().Attributes[delivery.AttrID] != lateID {
 		t.Fatalf("read back %d work deliveries after the drain, error %v; want %s immediately visible", len(returned), err, lateID)
 	}
+}
+
+func TestListenerBoundsPubSubCIProcessingWhileConfirmationsWait(t *testing.T) {
+	const deliveries = 9
+	confirming := make(chan struct{}, deliveries)
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, resource string) error {
+		if operation == "Acknowledge" && strings.HasSuffix(resource, "/ci-pull") {
+			confirming <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	for _, setting := range fixture.Env() {
+		key, value, _ := strings.Cut(setting, "=")
+		t.Setenv(key, value)
+	}
+	_, ciAddress := fixture.Addresses(t, "ci")
+	_, otherAddress := fixture.Addresses(t, "other")
+	failedAddress, _ := fixture.Addresses(t, "failed")
+	t.Setenv(intakeReadCI, "PUBSUB://"+strings.TrimPrefix(ciAddress, "pubsub://"))
+	t.Setenv(intakeReadOther, otherAddress)
+	t.Setenv(intakeFailed, failedAddress)
+	t.Setenv(intakeInHandCI, "9")
+	settings, err := readIntakeSettings(os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, _ := fixture.Queue(t, "ci")
+	stamp := time.Now()
+	for i := range deliveries {
+		putIntakeReplay(t, work, intakeGitHub("check_run", "capacity-"+strconv.Itoa(i), `{}`, stamp))
+	}
+
+	entered := make(chan string, deliveries)
+	finish := make(chan struct{}, 1)
+	routes := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		entered <- req.Header.Get("X-GitHub-Delivery")
+		select {
+		case <-finish:
+			w.WriteHeader(http.StatusOK)
+		case <-req.Context().Done():
+		}
+	})
+	parts := new(listenerParts)
+	if err := parts.startIntakeReader(testwait.Context(t), settings, routes, &webhook.WebhookConfig{}, metrics.New(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		parts.stopIntake()
+		testwait.ReceiveInCleanup(t, "the capacity reader to shut down", parts.intakeDone)
+	})
+	for range deliveries - 1 {
+		testwait.Receive(t, "the first eight CI deliveries to enter their handlers", entered)
+	}
+	if id, ok := testwait.Within(entered, 200*time.Millisecond); ok {
+		t.Fatalf("delivery %s entered while eight other CI handlers were held", id)
+	}
+	finish <- struct{}{}
+	testwait.Receive(t, "the first provider confirmation to block", confirming)
+	testwait.Receive(t, "the ninth CI handler before provider confirmation returns", entered)
 }

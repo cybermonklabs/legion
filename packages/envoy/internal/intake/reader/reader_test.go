@@ -783,6 +783,7 @@ func TestReaderMakesParallelTakesWithinLaneCapacity(t *testing.T) {
 
 type heldConfirmation struct {
 	*testTaken
+	opened  chan<- struct{}
 	started chan<- struct{}
 }
 
@@ -792,9 +793,15 @@ func (item heldConfirmation) Confirm(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (item heldConfirmation) Message() delivery.Message {
+	item.opened <- struct{}{}
+	return item.testTaken.Message()
+}
+
 func TestReaderReleasesHandlerCapacityBeforeConfirmation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered := make(chan struct{}, 2)
+		opened := make(chan struct{}, 2)
 		confirming := make(chan struct{}, 2)
 		finish := make(chan struct{})
 		batch := make([]queue.Taken, 0, 2)
@@ -803,7 +810,7 @@ func TestReaderReleasesHandlerCapacityBeforeConfirmation(t *testing.T) {
 				message: testMessage(strconv.Itoa(i), "check_run", time.Now()),
 				settled: make(chan settlement, 1),
 			}
-			batch = append(batch, heldConfirmation{testTaken: item, started: confirming})
+			batch = append(batch, heldConfirmation{testTaken: item, started: confirming, opened: opened})
 		}
 		var taken atomic.Bool
 		work := &testQueue{take: func(ctx context.Context, most int) ([]queue.Taken, error) {
@@ -836,6 +843,9 @@ func TestReaderReleasesHandlerCapacityBeforeConfirmation(t *testing.T) {
 		synctest.Wait()
 		if got := len(entered); got != 1 {
 			t.Fatalf("entered %d handlers while the first was blocked, want 1", got)
+		}
+		if got := len(opened); got != 1 {
+			t.Fatalf("read %d stored bodies while the first handler was blocked, want 1", got)
 		}
 		close(finish)
 		synctest.Wait()

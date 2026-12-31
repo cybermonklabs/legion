@@ -28,7 +28,6 @@ const (
 	intakeInHandCI     = "ENVOY_INTAKE_IN_HAND_CI"
 	intakeInHandOther  = "ENVOY_INTAKE_IN_HAND_OTHER"
 	intakeSetAside     = "ENVOY_INTAKE_SET_ASIDE"
-	pubSubCIInHand     = 128
 	pubSubCIHandlers   = 8
 )
 
@@ -50,18 +49,20 @@ func readIntakeSettings(getenv func(string) string) (intakeSettings, error) {
 	if !cfg.enabled() {
 		return cfg, nil
 	}
-	for _, entry := range []struct{ name, address string }{
-		{intakeReadCI, cfg.ci}, {intakeReadOther, cfg.other}, {intakeFailed, cfg.failed},
+	for _, entry := range []struct {
+		name    string
+		address *string
+	}{
+		{intakeReadCI, &cfg.ci}, {intakeReadOther, &cfg.other}, {intakeFailed, &cfg.failed},
 	} {
-		if err := queue.ValidateAddress(entry.address); err != nil {
+		if err := queue.ValidateAddress(*entry.address); err != nil {
 			return intakeSettings{}, fmt.Errorf("%s must name a queue: %w", entry.name, err)
 		}
+		scheme, resource, _ := strings.Cut(*entry.address, "://")
+		*entry.address = strings.ToLower(scheme) + "://" + resource
 	}
 	if cfg.ci == cfg.other || cfg.ci == cfg.failed || cfg.other == cfg.failed {
 		return intakeSettings{}, fmt.Errorf("%s, %s and %s must name separate queues", intakeReadCI, intakeReadOther, intakeFailed)
-	}
-	if strings.HasPrefix(cfg.ci, "pubsub://") {
-		cfg.ciInHand = pubSubCIInHand
 	}
 	for _, entry := range []struct {
 		name  string

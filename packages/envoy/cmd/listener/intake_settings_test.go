@@ -54,3 +54,19 @@ func TestIntakeReaderSettingsKeepTheWorkSubscriptionRegion(t *testing.T) {
 		t.Fatalf("work subscriptions or their region changed during parsing: %+v", cfg)
 	}
 }
+
+func TestIntakeReaderSettingsKeepTheSmallListenerDefaultForPubSub(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{
+		"ENVOY_INTAKE_READ_CI":    "pubsub://test-project/ci",
+		"ENVOY_INTAKE_READ_OTHER": "pubsub://test-project/other",
+		"ENVOY_INTAKE_FAILED":     "pubsub://test-project/failed",
+	}
+	cfg, err := readIntakeSettings(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ciInHand != 8 || cfg.otherInHand != 4 {
+		t.Fatalf("default in-hand limits are CI=%d other=%d, want 8 and 4", cfg.ciInHand, cfg.otherInHand)
+	}
+}
