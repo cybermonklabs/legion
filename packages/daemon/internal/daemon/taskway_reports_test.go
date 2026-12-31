@@ -54,7 +54,15 @@ type reportTaker struct {
 
 func (r *reportTaker) SubmitRunReportBody(_ context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error) {
 	r.sent = append(r.sent, sentBody{issue, run, key, string(body)})
-	return r.answer, r.err
+	answer := r.answer
+	if answer.Status/100 == 2 {
+		_ = json.Unmarshal(answer.Body, &answer.Receipt)
+	} else {
+		var said struct{ Code, Error string }
+		_ = json.Unmarshal(answer.Body, &said)
+		answer.Refusal = &dispatch.Error{Status: answer.Status, Code: said.Code, Message: said.Error}
+	}
+	return answer, r.err
 }
 
 func (r *reportTaker) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -668,7 +676,7 @@ func TestSavedReportRefusalNotice(t *testing.T) {
 				}
 			})
 			status, body, err := runs.SendReport(t.Context(), launch.Claim, file)
-			var answer reportReply
+			var answer struct{ Code string }
 			if err != nil || status != tc.wantHTTP || json.Unmarshal([]byte(body), &answer) != nil || answer.Code != tc.wantCode {
 				t.Fatalf("got status=%d body=%q err=%v, want final %d %s", status, body, err, tc.wantHTTP, tc.wantCode)
 			}

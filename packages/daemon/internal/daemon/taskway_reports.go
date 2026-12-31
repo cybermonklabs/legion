@@ -1,12 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -178,39 +177,33 @@ func (s savedReports) answer(ctx context.Context, role claim.Token, file json.Ra
 	case launch.Session == "":
 		return 0, "", errors.New("the launch of the saved report has no session in the daemon's record yet")
 	}
-	content, err := reportOfLaunch(launch, saved.Body)
-	at := s.now().UTC()
-	var answer dispatch.ReportAnswer
-	var said reportReply
+	content, err := dispatch.ReportOfLaunch([]byte(saved.Body), launch.Launch, launch.BindingID, launch.Session)
 	if err != nil {
 		log.Error("the body of a saved report is no object, and nothing went to Dispatch", "error", err)
-		said = reportReply{Code: "SAVED_REPORT_NOT_READABLE", Error: fmt.Sprintf("the body of this saved report is no object: %v", err)}
-		status, body, err = refusedReport(http.StatusBadRequest, said.Code, said.Error)
-	} else {
-		answer, err = s.dispatch.SubmitRunReportBody(ctx, launch.Issue, launch.Attempt, uuid.NewString(), content)
-		if err != nil {
-			return 0, "", err
-		}
-		_ = json.Unmarshal(answer.Body, &said)
-		status, body, err = judgedReport(ctx, log, answer, said)
+		return refusedReport(http.StatusBadRequest, "SAVED_REPORT_NOT_READABLE", fmt.Sprintf("the body of this saved report is no object: %v", err))
 	}
-	if noticeErr := s.notice(ctx, saved, launch, answer.Status, said, at); noticeErr != nil {
+	at := s.now().UTC()
+	answer, err := s.dispatch.SubmitRunReportBody(ctx, launch.Issue, launch.Attempt, uuid.NewString(), content)
+	if err != nil {
+		return 0, "", err
+	}
+	status, body, err = judgedReport(ctx, log, answer)
+	if noticeErr := s.notice(ctx, saved, launch, answer, at); noticeErr != nil {
 		return 0, "", errors.Join(err, fmt.Errorf("queue an architect notice for the saved report: %w", noticeErr))
 	}
 	return status, body, err
 }
 
-type reportReply struct{ ID, Status, Code, Error string }
-
 func lostToACorrection(status int, body string) bool {
-	var said reportReply
+	var said struct{ Code, Error string }
 	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
 		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
 }
 
 func (s savedReports) notice(ctx context.Context, saved launcherwire.SavedReport, launch store.SavedTaskLaunch,
-	httpStatus int, said reportReply, at time.Time) error {
-	if uuid.Validate(saved.Key) != nil || httpStatus != http.StatusServiceUnavailable || said.Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+	answer dispatch.ReportAnswer, at time.Time) error {
+	refusal := cmp.Or(answer.Refusal, &dispatch.Error{})
+	if uuid.Validate(saved.Key) != nil || answer.Status != http.StatusServiceUnavailable || refusal.Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
 		return nil
 	}
 	waited := at.Sub(saved.SavedAt)
@@ -247,22 +240,24 @@ func (s savedReports) notice(ctx context.Context, saved launcherwire.SavedReport
 			"Check that the named pull request is open in the named repository. If the repository or number is wrong, tell the agent to correct it and report again with the same task launch. "+
 			"If both are right, the GitHub event may be missing. A new event on that pull request, such as a push or an edit, lets the saved report settle.\n\n"+
 			"Dispatch says %s",
-		launch.Task, launch.Issue, launch.Attempt, waitsFor, waited.Truncate(time.Second), storetext.FarSideError(said.Error))
+		launch.Task, launch.Issue, launch.Attempt, waitsFor, waited.Truncate(time.Second), storetext.FarSideError(refusal.Message))
 	return s.keepNotice(ctx, launch.Issue, key, reason, at)
 }
 
-func judgedReport(ctx context.Context, log *slog.Logger, answer dispatch.ReportAnswer, said reportReply) (status int, body string, err error) {
+func judgedReport(ctx context.Context, log *slog.Logger, answer dispatch.ReportAnswer) (status int, body string, err error) {
+	refusal := cmp.Or(answer.Refusal, &dispatch.Error{})
+	reason := storetext.FarSideError(refusal.Message)
 	attrs := []any{"http", answer.Status}
-	if said.Code == "" {
-		attrs = append(attrs, "receipt", said.ID, "status", said.Status)
+	if answer.Refusal == nil {
+		attrs = append(attrs, "receipt", answer.Receipt.ID, "status", answer.Receipt.Status)
 	} else {
-		attrs = append(attrs, "code", said.Code, "reason", said.Error)
+		attrs = append(attrs, "code", refusal.Code, "reason", reason)
 	}
-	verdict := dispatch.KeyedVerdict(answer.Status, said.Code, answer.Echoed, answer.Replayed)
-	ofTheReport := answer.Status/100 == 4 && (strings.HasPrefix(said.Code, "RUN_REPORT_") || said.Code == "ISSUE_NOT_FOUND")
+	verdict := dispatch.KeyedVerdict(answer.Status, refusal.Code, answer.Echoed, answer.Replayed)
+	ofTheReport := answer.Status/100 == 4 && (strings.HasPrefix(refusal.Code, "RUN_REPORT_") || refusal.Code == dispatch.IssueNotFound)
 	if verdict != dispatch.Landed && verdict != dispatch.Refused && !ofTheReport {
 		log.WarnContext(ctx, "Dispatch gave no final answer to a saved report; the launcher sends it again", attrs...)
-		return 0, "", fmt.Errorf("no final answer of Dispatch: %d %s %s", answer.Status, said.Code, storetext.FarSideError(said.Error))
+		return 0, "", fmt.Errorf("no final answer of Dispatch: %d %s %s", answer.Status, refusal.Code, reason)
 	}
 	level := slog.LevelInfo
 	if answer.Status == http.StatusForbidden {
@@ -270,24 +265,6 @@ func judgedReport(ctx context.Context, log *slog.Logger, answer dispatch.ReportA
 	}
 	log.Log(ctx, level, "sent a saved report to Dispatch", attrs...)
 	return answer.Status, string(answer.Body), nil
-}
-
-func reportOfLaunch(launch store.SavedTaskLaunch, body string) ([]byte, error) {
-	var written map[string]jsontext.Value
-	if err := jsonv2.Unmarshal([]byte(body), &written); err != nil {
-		return nil, err
-	}
-	if written == nil {
-		return nil, errors.New("it is null")
-	}
-	recorded := []string{"launch", "binding_id", "session"}
-	content := map[string]any{"launch": launch.Launch, "binding_id": launch.BindingID, "session": launch.Session}
-	for name, value := range written {
-		if !slices.ContainsFunc(recorded, func(own string) bool { return strings.EqualFold(own, name) }) {
-			content[name] = value
-		}
-	}
-	return jsonv2.Marshal(content)
 }
 
 func refusedReport(status int, code, reason string) (int, string, error) {

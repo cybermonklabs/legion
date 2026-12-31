@@ -155,12 +155,12 @@ func refusesOnce() func(string) *acp.RequestError {
 
 func (r *rig) journalAway() (back func()) {
 	r.t.Helper()
-	away := r.settings.Journal + ".away"
-	if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
+	state, away := filepath.Join(r.settings.Journal, "state.json"), r.settings.Journal+".away"
+	if err := errors.Join(os.Rename(state, away), os.Mkdir(state, 0o700)); err != nil {
 		r.t.Error(err)
 	}
 	return sync.OnceFunc(func() {
-		if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
+		if err := errors.Join(os.Remove(state), os.Rename(away, state)); err != nil {
 			r.t.Error(err)
 		}
 	})

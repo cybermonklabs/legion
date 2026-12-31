@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -67,7 +68,7 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 			if err != nil || expired.RowsAffected() != 2 {
 				t.Fatalf("expire the task report's original and fresh keys: %v (%d rows)", err, expired.RowsAffected())
 			}
-			if err := api.SweepRequestKeysForTest(t.Context(), f.Database.Pool); err != nil {
+			if err := platform.SweepRequestKeysForTest(t.Context(), f.Database.Pool); err != nil {
 				t.Fatalf("sweep the task report's expired keys: %v", err)
 			}
 			if got := apitest.CountRows(t, f.Database, `select count(*) from request_keys where idempotency_key in ($1, $2)`, key, freshKey); got != 0 {
@@ -205,5 +206,40 @@ func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing
 		f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
 	if history.Status != "historical" || history.Commit != apitest.TaskWorkflowHead {
 		t.Fatalf("late acceptance was not retained as exact history: %+v", history)
+	}
+}
+
+// A nested issue Q that runs its own architect holds its acceptance task for that architect alone:
+// the architect of another issue, such as Q's parent, cannot launch Q's acceptance, and Q's own
+// architect then launches it and its pass stands.
+func TestAnAcceptanceTaskLaunchesOnlyUnderItsIssuesOwnArchitect(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
+	own := f.Worker(t, "session-child-architect")
+	parent := f.Worker(t, "session-parent-architect")
+	publication := testserver.RoleHolderPublication(f.Issue, []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: own.Token}})
+	apitest.WantStatus(t, "assign the issue's own architect as the proven daemon",
+		f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, publication.Body), http.StatusOK)
+	attempt := f.Take(t, "accept", f.Team)
+
+	refused, _ := f.LaunchAt(t, attempt, parent, apitest.TaskWorkflowHead)
+	type refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if got := apitest.DecodeBody[refusal](t, refused); refused.Code != http.StatusForbidden ||
+		got != (refusal{Code: "RUN_REPORT_FORBIDDEN", Error: "this task belongs to the issue's assigned architect"}) {
+		t.Fatalf("the parent's architect launching the child's acceptance answered HTTP %d %+v, want 403 RUN_REPORT_FORBIDDEN naming the issue's assigned architect",
+			refused.Code, got)
+	}
+	if launched := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); launched.Report != nil || launched.PassStands {
+		t.Fatalf("the refused launch changed the acceptance attempt: %+v", launched)
+	}
+
+	binding := f.ConfirmAt(t, attempt, own, apitest.TaskWorkflowHead)
+	apitest.WantStatus(t, "the issue's own architect reports its acceptance",
+		f.Submit(t, attempt, binding, own, report.Facts{Summary: "Accepted the bound revision", Verdict: "pass", Commit: apitest.TaskWorkflowHead}),
+		http.StatusOK)
+	if accepted := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !accepted.PassStands || accepted.Report == nil || accepted.Report.Commit != apitest.TaskWorkflowHead {
+		t.Fatalf("the own architect's acceptance does not stand at the bound head: %+v", accepted)
 	}
 }
