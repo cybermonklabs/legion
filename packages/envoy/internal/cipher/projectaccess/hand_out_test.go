@@ -288,6 +288,35 @@ func TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite(t *testing.T
 	})
 }
 
+func TestAPendingReleaseIsServedBeforeItsSaveFinishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stored := time.Now().Add(-time.Minute)
+		keeper := &hangingKeeper{
+			kind:     store.MemberKind{Kind: projectaccess.MemberFull, AsOf: stored},
+			standing: store.Standing{Held: true, AsOf: stored},
+		}
+		dispatch := &personScript{}
+		r := scriptedRig(dispatch, keeper)
+		given := time.Now()
+		dispatch.answer("full", "false", given, time.Time{})
+		if took := r.answeredAfter(t, keptAda, projectaccess.MemberFull); took != 0 {
+			t.Fatalf("the release came after %s; want it handed out at once", took)
+		}
+		synctest.Wait()
+		if began, _ := keeper.writes(); began != 1 {
+			t.Fatalf("started %d saves of the release; want one pending save", began)
+		}
+		kept, found, err := r.client.KeptHold(t.Context(), keptAda)
+		if err != nil || !found || kept.Held || !kept.AsOf.Equal(given) {
+			t.Errorf("KeptHold during the release's pending save = %+v (found %t), %v; want the release as of %v", kept, found, err, given)
+		}
+		if began, _ := keeper.writes(); began != 1 {
+			t.Errorf("started %d saves of the release; want the pending save to finish before retrying", began)
+		}
+		r.awaitKept(t)
+	})
+}
+
 type lateKeeper struct {
 	projectaccess.Keeper
 	late           time.Time
