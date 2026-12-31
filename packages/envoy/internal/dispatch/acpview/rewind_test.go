@@ -95,6 +95,9 @@ func TestAnOpenPageStartsAgainWhenAMessageIsTakenBack(t *testing.T) {
 	v.waitFor("the second turn", got, func() bool { return got.results["c-2"].Kind != "" })
 	l.takesBack(6)
 	v.waitForTheEnd()
+	if _, dials := l.counted(); dials != 1 {
+		t.Errorf("the page starts again after %d dials, want 1", dials)
+	}
 	v.stop()
 	after := watch(t, source).replay()
 	if after.Conversation.ID == before.Conversation.ID {

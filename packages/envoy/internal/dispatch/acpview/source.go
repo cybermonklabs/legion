@@ -655,7 +655,7 @@ func (v *view) joinAgain() bool {
 	ctx, cancel := context.WithCancel(v.source.ctx)
 	defer cancel()
 	v.mu.Lock()
-	if v.closed {
+	if v.closed || v.fold.stale {
 		v.mu.Unlock()
 		return false
 	}
