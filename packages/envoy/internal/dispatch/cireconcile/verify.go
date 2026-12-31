@@ -382,9 +382,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 			if queue.busy == 0 {
 				break
 			}
-			if hooks := r.hooks; hooks != nil && hooks.answersWait != nil {
-				hooks.answersWait(queue.busy)
-			}
+			r.hooks.runBeforeAnswerWait(queue.busy)
 			queue.end(<-ended)
 			continue
 		}
@@ -413,9 +411,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 		}
 		end := heads.begin(taken.head)
 		queue.start(taken.limited)
-		if hooks := r.hooks; hooks != nil && hooks.takenUp != nil {
-			hooks.takenUp(taken.head, taken.read)
-		}
+		r.hooks.runAfterTakenUp(taken.head, taken.read)
 		var limitedBy time.Time
 		if taken.limited {
 			limitedBy = startBy

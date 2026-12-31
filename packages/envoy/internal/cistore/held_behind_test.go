@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,7 +52,7 @@ func (g *heldReads) watch(t *testing.T, s *Store) {
 	t.Helper()
 	base := s.watcher.KV()
 	s.watcher.Stop()
-	s.watcher = kvwatch.New("cistore", base, ciCache{s}, kvwatch.WithBeforeApply(g.beforeApply), kvwatch.WithStreamProbeInterval(0),
+	s.watcher = kvwatch.New("cistore", base, ciCache{s}, kvwatch.WithBeforeApply(g.beforeApply), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithNow(func() time.Time { return time.Now().Add(time.Duration(g.ahead.Load())) }))
 	s.watcher.Start()
 	t.Cleanup(s.StopWatch)

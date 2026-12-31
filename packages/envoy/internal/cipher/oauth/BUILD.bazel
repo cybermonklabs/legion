@@ -40,6 +40,7 @@ go_library(
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "@com_authelia_provider_oauth2//:oauth2",
@@ -60,6 +61,7 @@ go_test(
     srcs = [
         "actor_binding_test.go",
         "approve_grant_test.go",
+        "authority_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
         "claims_fixture_test.go",
@@ -132,6 +134,7 @@ go_test(
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -147,6 +150,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
@@ -177,6 +181,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testpool",
         "//packages/envoy/testtransport",
