@@ -3120,6 +3120,9 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
+	if m.claim.SessionFile != "" {
+		return m.startFresh(ctx, token, SessionLossGone, nil)
+	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
 	if backend == runtime.BackendCodex {
