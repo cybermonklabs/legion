@@ -21,7 +21,7 @@ import (
 
 var (
 	seenIssueStatement       = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
-	unseenDocumentsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and (` + access.DocumentClause("a", "$2") + `) is not true`
+	unseenDocumentsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and (` + access.DocumentClause("a", "$2") + `) is null`
 	unseenAsksStatement      = `select a.id::text from ` + askrows.Sight("$2") + ` a where a.id = any($1::uuid[]) and not a.sees`
 	unseenThreadsStatement   = unseenAsksStatement + `
 		union all
@@ -60,9 +60,6 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	switch path.PathValue("kind") {
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
-	case "document":
-		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifactForAPI, path, viewer)
-		return found && !sees, err
 	case "issue":
 		return issueMissingOrUnseen(ctx, q, path, viewer)
 	}

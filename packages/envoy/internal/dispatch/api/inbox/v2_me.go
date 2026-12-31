@@ -579,6 +579,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	for _, step := range steps {
 		changed, announced, err := step(ctx, tx, held)
 		if err != nil {
+			_ = tx.Commit(ctx)
 			return 0, nil, err
 		}
 		updated += changed
