@@ -94,7 +94,7 @@ const endByRun = `
 
 const endByCreate = `
 	update ask_comparisons
-	set outcome = $2, reason = nullif($3, ''), question = null, finished_at = coalesce(finished_at, $4), ask_id = $5
+	set outcome = $2, reason = nullif($3, ''), question = null, ask_id = $4
 	where id = $1`
 
 type held struct {

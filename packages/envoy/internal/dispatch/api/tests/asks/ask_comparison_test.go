@@ -809,20 +809,14 @@ func TestAskComparisonIsTiedInTheCreatesTransaction(t *testing.T) {
 		t.Fatalf("the comparison reads %+v, want clear", read)
 	}
 	w.create(map[string]any{"comparison": id})
-	const tie = "coalesce(finished_at, $4), ask_id = $5"
+	const tie = "coalesce(finished_at, $5), ask_id = $3"
 	sent := statements.transactionOf(t, tie)
 	if !slices.ContainsFunc(sent, func(sql string) bool { return strings.Contains(sql, "insert into asks") }) || sent[len(sent)-1] != "commit" {
 		t.Fatalf("the transaction that ties the comparison does not commit the question too:\n%s", strings.Join(sent, "\n"))
 	}
-	opened := slices.IndexFunc(sent, func(sql string) bool { return strings.HasPrefix(sql, "savepoint") })
-	closed := slices.IndexFunc(sent, func(sql string) bool { return strings.HasPrefix(sql, "release savepoint") })
-	if tied := slices.IndexFunc(sent, func(sql string) bool { return strings.Contains(sql, tie) }); opened < 0 || tied < opened || closed < tied {
-		t.Fatalf("the tie is not on a savepoint of its own:\n%s", strings.Join(sent, "\n"))
-	}
-	for _, sql := range sent[opened:closed] {
-		if strings.Contains(sql, "advisory") || strings.Contains(sql, "for update") && !strings.Contains(sql, "ask_comparisons") {
-			t.Errorf("the tie takes a lock beside its own row's: %s", sql)
-		}
+	tied := slices.IndexFunc(sent, func(sql string) bool { return strings.Contains(sql, tie) })
+	if !strings.HasPrefix(sent[tied-1], "savepoint") || !strings.HasPrefix(sent[tied+1], "release savepoint") {
+		t.Fatalf("the tie is not one statement on a savepoint of its own:\n%s", strings.Join(sent, "\n"))
 	}
 }
 

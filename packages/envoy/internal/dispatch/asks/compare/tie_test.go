@@ -253,7 +253,7 @@ func TestACreateEndsAComparisonThatStartsAtTheSameMoment(t *testing.T) {
 	answered := make(chan *Tied, 1)
 	go func() {
 		tied, err := w.TieToAsk(context.Background(), creating, Tie{
-			Comparison: id, Ask: ask, Session: session, Project: "DEMO", IssueKey: new("DEMO-41"), Viewer: everyone,
+			Comparison: id, Ask: ask, Session: session, Project: inDemo, IssueKey: new("DEMO-41"), Viewer: everyone,
 		})
 		if err != nil {
 			t.Error(err)

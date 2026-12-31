@@ -16,13 +16,14 @@ import (
 
 // Tie is what the create of a question says of its comparison. Comparison is the id that the command
 // started, or with Force the refusal that it was told of, whole or its first eight digits. Unread is
-// true where the command could not read the result. Ask is the created question, and the other
-// fields are of it and of who creates it, as in New.
+// true where the command could not read the result. Ask is the created question, Project reads its
+// project, and the other fields are of it and of who creates it, as in New.
 type Tie struct {
 	Comparison           string
 	Force, Unread        bool
 	Ask                  string
-	Session, Project     string
+	Session              string
+	Project              func(ctx context.Context, tx store.Tx) (string, error)
 	IssueKey, ArtifactID *string
 	AskedOf              *string
 	Viewer               model.Viewer
@@ -40,14 +41,48 @@ type Tied struct {
 
 // TieToAsk ends the comparison of a question that tx creates and names the question in its row, or
 // writes a row of its own where the create names no comparison that can be ended. It refuses
-// nothing. A create that names no comparison and does not force one writes no row, and the answer is
-// nil. The caller gives the answer to LogTied once tx is committed.
+// nothing, and an error leaves tx as it was. A create that names no comparison and does not force one
+// writes no row, and the answer is nil. The caller gives the answer to LogTied once tx is committed.
 func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
+	if !tie.Force && tie.Comparison == "" {
+		return nil, nil
+	}
+	if tied, err := c.tieStanding(ctx, tx, tie); tied != nil || err != nil {
+		return tied, err
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = savepoint.Rollback(ctx) }()
+	tied, err := c.tieByRow(ctx, savepoint, tie)
+	if err != nil {
+		return nil, err
+	}
+	return tied, savepoint.Commit(ctx)
+}
+
+const standing = "ask_comparison_tie"
+
+func (c *Comparisons) tieStanding(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
+	id, valid := access.CanonicalID(tie.Comparison)
+	if tie.Force || !valid {
+		return nil, nil
+	}
+	if _, err := tx.Exec(ctx, "savepoint "+standing); err != nil {
+		return nil, err
+	}
+	tied, err := c.endStanding(ctx, tx, id, tie, "release savepoint "+standing)
+	if err != nil {
+		_, lost := tx.Exec(ctx, "rollback to savepoint "+standing+"; release savepoint "+standing)
+		return nil, errors.Join(err, lost)
+	}
+	return tied, nil
+}
+
+func (c *Comparisons) tieByRow(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
 	if tie.Force {
 		return c.force(ctx, tx, tie)
-	}
-	if tie.Comparison == "" {
-		return nil, nil
 	}
 	id, valid := access.CanonicalID(tie.Comparison)
 	if !valid {
@@ -67,33 +102,64 @@ func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied
 	if err != nil {
 		return nil, err
 	}
-	return c.end(ctx, tx, id, before, tie)
+	if before.outcome == outcomeRefused {
+		return c.endRefused(ctx, tx, id, before, tie)
+	}
+	return c.endStanding(ctx, tx, id, tie)
 }
 
-func (c *Comparisons) end(ctx context.Context, tx store.Tx, id string, before held, tie Tie) (*Tied, error) {
-	end := ending{outcome: before.outcome, reason: before.reason}
-	switch {
-	case tie.Unread:
-		end = notMade(reasonUnread)
-	case before.outcome == "":
-		end = notMade(reasonTime)
-	case before.outcome == outcomeRefused:
+const endStanding = `
+	update ask_comparisons
+	set outcome = case when $4 or outcome is null then '` + outcomeNotMade + `' else outcome end,
+		reason = case when $4 then '` + reasonUnread + `' when outcome is null then '` + reasonTime + `' else reason end,
+		finished_at = coalesce(finished_at, $5), ask_id = $3
+	where id = $1 and session = $2 and ask_id is null
+		and outcome is distinct from '` + outcomeRefused + `' and outcome is distinct from '` + outcomeForced + `'
+	returning outcome, coalesce(reason, ''), old.outcome is distinct from new.outcome or old.reason is distinct from new.reason,
+		coalesce(project_key, ''), search_ms, model_ms`
+
+func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie, then ...string) (*Tied, error) {
+	var tied *Tied
+	batch := &pgx.Batch{}
+	batch.Queue(endStanding, id, tie.Session, tie.Ask, tie.Unread, c.Clock.Now()).QueryRow(func(row pgx.Row) error {
+		var changed bool
+		of := line{id: id}
+		if err := row.Scan(&of.outcome, &of.reason, &changed, &of.project, &of.searchMS, &of.modelMS); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		tied = &Tied{ID: id, Outcome: of.outcome, Reason: of.reason}
+		if changed {
+			tied.logged = &of
+		}
+		return nil
+	})
+	for _, statement := range then {
+		batch.Queue(statement)
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("end the ask comparison %s: %w", id, err)
+	}
+	return tied, nil
+}
+
+func (c *Comparisons) endRefused(ctx context.Context, tx store.Tx, id string, before held, tie Tie) (*Tied, error) {
+	end := notMade(reasonUnread)
+	if !tie.Unread {
 		named, err := readAnswered(ctx, tx, tie.Viewer, before.named)
 		if err != nil {
 			return nil, err
 		}
 		end = endingOf(named, notMade(reasonTime))
 	}
-	if _, err := tx.Exec(ctx, endByCreate, id, end.outcome, end.reason, c.Clock.Now(), tie.Ask); err != nil {
+	if _, err := tx.Exec(ctx, endByCreate, id, end.outcome, end.reason, tie.Ask); err != nil {
 		return nil, fmt.Errorf("end the ask comparison %s: %w", id, err)
 	}
-	tied := &Tied{ID: id, Outcome: end.outcome, Reason: end.reason}
-	if end.outcome != before.outcome || end.reason != before.reason {
-		tied.logged = &line{
-			id: id, outcome: end.outcome, reason: end.reason, project: before.project, searchMS: before.searchMS, modelMS: before.modelMS,
-		}
-	}
-	return tied, nil
+	return &Tied{ID: id, Outcome: end.outcome, Reason: end.reason, logged: &line{
+		id: id, outcome: end.outcome, reason: end.reason, project: before.project, searchMS: before.searchMS, modelMS: before.modelMS,
+	}}, nil
 }
 
 const refusalOf = `
@@ -122,14 +188,18 @@ func (c *Comparisons) force(ctx context.Context, tx store.Tx, tie Tie) (*Tied, e
 }
 
 func (c *Comparisons) write(ctx context.Context, tx store.Tx, id string, tie Tie, end ending) (*Tied, error) {
-	of := subject{session: tie.Session, project: tie.Project, issue: tie.IssueKey, artifact: tie.ArtifactID, askedOf: tie.AskedOf}
+	project, err := tie.Project(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	of := subject{session: tie.Session, project: project, issue: tie.IssueKey, artifact: tie.ArtifactID, askedOf: tie.AskedOf}
 	inserted, err := c.insert(ctx, tx, id, of, &tie.Ask, c.Clock.Now(), end)
 	if err != nil || !inserted {
 		return nil, err
 	}
 	return &Tied{
 		ID: id, Outcome: end.outcome, Reason: end.reason, RefusalUnknown: end.refusalUnknown,
-		logged: &line{id: id, outcome: end.outcome, reason: end.reason, project: tie.Project},
+		logged: &line{id: id, outcome: end.outcome, reason: end.reason, project: project},
 	}, nil
 }
 

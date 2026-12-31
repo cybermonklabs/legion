@@ -224,12 +224,14 @@ func (w *world) create(tie Tie) *Tied {
 	return tied
 }
 
+func inDemo(context.Context, store.Tx) (string, error) { return "DEMO", nil }
+
 func (w *world) tie(tx store.Tx, tie Tie) *Tied {
 	w.Helper()
 	if tie.Session == "" {
 		tie.Session = session
 	}
-	tie.Project, tie.IssueKey, tie.Viewer = "DEMO", new("DEMO-41"), everyone
+	tie.Project, tie.IssueKey, tie.Viewer = inDemo, new("DEMO-41"), everyone
 	tied, err := w.TieToAsk(context.Background(), tx, tie)
 	if err != nil {
 		w.Fatal(err)
