@@ -69,7 +69,7 @@ function prebuiltRepository(): RepositoryBuilds | undefined {
 export function repositoryAskOracleNodes(directory: string): string {
   return (
     prebuiltRepository()?.askOracleNodes ??
-    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
+    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "ownType")
   );
 }
 

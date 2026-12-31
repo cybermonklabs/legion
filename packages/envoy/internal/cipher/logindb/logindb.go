@@ -123,6 +123,8 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	config := d.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+	// A login finds each row by a key. A plan kept while a table was nearly empty would read all of it at each login once it is full.
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 	}
@@ -148,9 +150,9 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 // PreparePools prepares the statements of a login on every connection of the pools of OpenPool, since the
 // database refused them on each that opened before the tables were made. Call it once the tables are made
 // and before the first login: it holds all connections of a pool at once, so that it also waits for one
-// that is just opening. It ends within preparingLimit. A connection that it could not get or prepare by
-// then keeps the statements that it has, which it logs: the first login on it takes the trips more, and can
-// run out of its time.
+// that is just opening. It knows only the pools that are open when it is called. It ends within
+// preparingLimit. A connection that it could not get or prepare by then keeps the statements that it has,
+// which it logs: the first login on it takes the trips more, and can run out of its time.
 func (d *Database) PreparePools(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, preparingLimit)
 	defer cancel()

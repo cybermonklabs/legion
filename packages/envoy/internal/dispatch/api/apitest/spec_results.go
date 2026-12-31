@@ -27,6 +27,7 @@ const (
 
 const (
 	ProbeCheck = "probe-passes"
+	BuildCheck = "build-probe-passes"
 )
 
 var SpecResultsFiles = map[string]string{
@@ -166,6 +167,7 @@ type SpecGitHub struct {
 	TreeReads      int
 	BlobReads      int
 	WorkflowsAsked []string
+	GithubWords    string
 }
 
 func (g *SpecGitHub) Serve(t *testing.T) string {
@@ -184,7 +186,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.CheckRunReads++
 		if g.CheckRunStatus != 0 {
 			w.WriteHeader(g.CheckRunStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		var id int64
@@ -203,7 +205,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.TreeReads++
 		if g.FilesStatus != 0 {
 			w.WriteHeader(g.FilesStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -242,7 +244,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.WorkflowsAsked = append(g.WorkflowsAsked, commit+" "+path)
 		if g.WorkflowStatus != 0 {
 			w.WriteHeader(g.WorkflowStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		content, ok := g.Workflows[commit][path]

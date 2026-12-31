@@ -104,7 +104,7 @@ func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *test
 			kind    bustest.ReadKind
 			subject func(role string) string
 		}{
-			{"copy", bustest.NextRead, func(string) string { return bus.KeptTopicPrefix + ">" }},
+			{"copy", bustest.SequenceRead, func(string) string { return "" }},
 			{"cursor", bustest.LastRead, bus.KeptRoleCursorSubject},
 		} {
 			t.Run(route.name+"/"+unread.name, func(t *testing.T) {

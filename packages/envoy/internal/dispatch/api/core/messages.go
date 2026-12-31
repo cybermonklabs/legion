@@ -41,7 +41,7 @@ type CreateMessageInput struct {
 	Occurrence     *int                                        `json:"occurrence"`
 	Target         *string                                     `json:"target"`
 	Delivery       *string                                     `json:"delivery"`
-	Urgency        *string                                     `json:"urgency"`
+	Urgency        *string                                     `json:"urgency" closedset:"urgency"`
 	Actor          *model.Actor                                `json:"actor"`
 	SendRequestKey *string                                     `json:"-" dispatch:"private"`
 	LiveView       bool                                        `json:"-" dispatch:"private"`
@@ -132,18 +132,17 @@ func (s *Server) CreateStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *displaymodel.WriteAdvice, error) {
-	tx, err := s.Begin(ctx)
+	var status string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if issueKey != nil {
+			status, err = s.LockIssue(ctx, tx, *issueKey)
+		}
+		return err
+	})
 	if err != nil {
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	var status string
-	if issueKey != nil {
-		status, err = s.LockIssue(ctx, tx, *issueKey)
-		if err != nil {
-			return model.Message{}, nil, err
-		}
-	}
 	plan, err := s.PrepareStoredMessage(ctx, tx, status, chosenID, issueKey, input, delivery, connectedOnly, actor)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -206,7 +205,7 @@ func (s *Server) PrepareStoredMessage(
 	var block *NamedBlock
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
-		if parentRepair, block, err = s.PlanReplyBlock(ctx, tx, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
+		if parentRepair, block, err = s.PlanReplyBlock(ctx, tx, actor, AnsweredMessage(parent.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
 			return nil, err
 		}
 		parent.ReplyBody = MessageReplyPreview(block.Excerpt)
@@ -237,9 +236,9 @@ func (s *Server) PrepareStoredMessage(
 	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
 		return nil, err
 	}
-	eventType := "message.created"
+	kind := model.MessageCreated
 	if input.InReplyTo != nil {
-		eventType = "message.answered"
+		kind = model.MessageAnswered
 	}
 	var logins *events.Logins
 	var advice *displaymodel.WriteAdvice
@@ -250,7 +249,7 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 		logins = events.ThreadLoginsOf(root)
-		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false)
+		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, kind.Type(), false)
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
 	if err != nil {
@@ -342,7 +341,7 @@ func (s *Server) PrepareStoredMessage(
 		if issueKey != nil {
 			stamped = "message"
 		}
-		if err := s.QueueLoggedEventOn(b, MessageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
+		if err := s.QueueLoggedEventOn(b, MessageEvent(message, kind, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
 			plan.Event = appended
 		}); err != nil {
 			return err
@@ -375,11 +374,8 @@ func (s *Server) PrepareStoredMessage(
 	return plan, nil
 }
 
-func MessageEvent(message model.Message, eventType string, actor model.Actor, payload any) model.Event {
-	if message.IssueKey != nil {
-		return IssueOwner(*message.IssueKey).Event(eventType, actor, payload)
-	}
-	return model.Event{Type: eventType, Actor: actor, Payload: payload}
+func MessageEvent[T any](message model.Message, kind model.EventPayload[T], actor model.Actor, payload T) model.Event {
+	return kind.New(model.Event{IssueKey: message.IssueKey}, actor, payload)
 }
 
 func MessageBody(body string, blank apicode.Code) (string, error) {
@@ -421,7 +417,7 @@ func validateMessageRouting(input *CreateMessageInput) (string, error) {
 }
 
 func validMessageUrgency(value string) bool {
-	return value == "low" || value == "med" || value == "high" || value == "blocking"
+	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
 func ValidDelivery(value string) bool {
@@ -705,11 +701,13 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	query, arguments := messageReplyChainsQuery, []any{seedIDs}
-	if scopeFor != nil {
-		query, arguments = scopedMessageReplyChainsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
+	var rows pgx.Rows
+	var err error
+	if scopeFor == nil {
+		rows, err = q.Query(ctx, messageReplyChainsQuery, seedIDs)
+	} else {
+		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor))
 	}
-	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, nil, err
 	}

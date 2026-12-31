@@ -104,6 +104,7 @@ export function SubscribedAgents({
                 onPress={() => setConfirming(subscriber)}
                 refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
                 refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
+                tabIndex={subscriber.removable ? undefined : -1}
               >
                 {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
               </RefusableButton>

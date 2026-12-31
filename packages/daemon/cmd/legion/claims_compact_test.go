@@ -24,7 +24,7 @@ func TestClaimsCompactPostsToTheClaimsCompactRoute(t *testing.T) {
 	if len(seen.Body) != 0 {
 		t.Fatalf("compact sent the body %q, want none", seen.Body)
 	}
-	if want := "compacted; whatever task the claim owed has gone again"; !strings.Contains(out, want) {
+	if want := "compacted; whatever task the claim owes goes again"; !strings.Contains(out, want) {
 		t.Fatalf("compact stdout = %q, want it to say %q", out, want)
 	}
 }
@@ -42,7 +42,7 @@ func TestClaimsCompactPrintsWhyASessionWasNotCompacted(t *testing.T) {
 
 	out := d.succeed(append(append([]string{"compact"}, d.reach()...), "--claim", string(architectClaim))...)
 
-	if want := "not compacted: Nothing to hand off (already compacted); whatever task the claim owed has gone again"; !strings.Contains(out, want) {
+	if want := "not compacted: Nothing to hand off (already compacted); whatever task the claim owes goes again"; !strings.Contains(out, want) {
 		t.Fatalf("compact stdout = %q, want it to say %q", out, want)
 	}
 }

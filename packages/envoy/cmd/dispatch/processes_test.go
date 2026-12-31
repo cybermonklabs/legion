@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"syscall"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,16 +28,16 @@ import (
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision private-projects bucket: %v", err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
 	return server, url
@@ -90,8 +91,12 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
 		credential, config.Host, config.Port, config.Database))
+	if path := config.RuntimeParams["search_path"]; path != "" {
+		dsn += "&search_path=" + url.QueryEscape(path)
+	}
+	return dsn
 }
 
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
@@ -110,12 +115,37 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
-	for _, p := range processes {
-		p.Terminate(t)
+	signalled := make([]time.Time, len(processes))
+	for i, p := range processes {
+		signalled[i] = p.Terminate(t)
 	}
-	for _, p := range processes {
-		p.WaitExit(t, "SIGTERM")
+	for i, p := range processes {
+		p.awaitStop(t, signalled[i])
 	}
+}
+
+func (p *dispatchProcess) awaitStop(t *testing.T, signalled time.Time) {
+	t.Helper()
+	exited := false
+	defer func() {
+		if !exited {
+			p.logWhereItStands(t, signalled)
+		}
+	}()
+	p.WaitExit(t, "SIGTERM")
+	exited = true
+}
+
+func (p *dispatchProcess) logWhereItStands(t *testing.T, signalled time.Time) {
+	t.Helper()
+	waited := time.Since(signalled)
+	quitErr := p.Cmd.Process.Signal(syscall.SIGQUIT)
+	end := "still running"
+	if _, ended := testwait.Within(p.Exited, testwait.CleanupShare()); ended {
+		end = p.Cmd.ProcessState.String()
+	}
+	t.Logf("pid %d got SIGTERM at %s and had not exited after %s; SIGQUIT, sent for its goroutines (error %v), left it: %s; its whole output:\n%s",
+		p.Cmd.Process.Pid, signalled.UTC().Format(time.RFC3339Nano), waited, quitErr, end, p.Output)
 }
 
 func uniqueProjectKey(t *testing.T, prefix string) string {
@@ -171,7 +201,7 @@ func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, ar
 
 func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	t.Helper()
-	text, err := p.tryDocumentText(context.Background(), artifactID)
+	text, err := p.tryDocumentText(p.requestContext(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +251,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
 			return 0
@@ -235,7 +265,7 @@ func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStr
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("%s to have nothing pending and nothing awaiting acknowledgement %s", durable, when), func() (withOutput[string], bool) {
-		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(reading))
 		if err != nil {
 			err = fmt.Errorf("read %s: %w", durable, err)
 			failOnAnswer(t, err)

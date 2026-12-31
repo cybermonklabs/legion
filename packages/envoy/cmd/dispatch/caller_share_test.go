@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,19 +19,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const projectListFragment = `coalesce(open_asks.total, 0), p.gated_steps`
 
 // Whole-millisecond db_ms truncates fast statements to zero, so each request holds its list
-// statement behind an exclusive table lock until the database's clock confirms a 2 ms wait.
+// statement behind an exclusive table lock until the database's clock confirms a 2 ms wait. The
+// counter holds the time before that cut: at least the db_ms on its kind's lines, and less than
+// 1 ms a line more.
 func TestTheServedProcessChargesEachCaller(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -45,7 +57,7 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 			seen := len(process.linesMatching(logLine(accesslog.Message)))
 			return readWith(fmt.Sprintf("%d of %d access lines", seen, sent), process.Output), seen >= sent
 		})
-		charged, err := chargedOnLines(process.serverLines())
+		charged, _, err := chargedOnLines(process.serverLines())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,42 +66,155 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 				caller.name, caller.kind, spent, process.Output.String())
 		}
 	}
-	charged, err := chargedOnLines(process.serverLines())
+	charged, lines, err := chargedOnLines(process.serverLines())
 	if err != nil {
 		t.Fatal(err)
 	}
 	scraped := scrapeMetrics(t, process)
 	for _, kind := range []string{"person", "address"} {
-		want := fmt.Sprintf(`%s{caller_kind=%q} %d.%03d`, accesslog.CallerDatabaseSeconds, kind, charged[kind]/1000, charged[kind]%1000)
-		if !strings.Contains(scraped, "\n"+want+"\n") {
-			t.Errorf("/metrics does not carry %q, the %d ms on the %s lines:\n%s\nthe process's output:\n%s",
-				want, charged[kind], kind, metricLines(scraped, accesslog.CallerDatabaseSeconds), process.Output.String())
+		if counter := counterOn(t, scraped, kind); counter < charged[kind] || counter >= charged[kind]+lines[kind] {
+			t.Errorf("/metrics carries %d ms for %s, want at least the %d ms of db_ms on its %d lines and less than 1 ms a line more:\n%s\nthe process's output:\n%s",
+				counter, kind, charged[kind], lines[kind], metricLines(scraped, accesslog.CallerDatabaseSeconds), process.Output.String())
 		}
+	}
+}
+
+// TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits holds that the share loop
+// runs as long as the process does. A caller spends time in a minute, the server is told to stop
+// inside that minute, and the minute ends while the stop still waits: for a request that holds a
+// statement open past the HTTP drain, or, with every request ended, for a connection that something
+// else took before the pool closes. The minute's line comes in both. So does the line of the next
+// minute, which ends after serveUntilStopped has returned, as minutes can while main's own defers
+// close NATS and end the GitHub loops.
+//
+// Controls, each a planted edit: startShares runs the loop on the server's own context, and both
+// rows fail while the stop waits; the loop ends once serveUntilStopped has returned, and both fail
+// at the next minute.
+//
+//nolint:paralleltest // it replaces the process's default logger (capturedLog).
+func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *testing.T) {
+	const heldStatement = `select count(*) from projects`
+	for _, row := range []struct {
+		name        string
+		requestOpen bool
+	}{
+		{"a request that holds a statement open", true},
+		{"no request open and a connection that something else holds as the pool closes", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			logged := capturedLog(t)
+			minute := time.Date(2026, 12, 28, 13, 20, 0, 0, time.UTC)
+			fake := clocktest.New(minute.Add(30 * time.Second))
+			shares := accesslog.NewShares(metrics.New(), fake)
+			ctx, signal := context.WithCancel(context.Background())
+			defer signal()
+			(&jobRunner{roles: roles.All}).startShares(ctx, shares)
+			fake.AwaitArmedAt(t, "the share loop's first minute boundary", minute.Add(time.Minute))
+			spend := func() {
+				accesslog.HandlerFunc("/spends", func(_ http.ResponseWriter, r *http.Request) {
+					accesslog.Note(r.Context(), accesslog.KindUser, "spender@d.example")
+					accesslog.TimingOf(r.Context()).AddDatabase(600*time.Millisecond, 1)
+				}, shares)(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/spends", nil))
+			}
+			var want []string
+			requireMinuteLogged := func(when string) {
+				t.Helper()
+				start := minute.Add(time.Duration(len(want)) * time.Minute)
+				end := start.Add(time.Minute)
+				if armed := fake.Armed(); !slices.Equal(armed, []time.Time{end}) {
+					t.Fatalf("%s, the share loop waits for %v, want the end of the minute, %v", when, armed, end)
+				}
+				fake.Set(end)
+				fake.AwaitArmedAt(t, "the share loop's next minute boundary, armed once its report is out", end.Add(time.Minute))
+				want = append(want, accesslogtest.ShareLine(start, "person", "spender@d.example", 600, "1.000", 600))
+				if lines := accesslogtest.ShareLines(logged.String()); !slices.EqualFunc(lines, want, strings.HasSuffix) {
+					t.Fatalf("%s, the share lines are %q, want them to end %q", when, lines, want)
+				}
+			}
+
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: accesslog.HandlerFunc("/holds", func(w http.ResponseWriter, r *http.Request) {
+				if _, err := database.Pool.Exec(r.Context(), heldStatement); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+				}
+			}, nil)}
+			letGo := func() {}
+			waits := make(chan struct{})
+			waitIntakes, deregister := func() { close(waits) }, func() {}
+			if !row.requestOpen {
+				waitIntakes, deregister = func() {}, func() {
+					defer close(waits)
+					taken, err := database.Pool.Acquire(context.Background())
+					if err != nil {
+						t.Errorf("take a connection before the pool closes: %v", err)
+						return
+					}
+					letGo = taken.Release
+				}
+			}
+			service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+			stopped := make(chan error, 1)
+			go func() {
+				_, err := serveUntilStopped(ctx, signal, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
+					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0), nil)
+				stopped <- err
+			}()
+			spend()
+			if row.requestOpen {
+				hold := coverageHold(t, database, "projects")
+				answered := make(chan error, 1)
+				go func() {
+					response, err := http.Get("http://" + listener.Addr().String() + "/holds")
+					if err == nil {
+						_ = response.Body.Close()
+						if response.StatusCode != http.StatusOK {
+							err = errors.New(response.Status)
+						}
+					}
+					answered <- err
+				}()
+				storetest.WaitForStatementBehind(t, database, hold, heldStatement)
+				letGo = func() {
+					endHold(t, hold)
+					if err := testwait.Receive(t, "the last request to answer", answered); err != nil {
+						t.Fatalf("the last request answered %v", err)
+					}
+				}
+			}
+
+			signal()
+			testwait.Receive(t, "the stop to reach the wait that outlasts the minute", waits)
+			if !row.requestOpen {
+				testwait.Until(t, "the pool to begin to close", func() (error, bool) {
+					_, err := database.Pool.Leases()
+					return err, errors.Is(err, store.ErrPoolClosed)
+				})
+			}
+			requireMinuteLogged("while the stop waits")
+			select {
+			case err := <-stopped:
+				t.Fatalf("the server stopped (%v) before what it waits for was let go, so this row proves nothing", err)
+			default:
+			}
+			letGo()
+			if err := testwait.Receive(t, "serveUntilStopped to return", stopped); err != nil {
+				t.Fatalf("serveUntilStopped: %v", err)
+			}
+			spend()
+			requireMinuteLogged("once serveUntilStopped has returned")
+		})
 	}
 }
 
 func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"Cloud", logging.NewCloudHandler},
-	} {
+	for _, form := range serverLogForms {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
-				t.Helper()
-				var written strings.Builder
-				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
-				record.AddAttrs(attrs...)
-				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
-					t.Fatal(err)
-				}
-				return written.String()
-			}
 			requestAttrs := func(kind string, milliseconds int64) []slog.Attr {
 				attrs := []slog.Attr{
 					slog.String("method", http.MethodGet),
@@ -134,9 +259,9 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 				{"", 19},
 				{accesslog.KindToken, 23},
 			} {
-				output.WriteString(render(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
+				output.WriteString(form.info(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
 			}
-			output.WriteString(render(t, "dispatch: request authenticated with a previous shared agent token",
+			output.WriteString(form.info(t, "dispatch: request authenticated with a previous shared agent token",
 				slog.Int("entry", 2),
 				slog.String("address", "127.0.0.1"),
 				slog.String("user_agent", "caller-share-reader"),
@@ -150,16 +275,16 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 				{"not dispatch: request", accesslog.KindSession, 31},
 			} {
 				attrs := append(requestAttrs(nearMiss.kind, nearMiss.milliseconds), slog.String("detail", accesslog.Message))
-				output.WriteString(render(t, nearMiss.message, attrs...))
+				output.WriteString(form.info(t, nearMiss.message, attrs...))
 			}
-			output.WriteString(strings.TrimSuffix(render(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
+			output.WriteString(strings.TrimSuffix(form.info(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
 			p := process(t, output.String())
 			if got := len(p.linesMatching(logLine(accesslog.Message))); got != 6 {
 				t.Errorf("read %d completed request lines, want 6", got)
 			}
-			want := map[string]int64{"person": 18, "session": 13, "address": 59}
-			if got, err := chargedOnLines(p.serverLines()); err != nil || !maps.Equal(got, want) {
-				t.Errorf("chargedOnLines = %v, %v; want %v", got, err, want)
+			want, wantLines := map[string]int64{"person": 18, "session": 13, "address": 59}, map[string]int64{"person": 2, "session": 1, "address": 3}
+			if got, lines, err := chargedOnLines(p.serverLines()); err != nil || !maps.Equal(got, want) || !maps.Equal(lines, wantLines) {
+				t.Errorf("chargedOnLines = %v, %v, %v; want %v on %v lines", got, lines, err, want, wantLines)
 			}
 			for _, field := range []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"} {
 				for _, invalid := range []struct {
@@ -185,8 +310,8 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 							}
 							attrs = append(attrs, attr)
 						}
-						line := render(t, accesslog.Message, attrs...)
-						got, err := chargedOnLines(process(t, line).serverLines())
+						line := form.info(t, accesslog.Message, attrs...)
+						got, _, err := chargedOnLines(process(t, line).serverLines())
 						if err == nil {
 							t.Errorf("chargedOnLines = %v, %v; want a refusal for %s in %q", got, err, field, line)
 						}
@@ -273,21 +398,21 @@ func heldListRequest(t *testing.T, database *store.Store, process *dispatchProce
 	}
 }
 
-func chargedOnLines(lines []dispatchlog.Line) (map[string]int64, error) {
-	sums := map[string]int64{}
-	for _, line := range lines {
+func chargedOnLines(output []dispatchlog.Line) (milliseconds, lines map[string]int64, err error) {
+	milliseconds, lines = map[string]int64{}, map[string]int64{}
+	for _, line := range output {
 		if line.Message != accesslog.Message {
 			continue
 		}
-		var milliseconds int64
+		var spent int64
 		for _, name := range []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"} {
 			raw, found := line.Field(name)
 			value, err := strconv.ParseUint(raw, 10, 63)
 			if !found || err != nil {
-				return nil, fmt.Errorf("access-log line %q has no non-negative int64 %s: %q", line.Raw, name, raw)
+				return nil, nil, fmt.Errorf("access-log line %q has no non-negative int64 %s: %q", line.Raw, name, raw)
 			}
 			if name == "db_ms" {
-				milliseconds = int64(value)
+				spent = int64(value)
 			}
 		}
 		kind := "address"
@@ -298,9 +423,22 @@ func chargedOnLines(lines []dispatchlog.Line) (map[string]int64, error) {
 		case accesslog.KindSession:
 			kind = "session"
 		}
-		sums[kind] += milliseconds
+		milliseconds[kind] += spent
+		lines[kind]++
 	}
-	return sums, nil
+	return milliseconds, lines, nil
+}
+
+func counterOn(t *testing.T, scraped, kind string) int64 {
+	t.Helper()
+	sample := regexp.MustCompile(`\n` + regexp.QuoteMeta(accesslog.CallerDatabaseSeconds) + `\{caller_kind="` + regexp.QuoteMeta(kind) + `"\} (\d+)\.(\d{3})\n`)
+	match := sample.FindStringSubmatch(scraped)
+	if match == nil {
+		t.Fatalf("/metrics carries no %s series for %s:\n%s", accesslog.CallerDatabaseSeconds, kind, metricLines(scraped, accesslog.CallerDatabaseSeconds))
+	}
+	seconds, _ := strconv.ParseInt(match[1], 10, 64)
+	milliseconds, _ := strconv.ParseInt(match[2], 10, 64)
+	return seconds*1000 + milliseconds
 }
 
 func scrapeMetrics(t *testing.T, process *dispatchProcess) string {

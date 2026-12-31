@@ -70,10 +70,6 @@ var (
 )
 
 var (
-	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound, "The queued-messages test hook reads a process that queues targeted messages on the bus, not in the hook's recorder.")
-)
-
-var (
 	// RecoveryUnreadable refuses a request that needs a post a later build wrote with no message
 	// side, which this build does not hold: a repeat of a keyed write whose recovery point or stored
 	// answer names one, and a session's take or answer of a direct one, with a key or without.
@@ -100,6 +96,15 @@ var (
 
 var (
 	TurnRequiresAsk = both("TURN_REQUIRES_ASK", http.StatusBadRequest, "turn is only valid on a reply to an ask.")
+)
+
+var (
+	// UnderInput refuses an under that names no node an ask or a comment of the issue may be
+	// written under, and an after (on an ask, a comment or a requirement or check op) that names
+	// no node right under that under. A malformed address, a missing node, a deleted post, a node
+	// of another issue and a node the writer cannot read get the same words, so the refusal cannot
+	// show which.
+	UnderInput = both("UNDER_INPUT", http.StatusBadRequest, "An under, after or responds_to names no place in the issue's conversation tree that the caller can read: under no node of the issue, after no node right under under, responds_to no ask or comment right under the same node, and a comment no message; the error says which addresses the member takes, so send one of those.")
 )
 
 var (

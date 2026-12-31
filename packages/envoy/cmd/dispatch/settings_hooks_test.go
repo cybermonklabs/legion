@@ -4,8 +4,10 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,10 +16,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,6 +42,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_HOOKS": func(t *testing.T) {
+		t.Parallel()
 		unset := resolveWith(t, map[string]string{})
 		for _, value := range []string{"1", "0"} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}); !reflect.DeepEqual(boot, unset) {
@@ -247,6 +253,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 		}
 	},
+	"DISPATCH_TEST_ROOM_REREAD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_REREAD"
+		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.RereadOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.RereadOff = %t, want %t", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"1", "false", "Off"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
+		for raw, want := range map[string][]string{
+			"": nil,
+			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
+		} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.DropLegacy; !slices.Equal(got, want) {
+				t.Errorf("%s=%q: the document service's RoomFaults.DropLegacy = %q, want %q", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); !boot.EnvoyCallDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
@@ -279,11 +312,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
 			return response
 		}
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
-		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable ||
-			!strings.Contains(response.Body.String(), "the end "+past.String()) || reads.Load() != 0 {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 naming the call's end and no read",
+		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable || reads.Load() != 0 {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 and no read",
 				past, response.Code, response.Body.String(), reads.Load())
+		}
+		if line, want := logged.Lines("dispatch: the Envoy listener did not answer"), fmt.Sprintf("call_window=%q", "the end "+past.String()); !strings.Contains(line, want) {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal's log line is %q, want it to hold %s", past, line, want)
 		}
 		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
 			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
@@ -512,8 +549,137 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{name: "0s"}, "expected a positive Go duration")
 		refusedWith(t, map[string]string{name: "61s"}, "expected at most 1m0s")
 	},
+	"DISPATCH_TEST_LARGE_TABLE_BYTES": func(t *testing.T) {
+		const name = "DISPATCH_TEST_LARGE_TABLE_BYTES"
+		if boot := resolveWith(t, nil); boot.LargeTableBytes != 0 {
+			t.Errorf("%s unset: LargeTableBytes = %d, want 0 (store.LargeTableBytes)", name, boot.LargeTableBytes)
+		}
+		for raw, want := range map[string]int64{"1": 1, " 4096 ": 4096} {
+			if boot := resolveWith(t, map[string]string{name: raw}); boot.LargeTableBytes != want {
+				t.Errorf("%s=%q: LargeTableBytes = %d, want %d", name, raw, boot.LargeTableBytes, want)
+			}
+		}
+		for _, invalid := range []string{"x", "0", "-1", "1.5", "+1"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))
+		}
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for raw, want := range map[string]int64{"1": 1, "": store.LargeTableBytes} {
+			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).LargeTableBytes(); got != want {
+				t.Errorf("%s=%q: the server's store reads the bound %d, want %d", name, raw, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_MIGRATIONS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATIONS"
+		migration := writeFile(t, "migrations/29991231000000_reader_case_build.up.sql",
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists reader_case_build on issues (id);\n")
+		dir := filepath.Dir(migration)
+		if boot := resolveWith(t, nil); boot.ExtraMigrations != "" {
+			t.Errorf("%s unset: ExtraMigrations = %q, want none", name, boot.ExtraMigrations)
+		}
+		if boot := resolveWith(t, map[string]string{name: " " + dir + " "}); boot.ExtraMigrations != dir {
+			t.Errorf("%s=%q: ExtraMigrations = %q, want %q", name, dir, boot.ExtraMigrations, dir)
+		}
+		for _, invalid := range []string{filepath.Join(dir, "absent"), migration} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a directory of migrations)", name, invalid))
+		}
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for value, want := range map[string]bool{dir: true, "": false} {
+			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.reader_case_build"); got != want {
+				t.Errorf("%s=%q: the server's store owes public.reader_case_build %t, want %t", name, value, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_INDEX_BUILD_JOB_OFF": func(t *testing.T) {
+		const name = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
+		if boot := resolveWith(t, map[string]string{name: "1"}); !boot.IndexBuildJobOff {
+			t.Errorf("%s=1: IndexBuildJobOff false", name)
+		}
+		if boot := resolveWith(t, map[string]string{name: "true"}); boot.IndexBuildJobOff {
+			t.Errorf("%s=true: IndexBuildJobOff true, want only 1 to set it", name)
+		}
+		if boot := resolveWith(t, nil); boot.IndexBuildJobOff {
+			t.Errorf("%s unset: IndexBuildJobOff true", name)
+		}
+	},
+	"DISPATCH_TEST_RETIRED_INDEXES": func(t *testing.T) {
+		const name = "DISPATCH_TEST_RETIRED_INDEXES"
+		if boot := resolveWith(t, nil); boot.RetiredIndexes != nil {
+			t.Errorf("%s unset: RetiredIndexes = %q, want none", name, boot.RetiredIndexes)
+		}
+		want := []string{"public.ib_gone_t.ib_gone_x", "public.graph_tuples.graph_tuples_current_in"}
+		if boot := resolveWith(t, map[string]string{name: " public.ib_gone_t.ib_gone_x , public.graph_tuples.graph_tuples_current_in "}); !slices.Equal(boot.RetiredIndexes, want) {
+			t.Errorf("%s: RetiredIndexes = %q, want %q", name, boot.RetiredIndexes, want)
+		}
+		for _, invalid := range []string{"public.ib_gone_x", "ib_gone_x", "public..ib_gone_x", "public.t.x.y", "public.t.x,,public.t.y"} {
+			refusedWith(t, map[string]string{name: invalid}, "(expected schema.table.index)")
+		}
+	},
+	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
+	},
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
+	},
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
+	},
+	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"
+		requireBoundedTestDuration(t, name, store.SmallIndexBuildBudget, func(boot bootConfig) time.Duration { return boot.SmallIndexBuildBudget })
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for raw, want := range map[string]time.Duration{"6s": 6 * time.Second, "": store.SmallIndexBuildBudget} {
+			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).IndexBuildBudget(); got != want {
+				t.Errorf("%s=%q: the server's store gives each migration run the budget %v, want %v", name, raw, got, want)
+			}
+		}
+	},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 })
+
+func openedServerStore(t *testing.T, databaseURL string, values map[string]string) *store.Store {
+	t.Helper()
+	env := map[string]string{"DATABASE_URL": databaseURL}
+	for name, value := range values {
+		env[name] = value
+	}
+	boot := resolveWith(t, env)
+	opened, err := openServerStore(testwait.Context(t), boot, store.NewLeaseCallers(boot.Roles), nil)
+	if err != nil {
+		t.Fatalf("openServerStore with %v: %v", values, err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	return opened
+}
+
+func requireBoundedTestDuration(t *testing.T, name string, most time.Duration, field func(bootConfig) time.Duration) {
+	t.Helper()
+	if got := field(resolveWith(t, nil)); got != 0 {
+		t.Errorf("%s unset: %v, want 0, the deployment's %v", name, got, most)
+	}
+	for _, want := range []time.Duration{200 * time.Millisecond, most} {
+		if got := field(resolveWith(t, map[string]string{name: want.String()})); got != want {
+			t.Errorf("%s=%s: %v, want %v", name, want, got, want)
+		}
+	}
+	for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+		refusedWith(t, map[string]string{name: invalid},
+			fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+	}
+	past := (most + time.Millisecond).String()
+	refusedWith(t, map[string]string{name: past}, fmt.Sprintf("%s=%q (expected at most %s", name, past, most))
+}
+
+func owes(t *testing.T, database *store.Store, index string) bool {
+	t.Helper()
+	owable, err := database.OwableIndexes()
+	if err != nil {
+		t.Fatalf("the owed set: %v", err)
+	}
+	return slices.ContainsFunc(owable, func(o store.OwableIndex) bool { return o.Schema+"."+o.Index == index })
+}
 
 func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	const origin = "http://127.0.0.1:7777"
@@ -659,6 +825,10 @@ func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
 
 // The document service main builds carries its test hooks switched on in dispatchd-test, whatever
 // the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
+func init() {
+	taggedIntegerSettingCases["DISPATCH_TEST_LARGE_TABLE_BYTES"] = integerSettingCase{digits: "4096"}
+}
+
 func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	t.Parallel()
 	for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {

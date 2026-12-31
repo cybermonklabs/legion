@@ -517,7 +517,7 @@ done
 		made, err := workspace.ProvisionTaskAt(ctx, runner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
 		return made.Dir, err
 	}
-	started, err := openSupervision(t.Context(), cfg, log, *p, st, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	started, err := openSupervision(t.Context(), cfg, log, *p, st, liveClaimsOf(t, st, p.project), nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
 	if err != nil {
 		t.Fatalf("open tmux supervision: %v", err)
 	}

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "goingplan",
     srcs = [
+        "arguments.go",
         "execution_store.go",
         "observation_values.go",
         "observe.go",
@@ -28,14 +29,18 @@ go_library(
 go_test(
     name = "goingplan_test",
     srcs = [
+        "argument_edges_test.go",
+        "argument_pins_test.go",
         "observe_test.go",
         "plan_test.go",
+        "review_test.go",
         "translate_test.go",
     ],
     embed = [":goingplan"],
     deps = [
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",
     ],
 )
