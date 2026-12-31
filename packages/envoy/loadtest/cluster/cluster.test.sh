@@ -1199,20 +1199,25 @@ EOF
 cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
 # The fake curl: a registry manifest read answers 200 with a digest; a token read answers a token;
-# a Dispatch artifact version download (-o OUT) writes FAKE_DIR/parts/<slug>, after it reads the
-# bearer header from its standard input; the metadata server's project id answers example-project
-# to a read that sends Metadata-Flavor: Google.
+# a Dispatch read of an issue's artifact at a slug answers the ID id-<slug>, and a version download
+# of that ID (-o OUT) writes FAKE_DIR/parts/<slug>, each after it reads the bearer header from its
+# standard input; the metadata server's project id answers example-project to a read that sends
+# Metadata-Flavor: Google.
 url=${*: -1}
 case $url in
   */token\?*) echo '{"token": "anonymous"}' ;;
-  */api/v1/issues/*/artifacts/*/versions/*)
+  */api/v2/issues/*/artifacts\?slug=*)
+    cat >/dev/null
+    printf '{"items": [{"id": "id-%s", "slug": "%s"}], "total": 1, "limit": 50, "offset": 0}\n' "${url#*slug=}" "${url#*slug=}"
+    ;;
+  */api/v2/artifacts/id-*/versions/*)
     cat >/dev/null
     out="" prev=""
     for a in "$@"; do
       [ "$prev" = -o ] && out=$a
       prev=$a
     done
-    slug=${url#*/artifacts/}
+    slug=${url#*/artifacts/id-}
     cp "$FAKE_DIR/parts/${slug%%/versions/*}" "$out" || exit 22
     ;;
   */manifests/*)

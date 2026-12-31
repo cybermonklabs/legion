@@ -355,10 +355,10 @@ expect before "$nowhere_address answers NOT_FOUND" '"NOT_FOUND"' '.code'
 pass before "the comment $comment_nowhere cites $nowhere_address, which resolves to nothing, as the store holds it ($answer rows), and the counter counts it in neither set"
 resolve before "$moved_address"
 expect before "the references read answers the block in the decisions document" "\"$moved_node\"" '.node.id'
-send agent GET "/api/v1/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/artifact/decisions-md")"
+send agent GET "/api/v2/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/artifact/decisions-md")"
 want_status 200 before "read the block links from notes.md to decisions.md"
 expect before "the block-links leg answers the cited block" "[\"$moved_node\"]" \
-  "[.links[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
+  "[.items[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
 send agent GET "/api/v1/issues/$issue_c/references"
 want_status 200 before "read the closure of $issue_c"
 expect before "the closure answers the decisions document" \
@@ -403,11 +403,11 @@ resolve after "$moved_address"
 expect after "the references read reaches the same ask at its new address" "\"$restored_node\"" '.node.id'
 jq -j '.node.text' "$work/body" >"$work/text.got"
 same_text after "the references read answers the captured text" "$work/capture/text" "$work/text.got" q-doc-plain q-doc-plain
-send agent GET "/api/v1/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/spec")"
+send agent GET "/api/v2/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/spec")"
 want_status 200 after "read the block links from notes.md to the spec"
 expect after "the block-links leg answers the citing block of notes.md and the restored ask's block" "[\"$restored_node\"]" \
-  "[.links[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
-field after "the reference of the block the block-links leg answers" '.links[0].to.ref'
+  "[.items[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
+field after "the reference of the block the block-links leg answers" '.items[0].to.ref'
 resolve after "$value"
 jq -j '.node.text' "$work/body" >"$work/text.got"
 same_text after "the block the block-links leg answers holds the captured text" "$work/capture/text" "$work/text.got" q-doc-plain q-doc-plain

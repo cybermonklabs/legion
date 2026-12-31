@@ -217,7 +217,7 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
-		a, ok := answers[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/text")]
+		a, ok := answers[strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/")]
 		if !ok {
 			http.NotFound(w, r)
 			return

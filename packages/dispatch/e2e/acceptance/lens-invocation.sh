@@ -49,7 +49,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 lenses_on() {
-  person_send GET "/api/v1/lenses?on=$(q "$3")"
+  person_send GET "/api/v2/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 
@@ -301,7 +301,7 @@ expect R2 "the catalogue that holds the ten kinds holds no lens_kind $unheld_kin
 
 lenses_on R2 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R2 "read the lenses on the spec after the write" "$spec"
@@ -336,7 +336,7 @@ pass R2 "the BOTEC's tuples are as they were"
 
 lenses_on R3 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R3 "read the lenses on the spec after the write" "$spec"
@@ -393,7 +393,7 @@ want_status 201 V2 "create a child issue for v2 lens checks"
 child_key="$(jq -er '.key' "$work/body")" || fail V2 "create a child issue for v2 lens checks" "no key: $(body)"
 readonly child_ref="dispatch://$child_key"
 
-send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/artifacts" "$(jq -cn --arg s "$session" \
   '{name: "verification.md", actor: {kind: "session", id: $s},
     content: "How this issue is proved.\n\n:::check{#k-v2 surface=\"api\" run=\"true\"}\nCheck for lens v2.\n:::\n"}')"
 want_status 201 V2 "upload verification document for result kind"
@@ -436,7 +436,8 @@ cmp -s "$work/events-before.json" "$work/events-after.json" ||
 pass V2 "v2 lens writes appended no event to $key"
 
 for target in "$spec" "$comment" "$child_ref" "$result_ref"; do
-  lenses_on V2 "v1 GET /api/v1/lenses on $target" "$target"
+  person_send GET "/api/v1/lenses?on=$(q "$target")"
+  want_status 200 V2 "v1 GET /api/v1/lenses on $target"
   jq -cS '.' "$work/body" >"$work/v1-lenses.json"
   person_send GET "/api/v2/lenses?on=$(q "$target")"
   want_status 200 V2 "v2 GET /api/v2/lenses on $target"
@@ -477,7 +478,8 @@ done
 want_sixty="$(printf '%s\n' "${chain_addrs[@]}" | jq -Rsc 'split("\n")[:-1]')"
 want_fifty_first="${chain_addrs[50]}"
 
-lenses_on V2 "v1 GET /api/v1/lenses on 60-lens chain" "$chain_spec"
+person_send GET "/api/v1/lenses?on=$(q "$chain_spec")"
+want_status 200 V2 "v1 GET /api/v1/lenses on 60-lens chain"
 expect V2 "v1 node read keeps 50 lenses and stopped_at on 60-lens chain" \
   "$(jq -cnS --arg stop "$want_fifty_first" '{count: 50, stopped_at: $stop}')" \
   '{count: (.chains[0].lenses | length), stopped_at: .chains[0].stopped_at}'
