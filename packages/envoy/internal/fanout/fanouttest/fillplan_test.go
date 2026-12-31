@@ -17,6 +17,11 @@ var smallFill = FillConfig{Seed: 7, Rows: 40, Blocks: 14, BlockBytes: 8 << 20, N
 // only mail after the run and one that never gets any.
 func fillWindow(t *testing.T) (*Window, DayCopies) {
 	t.Helper()
+	sessions, records := fillRecords()
+	return fillWindowOf(t, sessions, records)
+}
+
+func fillRecords() ([]string, []ReplayRecord) {
 	sessions := []string{"lead-0", "lead-1", "lead-2", "window-0", "window-1", "window-2", "window-3", "recent", "later", "never"}
 	var records []ReplayRecord
 	for _, session := range sessions {
@@ -39,6 +44,11 @@ func fillWindow(t *testing.T) (*Window, DayCopies) {
 		send(10+float64(session)/10, session)
 	}
 	send(60, 8)
+	return sessions, records
+}
+
+func fillWindowOf(t *testing.T, sessions []string, records []ReplayRecord) (*Window, DayCopies) {
+	t.Helper()
 	a := Arrangement{Name: "fill", From: 10 * time.Minute, Span: 2 * time.Minute, Lead: 2 * time.Minute, Sets: 2, Paced: true, NoConditions: true}
 	staged := replayOf(t, sessions, records...)
 	day, err := ReadDayCopies(bytes.NewReader(staged.Bytes()))
@@ -71,6 +81,58 @@ func TestTheSameSeedGivesTheSameFilling(t *testing.T) {
 	other.Seed++
 	if of := planOf(t, other); slices.Equal(first.Copies, of.Copies) || slices.Equal(first.Rows, of.Rows) || slices.Equal(first.Replaced, of.Replaced) {
 		t.Fatal("another seed gives the same copies or rows")
+	}
+}
+
+func TestDirectMailAfterAnOwnEndChangesNeitherTheFillingNorWhatTheReplicaKnows(t *testing.T) {
+	planned := func(named bool) (*Window, DayCopies, *Filling) {
+		sessions, records := fillRecords()
+		for _, session := range []string{"ended", "ended-with-no-other-mail"} {
+			i := int32(len(sessions))
+			sessions = append(sessions, session)
+			for minutes, kind := range map[float64]string{0: ListKind, 3: OwnEndKind} {
+				records = append(records, ReplayRecord{List: &ReplayList{Time: at(minutes), Session: session, Kind: kind, Topics: []string{"notifications.agent." + session}}})
+			}
+			for _, minutes := range []float64{2, 4, 7.9, 9, 10.95, 11.5, 61} {
+				m := &ReplayMessage{Seq: uint64(1000 + len(records)), Time: at(minutes), Subject: "notifications.agent." + session, Source: "agent", DataBytes: 70_000 + len(records), To: []int32{}}
+				if named && minutes > 3 || minutes == 2 && session == "ended" {
+					m.To = []int32{i}
+				}
+				records = append(records, ReplayRecord{Message: m})
+			}
+		}
+		timeOf := func(r ReplayRecord) time.Time {
+			if r.List != nil {
+				return r.List.Time
+			}
+			return r.Message.Time
+		}
+		slices.SortStableFunc(records, func(a, b ReplayRecord) int { return timeOf(a).Compare(timeOf(b)) })
+		w, day := fillWindowOf(t, sessions, records)
+		f, err := PlanFilling(w, day, smallFill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, day, f
+	}
+	without, copies, filling := planned(false)
+	with, copiesWith, fillingWith := planned(true)
+	if with.EndedBefore.Messages != 6 {
+		t.Fatalf("left out: %+v, want the 3 messages in the load to each of the two sessions", with.EndedBefore)
+	}
+	if !reflect.DeepEqual(copies, copiesWith) || !reflect.DeepEqual(filling, fillingWith) {
+		t.Error("the filling differs where the day names an ended session for its direct mail")
+	}
+	stores, sent := fillStores{mailboxID: "m", logID: "l"}, slices.Repeat([]int64{1}, len(filling.Sessions))
+	if !reflect.DeepEqual(filling.rows(stores, sent), fillingWith.rows(stores, sent)) {
+		t.Error("the filled rows differ where the day names an ended session for its direct mail")
+	}
+	if start := at(0); !reflect.DeepEqual(without.Known(start), with.Known(start)) {
+		t.Errorf("the replica knows the newest copies %v, want %v", with.Known(start), without.Known(start))
+	}
+	with.EndedBefore = EndedBefore{}
+	if !reflect.DeepEqual(without, with) {
+		t.Error("the window differs where the day names an ended session for its direct mail")
 	}
 }
 

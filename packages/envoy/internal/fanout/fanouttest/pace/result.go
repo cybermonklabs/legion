@@ -253,8 +253,8 @@ const HotShare = 0.8
 // A record that lacks a setting of the servers, the replica's bound or a process's cores gives no
 // result whatever else it shows, since the run then measured something else. A miss goes before every other
 // reason for no result, but one: with a loader that was not on time the bars do not count. A replica or a
-// server that failed by itself is a miss, and so is a lost copy, also then. What the clocks of two machines
-// cannot show is no miss (fanouttest.Terms).
+// server that failed by itself is a miss, and so is a lost copy or one that nobody is owed, also then. What
+// the clocks of two machines cannot show is no miss (fanouttest.Terms).
 //
 // Where the log stored the messages late on a machine that had room in each minute of the window, the
 // bars count from when the loader was ready to send them. A run that meets them so is run once more, and is a
@@ -637,6 +637,10 @@ func Summarize(r Result) string {
 	r.disksSummary(line)
 	line("copies: %d owed, %d stored, %d missing, %d too late, %d doubled, %d out of order, %d not owed; before the window %d owed, %d stored; %.1f a second",
 		j.Copies.Owed, j.Copies.Stored, j.Copies.Missing, j.Copies.TooLate, j.Copies.Doubled, j.Copies.OutOfOrder, j.Copies.Unowed, j.Lead.Owed, j.Lead.Stored, j.CopiesPerSecond)
+	line("direct mail that the day owes and this load does not, since its session ended before the load: %d messages, %d copies", j.EndedBefore.Messages, j.EndedBefore.Copies)
+	for _, mail := range j.EndedBefore.Mail {
+		line("  message %d of the day to %s, %d to %d in the log", mail.Message, mail.Session, mail.LogFirst, mail.LogLast)
+	}
 	if !a.Short {
 		line("writes of copies: answered after a median of %.1f ms, p99 %.1f ms, most %.1f ms, over %d", 1e3*j.Writes.Median, 1e3*j.Writes.P99, 1e3*j.Writes.Most, j.Writes.Copies)
 		if q := j.Quiet; q.Copies > 0 {

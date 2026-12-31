@@ -1,6 +1,8 @@
 package fanouttest
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -42,6 +44,16 @@ const (
 // ClocksWithin is the most by which two of a run's machines' clocks can differ for that to count against the
 // run. Above it their difference is taken off each time that two of them made.
 const ClocksWithin = 100 * time.Millisecond
+
+// MostBodyBytes is the most that the text of an ordinary copy may take, written as a JSON string and without
+// the envelope's github_body. The copy of a longer one is the notice too_large.
+//
+// Judge measures it with none of fan-out's code, so that a fault there shows. It makes the loader's text again,
+// which holds no github_body and is as long in each set, and only where the text would be over the limit if JSON
+// wrote each of its bytes in the longest form. A message that the loader cannot make is in no log.
+const MostBodyBytes = 1_000_000
+
+const longestEscape = len(`\u0000`)
 
 // noClocks is above each time of a run. Taken off one, it leaves nothing that is late.
 const noClocks = 1000 * 24 * time.Hour
@@ -200,7 +212,8 @@ type Copies struct {
 	TooLate    int64 `json:"too_late"`
 	Doubled    int64 `json:"doubled"`
 	OutOfOrder int64 `json:"out_of_order"`
-	// Unowed are stored entries that the listener's sessions did not get on the day.
+	// Unowed are stored entries that the day does not owe their session: the message does not name the session
+	// in its To, or the length of its text asks for the other kind (MostBodyBytes).
 	Unowed   int64    `json:"unowed"`
 	Examples []string `json:"examples"`
 }
@@ -249,7 +262,9 @@ type Judged struct {
 	Quiet           QuietCopies `json:"quiet"`
 	// Named are the flooded sessions, and each other session with more than LateShare of its copies late.
 	Named []SessionJudged `json:"named"`
-	// Lost says that copies are missing, doubled or out of order, which no late loader excuses.
+	// EndedBefore is the mail that the window owes nobody, though the day does.
+	EndedBefore EndedBefore `json:"ended_before"`
+	// Lost says that copies are missing, doubled, out of order or owed to nobody, which no late loader excuses.
 	Lost []string `json:"lost"`
 	// Failures are the bars missed by the times from the log, and FailuresFromSent by those from the loader.
 	Failures         []string `json:"failures"`
@@ -391,6 +406,28 @@ func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) 
 	return copies, flooded
 }
 
+func tooLarge(w *Window) map[uint64]bool {
+	large := map[uint64]bool{}
+	w.each(func(r WindowRecord, at uint64) {
+		m := *r.Message
+		if longestEscape*m.DataBytes+len(`""`) <= MostBodyBytes {
+			return
+		}
+		msg, _, err := dayMessage(m, messageID(m.Seq, 0, w.Arrangement.Sets), 0, w.Arrangement.NoConditions, bytes.Repeat([]byte{'x'}, m.DataBytes))
+		if err != nil {
+			return
+		}
+		body, err := json.Marshal(string(msg.Data))
+		if err != nil || len(body) <= MostBodyBytes {
+			return
+		}
+		for set := range uint64(w.Arrangement.Sets) {
+			large[at+set] = true
+		}
+	})
+	return large
+}
+
 func (c *Copies) example(format string, args ...any) {
 	if len(c.Examples) < 20 {
 		c.Examples = append(c.Examples, fmt.Sprintf(format, args...))
@@ -406,6 +443,7 @@ type judge struct {
 	terms       Terms
 	owed        map[string]*owedCopies
 	flooded     map[string]bool
+	tooLarge    map[uint64]bool
 	// stop is when a run that did not reach its end was stopped, in nanoseconds since 1970, or 0.
 	stop int64
 	// sent is when the loader sent each number of the log, and ready when it was ready to, in nanoseconds
@@ -434,8 +472,9 @@ type sliceCopies struct {
 	waiting, waitingFromSent int64
 }
 
-// Judge measures a run of the window that l loaded: each owed copy against the stored ones, and the
-// times against the arrangement's bars. known is when each session got its newest copy before the run.
+// Judge measures a run of the window that l loaded: each owed copy against the stored ones, of the kind that
+// MostBodyBytes asks for, and the times against the arrangement's bars. A stored copy that nobody is owed is
+// among the Lost of a run that was stopped too. known is when each session got its newest copy before the run.
 // For a run that was stopped it takes a bar as missed only where nothing after the stop could have kept
 // it, or, where the replica stopped itself for its memory, where the bar was missed by then. A copy that
 // is not stored is then lost only where its time was over. A run that a signal stopped has missed a bar where
@@ -453,6 +492,7 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 		j.stop = run.StoppedOutside.UnixNano()
 	}
 	j.owed, j.flooded = owedTo(w)
+	j.tooLarge, j.out.EndedBefore = tooLarge(w), w.EndedBefore
 	j.recorded = slices.ContainsFunc(run.Slices, func(s SliceRun) bool { return s.Read > 0 || len(s.Reads) > 0 })
 	for i, first := range l.Seqs {
 		for set := range uint64(w.Arrangement.Sets) {
@@ -662,7 +702,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			owed = &owedCopies{}
 		}
 		count := func(seq uint64) *Copies {
-			if seq < j.first {
+			if seq != 0 && seq < j.first {
 				return &j.out.Lead
 			}
 			return &j.out.Copies
@@ -675,9 +715,12 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 		var copies []JudgedCopy
 		for _, c := range bySession[session] {
 			_, isOwed := slices.BinarySearch(owed.seqs, c.LogSeq)
-			of := count(c.LogSeq)
+			of, kind := count(c.LogSeq), native.SessionMailCopyKindMessage
+			if j.tooLarge[c.LogSeq] {
+				kind = native.SessionMailCopyKindTooLarge
+			}
 			switch {
-			case c.Kind != native.SessionMailCopyKindMessage || !isOwed:
+			case c.Kind != kind || !isOwed:
 				of.Unowed++
 				of.example("%s of slice %d holds a %s of %d at %d, which the day does not owe it", session, slice, c.Kind, c.LogSeq, c.Seq)
 				continue
@@ -784,6 +827,9 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 		if missed.n > 0 {
 			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, j.out.Copies.Owed, missed.what))
 		}
+	}
+	if held := j.out.Copies; held.Unowed > 0 {
+		j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d stored copies are owed to nobody", held.Unowed, held.Stored+held.Doubled+held.Unowed))
 	}
 }
 

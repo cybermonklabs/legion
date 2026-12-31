@@ -1,6 +1,7 @@
 package fanouttest
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -112,6 +113,10 @@ func TestJudgeNamesWhatEachRunMissed(t *testing.T) {
 		{"a copy stored after the wait for the last one", func(m *measuredRun) { m.delay("a-0", 1, LostAfter+3*time.Second) }, "1 of 400 copies were stored too late"},
 		{"too many late copies", func(m *measuredRun) { m.delay("a-0", 50, 3*time.Second) }, sliceOf("a-0") + "stored 50 of"},
 		{"a slice that reads too slowly", func(m *measuredRun) { m.window.Arrangement.ReadBar = 300 }, "slice 0 read 201.0 messages a second, want at least 300"},
+		{"a copy in the mailbox of another session", (*measuredRun).misplaceOne, "1 of 401 stored copies are owed to nobody"},
+		{"a notice that names no message", func(m *measuredRun) {
+			m.stored = append(m.stored, StoredCopy{Session: "a-0", Seq: 1000, Kind: native.SessionLiveGap, StoredAt: m.stored[0].StoredAt})
+		}, "1 of 401 stored copies are owed to nobody"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := newMeasuredRun()
@@ -119,6 +124,81 @@ func TestJudgeNamesWhatEachRunMissed(t *testing.T) {
 			judged := m.judge()
 			if !slices.ContainsFunc(judged.missed(), func(f string) bool { return strings.HasPrefix(f, c.want) }) {
 				t.Fatalf("failures %q, want one that starts %q", judged.missed(), c.want)
+			}
+		})
+	}
+}
+
+func (m *measuredRun) misplaceOne() {
+	copied := m.stored[0]
+	copied.Session, copied.Seq = "b-0", 1000
+	m.stored = append(m.stored, copied)
+}
+
+func TestACopyThatNobodyIsOwedFailsEachLoadThatAMissingOneFails(t *testing.T) {
+	for _, bars := range []Bars{NoBars, CopyBars, BurstBars, RateBars} {
+		for _, c := range []struct {
+			name  string
+			spoil func(*measuredRun)
+			want  string
+		}{
+			{"a missing copy", func(m *measuredRun) { m.stored = m.stored[1:] }, "1 of 400 copies were not stored"},
+			{"a copy that nobody is owed", (*measuredRun).misplaceOne, "1 of 401 stored copies are owed to nobody"},
+		} {
+			t.Run(fmt.Sprintf("%s by the bars %q", c.name, bars), func(t *testing.T) {
+				m := newMeasuredRun()
+				m.window.Arrangement.Bars = bars
+				c.spoil(m)
+				if judged := m.judge(); !slices.Equal(judged.missed(), []string{c.want}) {
+					t.Fatalf("failures %q, want %q alone", judged.missed(), c.want)
+				}
+			})
+		}
+	}
+}
+
+func (m *measuredRun) fillToEncodedLength(t *testing.T, i, encoded int) {
+	t.Helper()
+	message := m.window.Records[i].Message
+	message.Source, message.DataBytes = strings.Repeat(`"<\`, 20_000), 500_000
+	shorter, _, err := dayMessage(*message, messageID(message.Seq, 0, 2), 0, false, bytes.Repeat([]byte{'x'}, encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	quotes, backslashes, around := bytes.Count(shorter.Data, []byte{'"'}), bytes.Count(shorter.Data, []byte{'\\'}), len(`""`)
+	message.DataBytes = encoded - quotes - backslashes - around
+}
+
+func TestTheKindOfACopyIsThatOfItsTextsLength(t *testing.T) {
+	const message = 4
+	lost := []string{"2 of 400 copies were not stored", "2 of 400 stored copies are owed to nobody"}
+	for _, c := range []struct {
+		name    string
+		encoded int
+		kind    string
+		want    []string
+	}{
+		{"at the limit, stored as it is", 1_000_000, native.SessionMailCopyKindMessage, nil},
+		{"at the limit, stored as too large", 1_000_000, native.SessionMailCopyKindTooLarge, lost},
+		{"one byte above the limit, stored as too large", 1_000_001, native.SessionMailCopyKindTooLarge, nil},
+		{"one byte above the limit, stored as it is", 1_000_001, native.SessionMailCopyKindMessage, lost},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMeasuredRun()
+			m.fillToEncodedLength(t, message, c.encoded)
+			for set := range 2 {
+				m.stored[2*message+set].Kind = c.kind
+			}
+			judged := m.judge()
+			if !slices.Equal(judged.missed(), c.want) {
+				t.Errorf("failures %q, want %q", judged.missed(), c.want)
+			}
+			wrong := int64(0)
+			if c.want != nil {
+				wrong = 2
+			}
+			if got := judged.Copies; got.Stored != 400-wrong || got.Missing != wrong || got.Unowed != wrong {
+				t.Errorf("copies %+v, want %d missing, %d not owed and the others stored", got, wrong, wrong)
 			}
 		})
 	}
@@ -314,6 +394,7 @@ func TestJudgeOfAStoppedRunTakesOnlyTheBarsMissedByThen(t *testing.T) {
 		{"from outside, with a copy missing after its time was over", []func(*measuredRun){outsideAt(last + LostAfter + time.Second), dropOne}, "1 of 400 copies were not stored"},
 		{"from outside, with no record of the replica and a copy missing before its time was over", []func(*measuredRun){outsideAt(last + LostAfter - time.Second), dropOne, unrecorded}, ""},
 		{"from outside, with no record of the replica and a copy missing after its time was over", []func(*measuredRun){outsideAt(last + LostAfter + time.Second), dropOne, unrecorded}, "1 of 400 copies were not stored"},
+		{"from outside, with a copy that nobody is owed", []func(*measuredRun){outside, (*measuredRun).misplaceOne}, "1 of 401 stored copies are owed to nobody"},
 		{"from outside while the load ran, with a copy missing", []func(*measuredRun){outsideAt(last + LostAfter + time.Second), dropOne, unrecorded, func(m *measuredRun) { m.loaded.Whole = false }}, ""},
 		{"by itself, with copies that waited over the time", []func(*measuredRun){itself, drop("a-0")}, "stored 5 of"},
 		{"by itself, with every copy in time", []func(*measuredRun){itself}, ""},
@@ -587,9 +668,10 @@ func TestJudgeCountsTheLeadApart(t *testing.T) {
 	}
 	m.stored = m.stored[1:]
 	m.delay("a-0", 9, 3*time.Second)
+	m.misplaceOne()
 	judged := m.judge()
-	if len(judged.missed()) != 0 || judged.Messages != 360 || judged.Copies.Owed != 360 || judged.Lead.Owed != 40 || judged.Lead.Missing != 1 {
-		t.Fatalf("a run whose lead alone lost a copy and was late: failures %q, %d messages, copies %+v and in the lead %+v; want a pass over the window's 360", judged.missed(), judged.Messages, judged.Copies, judged.Lead)
+	if len(judged.missed()) != 0 || judged.Messages != 360 || judged.Copies.Owed != 360 || judged.Lead.Owed != 40 || judged.Lead.Missing != 1 || judged.Lead.Unowed != 1 {
+		t.Fatalf("a run whose lead alone lost a copy, was late and has one that nobody is owed: failures %q, %d messages, copies %+v and in the lead %+v; want a pass over the window's 360", judged.missed(), judged.Messages, judged.Copies, judged.Lead)
 	}
 }
 

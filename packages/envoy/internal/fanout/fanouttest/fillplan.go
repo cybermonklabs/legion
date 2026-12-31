@@ -42,7 +42,8 @@ var DefaultFill = FillConfig{Seed: 8633, Rows: 170_440, Blocks: 1_700, BlockByte
 const rowCopies = native.FanoutStepsMax + 1
 
 // DayCopies is how many copies each session of the staged day got, by its place in the replay's header,
-// and the size of each copy's body.
+// and the size of each copy's body. The direct mail that a session gets after its own end is not among them, so
+// that a filling is the same whether or not the day names the session for it.
 type DayCopies struct {
 	Of    []int
 	Sizes []int32
@@ -51,12 +52,21 @@ type DayCopies struct {
 // ReadDayCopies reads the whole staged day.
 func ReadDayCopies(replay io.Reader) (DayCopies, error) {
 	var day DayCopies
+	var sessions []string
+	ends := ownEnds{}
 	_, _, err := ReadReplay(replay, func(r ReplayRecord) error {
 		switch {
 		case r.Header != nil:
-			day.Of = make([]int, len(r.Header.Sessions))
+			sessions = r.Header.Sessions
+			day.Of = make([]int, len(sessions))
+		case r.List != nil:
+			ends.take(*r.List)
 		case r.Message != nil:
-			for _, session := range r.Message.To {
+			to := r.Message.To
+			if place, _ := ends.addresseeIn(r.Message, sessions); place >= 0 {
+				to = slices.Delete(to, place, place+1)
+			}
+			for _, session := range to {
 				day.Of[session]++
 				day.Sizes = append(day.Sizes, int32(r.Message.DataBytes))
 			}

@@ -39,6 +39,22 @@ func writeRows(t *testing.T, path string, rows ...any) {
 	}
 }
 
+func appendRows(t *testing.T, path string, rows ...any) {
+	t.Helper()
+	held, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRows(t, path, rows...)
+	added, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(held, added...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type stageFixture struct {
 	dir      string
 	inputs   StageInputs
@@ -204,6 +220,72 @@ func TestStageCountsTheCopiesOfTheUnionOfTopicsBesideTheCopiesOfEachVersion(t *t
 	}
 	if got := report.CopiesUnionByFamily["dispatch"]; got != 14 {
 		t.Fatalf("dispatch's copies of the topics' union: %d, want 14", got)
+	}
+}
+
+func TestStageNamesASessionForItsDirectMailUntil72HoursAfterItsOwnEnd(t *testing.T) {
+	const cEnds, threeDays = 40, 72 * 60
+	f := newStageFixture(t)
+	f.inputs.To = at(cEnds + threeDays + 60)
+	const ofC, subagentOfC = "notifications.agent.c", "notifications.agent.subagent~Yw~worker"
+	var sent []any
+	for i, m := range []struct {
+		minutes float64
+		subject string
+	}{
+		{90, ofC},
+		{91, subagentOfC},
+		{92, "notifications.team.c"},
+		{93, "notifications.agent.ended-before"},
+		{94, "notifications.agent.nobody"},
+		{95, "notifications.agent.b"},
+		{cEnds - 1, ofC},
+		{cEnds + threeDays - 0.001, ofC},
+		{cEnds + threeDays, ofC},
+		{cEnds + threeDays + 10, ofC},
+		{cEnds + threeDays + 11, "notifications.agent.a"},
+	} {
+		sent = append(sent, map[string]any{
+			"seq": 107 + i, "time": at(m.minutes), "subject": m.subject, "data_bytes": 900,
+			"header_names": []string{"Nats-Msg-Id"}, "source": "agent", "dead_letter": false, "role_forward": "",
+		})
+	}
+	writeRows(t, filepath.Join(f.inputs.Stream, "stream-00000000000000000107-00000000000000000117.jsonl"), sent...)
+	writeState(t, f.inputs.Stream, 100, 118)
+	appendRows(t, filepath.Join(f.inputs.Prepared, "epochs.jsonl"),
+		map[string]any{"epoch": 3, "session_id": "ended-before", "topics": []string{"notifications.agent.ended-before"}, "refusal_only": false})
+	appendRows(t, filepath.Join(f.inputs.Prepared, "matches.jsonl"),
+		map[string]any{"epoch": 1, "session_id": "b", "subject": "notifications.agent.b"},
+		map[string]any{"epoch": 2, "session_id": "c", "subject": ofC},
+		map[string]any{"epoch": 2, "session_id": "c", "subject": subagentOfC},
+		map[string]any{"epoch": 2, "session_id": "c", "subject": "notifications.team.c"},
+	)
+	appendRows(t, filepath.Join(f.inputs.Prepared, "lines.jsonl"),
+		map[string]any{"kind": "subscribe", "pod": "p1", "session_id": "ended-before", "timestamp": at(-50)},
+		map[string]any{"kind": "reaped", "pod": "p1", "session_id": "ended-before", "timestamp": at(-40)},
+		map[string]any{"kind": "subscribe", "pod": "p2", "session_id": "c", "timestamp": at(cEnds + threeDays + 5)},
+	)
+	report, header, records := stageReplay(t, f.inputs)
+	got := describe(header, records)
+	want := []string{
+		"message 107 to c",
+		"message 108 to c",
+		"message 109 to ",
+		"message 110 to ",
+		"message 111 to ",
+		"message 112 to b",
+		"message 113 to c",
+		"message 114 to c",
+		"message 115 to ",
+		"list 4365 c list notifications.agent.c," + watched,
+		"message 116 to c",
+		"message 117 to a",
+	}
+	if got = got[len(got)-len(want):]; !slices.Equal(got, want) {
+		t.Errorf("the mail after the own ends of c at 40 and of a at 66 minutes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if report.Copies != 20 || report.CopiesUnion != 17 {
+		t.Errorf("report %+v: want 20 copies, and 17 of the topics' union, which has none of the 4 after an own end", report)
 	}
 }
 

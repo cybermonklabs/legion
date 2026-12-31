@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -161,6 +162,64 @@ func TestReadWindowRestsASessionByTheMailThatTheArrangementLoads(t *testing.T) {
 	}
 	if w.Newest[0] != stageDay.Add(7*time.Minute).UnixNano() || w.Newest[1] != 0 {
 		t.Fatalf("newest mail before the lead: %v, want a's at 7 minutes and none of b's", w.Newest)
+	}
+}
+
+func TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad(t *testing.T) {
+	const direct, subagents, topic = "notifications.agent.gone", "notifications.agent.subagent~Z29uZQ~worker", "notifications.team.gone"
+	entry := func(minutes float64, kind string) ReplayRecord {
+		return ReplayRecord{List: &ReplayList{Time: at(minutes), Session: "gone", Kind: kind, Topics: []string{direct}}}
+	}
+	list, end := func(minutes float64) ReplayRecord { return entry(minutes, ListKind) }, func(minutes float64) ReplayRecord { return entry(minutes, OwnEndKind) }
+	const day = 500
+	for _, c := range []struct {
+		name    string
+		entries []ReplayRecord
+		subject string
+		to      []int32
+		want    []int32
+		left    bool
+	}{
+		{"its own end before the load", []ReplayRecord{list(1), end(5)}, direct, []int32{0}, []int32{}, true},
+		{"its own end before the load, to a subagent of it", []ReplayRecord{list(1), end(5)}, subagents, []int32{0}, []int32{}, true},
+		{"its own end before the load, with another session that is owed it", []ReplayRecord{list(1), end(5)}, direct, []int32{0, 1}, []int32{1}, true},
+		{"its own end just before the load", []ReplayRecord{list(1), end(7.999)}, direct, []int32{0}, []int32{}, true},
+		{"its own end at the load's start", []ReplayRecord{list(1), end(8)}, direct, []int32{0}, []int32{0}, false},
+		{"its own end in the lead", []ReplayRecord{list(1), end(9)}, direct, []int32{0}, []int32{0}, false},
+		{"its own end in the window", []ReplayRecord{list(1), end(10.5)}, direct, []int32{0}, []int32{0}, false},
+		{"a second own end in the window", []ReplayRecord{list(1), end(5), list(9), end(10.5)}, direct, []int32{0}, []int32{0}, false},
+		{"a list before the load after its own end", []ReplayRecord{list(1), end(5), list(6)}, direct, []int32{0}, []int32{0}, false},
+		{"a list in the load after its own end", []ReplayRecord{list(1), end(5), list(9)}, direct, []int32{0}, []int32{0}, false},
+		{"a list in the load only after the message", []ReplayRecord{list(1), end(5), list(11.5)}, direct, []int32{0}, []int32{}, true},
+		{"no entry of it at all", nil, direct, []int32{0}, []int32{0}, false},
+		{"its own end before the load, and mail on a topic", []ReplayRecord{list(1), end(5)}, topic, []int32{0}, []int32{0}, false},
+		{"its own end before the load, and another session's direct mail", []ReplayRecord{list(1), end(5)}, "notifications.agent.other", []int32{0, 1}, []int32{0, 1}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			records := []ReplayRecord{{List: &ReplayList{Time: at(0), Session: "other", Kind: ListKind, Topics: []string{watched}}}}
+			sent := ReplayRecord{Message: &ReplayMessage{Seq: day, Time: at(11), Subject: c.subject, To: c.to}}
+			later := slices.IndexFunc(c.entries, func(r ReplayRecord) bool { return r.List.Time.After(sent.Message.Time) })
+			if later < 0 {
+				later = len(c.entries)
+			}
+			records = slices.Concat(records, c.entries[:later], []ReplayRecord{sent}, c.entries[later:])
+			w, err := ReadWindow(replayOf(t, []string{"gone", "other"}, records...), Arrangement{Name: "test", From: 10 * time.Minute, Span: 2 * time.Minute, Lead: 2 * time.Minute, Sets: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mail := w.Records[slices.IndexFunc(w.Records, func(r WindowRecord) bool { return r.Message != nil })]
+			if !slices.Equal(mail.Message.To, c.want) || len(mail.Rested) != len(c.want) || len(mail.Omitted) != len(c.want) {
+				t.Errorf("the load owes the message to %v, with %d and %d signs of rest, want %v", mail.Message.To, len(mail.Rested), len(mail.Omitted), c.want)
+			}
+			want := EndedBefore{}
+			if c.left {
+				standing := uint64(3 * len(w.Standing))
+				want = EndedBefore{Messages: 1, Copies: 3, Mail: []EndedBeforeMail{{Message: day, Session: "gone", LogFirst: standing + 1, LogLast: standing + 3}}}
+			}
+			if !reflect.DeepEqual(w.EndedBefore, want) {
+				t.Errorf("left out: %+v, want %+v", w.EndedBefore, want)
+			}
+		})
 	}
 }
 

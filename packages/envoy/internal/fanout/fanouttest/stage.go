@@ -19,6 +19,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // StageInputs are the directories of INFRA-8286's copy of one past day (cmd/fanout-pastday at
@@ -31,10 +32,11 @@ type StageInputs struct {
 	From, To   time.Time
 }
 
-// StageReport is what Stage counted. A message's copies are the sessions the listener had for it
-// by pastday_fanout.sql's rules, each session's topics narrowed by its unsubscribes in force
-// (versions.jsonl); CopiesUnion counts them with each session's topics the union of its subscribe
-// lines, as that query's κ_f does.
+// StageReport is what Stage counted. A message's copies are its To: the sessions the listener had for
+// it by pastday_fanout.sql's rules, each session's topics narrowed by its unsubscribes in force
+// (versions.jsonl), and a session that gets direct mail after its own end. CopiesUnion counts the
+// listener's sessions alone, with each session's topics the union of its subscribe lines, as that
+// query's κ_f does.
 type StageReport struct {
 	LogFirstSeq, LogEndSeq uint64
 	Messages               int64
@@ -70,7 +72,8 @@ type ReplayHeader struct {
 }
 
 // ReplayMessage is one message of the day's log, as the stream copy keeps it, with To, the
-// sessions the listener had for it.
+// sessions that are owed a copy: those the listener had for it, and the session whose direct mail it is
+// for DirectAfterOwnEnd after that session's own end.
 type ReplayMessage struct {
 	Seq         uint64    `json:"seq"`
 	Time        time.Time `json:"time"`
@@ -106,6 +109,40 @@ type ReplayRecord struct {
 	End     *ReplayEnd     `json:"end,omitempty"`
 }
 
+// DirectAfterOwnEnd is how long after a session's own end fan-out still copies its direct mail. The
+// listener had no session for such mail. An own end ends the session's topics at once.
+const DirectAfterOwnEnd = 72 * time.Hour
+
+type ownEnds map[string]time.Time
+
+func (e ownEnds) take(entry ReplayList) {
+	if entry.Kind == OwnEndKind {
+		e[entry.Session] = entry.Time
+	} else {
+		delete(e, entry.Session)
+	}
+}
+
+func (e ownEnds) addressee(subject string) (session string, end time.Time, ok bool) {
+	session, ok = strings.CutPrefix(subject, contracts.AgentTopicPrefix)
+	if !ok {
+		return "", end, false
+	}
+	if parent, ok := contracts.TaskSubagentTopicOwner(subject); ok {
+		session = parent
+	}
+	end, ok = e[session]
+	return session, end, ok
+}
+
+func (e ownEnds) addresseeIn(m *ReplayMessage, sessions []string) (place int, end time.Time) {
+	session, end, ok := e.addressee(m.Subject)
+	if !ok {
+		return -1, end
+	}
+	return slices.IndexFunc(m.To, func(i int32) bool { return sessions[i] == session }), end
+}
+
 // Stage writes the replay of the day in to out, zstd-compressed JSON lines: the header, then
 // each message of the stream copy in log order with each list entry before the first message at or
 // after its time, then the end.
@@ -116,6 +153,10 @@ type ReplayRecord struct {
 // the union of its subscribe lines (epochs.jsonl), narrowed by each unsubscribe in force
 // (versions.jsonl). An entry is a list when it starts to have the session or its topics change,
 // and an own end when it stops.
+//
+// A session whose newest entry is its own end gets the messages on its direct names for DirectAfterOwnEnd
+// after that entry's time. The day has no other direct names than a session's agent subject and those of its
+// subagents. A session that has no entry yet gets nothing.
 func Stage(in StageInputs, out io.Writer) (StageReport, error) {
 	report := StageReport{CopiesByFamily: map[string]int64{}, CopiesUnionByFamily: map[string]int64{}}
 	state, chunks, err := readStreamCopy(in.Stream)
@@ -152,7 +193,7 @@ func Stage(in StageInputs, out io.Writer) (StageReport, error) {
 		return report, err
 	}
 
-	inForce := make([]listState, len(day.sessions))
+	inForce, ends := make([]listState, len(day.sessions)), ownEnds{}
 	next := 0
 	flush := func(until int64) error {
 		for ; next < len(entries) && entries[next].at <= until; next++ {
@@ -163,6 +204,7 @@ func Stage(in StageInputs, out io.Writer) (StageReport, error) {
 			if e.state.listed {
 				list.Kind, list.Topics = ListKind, s.topicsOf(e.state.version)
 			}
+			ends.take(list)
 			if err := encoder.Encode(ReplayRecord{List: &list}); err != nil {
 				return err
 			}
@@ -205,6 +247,12 @@ func Stage(in StageInputs, out io.Writer) (StageReport, error) {
 		}
 		if differs {
 			report.ListsDiffer++
+		}
+		if session, end, ok := ends.addressee(m.Subject); ok && m.Time.Sub(end) < DirectAfterOwnEnd {
+			i := day.index[session]
+			if place, held := slices.BinarySearch(to, i); !held {
+				to = slices.Insert(to, place, i)
+			}
 		}
 		report.Messages++
 		report.DataBytes += int64(m.DataBytes)
@@ -452,6 +500,7 @@ type listEntry struct {
 type stagedDay struct {
 	from, to  int64
 	sessions  []*stagedSession
+	index     map[string]int32
 	matches   map[string][]int32
 	minutes   []int64
 	bounds    []int64
@@ -459,8 +508,8 @@ type stagedDay struct {
 }
 
 func readDay(in StageInputs) (*stagedDay, error) {
-	day := &stagedDay{from: in.From.UnixMicro(), to: in.To.UnixMicro(), matches: map[string][]int32{}}
 	index := map[string]int32{}
+	day := &stagedDay{from: in.From.UnixMicro(), to: in.To.UnixMicro(), index: index, matches: map[string][]int32{}}
 	err := eachLine(filepath.Join(in.Prepared, "epochs.jsonl"), func(data []byte) error {
 		var row struct {
 			SessionID string   `json:"session_id"`

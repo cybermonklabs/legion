@@ -192,18 +192,38 @@ type Window struct {
 	Standing []ReplayList
 	Records  []WindowRecord
 	// Newest is each session's newest message before Start by its stored time in the day, in
-	// nanoseconds since 1970; 0 where the day has none.
+	// nanoseconds since 1970; 0 where the day has none. As in DayCopies, direct mail after an own end does not count.
 	Newest []int64
 	// LeadMessages is how many of the messages come before From.
 	LeadMessages, Messages, Lists int64
+	EndedBefore                   EndedBefore
+}
+
+// EndedBefore is the direct mail that the day owes a session after its own end and a load owes nobody: the own
+// end came before the load's first entry, and there is no list between the own end and the message. So where the
+// message stands in the load's log, nothing has told the replica of the session. Messages counts one set, and
+// Copies all of them.
+type EndedBefore struct {
+	Messages int64             `json:"messages"`
+	Copies   int64             `json:"copies"`
+	Mail     []EndedBeforeMail `json:"mail,omitempty"`
+}
+
+// EndedBeforeMail is one such message, by its number in the day's log and those of its sets in the load's.
+type EndedBeforeMail struct {
+	Message  uint64 `json:"message"`
+	Session  string `json:"session"`
+	LogFirst uint64 `json:"log_first"`
+	LogLast  uint64 `json:"log_last"`
 }
 
 var errPastWindow = errors.New("past the window")
 
-// ReadWindow reads the arrangement's window of the staged day.
+// ReadWindow reads the arrangement's window of the staged day. It takes a session out of a message's To only
+// where EndedBefore says so.
 func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 	w := &Window{Arrangement: a}
-	standing := map[string]*ReplayList{}
+	standing, ends, endedBefore := map[string]*ReplayList{}, ownEnds{}, map[uint64]string{}
 	var newest, newestOfAll []int64
 	header, _, err := ReadReplay(replay, func(r ReplayRecord) error {
 		switch {
@@ -220,6 +240,7 @@ func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 			if !r.List.Time.Before(w.To) {
 				return nil
 			}
+			ends.take(*r.List)
 			if r.List.Time.Before(w.Start) {
 				standing[r.List.Session] = r.List
 				return nil
@@ -236,6 +257,12 @@ func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 				return nil
 			}
 			loaded := !r.Message.Time.Before(w.Start)
+			if place, end := ends.addresseeIn(r.Message, w.Sessions); place >= 0 && end.Before(w.Start) {
+				if loaded {
+					endedBefore[r.Message.Seq] = w.Sessions[r.Message.To[place]]
+				}
+				r.Message.To = slices.Delete(r.Message.To, place, place+1)
+			}
 			if loaded && w.Newest == nil {
 				w.Newest = slices.Clone(newest)
 			}
@@ -277,6 +304,13 @@ func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 	if w.Messages == w.LeadMessages {
 		return nil, fmt.Errorf("the staged day has no message in the window of %s", a.Name)
 	}
+	w.each(func(r WindowRecord, at uint64) {
+		if session, ok := endedBefore[r.Message.Seq]; ok {
+			w.EndedBefore.Messages++
+			w.EndedBefore.Copies += int64(a.Sets)
+			w.EndedBefore.Mail = append(w.EndedBefore.Mail, EndedBeforeMail{Message: r.Message.Seq, Session: session, LogFirst: at, LogLast: at + uint64(a.Sets) - 1})
+		}
+	})
 	return w, nil
 }
 

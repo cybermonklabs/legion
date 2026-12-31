@@ -31,8 +31,11 @@ Such a run also takes `-job-ends=<time>`, the earliest time at which its Job may
 
 ## Judging
 
-`Judge` reads each stored copy from `ENVOY_MAILBOXES` and compares it with the sessions that the listener had for its message on the day.
-Every load is judged by this: each copy is stored once and in order.
+`Judge` reads each stored copy from `ENVOY_MAILBOXES` and compares it with the sessions that the staged day names for its message.
+Those are the sessions that the listener had for it on the day. A session's own end ends its topics only, so its direct mail names it for 72 hours more.
+A load holds no own end from before its first entry. So it owes nobody the direct mail of a session whose own end came before then, where there is no list between the own end and the message. The summary gives the number of these messages and names each, as `ended_before` in `result.json` does. Every other session that the day names stays owed, also where the load holds no entry of it.
+Every load is judged by this: each copy is stored once and in order, and each stored copy is owed to the session whose mailbox holds it.
+The judge measures each message's text itself, as a JSON string. Above 1,000,000 bytes only the notice `too_large` is the message's copy, and otherwise only the ordinary copy is. The wrong one of the two is a copy that nobody is owed, and the owed one is then missing.
 A copy that comes more than 5 minutes after the window's last message is missing. For the `day` it is one that comes more than 8,640 seconds after its slice had its first message.
 
 - "Within 2 s" runs from when the log stored the message to when the mailbox stored the copy, or to when the slice has the message. It holds for 99% of a slice's copies or reads.
@@ -43,7 +46,7 @@ A copy that comes more than 5 minutes after the window's last message is missing
 A run ends as `pass`, `miss`, `once more` or `no result` (`Settle` in `pace/result.go`).
 
 - A record that lacks the servers' `sync_interval: always`, their leaders' wait, the replica's CPU or memory bound, or a process's number of cores gives no result.
-- Otherwise these are a miss: a missing, doubled or misplaced copy, a replica or a server that fails by itself, a message that the log refuses or takes for another, and a bar that is missed by a load whose loader was on time. No other reason for no result goes before a miss.
+- Otherwise these are a miss: a missing, doubled or misplaced copy, a copy that nobody is owed, a replica or a server that fails by itself, a message that the log refuses or takes for another, and a bar that is missed by a load whose loader was on time. No other reason for no result goes before a miss.
 - The loader is on time when it sent 99% of the window's messages within one second of their time. The time that its publish calls were blocked does not count against it.
 - Where nothing was missed, a run gives no result when the loader was not on time, when something outside stopped it, when the replica stopped itself for its memory, or when the record lacks a figure: the CPU of one of its machines in a minute of the window, who led the streams at one of its three readings, what a server's disk did in the window, or how far the machines' clocks differed.
 - The log stores a message late when it stores it more than one second after the loader was ready to send it. That is when the loader sent it, less the time for which a server had blocked its publish calls. So a time in which a server holds up the loader counts as late storing. With more than 1% of the window's messages late, the CPU of the loader's machine decides; a server's machine excuses nothing. Above 80% in a minute, a run that missed nothing gives no result. At or below 80% in each minute, the 2 seconds run from when the loader was ready to send each message: a bar missed so is a miss, and a run that meets them all ends as `once more`. A second run of the window, with `-repeated`, that ends so again is a miss. A run that gives no result for another reason has its first time too: `again` in `result.json` and a line `once more` in the summary say so.
@@ -62,7 +65,7 @@ Where one server led the log and the mailboxes throughout, its clock alone made 
 
 | Outcome | When |
 | --- | --- |
-| `the architects decide` | a copy is missing, doubled or misplaced |
+| `the architects decide` | a copy is missing, doubled or misplaced, or nobody is owed it |
 | `control again` | the loader was not on time, the run did not reach its end, `D` was above 100 ms, a lead moved, or the record lacks a figure that a run needs, the quiet copies' answers or the blocks that were read |
 | `repair the filling` | the median of the time from a quiet copy's sending to its answer is below 31.6 ms, or the mailboxes' leader read fewer than half of the old blocks that the window's quiet copies need |
 | `control shown` | none of these |
@@ -81,6 +84,7 @@ A quiet copy that got no answer counts with the time until the replica's end.
 
 The test writes `record.json.gz` to its outputs before it judges: the settings and every raw time.
 `pace judge -record <record> -replay <staged day> -out <directory>` judges such a record again by the rules of its own build.
+Give it the staged day that `pace stage` of the same build makes. It does not compare that day with the one that the run played, whose sha256 `summary.txt` and `result.json` name.
 The outputs also hold `summary.txt`, `result.json`, and two tables of times:
 
 - `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, and `ready_ns` when the loader was ready to send the message. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
@@ -158,6 +162,7 @@ The steps, all without a restart of a server:
 
 - A session of the load gets as many filled copies as it got on the day, and at most as many as a row can name. The made-up sessions get the rest evenly.
 - One seed and one window always give the same copies, rows, order and rows that are written again.
+- The direct mail after a session's own end counts neither for the filling nor for when a session got its newest copy. So both are the same for a staged day that does not name the session for it.
 - A short play gets the stores of its whole window.
 - With `-lead`, a filling in which a lead moved is void. The run deletes the streams and fills new ones, and it ends after the second void filling.
 - Nothing is played while a machine's file cache holds more than 1% of a stream's old bytes. The run drops them again, at most three times after the first.

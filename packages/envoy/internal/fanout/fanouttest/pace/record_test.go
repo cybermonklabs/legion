@@ -2,6 +2,7 @@ package pace
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -98,6 +99,57 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	}
 	if _, err := OpenRecord(filepath.Join(out, recordName), replay); err == nil || !strings.Contains(err.Error(), "this build's smoke is") {
 		t.Fatalf("a record of a load that this build makes otherwise: %v, want a refusal", err)
+	}
+}
+
+func TestTheSummaryAndTheResultNameTheMailOfASessionThatEndedBeforeTheLoad(t *testing.T) {
+	a, err := fanouttest.ArrangementOf("busiest-2m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "gone"
+	at := func(after time.Duration) time.Time { return stagedFrom.Add(after) }
+	replay := stagedDay(t, []string{session},
+		fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: at(0), Session: session, Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.gone"}}},
+		fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: at(time.Hour), Session: session, Kind: fanouttest.OwnEndKind, Topics: []string{}}},
+		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 70, Time: at(a.From + time.Second), Subject: "notifications.agent.gone", To: []int32{0}}},
+		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 71, Time: at(a.From + 2*time.Second), Subject: "notifications.agent.gone", To: []int32{0}}},
+	)
+	for _, short := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cut short %v", short), func(t *testing.T) {
+			of := a
+			if short {
+				of = a.Cut(5 * time.Second)
+			}
+			started, out := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC), t.TempDir()
+			rec := &Record{Result: boundRun(of), Read: true,
+				Loaded: &fanouttest.Loaded{FirstSeq: 1, LastSeq: 32, Messages: 2, Seqs: []uint64{1, 17}, Began: started, Sent: []int64{0, 0}, Blocked: []int64{0, 0}, Ended: started}}
+			if rec.window, err = readWindow(replay, of); err != nil {
+				t.Fatal(err)
+			}
+			summary, _ := rec.Judge(runProcesses, out)
+			for _, want := range []string{
+				"copies: 0 owed, 0 stored, 0 missing",
+				"direct mail that the day owes and this load does not, since its session ended before the load: 2 messages, 32 copies",
+				"  message 70 of the day to gone, 1 to 16 in the log",
+				"  message 71 of the day to gone, 17 to 32 in the log",
+			} {
+				if !strings.Contains(summary, want+"\n") && !strings.Contains(summary, want+",") {
+					t.Errorf("the summary lacks %q:\n%s", want, summary)
+				}
+			}
+			data, err := os.ReadFile(filepath.Join(out, "result.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result Result
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			if got := result.Judged.EndedBefore; got.Messages != 2 || got.Copies != 32 || len(got.Mail) != 2 || got.Mail[1].LogFirst != 17 {
+				t.Errorf("result.json names the mail left out as %+v, want both messages in 16 sets", got)
+			}
+		})
 	}
 }
 
