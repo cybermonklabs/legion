@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -209,6 +211,20 @@ func (w *heldWords) waitTimeCame() record.SuperviseRequest {
 	return record.SuperviseRequest{WaitID: "wait-9", Task: "The time of your wait wait-9 came.\nYou waited on this: the remote check"}
 }
 
+func (w *heldWords) enters(entry int64) {
+	w.t.Helper()
+	w.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, w.records, w.root.Key, claim.RoleImplementer,
+			record.RunEntry{Entry: entry, Task: "Implement " + w.root.Key + "."}, time.Time{})
+		return err
+	})
+}
+
+func (w *heldWords) thirdEntry() record.SuperviseRequest {
+	w.enters(3)
+	return record.SuperviseRequest{Phase: phase.Implementing, Entry: 3, Task: "Implement " + w.root.Key + "."}
+}
+
 func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -243,6 +259,14 @@ func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 				return w.records.PutRunWait(ctx, tx, run.Ref, w.token, record.RunWait{ID: "wait-10", WaitingOn: "the remote check again",
 					Session: retroAgentSession, DeclaredAt: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry})
 			})
+		}},
+		{"a step that was entered again", implementingRoot, claim.RoleImplementer, (*heldWords).thirdEntry, func(w *heldWords) { w.enters(4) }},
+		{"a step at the same entry of the issue's next generation", implementingRoot, claim.RoleImplementer, (*heldWords).thirdEntry, func(w *heldWords) {
+			again := implementingRoot()
+			again.Generation = w.root.Generation + 1
+			w.runAgain()
+			putOutboxIssue(w.t, w.pool, w.records, again)
+			w.enters(3)
 		}},
 		{"a step whose run ended", implementingRoot, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
 			var entry int64
@@ -485,10 +509,15 @@ func (r *commandArchitect) runAll(kinds ...record.OutboxKind) {
 	}
 }
 
+func (r *commandArchitect) boardShows(snapshot dispatch.WorkflowSnapshot) {
+	r.runner.dispatch = answeredWaitBoard{snapshot: snapshot,
+		Client: &changeSetDispatch{t: r.t, before: func(string, int) (int, error) { return 4, nil }}}
+}
+
 func newLaunchingArchitect(t *testing.T, start record.SuperviseRequest) (r *commandArchitect, id int64) {
 	t.Helper()
 	r = newCommandArchitect(t)
-	r.runner.dispatch = &changeSetDispatch{t: t, before: func(string, int) (int, error) { return 4, nil }}
+	r.boardShows(answeredWait(r.root.Key))
 	r.takeTheImplementersTask()
 	r.owe(1)
 	r.changeTheDesign()
@@ -566,7 +595,9 @@ func TestALaunchingArchitectHasOneMessageOfTheApprovedDesign(t *testing.T) {
 
 func TestNewsOfWordsThatEndUnsentIsLookedAtAgain(t *testing.T) {
 	t.Parallel()
-	r, id := newLaunchingArchitect(t, record.SuperviseRequest{WaitID: "a-wait-that-is-over", Task: "You waited on this."})
+	answered := personWaits(answeredWait(heldTaskRoot), time.Now())
+	r, id := newLaunchingArchitect(t, record.SuperviseRequest{WaitID: answered[0].deliveryID(), Task: waitWords + " ended by answer."})
+	r.boardShows(dispatch.WorkflowSnapshot{Issue: r.root.Key, Project: heldTaskProject, Open: true, Status: "in_progress"})
 	r.run(id)
 	wantRowDone(t, r.pool, id)
 	if looks := r.rowsOf(record.OutboxKindDesignChanges); len(r.tries) != 0 || len(looks) != 1 {
@@ -704,6 +735,31 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	wantRowDone(t, r.pool, second)
 	if said := logs.String(); strings.Count(said, wordsEnd) != 1 || !strings.Contains(said, "news of the approved design") {
 		t.Fatalf("the log says %q %d times, want once with why the news no longer stands:\n%s", wordsEnd, strings.Count(said, wordsEnd), said)
+	}
+}
+
+func TestAPersonsAnswerIsForTheArchitectThatWaited(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	r.boardShows(answeredWait(r.root.Key))
+	id := personWaits(answeredWait(r.root.Key), time.Now())[0].deliveryID()
+	for _, tc := range []struct {
+		issue  string
+		waiter claim.Role
+		works  claim.Role
+		want   bool
+	}{
+		{r.root.Key, claim.RoleArchitect, claim.RoleArchitect, true},
+		{r.root.Key, claim.RoleArchitect, claim.RoleImplementer, true},
+		{r.root.Key, claim.RoleImplementer, claim.RoleImplementer, false},
+		{r.root.Key, claim.RoleReviewer, claim.RoleImplementer, false},
+		{r.child.Key, claim.RoleArchitect, claim.RoleImplementer, false},
+	} {
+		got, err := r.sup.deps.WaitTaskCurrent(r.ctx, supervise.Claim{Project: "legion", Issue: tc.issue, Role: tc.works,
+			Token: mustClaimToken(t, tc.issue, tc.waiter)}, id)
+		if err != nil || got != tc.want {
+			t.Errorf("the answer for %s's architect is current for its %s that works as %s: %t (%v), want %t", r.root.Key, tc.waiter, tc.works, got, err, tc.want)
+		}
 	}
 }
 
