@@ -154,8 +154,10 @@ const (
 	itemWordsEdited = `
 		select exists (select from pull_request_items
 			where repo = $1 and number = $2 and own_inputs->>'read_inputs_digest' is distinct from '` + editedWordsDigest + `'
-				and lower(((own_inputs->'inputs') - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])::text)
-					<> lower(($3::jsonb - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])::text))`
+				and (lower(((own_inputs->'inputs') - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])::text)
+						<> lower(($3::jsonb - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])::text)
+					or exists (select from unnest($4::text[]) named(key)
+						where not (own_inputs->'inputs'->'CommitKeys' ? named.key or own_inputs->'inputs'->'CommitTrailerKeys' ? named.key))))`
 	oweEditedWords = `
 		update pull_request_items set own_inputs = own_inputs || '{"read_inputs_digest": "` + editedWordsDigest + `"}'
 		where repo = $1 and number = $2 and own_inputs is not null`
@@ -169,7 +171,8 @@ func keepReadWords(ctx context.Context, tx pgx.Tx, item string, head PullRequest
 		return err
 	}
 	var edited bool
-	if err := tx.QueryRow(ctx, itemWordsEdited, item, head.Number, encoded).Scan(&edited); err != nil {
+	commitKeys := slices.Concat(inputs.CommitKeys, inputs.CommitTrailerKeys)
+	if err := tx.QueryRow(ctx, itemWordsEdited, item, head.Number, encoded, nonNil(commitKeys)).Scan(&edited); err != nil {
 		return err
 	}
 	if edited {

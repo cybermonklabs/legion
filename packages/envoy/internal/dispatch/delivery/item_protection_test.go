@@ -605,18 +605,19 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
-// TestAStoredReadWithACutListKeepsWhatItFinds stores a pull request whose list of commits GitHub cuts off. What its words
-// and its commits lead to counts until a whole read finds none of it, and a later push doesn't bring it back.
+// TestAStoredReadWithACutListKeepsWhatItFinds reads a pull request whole, and then once more at the same head, where GitHub
+// cuts its list of commits off: its base branch was reset, so that it holds more commits. What its words and its commits lead
+// to counts until a whole read finds none of it, and a later push doesn't bring it back.
 func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 	t.Parallel()
 	const number, cited = 895, "https://github.com/acme/gadgets/issues/60"
 	for _, tc := range []struct {
 		name, title, body, commit string
-		first, linked             bool
+		linked                    bool
 	}{
 		{name: "the body", title: "Work", body: "The work follows " + hiddenIssue + ".", commit: "feat: work"},
 		{name: "the title", title: "Work of GDGT-501 after " + hiddenIssue, commit: "feat: work"},
-		{name: "a commit", title: "Work", commit: "feat: work after " + hiddenIssue, first: true},
+		{name: "a commit", title: "Work", commit: "feat: work after " + hiddenIssue},
 		{name: "a citation that is linked later", title: "Work", body: "Closes " + cited + ".", commit: "feat: work", linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -658,10 +659,8 @@ func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 					t.Errorf("%s, it is hidden from a reader without HIDE: %t, want %t", when, use.Hidden, want)
 				}
 			}
-			if !tc.first {
-				read(time.Hour)
-				requireHidden("before "+tc.name+" leads to "+hiddenIssue, false)
-			}
+			read(time.Hour)
+			requireHidden("before "+tc.name+" leads to "+hiddenIssue, false)
 			pull.title, pull.body, cut = tc.title, tc.body, true
 			pull.updated = firstSourceMerged.Add(90 * time.Minute).Format(time.RFC3339)
 			pull.commits = slices.Repeat([]string{tc.commit + credits}, pullRequestCommitsLimit)
