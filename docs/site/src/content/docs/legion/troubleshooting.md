@@ -2823,7 +2823,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Its changes rolled back, the other listings and the pass applied, and the next owed pass tries the listing again. `failures` counts its failures in a row, up to `limit`.
 - **`admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again`** (an error with `issue`, `seq`, `failures` and `error`).
   The listing failed in 6 owed passes in a row, and the owed pass stopped trying it. The issue's record stays as it was: Dispatch's change at `seq` is not applied.
-  Five minutes after the drop the daemon reads the issue again (the next line), which queues the listing again where the record still differs from Dispatch; a boot or another listing of the issue does too.
+  At most five minutes after the drop the daemon reads the issue again (the next line), which queues the listing again where the record still differs from Dispatch; a boot or another listing of the issue does too. The read comes five minutes after the first drop of a wait, and a later drop joins that read, so its issue is read sooner.
   Where the same `error` comes back each time, fix its cause.
 - **`admission: the issues of dropped retained listings are listed again`** (an info line with `issues` and `after`).
   `after` (five minutes) after a drop, the daemon read again each issue whose listing it dropped since its last such read. Drops within that wait join the one read.
