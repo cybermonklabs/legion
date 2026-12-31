@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -19,6 +20,7 @@ const (
 	fileSpecMax  = 1200
 
 	fileTitleQuestion = "What should the title of the new issue be?"
+	fileAsks          = "asks:file"
 	fileSpecUnsaid    = "Left out: the spec, which says what neither your words nor the records I read say"
 	fileFact          = "Does %s state a fact that none of `request`, `selected_text`, `this_issue` and `selected_issues` gives, such as a cause, an event, a state, a plan, an owner, a date, a number or the name of a person, a team or an organisation? Answer no when it only restates what they say in other words, or names the result they ask for."
 )
@@ -30,6 +32,8 @@ The title states the problem or the result in at most 90 characters. When "reque
 The spec is Markdown of at most 1200 characters. Write in it only what "request", "selected_text", "page_issue" and "selected_issues" say. Quote or restate their words; where "selected_text" holds the text the person selected, the spec restates that text.
 Write no fact that they do not give: no cause, no plan, no owner, no date, no measurement, no issue key and no name of your own. Do not guess why the thing is wanted or how it is to be done.
 When they give nothing beyond the title, answer "spec": "".`
+
+var titleWords = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
 type filedIssue struct {
 	Title string `json:"title"`
@@ -168,7 +172,8 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 	p.created = []draftIssue{{Title: written.Title}}
 	questions := map[string]agentloop.Question{"priority:$0": choice(with(priorityOptions(), none, "`request` states no priority for it."),
 		"Which priority does `request` state for the new issue `new_issue`? Answer none unless `request` itself states one."),
-		"unsaid:title": noul(fileFact, "the title `new_issue`")}
+		"unsaid:title": noul(fileFact, "the title `new_issue`"),
+		fileAsks:       noul("Does `request` ask Dispatch to file, log, open, create, raise or track an issue, with words that are no part of the issue's own title, such as `please log a bug:` or `can you open a ticket for`? Answer no when `request` is only the issue's title or what it is about, with any prefix that names an area or a kind of issue, such as `Search:` or `Bug:`.")}
 	state := map[string]any{"new_issue": written.Title}
 	if written.Spec != "" {
 		state["new_issue_spec"] = written.Spec
@@ -190,7 +195,10 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if found.yes("unsaid:title") {
+	if typed := p.typedTitle(written.Title, found); typed != "" {
+		written.Title = typed
+		p.created[0].Title = typed
+	} else if found.yes("unsaid:title") {
 		return nil, ask(fileTitleQuestion)
 	}
 	if found.yes("unsaid:spec") {
@@ -214,6 +222,28 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 		arguments["priority"] = number(answer.Choice)
 	}
 	return arguments, nil
+}
+
+func (p *planner) typedTitle(written string, found answers) string {
+	typed := strings.TrimSpace(p.typed)
+	if found.yes(fileAsks) || text.Units16(typed) > fileTitleMax {
+		return ""
+	}
+	left := map[string]int{}
+	for _, word := range titleWords.FindAllString(strings.ToLower(typed), -1) {
+		left[word]++
+	}
+	kept := titleWords.FindAllString(strings.ToLower(written), -1)
+	for _, word := range kept {
+		if left[word] == 0 {
+			return ""
+		}
+		left[word]--
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return typed
 }
 
 func (p *planner) parentQuestion() string {

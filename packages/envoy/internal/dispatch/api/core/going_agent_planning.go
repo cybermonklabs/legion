@@ -218,7 +218,7 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 	if err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
+	answer := a.serveRead(withGoingReadViewer(searchorigin.WithAnswerer(ctx, origin), before), caller, path)
 	read, mentioned, err := a.readSources(ctx, caller.Actor, before, path, answer, lease.sources.offer)
 	if err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)

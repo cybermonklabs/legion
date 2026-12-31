@@ -1,6 +1,7 @@
 package question
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 )
@@ -57,26 +58,38 @@ func singular(word string) string {
 // asks about what Dispatch holds too, however general its words sound.
 func (a *answer) searchMatches() bool {
 	asked := contentWords(a.request.Words)
-	if len(asked) < matchedLeast {
-		return false
-	}
 	scope := a.pageProject()
 	for _, found := range a.hits {
 		if scope != "" && found.project() != scope {
 			continue
 		}
-		titled := contentWords(found.title())
-		matched := 0
-		for word := range asked {
-			if titled[word] {
-				matched++
-			}
-		}
-		if matched >= matchedLeast && matched*matchedShareOf >= len(asked)*matchedShareTop {
+		if holdsMost(asked, contentWords(found.title())) {
 			return true
 		}
 	}
 	return false
+}
+
+func (a *answer) hitAnswers(found hit) bool {
+	if scope := cmp.Or(a.pageProject(), a.scope()); scope != "" && found.project() != scope {
+		return false
+	}
+	return holdsMost(contentWords(a.request.Words), contentWords(found.title()+" "+snippetWords(found.Snippet)))
+}
+
+func holdsMost(asked, held map[string]bool) bool {
+	matched := heldCount(asked, held)
+	return matched >= matchedLeast && matched*matchedShareOf >= len(asked)*matchedShareTop
+}
+
+func heldCount(asked, held map[string]bool) int {
+	matched := 0
+	for word := range asked {
+		if held[word] {
+			matched++
+		}
+	}
+	return matched
 }
 
 func (h hit) project() string {

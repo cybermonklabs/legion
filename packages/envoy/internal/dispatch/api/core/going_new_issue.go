@@ -19,17 +19,23 @@ import (
 
 const (
 	goingNewIssuePath = "/api/v2/issues"
-	goingNewIssueOnce = "a run of the File line plans one new issue, once, and nothing else"
 	goingFilingDone   = "new_issue_done"
 	goingFiledRoute   = "route"
 )
 
 var goingNewIssueMembers = []string{"title", "project", "parent", "priority", "labels", "spec"}
 
-func goingFiledPlan(ctx context.Context, q Queryer, run string) (bool, error) {
+func goingFilingRun(ctx context.Context, q Queryer, run string) (bool, error) {
 	var kind string
 	err := q.QueryRow(ctx, `select coalesce(kind, '') from going_runs where id = $1::uuid`, run).Scan(&kind)
 	return kind == agentwire.RunNewIssue, err
+}
+
+func goingFiledPlan(ctx context.Context, q Queryer, run string, plan int) (bool, error) {
+	var filed bool
+	err := q.QueryRow(ctx, `select coalesce(bool_or((proposal->>'filed')::boolean), false) from going_plans
+		where run_id = $1::uuid and plan = $2`, run, plan).Scan(&filed)
+	return filed, err
 }
 
 func goingFiledCall(change agentwire.PlanChange) (goingapi.Call, bool) {
@@ -48,26 +54,22 @@ func goingFiledCall(change agentwire.PlanChange) (goingapi.Call, bool) {
 	return call, true
 }
 
-func goingFilingProposal(ctx context.Context, q Queryer, run string, step int, proposal agentwire.PlanProposal) error {
-	once := goingplan.Refusal{Reason: goingNewIssueOnce}
-	if len(proposal.Changes) != 1 {
-		return once
+func goingFiledAtOnce(ctx context.Context, q Queryer, run string, step int, proposal agentwire.PlanProposal) (bool, error) {
+	if !proposal.Filed || len(proposal.Changes) != 1 {
+		return false, nil
 	}
 	call, ok := goingFiledCall(proposal.Changes[0])
 	if !ok {
-		return once
+		return false, nil
 	}
 	if _, labelled := call.Body["labels"]; labelled {
-		return once
+		return false, nil
 	}
 	var earlier bool
 	if err := q.QueryRow(ctx, `select exists(select from going_plans where run_id = $1::uuid and step <> $2)`, run, step).Scan(&earlier); err != nil {
-		return err
+		return false, err
 	}
-	if earlier {
-		return once
-	}
-	return nil
+	return !earlier, nil
 }
 
 func goingNewIssueLabel(proposal agentwire.PlanProposal, label string) (agentwire.PlanProposal, error) {
@@ -153,7 +155,7 @@ func (a *AgentListener) filedRouteWaits(ctx context.Context, q Queryer, run stri
 	if landing.Effect == nil || landing.Effect.Kind != "create" || landing.Effect.Item == "" {
 		return "", false, nil
 	}
-	filed, err := goingFiledPlan(ctx, q, run)
+	filed, err := goingFiledPlan(ctx, q, run, landing.Plan)
 	if err != nil || !filed {
 		return "", false, err
 	}
@@ -170,7 +172,7 @@ func (a *AgentListener) filedRouteWaits(ctx context.Context, q Queryer, run stri
 
 func (a *AgentListener) unroutedFiledRows(ctx context.Context, run string, plan *goingplan.Plan, rows []agentwire.PlanRun) ([]agentwire.PlanRun, error) {
 	pool := a.S.Deps.Store.Pool
-	filed, err := goingFiledPlan(ctx, pool, run)
+	filed, err := goingFiledPlan(ctx, pool, run, plan.Number)
 	if err != nil || !filed {
 		return rows, err
 	}

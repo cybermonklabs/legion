@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Set the state of", Words: map[string]string{"dry_run": "trial only", "expected_sequence": "sequence", "include_children": "with its sub-issues", "include_parent": "with its parent", "unlink_children": "unlinking its sub-issues"}},
+		Going:    goingapi.Declared{Row: "Set the state of", Words: map[string]string{"dry_run": "trial only", "expected_sequence": "sequence", "include_children": "with its sub-issues", "include_parent": "with its parent", "unlink_children": "unlinking its sub-issues"}, Arms: []goingapi.Arm{{Value: "backlog", Example: "put this back in the backlog"}, {Value: "done", Example: "mark this done"}, {Value: "icebox", Example: "move it to the icebox"}, {Value: "in_progress", Example: "start working on this"}, {Value: "needs_review", Example: "send this for review"}, {Value: "retro", Example: "move this to retro"}, {Value: "testing", Example: "this is ready for testing"}, {Value: "todo", Example: "move it to todo"}, {Value: "triage", Example: "send this back to triage"}}, Same: "PATCH /issues/{key}"},
 		Handler:  (&server{Server: s}).putIssueStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: issueStateArms()},

@@ -173,8 +173,7 @@ func TestASuggestionInAProjectDocumentIsACommentOfThatDocument(t *testing.T) {
 	t.Parallel()
 	runbook := `{"id":"a-runbook","slug":"cert-runbook","name":"Cert runbook","kind":"doc","created_by":{"kind":"person","id":"ana@example.com"}}`
 	source := hearing(scripted{
-		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "artifacts", "route": editDocument, "path:id": "a-runbook", "edit:do:2": "change", "edit:where": none},
+		choices: map[string]string{"route": documentText, "path:id": "a-runbook", "edit:do:2": "change", "edit:where": none},
 		titles:  `{"blocks":{"3":"2. Copy it to /etc/certs/current/server.pem."},"summary":"Step 2 copies it to the current path."}`,
 		reads: map[string]string{
 			"/api/v2/projects/OPS/artifacts": `{"items":[` + runbook + `]}`,
@@ -202,8 +201,8 @@ func TestACommentWriteWhoseWordsGiveNewWordingIsASuggestionInTheDocument(t *test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(documented(specEntry), `{"body":"The order should be saved for each person."}`)
-			source.choices["group"], source.choices["route"], source.choices["path:key"], source.choices["path:id"] = "issues", issueSuggestion, "DEMO-7", "a-spec"
-			source.yes["edit:suggests"], source.yes["touch:body"] = tc.suggests, true
+			source.choices["route"], source.choices["path:key"], source.choices["path:id"] = issueSuggestion, "DEMO-7", "a-spec"
+			source.yes = map[string]bool{"edit:suggests": tc.suggests, "touch:body": true}
 			_, got := plannedListed(t, source, Request{Words: "suggest in the spec that the column order is saved for each person", Issue: "DEMO-7", Project: "DEMO"})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
