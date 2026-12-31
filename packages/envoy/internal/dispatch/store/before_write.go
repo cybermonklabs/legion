@@ -24,9 +24,14 @@ type BeforeWrite func(ctx context.Context) (committed func(), err error)
 // neither. A write can wait for a lock after check has run, and only step sees what ended during
 // that wait. One call installs both, so a later one replaces both. A request's change is stored in
 // a transaction of the pool, since nothing checks a statement that the pool commits by itself.
-// A nil check and a nil step clear both from derived work that has no request.
 func WithBeforeWrite(ctx context.Context, check BeforeWrite, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeWriteKey{}, writeCheck{begin: check, commit: step})
+}
+
+// WithoutBeforeWrite takes both questions of WithBeforeWrite off work that no longer belongs to the
+// request.
+func WithoutBeforeWrite(ctx context.Context) context.Context {
+	return WithBeforeWrite(ctx, nil, nil)
 }
 
 func beforeWrite(ctx context.Context) (func(), error) {

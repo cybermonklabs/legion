@@ -18,7 +18,7 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 
 // A transaction a request opens takes its steps before its COMMIT (BeforeCommit): the Legion
 // fence's (WithFenceStep), then a request-write step (WithBeforeRequestWriteCommit), then the write
-// check's (WithBeforeWriteCommit), then the keyed layer's commit mark (WithBeforeCommit), in that
+// check's (WithBeforeWrite), then the keyed layer's commit mark (WithBeforeCommit), in that
 // order whichever was set first. A read-only transaction stores nothing and takes no write check's,
 // and what clears a request's write check for other work clears that step with it.
 // WithoutBeforeCommit takes the request-write step and the mark off and leaves the fence's step, so
@@ -86,7 +86,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 		{name: "the request-write step and the mark taken off", ctx: WithoutBeforeCommit(three(tracked, nil)), ran: []string{"fence"}},
 		{name: "a write check's step", ctx: four(tracked, nil), ran: []string{"fence", "request write", "write check", "mark"}},
 		{name: "the write check's step refuses", ctx: four(tracked, checkRefusal), ran: []string{"fence", "request write", "write check"}, refusal: checkRefusal},
-		{name: "the write check cleared", ctx: WithBeforeWrite(four(tracked, checkRefusal), nil, nil), ran: []string{"fence", "request write", "mark"}},
+		{name: "the write check cleared", ctx: WithoutBeforeWrite(four(tracked, checkRefusal)), ran: []string{"fence", "request write", "mark"}},
 		{name: "the write check and the request-write step taken off", ctx: withoutRequestWriteCommit(four(tracked, checkRefusal)), ran: []string{"fence", "mark"}},
 		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
 	} {

@@ -2386,7 +2386,7 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 // What a step writes commits with the transaction's own writes or not at all. A request's context
 // holds steps in four slots, which a transaction takes in this order: the Legion fence's
 // (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
-// (WithBeforeWriteCommit), which a read-only transaction does not take, and the ordinary steps
+// (WithBeforeWrite), which a read-only transaction does not take, and the ordinary steps
 // (WithBeforeCommit), the keyed layer's commit mark among them. The fence's and the request-write
 // steps can wait for a lock, and the write check judges what ended during those waits, so it
 // follows them. A ReadSnapshot takes none of them.
@@ -2480,7 +2480,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 }
 
 func withoutRequestWriteCommit(ctx context.Context) context.Context {
-	ctx = WithBeforeWrite(ctx, nil, nil)
+	ctx = WithoutBeforeWrite(ctx)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 

@@ -161,7 +161,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		endWait := s.TimeGitHubSnippetWait("recheck_authority")
+		endWait := s.TimeGitHubSnippetWait(SnippetWaitRecheck)
 		err = s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict)
 		endWait()
 		if err != nil {

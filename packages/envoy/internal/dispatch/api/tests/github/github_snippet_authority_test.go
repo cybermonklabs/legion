@@ -537,6 +537,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 		{name: "recheck/held_authority_statement", operation: "recheck_authority", statement: "select clock_timestamp(), coalesce(g.generation, 0)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var held, refreshJoined *apitest.HeldStatement
 			var tracers [2]pgx.QueryTracer
 			if row.statement != "" {
