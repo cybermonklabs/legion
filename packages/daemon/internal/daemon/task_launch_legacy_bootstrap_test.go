@@ -157,6 +157,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		retried      bool
 		cluster      string
 		workingFirst bool
+		unread       bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "boot_wake_of_an_unfinished_release_restart", delivery: true, bootWake: true},
@@ -185,6 +186,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			unproved: "elsewhere", cluster: "other"},
 		{name: "daemon_stopped_left_sandbox_deleted_on_another_cluster_with_no_start_after", laterDelete: true, daemonStop: true,
 			unproved: "other_cluster", cluster: "other"},
+		{name: "left_sandbox_deleted_by_a_later_release_no_boot_has_ended", laterDelete: true, unproved: "unended"},
+		{name: "daemon_stopped_retried_and_deleted_on_the_cluster_of_a_release_that_read_no_sandbox_of_the_issue", laterDelete: true,
+			daemonStop: true, unproved: "elsewhere", cluster: "same", unread: true},
+		{name: "daemon_stopped_deleted_on_the_cluster_of_a_release_that_read_no_sandbox_of_the_issue_with_no_start_after", delivery: true,
+			laterDelete: true, daemonStop: true, cluster: "same", unread: true},
 		{name: "listed_working_by_a_release_then_stopped_and_deleted_by_the_next", delivery: true, workingFirst: true},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
@@ -364,9 +370,13 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !finished.IsZero() {
+					sandboxes := []api.ReleasedSandbox{{Name: "old-issue-sandbox", Kind: runtime.ProjectSandboxIssue,
+						Issue: owner.Issue, Outcome: outcome}}
+					if tc.unread {
+						sandboxes = []api.ReleasedSandbox{}
+					}
 					result, err := json.Marshal(api.ProjectReleaseResult{
-						Sandboxes: []api.ReleasedSandbox{{Name: "old-issue-sandbox", Kind: runtime.ProjectSandboxIssue,
-							Issue: owner.Issue, Outcome: outcome}},
+						Sandboxes: sandboxes,
 						Claims: []api.ReleasedClaim{{Token: listed.Token, Issue: listed.Issue, Role: listed.Role,
 							Session: listed.Session, Ended: api.ReleasedClaimEndOf(listed), BootStarts: listed.ProjectReleased()}},
 					})
@@ -428,7 +438,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 						}
 					}
 					if tc.laterDelete {
-						recordLaterSandboxDeletion(t, st, r.project, owner.Issue, now.Add(-40*time.Minute), now.Add(-35*time.Minute), now.Add(-30*time.Minute))
+						ended := now.Add(-30 * time.Minute)
+						if tc.unproved == "unended" {
+							ended = time.Time{}
+						}
+						recordLaterSandboxDeletion(t, st, r.project, owner.Issue, now.Add(-40*time.Minute), now.Add(-35*time.Minute), ended)
 					}
 					if tc.cluster != "" {
 						later := "crd-a/legion"
@@ -801,6 +815,9 @@ func recordLaterSandboxDeletion(t *testing.T, st *store.Store, project, issue st
 	}
 	if err := st.FinishProjectRelease(ctx, release.ID, result, finished); err != nil {
 		t.Fatal(err)
+	}
+	if ended.IsZero() {
+		return
 	}
 	if count, err := st.EndProjectReleasesAtBoot(ctx, project, ended); err != nil || count != 1 {
 		t.Fatalf("end the later release at boot: ended %d, %v", count, err)
