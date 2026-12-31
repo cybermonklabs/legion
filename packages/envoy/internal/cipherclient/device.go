@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 var SignInScopes = []string{"openid", "email"}
@@ -30,8 +32,9 @@ type DeviceFlow struct {
 	ClientID, ClientSecret string
 	HTTP                   *http.Client
 
-	mu     sync.Mutex
-	config *oauth2.Config
+	mu            sync.Mutex
+	config        *oauth2.Config
+	refreshConfig *oauth2.Config
 }
 
 type SignIn struct {
@@ -41,13 +44,21 @@ type SignIn struct {
 }
 
 func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
+	return d.discoverConfig(d.context(ctx), false)
+}
+
+func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oauth2.Config, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.config != nil {
-		return d.config, nil
+	cached := &d.config
+	if forRefresh {
+		cached = &d.refreshConfig
+	}
+	if *cached != nil {
+		return *cached, nil
 	}
 	answered := &oauthrefusal.Recorder{}
-	provider, err := gooidc.NewProvider(oauthrefusal.Record(d.context(ctx), answered), d.Issuer)
+	provider, err := gooidc.NewProvider(oauthrefusal.Record(ctx, answered), d.Issuer)
 	readErr := answered.ReadErr()
 	switch {
 	case err != nil && readErr != nil:
@@ -63,9 +74,22 @@ func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
 	if endpoint.TokenURL == "" {
 		return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
 	}
+	if forRefresh {
+		var metadata map[string]json.RawMessage
+		var issuer *string
+		if provider.Claims(&metadata) != nil || json.Unmarshal(metadata["issuer"], &issuer) != nil ||
+			issuer == nil || *issuer != d.Issuer {
+			return nil, fmt.Errorf("read %s: its discovery document must name the configured issuer", d.issuer())
+		}
+		tokenURL, err := url.Parse(endpoint.TokenURL)
+		allowHTTP := strings.HasPrefix(d.Issuer, "http:")
+		if err != nil || tokenURL.Hostname() == "" || (tokenURL.Scheme != "https" && !(allowHTTP && tokenURL.Scheme == "http")) {
+			return nil, fmt.Errorf("%s names a token_endpoint that must be an HTTPS URL, or an HTTP URL for an HTTP issuer", d.issuer())
+		}
+	}
 	endpoint.AuthStyle = oauth2.AuthStyleInParams
-	d.config = &oauth2.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, Endpoint: endpoint, Scopes: SignInScopes}
-	return d.config, nil
+	*cached = &oauth2.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, Endpoint: endpoint, Scopes: SignInScopes}
+	return *cached, nil
 }
 
 func (d *DeviceFlow) issuer() string {
@@ -140,11 +164,13 @@ func (d *DeviceFlow) Refresh(ctx context.Context, refreshToken string) (*SignIn,
 }
 
 func (d *DeviceFlow) refresh(ctx context.Context, refreshToken string) (*oauth2.Token, error) {
-	config, err := d.discover(ctx)
+	ctx = d.context(ctx)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, redirects.Refused(oauth2.NewClient(ctx, nil)))
+	config, err := d.discoverConfig(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	token, err := config.TokenSource(d.context(ctx), &oauth2.Token{RefreshToken: refreshToken}).Token()
+	token, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	if err != nil {
 		if oauthrefusal.EndsGrant(err) {
 			return nil, WithHint(fmt.Errorf("%s: %w", d.issuer(), ErrSignInEnded), FailureSignInRefused)
