@@ -141,21 +141,13 @@ func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, reposit
 	return err
 }
 
-// Withdraw records a generation ID even in buckets that never listed it.
-func (s Store) Withdraw(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string) error {
-	return s.withdraw(ctx, bucket, repo, repositoryID, engine, generation, true)
-}
-
-// WithdrawFromExistingIndex records a withdrawal without recreating a missing index.
+// WithdrawFromExistingIndex records a generation ID, also one the index never listed, in an existing
+// index. It never creates an index: a missing index returns storage.ErrObjectNotExist (spec v32 line 516).
 func (s Store) WithdrawFromExistingIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string) error {
-	return s.withdraw(ctx, bucket, repo, repositoryID, engine, generation, false)
-}
-
-func (s Store) withdraw(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string, createIfMissing bool) error {
 	if !ValidGeneration(generation) {
 		return fmt.Errorf("invalid withdrawn generation %q", generation)
 	}
-	return s.updateIndex(ctx, bucket, repo, repositoryID, engine, createIfMissing, func(index *Index) (bool, error) {
+	return s.UpdateIndex(ctx, bucket, repo, repositoryID, engine, func(index *Index) (bool, error) {
 		changed := false
 		if !slices.Contains(index.Withdrawn, generation) {
 			index.Withdrawn = append(index.Withdrawn, generation)

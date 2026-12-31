@@ -507,6 +507,7 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedEmptyObjectTestIndex(fake)
 	var concurrentlyWritten bool
 	fake.beforeUpload = func(name string) {
 		if !concurrentlyWritten {
@@ -514,10 +515,10 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 			concurrentlyWritten = true
 		}
 	}
-	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestGeneration); err != nil {
+	if err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestGeneration); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration); err != nil {
+	if err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration); err != nil {
 		t.Fatal(err)
 	}
 	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
@@ -532,7 +533,9 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 	}
 }
 
-func TestWithdrawDistinguishesInitialAbsenceFromAbsenceAfterPrecondition(t *testing.T) {
+// Spec v32 line 516: a withdrawal that finds no index object creates none, also when the index
+// disappears between a precondition failure and the reread. A readable winner still gets the withdrawal.
+func TestWithdrawFromExistingIndexCreatesNoIndex(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		retryStatus int
@@ -580,18 +583,16 @@ func TestWithdrawDistinguishesInitialAbsenceFromAbsenceAfterPrecondition(t *test
 				}
 			}
 
-			err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration)
+			err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration)
 			fake.mu.Lock()
 			gotRequests, gotStatuses := slices.Clone(fake.requests), slices.Clone(statuses)
 			liveGeneration := fake.live[indexName]
-			liveBody := fake.objects[indexName][liveGeneration]
 			originalBody := fake.objects[indexName][firstGeneration]
 			fake.mu.Unlock()
 
 			read := storageTestRequest{"media", indexName, ""}
-			create := storageTestRequest{"upload", indexName, "0"}
-			wantRequests := []storageTestRequest{read, create}
-			wantStatuses := []int{http.StatusNotFound, http.StatusOK}
+			wantRequests := []storageTestRequest{read}
+			wantStatuses := []int{http.StatusNotFound}
 			if tc.retryStatus != 0 {
 				wantRequests = []storageTestRequest{read, {"upload", indexName, strconv.FormatInt(firstGeneration, 10)}, read}
 				wantStatuses = []int{http.StatusOK, http.StatusPreconditionFailed, tc.retryStatus}
@@ -602,44 +603,31 @@ func TestWithdrawDistinguishesInitialAbsenceFromAbsenceAfterPrecondition(t *test
 			}
 			if len(gotRequests) < len(wantRequests) || len(gotStatuses) < len(wantStatuses) ||
 				!slices.Equal(gotRequests[:len(wantRequests)], wantRequests) || !slices.Equal(gotStatuses[:len(wantStatuses)], wantStatuses) {
-				t.Fatalf("Withdraw sent %v with HTTP statuses %v, want it to reach %v with %v", gotRequests, gotStatuses, wantRequests, wantStatuses)
+				t.Fatalf("WithdrawFromExistingIndex sent %v with HTTP statuses %v, want it to reach %v with %v", gotRequests, gotStatuses, wantRequests, wantStatuses)
 			}
 			if len(gotRequests) != len(wantRequests) || len(gotStatuses) != len(wantStatuses) {
-				t.Errorf("Withdraw continued past the expected index requests: %v with HTTP statuses %v", gotRequests, gotStatuses)
+				t.Errorf("WithdrawFromExistingIndex continued past the expected index requests: %v with HTTP statuses %v", gotRequests, gotStatuses)
 			}
 
-			if tc.retryStatus == http.StatusNotFound {
+			if tc.retryStatus != http.StatusOK {
 				if liveGeneration != 0 {
-					if len(gotRequests) != 4 || len(gotStatuses) != 4 || gotRequests[3] != create || gotStatuses[3] != http.StatusOK {
-						t.Fatalf("unexpected live index generation %d after the retry read returned HTTP 404", liveGeneration)
-					}
-					var replacement Index
-					if decodeErr := jsonv2.Unmarshal(liveBody, &replacement); decodeErr != nil {
-						t.Fatalf("invalid JSON in the create-only replacement index: %v", decodeErr)
-					}
-					t.Errorf("Withdraw recreated the initialized index after HTTP 404 with a create-only write: generation %d, withdrawn %v, retired %v", liveGeneration, replacement.Withdrawn, replacement.Retired)
+					t.Errorf("WithdrawFromExistingIndex created index generation %d where the read found none", liveGeneration)
 				}
-				if !bytes.Equal(originalBody, initialized) {
-					t.Error("Withdraw changed the original version containing withdrawal and retirement records")
+				if tc.retryStatus == http.StatusNotFound && !bytes.Equal(originalBody, initialized) {
+					t.Error("WithdrawFromExistingIndex changed the original version containing withdrawal and retirement records")
 				}
-				if err == nil || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
-					t.Errorf("Withdraw returned %v after the retry read returned HTTP 404, want uncertainty about the initialized index", err)
+				if !errors.Is(err, storage.ErrObjectNotExist) {
+					t.Errorf("WithdrawFromExistingIndex returned %v for a missing index, want storage.ErrObjectNotExist", err)
 				}
 				return
 			}
 
 			if err != nil {
-				t.Fatalf("Withdraw: %v", err)
+				t.Fatalf("WithdrawFromExistingIndex: %v", err)
 			}
 			index, generation, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
 			if err != nil || generation != liveGeneration || generation <= winnerGeneration {
 				t.Fatalf("ReadIndex returned generation %d, %v, want live generation %d after generation %d", generation, err, liveGeneration, winnerGeneration)
-			}
-			if tc.retryStatus == 0 {
-				if !slices.Equal(index.Withdrawn, []string{objectTestOtherGeneration}) || len(index.Entries) != 0 || len(index.Retired) != 0 {
-					t.Fatalf("first-open index = %+v, want just the requested withdrawal", index)
-				}
-				return
 			}
 
 			retired := RetiredEntry{
@@ -664,11 +652,12 @@ func TestWithdrawStopsAfterFivePreconditionRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fake.put(objectTestIndexName(), body)
 	fake.beforeUpload = func(name string) { fake.putLocked(name, body) }
-	err = store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestGeneration)
+	err = store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestGeneration)
 	var apiErr *googleapi.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != 412 {
-		t.Fatalf("Withdraw = %v, want 412", err)
+		t.Fatalf("WithdrawFromExistingIndex = %v, want 412", err)
 	}
 	reads, uploads := 0, 0
 	for _, request := range fake.history() {
@@ -735,7 +724,7 @@ func TestPublishPreparedGenerationRunsHookBeforeAppendOnlyOnce(t *testing.T) {
 		if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("hook ran after requests %v, want %v", got, want)
 		}
-		return store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestOtherGeneration)
+		return store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestOtherGeneration)
 	}
 	result, _, err := store.PublishPreparedGeneration(t.Context(), objectTestBucket, objectTestRepo, objectTestEngine(), entry, prepared, hook)
 	if err != nil || result != "ok" || calls != 1 {
