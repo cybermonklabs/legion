@@ -2,12 +2,11 @@ package main
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/envoyops"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/spf13/cobra"
 )
 
@@ -45,25 +44,11 @@ func runSessionBroadcast(cmd *cobra.Command, _ []string) error {
 	return emitValue(cmd, clikit.Composite, result, text.String())
 }
 
-// previewText is the dry run's text. A preview that read the listener (spec R15's yes) lists each
-// session and the count. One that read nothing lists the filters the send gives the listener, one
-// "  key: value" line each, and with a socket says that the send also leaves out the session the
-// socket names, which the filters cannot name.
+// previewText is the dry run's text: each session the preview read and the count.
 func previewText(preview envoyops.BroadcastPreview) string {
-	if list := preview.Sessions; list != nil {
-		return sessionLines(list.Items) + fmt.Sprintf("Would send to %d sessions.\n", len(list.Items))
+	var items []listenerwire.SessionInfo
+	if preview.Sessions != nil {
+		items = preview.Sessions.Items
 	}
-	var text strings.Builder
-	text.WriteString("This preview made no connection, so it lists no sessions. The send reads the sessions that match these filters:\n")
-	values := preview.Query.Values()
-	if len(values) == 0 {
-		text.WriteString("  none: every session the listener lists\n")
-	}
-	for _, key := range slices.Sorted(maps.Keys(values)) {
-		fmt.Fprintf(&text, "  %s: %s\n", key, values.Get(key))
-	}
-	if preview.SocketSessionExcluded {
-		text.WriteString("The send also leaves out this session, which the agent socket names when the send runs.\n")
-	}
-	return text.String()
+	return sessionLines(items) + fmt.Sprintf("Would send to %d sessions.\n", len(items))
 }

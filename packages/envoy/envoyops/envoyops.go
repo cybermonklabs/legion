@@ -16,14 +16,13 @@
 // credential renews itself inside listenerclient's transport.
 //
 // With a socket, GET /session, subscribe, unsubscribe, role and inbox go to the socket; send,
-// publish, the session list, the session record, the role lookup and the interest record go to the
-// listener with the socket's session and that session's credential. Without a socket, Follow,
-// Unfollow, Topics, ClaimRole and Inbox fail with NO_SOCKET and send nothing, to the socket or the
-// listener (spec R41's yes); under Config.SocketlessListener (R41 declined) Follow, Unfollow of
-// named topics, Topics and ClaimRole go to the listener's interest and role routes as the detected
-// session. The sends and reads the listener permits still go to it, and ViewSelf reads the
-// detected session's record from it. ClaimRole takes a role another session holds (spec R42): the
-// socket's POST /role does, and so does the listener's role set that SocketlessListener uses.
+// publish, the session list, the session record and the role lookup go to the listener with the
+// socket's session and that session's credential. Without a socket, Follow, Unfollow, Topics,
+// ClaimRole and Inbox fail with NO_SOCKET and send nothing, to the socket or the listener (spec
+// R41). The sends and reads the listener permits still go to it, and ViewSelf reads the detected
+// session's record from it. ClaimRole takes a role another session holds through the socket's POST
+// /role (spec R42). A local operation's result is the socket's answer and makes no listener
+// request.
 //
 // A direct message (Send and each write of Broadcast) names the reply address as source_session:
 // the socket's reply_address (absent: the session; a string: it; null: none), else the detected
@@ -86,18 +85,6 @@ type Config struct {
 	// Detect replaces agentsession.Detect as the session predicate that New runs; nil is
 	// agentsession.Detect. With a socket the socket's GET /session still names the session.
 	Detect func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
-	// SocketlessListener chooses the outcome of spec R41 for a caller with no socket. False, the
-	// default, is R41's yes: Follow, Unfollow, Topics, ClaimRole and Inbox fail with NO_SOCKET and
-	// send nothing. True is R41 declined: Follow, Unfollow and Topics use the listener's interest
-	// routes and ClaimRole its role route, under the detected session's login, as today's tools
-	// do; Unfollow of every topic and Inbox still fail with NO_SOCKET, since no listener route
-	// keeps the session's own inbox or returns an inbox. With a socket it changes nothing.
-	SocketlessListener bool
-	// PreviewWithoutRead chooses the outcome of spec R15. False, the default, is R15's yes:
-	// PreviewBroadcast reads the whole matching set from the listener once and writes nothing.
-	// True is R15 declined: PreviewBroadcast makes no connection, to the listener or to the
-	// socket, and returns only the selectors the send would use.
-	PreviewWithoutRead bool
 }
 
 // Ops runs the operations for one caller. It is safe for concurrent use.
@@ -206,37 +193,6 @@ func (o *Ops) failed(got *checked, err error) error {
 		return o.socketSessionError(err)
 	}
 	return err
-}
-
-// detectedSession is the session a caller with no socket acts as. In an agent session of unknown
-// identity it fails with UNKNOWN_IDENTITY, and with no session with NO_SESSION.
-func (o *Ops) detectedSession() (string, error) {
-	if o.unknownIdentity() {
-		return "", o.identityRefusal()
-	}
-	if o.detection.Session == "" {
-		return "", o.noSession()
-	}
-	return o.detection.Session, nil
-}
-
-// socketless is the listener client and session of a local operation with no socket under spec
-// R41 declined (Config.SocketlessListener): the detected session and its login.
-func (o *Ops) socketless(ctx context.Context) (*listenerclient.Caller, string, error) {
-	session, err := o.detectedSession()
-	if err != nil {
-		return nil, "", err
-	}
-	client, err := o.listener(ctx, session)
-	return client, session, err
-}
-
-func (o *Ops) interest(ctx context.Context, session string) (listenerclient.Result[listenerwire.InterestRow], error) {
-	client, err := o.listener(ctx, session)
-	if err != nil {
-		return listenerclient.Result[listenerwire.InterestRow]{}, err
-	}
-	return client.Interest(ctx, session)
 }
 
 func registrationRefusal(r resolved) error {
@@ -646,15 +602,12 @@ type BroadcastInput struct {
 }
 
 // BroadcastPreview is what a broadcast's preview shows: Query, the selectors of the send's GET
-// /v1/sessions, and Sessions, the whole matching set the preview read, which is nil under
-// Config.PreviewWithoutRead. SocketSessionExcluded says that the send also leaves out the session
-// that the agent socket names, which a preview without a read cannot name in Query. Its JSON is
-// {"query"}, each query key the send gives the listener with its value, with "items" and "total"
-// when Sessions is set and "socket_session_excluded": true when SocketSessionExcluded is.
+// /v1/sessions, and Sessions, the whole matching set the preview read, which is nil only beside
+// the error of a read that failed. Its JSON is {"query","items","total"}, query holding each query
+// key the send gives the listener with its value, and only {"query"} when Sessions is nil.
 type BroadcastPreview struct {
-	Query                 listenerwire.SessionsQuery
-	Sessions              *listenerclient.SessionsList
-	SocketSessionExcluded bool
+	Query    listenerwire.SessionsQuery
+	Sessions *listenerclient.SessionsList
 }
 
 // MarshalJSON encodes the preview as its type's comment says.
@@ -663,36 +616,25 @@ func (p BroadcastPreview) MarshalJSON() ([]byte, error) {
 	for key, values := range p.Query.Values() {
 		query[key] = strings.Join(values, ",")
 	}
-	if p.Sessions != nil {
+	if p.Sessions == nil {
 		return json.Marshal(struct {
 			Query map[string]string `json:"query"`
-			Items []json.RawMessage `json:"items"`
-			Total int               `json:"total"`
-		}{query, p.Sessions.RawItems(), p.Sessions.Total})
+		}{query})
 	}
 	return json.Marshal(struct {
-		Query                 map[string]string `json:"query"`
-		SocketSessionExcluded bool              `json:"socket_session_excluded,omitempty"`
-	}{query, p.SocketSessionExcluded})
+		Query map[string]string `json:"query"`
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}{query, p.Sessions.RawItems(), p.Sessions.Total})
 }
 
-// PreviewBroadcast shows the broadcast's recipients and writes nothing (spec R15). Under R15's
-// yes it reads the whole matching set from the listener once, as the send will. Under
-// Config.PreviewWithoutRead it makes no connection, to the listener or to the socket, and returns
-// only Query: without a socket Query leaves out the detected session; with one, the session comes
-// from the socket's GET /session, which the preview does not read, so Query cannot name it and
-// SocketSessionExcluded is true. In an agent session of unknown identity it fails with
-// UNKNOWN_IDENTITY, since it cannot leave out the caller.
+// PreviewBroadcast shows the broadcast's recipients and writes nothing (spec R15): it reads the
+// whole matching set from the listener once, with no limit and the query the send will give. In
+// an agent session of unknown identity it fails with UNKNOWN_IDENTITY, since it cannot leave out
+// the caller.
 func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (BroadcastPreview, error) {
 	if o.unknownIdentity() {
 		return BroadcastPreview{}, o.identityRefusal()
-	}
-	if o.config.PreviewWithoutRead {
-		query, err := o.broadcastQuery(resolved{detection: o.detection}, in)
-		if err != nil {
-			return BroadcastPreview{}, err
-		}
-		return BroadcastPreview{Query: query, SocketSessionExcluded: o.socket != nil}, nil
 	}
 	r, client, err := o.reader(ctx)
 	if err != nil {
@@ -863,35 +805,21 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	return result, nil
 }
 
-// FollowResult is a subscription's answer. With a socket: the socket's answer and the GET
-// /session answer that the write's own connection read and checked the write against. Under
-// Config.SocketlessListener without a socket: Listener, the listener's answer, and no Answer or
-// Session.
+// FollowResult is a subscription's answer: the socket's answer and the GET /session answer that
+// the write's own connection read and checked the write against.
 type FollowResult struct {
-	Answer   agentsocket.SubscribeAnswer
-	Session  *agentsocket.Session
-	Listener *listenerclient.Result[listenerwire.SubscribeResponse]
+	Answer  agentsocket.SubscribeAnswer
+	Session *agentsocket.Session
 }
 
 // Follow adds topics to the calling session's subscriptions and keeps the rest. Without a socket
-// it fails with NO_SOCKET unless Config.SocketlessListener, which subscribes through the listener.
+// it fails with NO_SOCKET.
 func (o *Ops) Follow(ctx context.Context, topics []string) (FollowResult, error) {
 	if len(topics) == 0 {
 		return FollowResult{}, invalid("name a topic to follow")
 	}
 	if o.socket == nil {
-		if !o.config.SocketlessListener {
-			return FollowResult{}, o.noSocket("a topic subscription")
-		}
-		client, session, err := o.socketless(ctx)
-		if err != nil {
-			return FollowResult{}, err
-		}
-		answer, err := client.Subscribe(ctx, listenerwire.SubscribeRequest{SessionID: session, Topics: topics, Capabilities: []string{}})
-		if err != nil {
-			return FollowResult{}, err
-		}
-		return FollowResult{Listener: &answer}, nil
+		return FollowResult{}, o.noSocket("a topic subscription")
 	}
 	socket, got := o.checkedSocket(ctx)
 	answer, err := socket.Subscribe(ctx, topics)
@@ -905,16 +833,13 @@ type UnfollowInput struct {
 	All    bool
 }
 
-// UnfollowResult is an unsubscription's answer: the socket's, or under Config.SocketlessListener
-// without a socket the listener's (Listener) and no Answer.
+// UnfollowResult is an unsubscription's answer, the socket's.
 type UnfollowResult struct {
-	Answer   agentsocket.UnsubscribeAnswer
-	Listener *listenerclient.Result[listenerwire.UnsubscribeResponse]
+	Answer agentsocket.UnsubscribeAnswer
 }
 
 // Unfollow removes topics from the calling session's subscriptions. Without a socket it fails with
-// NO_SOCKET unless Config.SocketlessListener, which removes named topics through the listener;
-// removing every topic still needs the socket, which keeps the session's own topics.
+// NO_SOCKET.
 func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, error) {
 	if in.All == (len(in.Topics) > 0) {
 		return UnfollowResult{}, invalid("name the topics to remove or remove all of them, not both")
@@ -924,54 +849,24 @@ func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, e
 		topics = nil
 	}
 	if o.socket == nil {
-		if !o.config.SocketlessListener || in.All {
-			return UnfollowResult{}, o.noSocket("a topic subscription")
-		}
-		client, session, err := o.socketless(ctx)
-		if err != nil {
-			return UnfollowResult{}, err
-		}
-		answer, err := client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: session, Topics: topics})
-		if err != nil {
-			return UnfollowResult{}, err
-		}
-		return UnfollowResult{Listener: &answer}, nil
+		return UnfollowResult{}, o.noSocket("a topic subscription")
 	}
 	socket, got := o.checkedSocket(ctx)
 	answer, err := socket.Unsubscribe(ctx, topics)
 	return UnfollowResult{Answer: answer}, o.failed(got, err)
 }
 
-// TopicsResult is the calling session's subscriptions. With a socket: as its GET /session answer
-// lists them. Under Config.SocketlessListener without a socket: the topics of the listener's
-// interest record (Listener), each with the source registry, and no Refused or RegistrationError.
+// TopicsResult is the calling session's subscriptions, as its GET /session answer lists them.
 type TopicsResult struct {
 	Topics            []agentsocket.Topic
 	Refused           []agentsocket.TopicRefusal
 	RegistrationError string
-	Listener          *listenerclient.Result[listenerwire.InterestRow]
 }
 
-// Topics reads the calling session's subscriptions. Without a socket it fails with NO_SOCKET
-// unless Config.SocketlessListener, which reads the listener's interest record.
+// Topics reads the calling session's subscriptions. Without a socket it fails with NO_SOCKET.
 func (o *Ops) Topics(ctx context.Context) (TopicsResult, error) {
 	if o.socket == nil {
-		if !o.config.SocketlessListener {
-			return TopicsResult{}, o.noSocket("the list of topic subscriptions")
-		}
-		client, session, err := o.socketless(ctx)
-		if err != nil {
-			return TopicsResult{}, err
-		}
-		row, err := client.Interest(ctx, session)
-		if err != nil {
-			return TopicsResult{}, err
-		}
-		topics := make([]agentsocket.Topic, 0, len(row.Value.Topics))
-		for _, topic := range row.Value.Topics {
-			topics = append(topics, agentsocket.Topic{Topic: topic, Source: "registry"})
-		}
-		return TopicsResult{Topics: topics, Listener: &row}, nil
+		return TopicsResult{}, o.noSocket("the list of topic subscriptions")
 	}
 	r, err := o.resolve(ctx)
 	if err != nil {
@@ -981,7 +876,7 @@ func (o *Ops) Topics(ctx context.Context) (TopicsResult, error) {
 }
 
 // Inbox reads at most limit messages (1 to 50) of the calling session's local program, newest
-// first. It needs a socket, under either outcome of spec R41.
+// first. Without a socket it fails with NO_SOCKET.
 func (o *Ops) Inbox(ctx context.Context, limit int) (agentsocket.InboxAnswer, error) {
 	if o.socket == nil {
 		return agentsocket.InboxAnswer{}, o.noSocket("the inbox")
@@ -1014,61 +909,22 @@ func (o *Ops) ViewRole(ctx context.Context, role string) (listenerclient.RoleLoo
 	return lookup, nil
 }
 
-// ClaimResult is a role change's answer. With a socket: the socket's answer and the GET /session
-// answer that the write's own connection read and checked the write against. Under
-// Config.SocketlessListener without a socket: Listener, the listener's answer of POST
-// /v1/roles/set, and no Answer or Session.
+// ClaimResult is a role change's answer: the socket's answer and the GET /session answer that the
+// write's own connection read and checked the write against.
 type ClaimResult struct {
-	Answer   agentsocket.RoleAnswer
-	Session  *agentsocket.Session
-	Listener *listenerclient.Result[listenerwire.RoleSetResponse]
-}
-
-// Interest reads the calling session's interest record from the listener (GET
-// /v1/interests/SESSION) under that session's login: with a socket, the session its GET /session
-// names; without one, the detected session. With no session it fails with NO_SESSION, and in an
-// agent session of unknown identity with UNKNOWN_IDENTITY.
-func (o *Ops) Interest(ctx context.Context) (listenerclient.Result[listenerwire.InterestRow], error) {
-	var session string
-	if o.socket != nil {
-		r, err := o.resolve(ctx)
-		if err != nil {
-			return listenerclient.Result[listenerwire.InterestRow]{}, err
-		}
-		session = r.detection.Session
-	} else {
-		detected, err := o.detectedSession()
-		if err != nil {
-			return listenerclient.Result[listenerwire.InterestRow]{}, err
-		}
-		session = detected
-	}
-	return o.interest(ctx, session)
+	Answer  agentsocket.RoleAnswer
+	Session *agentsocket.Session
 }
 
 // ClaimRole takes a role for the calling session, also a role that another session holds (spec
-// R42), through the socket's POST /role. Without a socket it fails with NO_SOCKET unless
-// Config.SocketlessListener, which claims the role through the listener's POST /v1/roles/set with
-// no soft flag and no condition; the listener writes such a claim over another session's
-// (store.Registry.SetRoleWithPrevious refuses only a soft or conditional claim). It reads no
-// holder first.
+// R42), through the socket's POST /role. It reads no holder first. Without a socket it fails with
+// NO_SOCKET.
 func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 	if strings.TrimSpace(role) == "" {
 		return ClaimResult{}, invalid("name a role")
 	}
 	if o.socket == nil {
-		if !o.config.SocketlessListener {
-			return ClaimResult{}, o.noSocket("a role claim")
-		}
-		client, session, err := o.socketless(ctx)
-		if err != nil {
-			return ClaimResult{}, err
-		}
-		answer, err := client.SetRole(ctx, listenerwire.RoleSetRequest{SessionID: session, Role: role})
-		if err != nil {
-			return ClaimResult{}, err
-		}
-		return ClaimResult{Listener: &answer}, nil
+		return ClaimResult{}, o.noSocket("a role claim")
 	}
 	socket, got := o.checkedSocket(ctx)
 	answer, err := socket.Role(ctx, role)

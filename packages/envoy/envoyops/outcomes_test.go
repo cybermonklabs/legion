@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -207,182 +206,24 @@ func localOperations() []operation {
 	}
 }
 
-// Spec v58 R41 on both outcomes, without a socket, in a detected session. Its yes refuses the five
-// local operations with NO_SOCKET and no request; declined, Follow, Unfollow, Topics and ClaimRole
-// use the listener's interest and role routes under the session's login, and Unfollow of every
-// topic and Inbox still refuse.
-func TestTheLocalOperationsWithoutASocketUnderEachOutcomeOfR41(t *testing.T) {
-	t.Parallel()
-	type call struct {
-		name string
-		run  func(context.Context, *envoyops.Ops) (any, error)
-		// route is the listener route the declined outcome takes; empty refuses on both.
-		route  string
-		verify func(t *testing.T, r *envoyopstest.Rig, result any)
-	}
-	requestBody := func(t *testing.T, r *envoyopstest.Rig, path string) map[string]any {
-		t.Helper()
-		requests := r.Requests(path)
-		if len(requests) != 1 {
-			t.Fatalf("%d requests to %s; want one", len(requests), path)
-		}
-		return body(t, requests[0].Body)
-	}
-	calls := []call{
-		{"Follow", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.Follow(ctx, []string{followed}) }, "listener POST /v1/interests/subscribe",
-			func(t *testing.T, r *envoyopstest.Rig, result any) {
-				got := result.(envoyops.FollowResult)
-				if got.Listener == nil || got.Listener.Value.SessionID != sessionA || !slices.Equal(got.Listener.Value.Topics, []string{followed}) || got.Session != nil {
-					t.Errorf("result %+v; want the listener's interest record of A and nothing from a socket", got)
-				}
-				if sent := requestBody(t, r, "/v1/interests/subscribe"); sent["session_id"] != sessionA || !slices.Equal(stringsOf(sent["topics"]), []string{followed}) {
-					t.Errorf("subscribe body %v; want session A and the topic", sent)
-				}
-			}},
-		{"Unfollow", func(ctx context.Context, ops *envoyops.Ops) (any, error) {
-			return ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: []string{followed}})
-		}, "listener POST /v1/interests/unsubscribe",
-			func(t *testing.T, r *envoyopstest.Rig, result any) {
-				got := result.(envoyops.UnfollowResult)
-				if got.Listener == nil || !slices.Equal(got.Listener.Value.Removed, []string{followed}) {
-					t.Errorf("result %+v; want the listener's removed topic", got)
-				}
-				if sent := requestBody(t, r, "/v1/interests/unsubscribe"); sent["session_id"] != sessionA || !slices.Equal(stringsOf(sent["topics"]), []string{followed}) {
-					t.Errorf("unsubscribe body %v; want session A and the topic", sent)
-				}
-			}},
-		{"Unfollow all", func(ctx context.Context, ops *envoyops.Ops) (any, error) {
-			return ops.Unfollow(ctx, envoyops.UnfollowInput{All: true})
-		}, "", nil},
-		{"Topics", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.Topics(ctx) }, "listener GET /v1/interests/" + sessionA,
-			func(t *testing.T, r *envoyopstest.Rig, result any) {
-				got := result.(envoyops.TopicsResult)
-				if !slices.Equal(got.Topics, []agentsocket.Topic{{Topic: followed, Source: "registry"}}) || got.Listener == nil || got.Listener.Value.UpdatedAt != interestUpdate {
-					t.Errorf("result %+v; want the listener's topic with source registry and its record", got)
-				}
-			}},
-		{"ClaimRole", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.ClaimRole(ctx, claimed) }, "listener POST /v1/roles/set",
-			func(t *testing.T, r *envoyopstest.Rig, result any) {
-				got := result.(envoyops.ClaimResult)
-				if got.Listener == nil || got.Listener.Value.HolderEpoch != 3 || got.Session != nil {
-					t.Errorf("result %+v; want the listener's claim answer and nothing from a socket", got)
-				}
-				if sent := requestBody(t, r, "/v1/roles/set"); sent["session_id"] != sessionA || sent["role"] != claimed {
-					t.Errorf("role set body %v; want session A and the role", sent)
-				}
-			}},
-		{"Inbox", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.Inbox(ctx, 10) }, "", nil},
-	}
-	for _, outcome := range []struct {
-		name     string
-		declined bool
-	}{{"yes", false}, {"declined", true}} {
-		for _, c := range calls {
-			t.Run(outcome.name+"/a detected session/"+c.name, func(t *testing.T) {
-				t.Parallel()
-				r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-				scriptListenerRoutes(r, "")
-				config := r.Config()
-				config.SocketlessListener = outcome.declined
-				result, err := c.run(t.Context(), openConfig(t, config))
-				if !outcome.declined || c.route == "" {
-					wantOwn(t, err, envoyops.CodeNoSocket)
-					wantRoutes(t, r, map[string]int{})
-					wantNoTrade(t, r)
-					return
-				}
-				if err != nil {
-					t.Fatalf("%s: %v", c.name, err)
-				}
-				wantRoutes(t, r, map[string]int{c.route: 1})
-				wantTradesFor(t, r, sessionA)
-				c.verify(t, r, result)
-			})
-		}
-	}
-	for _, place := range []struct {
-		name, code string
-		rig        func(*envoyopstest.Rig) envoyops.Config
-	}{
-		{"a timer", envoyops.CodeNoSession, func(r *envoyopstest.Rig) envoyops.Config { return r.Config() }},
-		{"an agent session of unknown identity", envoyops.CodeUnknownIdentity, func(r *envoyopstest.Rig) envoyops.Config {
-			r.Processes = agentsessiontest.UnderOhMyPi
-			r.Env["AGENT_SECRETS_SESSION"] = sessionC
-			config := r.Config()
-			config.Detect = seam.UnknownIdentity
-			return config
-		}},
-	} {
-		for _, c := range calls {
-			t.Run("declined/"+place.name+"/"+c.name, func(t *testing.T) {
-				t.Parallel()
-				r := envoyopstest.New(t)
-				scriptListenerRoutes(r, "")
-				config := place.rig(r)
-				config.SocketlessListener = true
-				_, err := c.run(t.Context(), openConfig(t, config))
-				want := place.code
-				if c.route == "" {
-					want = envoyops.CodeNoSocket
-				}
-				wantOwn(t, err, want)
-				wantRoutes(t, r, map[string]int{})
-				wantNoTrade(t, r)
-			})
-		}
-	}
-	t.Run("declined/with a socket", func(t *testing.T) {
-		t.Parallel()
-		for _, c := range calls {
-			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
-			scriptSocketRoutes(r)
-			scriptListenerRoutes(r, "")
-			config := r.Config()
-			config.SocketlessListener = true
-			if _, err := c.run(t.Context(), openConfig(t, config)); err != nil {
-				t.Errorf("%s with a socket: %v", c.name, err)
-			}
-			for route := range routes(r) {
-				if route != "socket GET /session" && !slices.Contains([]string{"socket POST /subscribe", "socket POST /unsubscribe", "socket POST /role", "socket GET /inbox"}, route) {
-					t.Errorf("%s with a socket requested %s; want the socket's routes only", c.name, route)
-				}
-			}
-		}
-	})
-}
-
-func stringsOf(value any) []string {
-	values, _ := value.([]any)
-	out := make([]string, 0, len(values))
-	for _, v := range values {
-		s, _ := v.(string)
-		out = append(out, s)
-	}
-	return out
-}
-
-// Spec v58 R42: ClaimRole takes a role whether another session (B) holds it or no session does,
-// with a socket (through POST /role) and without one under R41 declined (through the listener's
-// plain POST /v1/roles/set, which writes over the holder). It reads no holder first, so it neither
-// reads GET /v1/roles/ROLE nor refuses.
+// Spec v96 R42: ClaimRole takes a role whether another session (B) holds it or no session does,
+// through the socket's POST /role. It reads no holder first, so it neither reads GET
+// /v1/roles/ROLE nor refuses. Without a socket it refuses (R41).
 func TestClaimRoleTakesAHeldRole(t *testing.T) {
 	t.Parallel()
 	const (
 		session = "socket GET /session"
 		post    = "socket POST /role"
-		set     = "listener POST /v1/roles/set"
 	)
 	for _, tc := range []struct {
-		name               string
-		socket, socketless bool
-		holder             string
-		want               map[string]int
+		name   string
+		socket bool
+		holder string
+		want   map[string]int
 	}{
-		{"socket/a role B holds", true, false, sessionB, map[string]int{session: 1, post: 1}},
-		{"socket/a free role", true, false, "", map[string]int{session: 1, post: 1}},
-		{"no socket/a role B holds", false, true, sessionB, map[string]int{set: 1}},
-		{"no socket/a free role", false, true, "", map[string]int{set: 1}},
-		{"no socket and R41's yes", false, false, sessionB, map[string]int{}},
+		{"socket/a role B holds", true, sessionB, map[string]int{session: 1, post: 1}},
+		{"socket/a free role", true, "", map[string]int{session: 1, post: 1}},
+		{"no socket", false, sessionB, map[string]int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -394,115 +235,43 @@ func TestClaimRoleTakesAHeldRole(t *testing.T) {
 				r.UnderOhMyPi(sessionA)
 			}
 			scriptListenerRoutes(r, tc.holder)
-			config := r.Config()
-			config.SocketlessListener = tc.socketless
-			result, err := openConfig(t, config).ClaimRole(t.Context(), claimed)
+			result, err := openConfig(t, r.Config()).ClaimRole(t.Context(), claimed)
 			defer wantRoutes(t, r, tc.want)
-			if !tc.socket && !tc.socketless {
+			if !tc.socket {
 				wantOwn(t, err, envoyops.CodeNoSocket)
 				return
 			}
 			if err != nil {
 				t.Fatalf("ClaimRole: %v", err)
 			}
-			if tc.socket {
-				if result.Session == nil || result.Session.Session != sessionA || result.Answer.Role != claimed || result.Listener != nil {
-					t.Errorf("result %+v; want the socket's answer for A", result)
-				}
-				return
-			}
-			if result.Listener == nil || result.Listener.Value.HolderEpoch != 3 || result.Session != nil {
-				t.Errorf("result %+v; want the listener's claim answer", result)
-			}
-			requests := r.Requests("/v1/roles/set")
-			if len(requests) != 1 {
-				t.Fatalf("%d requests to /v1/roles/set; want one", len(requests))
-			}
-			if sent := body(t, requests[0].Body); sent["session_id"] != sessionA || sent["role"] != claimed || sent["soft"] != nil || sent["if_claim_revision"] != nil {
-				t.Errorf("role set body %v; want session A and the role with no soft flag or condition", sent)
+			if result.Session == nil || result.Session.Session != sessionA || result.Answer.Role != claimed {
+				t.Errorf("result %+v; want the socket's answer for A", result)
 			}
 		})
 	}
 }
 
-// Interest reads GET /v1/interests/SESSION of the calling session under that session's login:
-// the socket's session over every variable, else the detected session.
-func TestInterestReadsTheCallingSessionsRecordUnderItsLogin(t *testing.T) {
-	t.Parallel()
-	t.Run("with a socket", func(t *testing.T) {
-		t.Parallel()
-		r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, "")).UnderOhMyPi(sessionB)
-		r.Env["AGENT_SECRETS_SESSION"] = sessionC
-		scriptListenerRoutes(r, "")
-		result, err := open(t, r).Interest(t.Context())
-		if err != nil || result.Value.SessionID != sessionA || result.Value.UpdatedAt != interestUpdate || string(result.Raw) != interestOf(sessionA) {
-			t.Fatalf("Interest = %+v (%s), %v; want A's record as the listener sent it", result.Value, result.Raw, err)
-		}
-		wantRoutes(t, r, map[string]int{"socket GET /session": 1, "listener GET /v1/interests/" + sessionA: 1})
-		wantTradesFor(t, r, sessionA)
-	})
-	t.Run("a detected session", func(t *testing.T) {
-		t.Parallel()
-		r := envoyopstest.New(t).UnderOhMyPi(sessionB)
-		scriptListenerRoutes(r, "")
-		result, err := open(t, r).Interest(t.Context())
-		if err != nil || result.Value.SessionID != sessionB {
-			t.Fatalf("Interest = %+v, %v; want B's record", result.Value, err)
-		}
-		wantRoutes(t, r, map[string]int{"listener GET /v1/interests/" + sessionB: 1})
-		wantTradesFor(t, r, sessionB)
-	})
-	t.Run("a timer", func(t *testing.T) {
-		t.Parallel()
-		r := envoyopstest.New(t)
-		scriptListenerRoutes(r, "")
-		_, err := open(t, r).Interest(t.Context())
-		wantOwn(t, err, envoyops.CodeNoSession)
-		wantRoutes(t, r, map[string]int{})
-		wantNoTrade(t, r)
-	})
-	t.Run("an agent session of unknown identity", func(t *testing.T) {
-		t.Parallel()
-		r := envoyopstest.New(t)
-		r.Processes = agentsessiontest.UnderOhMyPi
-		r.Env["AGENT_SECRETS_SESSION"] = sessionC
-		scriptListenerRoutes(r, "")
-		_, err := openWith(t, r, seam.UnknownIdentity).Interest(t.Context())
-		wantOwn(t, err, envoyops.CodeUnknownIdentity)
-		wantRoutes(t, r, map[string]int{})
-		wantNoTrade(t, r)
-	})
-}
-
-// Spec v58 R15 on both outcomes. Its yes reads the whole matching set from the listener once, with
-// the query it returns, and writes nothing. Declined (Config.PreviewWithoutRead), it makes no
-// connection: no listener request, no socket request and no credential trade. It returns the
-// selectors the send would use. Without a socket they leave out the detected session. With a
-// socket the caller's session comes from GET /session, which the preview does not read, so
-// ExcludeIDs is empty and SocketSessionExcluded says that the send leaves that session out.
-func TestPreviewBroadcastUnderEachOutcomeOfR15(t *testing.T) {
+// Spec v96 R15: the preview reads the whole matching set from the listener once, with the query
+// it returns and no limit, and writes nothing, with a socket and without one, and with the
+// filters of the send. In an agent session of unknown identity it refuses before any request.
+func TestPreviewBroadcastReadsTheWholeSetOnce(t *testing.T) {
 	t.Parallel()
 	const (
 		session  = "socket GET /session"
 		sessions = "listener GET /v1/sessions"
 	)
 	here := listenerwire.SessionsQuery{Machine: envoyopstest.Machine, OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}
-	socketHere := here
-	socketHere.ExcludeIDs = nil
 	filtered := envoyops.BroadcastInput{Filter: envoyops.SessionFilter{Dir: "/work", Title: "example", Subagents: true, IncludeUnresponsive: true}, AllMachines: true}
 	for _, tc := range []struct {
-		name            string
-		socket, without bool
-		in              envoyops.BroadcastInput
-		want            map[string]int
-		query           listenerwire.SessionsQuery
-		socketExcluded  bool
+		name   string
+		socket bool
+		in     envoyops.BroadcastInput
+		want   map[string]int
+		query  listenerwire.SessionsQuery
 	}{
-		{"yes/no socket", false, false, envoyops.BroadcastInput{}, map[string]int{sessions: 1}, here, false},
-		{"yes/socket", true, false, envoyops.BroadcastInput{}, map[string]int{session: 1, sessions: 1}, here, false},
-		{"declined/no socket", false, true, envoyops.BroadcastInput{}, map[string]int{}, here, false},
-		{"declined/socket", true, true, envoyops.BroadcastInput{}, map[string]int{}, socketHere, true},
-		{"declined/filters", false, true, filtered, map[string]int{}, listenerwire.SessionsQuery{Dir: "/work", Title: "example", IncludeUnresponsive: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}, false},
+		{"no socket", false, envoyops.BroadcastInput{}, map[string]int{sessions: 1}, here},
+		{"socket", true, envoyops.BroadcastInput{}, map[string]int{session: 1, sessions: 1}, here},
+		{"filters", false, filtered, map[string]int{sessions: 1}, listenerwire.SessionsQuery{Dir: "/work", Title: "example", IncludeUnresponsive: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -513,9 +282,7 @@ func TestPreviewBroadcastUnderEachOutcomeOfR15(t *testing.T) {
 				r.UnderOhMyPi(sessionA)
 			}
 			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"}]`})
-			config := r.Config()
-			config.PreviewWithoutRead = tc.without
-			preview, err := openConfig(t, config).PreviewBroadcast(t.Context(), tc.in)
+			preview, err := openConfig(t, r.Config()).PreviewBroadcast(t.Context(), tc.in)
 			if err != nil {
 				t.Fatalf("PreviewBroadcast: %v", err)
 			}
@@ -523,47 +290,34 @@ func TestPreviewBroadcastUnderEachOutcomeOfR15(t *testing.T) {
 			if !reflect.DeepEqual(preview.Query, tc.query) {
 				t.Errorf("query %+v; want %+v", preview.Query, tc.query)
 			}
-			if preview.SocketSessionExcluded != tc.socketExcluded {
-				t.Errorf("SocketSessionExcluded %t; want %t", preview.SocketSessionExcluded, tc.socketExcluded)
-			}
 			if r.Socket != nil && len(r.Socket.Effects()) != 0 {
 				t.Errorf("%d stored effects at the socket; want none", len(r.Socket.Effects()))
-			}
-			if tc.without {
-				if preview.Sessions != nil {
-					t.Errorf("sessions %+v; want none from a preview that reads nothing", *preview.Sessions)
-				}
-				wantNoTrade(t, r)
-				return
 			}
 			if preview.Sessions == nil || len(preview.Sessions.Items) != 1 || preview.Sessions.Items[0].SessionID != sessionB || preview.Sessions.Total != 1 {
 				t.Fatalf("sessions %+v; want the listener's one session B", preview.Sessions)
 			}
-			if got := r.Requests("/v1/sessions")[0].Query; !maps.EqualFunc(got, preview.Query.Values(), slices.Equal[[]string]) {
-				t.Errorf("the read's query %v; want the preview's %v", got, preview.Query.Values())
+			if got := r.Requests("/v1/sessions")[0].Query; !maps.EqualFunc(got, preview.Query.Values(), slices.Equal[[]string]) || got.Has("limit") {
+				t.Errorf("the read's query %v; want the preview's %v and no limit", got, preview.Query.Values())
 			}
 			wantTradesFor(t, r, sessionA)
 		})
 	}
-	for _, without := range []bool{false, true} {
-		t.Run(fmt.Sprintf("an agent session of unknown identity/declined %t", without), func(t *testing.T) {
-			t.Parallel()
-			r := envoyopstest.New(t)
-			r.Processes = agentsessiontest.UnderOhMyPi
-			r.Env["AGENT_SECRETS_SESSION"] = sessionC
-			config := r.Config()
-			config.Detect, config.PreviewWithoutRead = seam.UnknownIdentity, without
-			_, err := openConfig(t, config).PreviewBroadcast(t.Context(), envoyops.BroadcastInput{})
-			wantOwn(t, err, envoyops.CodeUnknownIdentity)
-			wantRoutes(t, r, map[string]int{})
-			wantNoTrade(t, r)
-		})
-	}
+	t.Run("an agent session of unknown identity", func(t *testing.T) {
+		t.Parallel()
+		r := envoyopstest.New(t)
+		r.Processes = agentsessiontest.UnderOhMyPi
+		r.Env["AGENT_SECRETS_SESSION"] = sessionC
+		config := r.Config()
+		config.Detect = seam.UnknownIdentity
+		_, err := openConfig(t, config).PreviewBroadcast(t.Context(), envoyops.BroadcastInput{})
+		wantOwn(t, err, envoyops.CodeUnknownIdentity)
+		wantRoutes(t, r, map[string]int{})
+		wantNoTrade(t, r)
+	})
 }
 
-// A broadcast preview's JSON is {"query"}, the send's query keys and values, with "items" and
-// "total" when the preview read the listener and "socket_session_excluded": true when the send
-// also leaves out the session that the agent socket names.
+// A broadcast preview's JSON is {"query","items","total"}, query holding the send's query keys and
+// values, and {"query"} alone beside a read that failed.
 func TestABroadcastPreviewsJSONShowsTheQueryAndWhatItRead(t *testing.T) {
 	t.Parallel()
 	query := listenerwire.SessionsQuery{Machine: "m", Title: "a title", OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}
@@ -576,8 +330,7 @@ func TestABroadcastPreviewsJSONShowsTheQueryAndWhatItRead(t *testing.T) {
 		want    map[string]string
 	}{
 		{"read", envoyops.BroadcastPreview{Query: query, Sessions: read}, map[string]string{"query": wantQuery, "items": string(items), "total": "1"}},
-		{"no read", envoyops.BroadcastPreview{Query: query}, map[string]string{"query": wantQuery}},
-		{"no read with a socket", envoyops.BroadcastPreview{Query: query, SocketSessionExcluded: true}, map[string]string{"query": wantQuery, "socket_session_excluded": "true"}},
+		{"a failed read", envoyops.BroadcastPreview{Query: query}, map[string]string{"query": wantQuery}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
