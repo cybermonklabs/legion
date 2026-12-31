@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Envoy's read service answers the call `list`, by which a session of the native path says what it
+  follows, and tells a heartbeat that carries a `mail` part how the session's list and its newest
+  copy stand. It keeps each list in the log and a copy of it in `envoy_session_records`, writes each
+  list again every 6 hours while its session is present, and compares all lists with the log after
+  one of the two stores has a new identity. On a hub that has no `envoy_session_records` yet it
+  serves the presences alone, and begins with the mail once that store is made.
+  Its login `catchup-store` may also read the presences: `$JS.API.STREAM.INFO.KV_envoy_presence` and
+  `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name. No other login gets a right.
+  Eleven alerts are new: `envoy_catchup_lists_failed`, `envoy_catchup_lists_uncompared`,
+  `envoy_catchup_replaced_unread`, `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`,
+  `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`,
+  `envoy_catchup_value_too_large`, `envoy_catchup_build_refused` and `envoy_catchup_store_settings`.
+  `alerts/README.md` says what to do at each. No deployment runs the service yet.
+time: 2026-12-30T05:45:00Z
+custom:
+  Issue: INFRA-8632
