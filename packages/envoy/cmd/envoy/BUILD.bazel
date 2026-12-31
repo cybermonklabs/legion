@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -226,4 +227,29 @@ go_test_part(
         "x86_64",
     ],
     tools = ["prepush_strace"],
+)
+
+# keep
+with_tools_test(
+    name = "envoy_forbidigo_test",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "cmd/envoy/testdata/lint/forbidigo.sh",
+    ],
+    data = [
+        "testdata/lint/forbidigo.sh",
+        "//:.golangci.yml",
+        "//:go_work",
+        "//packages/envoy:go_tree",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "golangci_lint",
+        "source_tree",
+    ],
 )
