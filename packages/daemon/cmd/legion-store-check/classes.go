@@ -45,6 +45,10 @@ func (m *manifest) groupsOf(t *table) []discriminator {
 	return append(slices.Clone(groups), discriminator{Name: classGroup, Column: t.columns[0].Name, Expr: "concat_ws(', ', " + strings.Join(named, ", ") + ")"})
 }
 
+func (m *manifest) protects(table string) bool {
+	return slices.ContainsFunc(m.Classes, func(one class) bool { return one.Table == table })
+}
+
 func (t *judgedTable) protects(values []string) bool {
 	last := len(t.names) - 1
 	return last >= 0 && t.names[last].Name == classGroup && values[last] != ""

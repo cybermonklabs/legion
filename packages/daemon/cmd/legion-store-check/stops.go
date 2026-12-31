@@ -36,10 +36,8 @@ var stopClasses = []stopClass{
 	{"claim.retired.stop_marked", "stop_rule_marks_removed", "the migration queues an agent whose stop is marked",
 		`select issue from claims where state = 'retired' and retired_at_write_mark > 0`},
 	{"claim.retired.start_outlived", "stop_rule_marks_removed", "a start that the stop refused can run again",
-		`select o.issue from outbox o join claims c on c.issue = o.issue and c.role = o.payload->>'role'
-			and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token
-			where o.kind = 'supervise' and o.payload->>'op' = 'start'
-			and c.state = 'retired' and c.retired_at_write_mark > 0 and o.write_mark <= c.retired_at_write_mark`},
+		`select o.issue from agents a join outbox o on a.source = 'outbox' and o.id::text = a.id join claims c on c.token = a.agent
+			where c.state = 'retired' and c.retired_at_write_mark > 0 and o.write_mark <= c.retired_at_write_mark`},
 	{"hold.person", obsoleteHolds, "a hold for a person ends and its step starts again",
 		`select i.key from issues i
 			where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
@@ -75,6 +73,10 @@ func (c *check) stops(ctx context.Context) (word, error) {
 	}); err != nil {
 		return "", err
 	}
+	named, err := readAgents(ctx, conn)
+	if err != nil {
+		return "", err
+	}
 	judged, skipped := 0, 0
 	for _, class := range stopClasses {
 		if class.migration != "" && !c.pendingNamed(class.migration) {
@@ -83,7 +85,7 @@ func (c *check) stops(ctx context.Context) (word, error) {
 			continue
 		}
 		judged++
-		rows, err := conn.Query(ctx, class.issues)
+		rows, err := conn.Query(ctx, "with "+agentsAs("agents", 1)+" "+class.issues, named.arguments()...)
 		if err != nil {
 			return "", err
 		}

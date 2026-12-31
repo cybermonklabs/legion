@@ -61,8 +61,21 @@ type reviewedMigration struct {
 }
 
 type tableRules struct {
-	Issue  string          `json:"issue,omitempty"`
-	Groups []discriminator `json:"groups,omitempty"`
+	Issue         string          `json:"issue,omitempty"`
+	Groups        []discriminator `json:"groups,omitempty"`
+	OtherProjects word            `json:"other_projects,omitempty"`
+}
+
+func (m *manifest) projectOf(t *table) string {
+	switch {
+	case m.Tables[t.label()].OtherProjects != "":
+		return ""
+	case t.column("project") != nil:
+		return "project"
+	case m.protects(t.label()) && t.column("issue") != nil:
+		return "split_part(issue, '-', 1)"
+	}
+	return ""
 }
 
 type discriminator struct {
@@ -242,6 +255,13 @@ func (m *manifest) validate() error {
 	for _, name := range protectedClasses {
 		if !slices.ContainsFunc(m.Classes, func(one class) bool { return one.Name == name }) {
 			fault("no line says which rows are the %s", name)
+		}
+	}
+	for from, to := range m.Maps.Tables {
+		for _, one := range m.Classes {
+			if one.Table == from || one.Table == to {
+				fault("the %s are in %s, which another table takes over", one.Name, one.Table)
+			}
 		}
 	}
 	for _, one := range m.Classes {

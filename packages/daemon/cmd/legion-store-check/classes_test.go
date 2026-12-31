@@ -187,18 +187,26 @@ func TestAConditionThatMissesItsControlRowIsUnknown(t *testing.T) {
 	}
 }
 
-const (
-	anotherStart   = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) select kind, issue, payload, attempts, next_at, last_error from outbox where kind = 'supervise' and payload->>'op' = 'start' and issue = '%ISSUE%';`
-	anotherAttempt = `do $again$ declare held text; begin
+var spelledStarts = map[string]string{
+	"as the first":        `'{}'`,
+	"with an empty agent": `'{"claim":""}'`,
+	"with its agent":      `jsonb_build_object('claim', 'legion-fix-' || lower(issue) || '-' || (payload->>'role'))`,
+}
+
+func anotherStart(issue, named string) string {
+	return strings.NewReplacer("%ISSUE%", issue, "%NAMED%", named).Replace(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select kind, issue, payload || %NAMED%, attempts, next_at, last_error from outbox where kind = 'supervise' and payload->>'op' = 'start' and issue = '%ISSUE%';`)
+}
+
+const anotherAttempt = `do $again$ declare held text; begin
 		select string_agg(quote_ident(attname), ', ') into held from pg_attribute
 			where attrelid = 'step_starts'::regclass and attnum > 0 and not attisdropped and attgenerated = '' and attidentity = '' and attname not in ('attempt', 'run');
 		execute format('insert into step_starts (attempt, run, %s) select row((attempt).place, (attempt).starts + 1)::retained_attempt, ''ended'', %s from step_starts where issue = ''FIX-1'' and (attempt).place = 2', held, held);
 	end $again$;`
-)
 
 func TestWorkThatIsAddedToAProtectedClassIsRefused(t *testing.T) {
 	t.Parallel()
-	start := strings.ReplaceAll(anotherStart, "%ISSUE%", "FIX-1")
+	start := anotherStart("FIX-1", "'{}'")
 	for name, c := range map[string]struct {
 		sql, step string
 		says      []string
@@ -212,6 +220,57 @@ func TestWorkThatIsAddedToAProtectedClassIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			requireRefused(t, rehearse(t, seededStore(t), losing(c.sql), word(c.step)), c.step, append(c.says, "(FIX-1)")...)
+		})
+	}
+}
+
+const openRetro = `insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)
+	values ('FIX-1', 1, 'default', 'FIX-1', now(), now(), now() + interval '1 day', 'legion-fix-fix-1-implementer', 0, null, '', '');`
+
+func TestWorkOfAProtectedClassInATableThatIsMadeIsRefused(t *testing.T) {
+	t.Parallel()
+	const disks = `issue_pod_disks (issue text not null, pod_uid text not null, kept_since timestamptz not null, holds_earlier_work boolean not null)`
+	const disk = `insert into issue_pod_disks (issue, pod_uid, kept_since, holds_earlier_work) values ('FIX-1', 'pod-b', now(), true);`
+	ended := strings.ReplaceAll(openRetro, "null, '', ''", "now(), 'passed', 'report'")
+	explained := func(manifest map[string]any) {
+		manifest["changes"] = append(manifest["changes"].([]any), map[string]any{"id": "task_retros.opened", "table": "task_retros", "difference": "added", "migration": faultyMigration,
+			"after": "new->>'issue' = 'FIX-1'", "reason": "r", "verdict": string(verdictKept), "basis": "rows"})
+		for _, one := range manifest["migrations"].([]any) {
+			if one := one.(map[string]any); one["name"] == faultyMigration {
+				named, _ := one["effect"].([]any)
+				one["effect"] = append(named, "task_retros.opened")
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		sql, step string
+		manifest  func(map[string]any)
+		says      []string
+	}{
+		"an open retro in the table that a migration makes": {openRetro, "diff", nil, []string{"task_retros added class=wait deadlines: 1 row(s) (FIX-1)", "no reviewed change explains it"}},
+		"an ended one":                       {ended, "diff", nil, nil},
+		"an open one that an entry explains": {openRetro, "diff", explained, nil},
+		"an open one that an entry explains for another issue": {`insert into run_retros (issue, generation, tree, started_at) values ('FIX-5', 1, 'FIX-5', now());` + strings.ReplaceAll(openRetro, "FIX-1", "FIX-5"),
+			"diff", explained, []string{"task_retros added class=wait deadlines: 1 row(s) (FIX-5)", "hold (task_retros.opened): The rows do not prove what this entry says"}},
+		"a disk in the table that the boot makes": {`drop table issue_pod_disks; create function planted_boot_add() returns trigger language plpgsql as $$ begin
+				if to_regclass('issue_pod_disks') is null then create table ` + disks + `; ` + disk + ` end if; return null; end $$;
+			create trigger planted_boot_add after update on leader for each statement execute function planted_boot_add();`, "boot", nil,
+			[]string{"issue_pod_disks added class=workspaces: 1 row(s) (FIX-1)", "no reviewed change explains it"}},
+		"a disk in a table that is dropped and made again": {`drop table issue_pod_disks; create table ` + disks + `; ` + disk, "diff", nil,
+			[]string{"issue_pod_disks added class=workspaces: 1 row(s) (FIX-1)", "no reviewed change explains it"}},
+		"a disk in a table that lost its first column": {`alter table issue_pod_disks drop column issue; insert into issue_pod_disks (pod_uid, kept_since, holds_earlier_work) values ('pod-b', now(), true);`,
+			"diff", nil, []string{"issue_pod_disks added class=workspaces: 1 row(s)", "no reviewed change explains it"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			o := losing(c.sql)
+			o.manifest = c.manifest
+			done := rehearse(t, seededStore(t), o, word(c.step))
+			if c.says == nil {
+				requireOK(t, done)
+				return
+			}
+			requireRefused(t, done, c.step, c.says...)
 		})
 	}
 }
@@ -245,10 +304,15 @@ func TestAStartThatAMigrationOwesIsReviewedAndASecondOneIsNot(t *testing.T) {
 					t.Errorf("%d added row(s) of %s %v rest on no entry", g.Rows, g.Table, g.Values)
 				}
 			}
-			twice := seededStore(t)
-			alter(t, twice, c.sql)
-			o = rehearse(t, twice, losing(strings.ReplaceAll(anotherStart, "%ISSUE%", c.issue)), "diff")
-			requireRefused(t, o, "diff", "outbox added kind=supervise op=start", "2 row(s) ("+c.issue+")", "hold (outbox.start-", "The rows do not prove what this entry says")
+			for spelled, named := range spelledStarts {
+				t.Run("a second one "+spelled, func(t *testing.T) {
+					t.Parallel()
+					twice := seededStore(t)
+					alter(t, twice, c.sql)
+					o := rehearse(t, twice, losing(anotherStart(c.issue, named)), "diff")
+					requireRefused(t, o, "diff", "outbox added kind=supervise op=start", "2 row(s) ("+c.issue+")", "hold (outbox.start-", "The rows do not prove what this entry says")
+				})
+			}
 		})
 	}
 }
@@ -327,10 +391,48 @@ func TestAPartOfTheSchemaThatIsMissingAfterTheMigrationIsNamed(t *testing.T) {
 	}
 }
 
-func TestAStoreOfTwoProjectsIsNotTakenForTheRecordsOne(t *testing.T) {
+func TestAStoreThatHoldsAnotherProjectIsNotTakenForTheRecordsOne(t *testing.T) {
 	t.Parallel()
-	store := seededStore(t)
-	alter(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, repo, default_branch, github_repo, dispatch_status) values
-		('OTHER-1', 'OTHER-1', 'OTHER', 'runs', 'implementing', 1, 'in_progress', 'a', 11, 'admitted', 'acme/widgets', 'main', 'acme/widgets', 'in_progress')`)
-	requireRefused(t, checkStore(t, store, options{}), "versions", "the store holds issues of FIX OTHER, and the record names the project FIX")
+	for name, c := range map[string]struct{ sql, table string }{
+		"an issue": {`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, repo, default_branch, github_repo, dispatch_status) values
+			('OTHER-1', 'OTHER-1', 'OTHER', 'runs', 'implementing', 1, 'in_progress', 'a', 11, 'admitted', 'acme/widgets', 'main', 'acme/widgets', 'in_progress')`, "issues"},
+		"an open pause": {`insert into project_pauses (id, project, began_at, by_kind, by_session, reason) values (2, 'OTHER', now(), 'operator', '', 'another move')`, "project_pauses"},
+		"an agent": {`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ('legion-other-other-1-tester', 'other', 'OTHER-1', 'OTHER-1', 'tester', 1, 'session-9', 'file-9', 'idle', 0, 0, 0, 0)`, "claims"},
+		"a queued start": {`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'OTHER-1', '{"op":"start","tree":"OTHER-1","role":"tester","generation":1}', 0, now(), '')`, "outbox"},
+		"an attempt, in a table without a column for the project": {`insert into step_starts (issue, task, kind, place, starts, claim, started_at, run, generation, entry, branch, role, entry_task)
+			values ('OTHER-1', 'default', 'step', 1, 1, 'legion-other-other-1-tester', now(), 'open', 1, 1, 'b', 'tester', 'test it')`, "step_starts"},
+		"a disk, in a table without a column for the project": {`insert into issue_pod_disks (issue, pod_uid, kept_since, holds_earlier_work) values ('OTHER-1', 'pod-b', now(), true)`, "issue_pod_disks"},
+		"a release that only the boot ends":                   {`insert into project_releases (project, started_at, bound_at) values ('other', now(), now())`, "project_releases"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			named, unnamed := seededStore(t), seededStore(t)
+			alter(t, named, c.sql)
+			alter(t, unnamed, c.sql)
+			requireRefused(t, rehearse(t, named, options{given: recorded(t, named, nil)}, "versions"), "versions",
+				"the store holds rows of OTHER in "+c.table+", and the record names the project FIX")
+			var projects []word
+			rehearse(t, unnamed, options{after: func(c *check) { projects = c.projects }}, "versions")
+			if !slices.Equal(projects, []word{"FIX", "OTHER"}) {
+				t.Errorf("without a record, the check boots the new daemon for %q; want each project of which the store holds work", projects)
+			}
+		})
+	}
+}
+
+func TestTheCopyOfAnotherProjectsIssueIsNoWorkOfThatProject(t *testing.T) {
+	t.Parallel()
+	const blocker = `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent, labels, rank) values ('OTHER-1', 'OTHER', 'done', '{}', 9, 'FIX-1', '{}', 'a');`
+	for name, sql := range map[string]string{
+		"the copy": blocker,
+		"the mark that a migration made for each project in the copies": blocker + `insert into dispatch_issue_refills (project, refilled_at) values ('FIX', now()), ('OTHER', null);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, sql)
+			requireOK(t, rehearse(t, store, options{given: recorded(t, store, nil)}, "read"))
+		})
+	}
 }

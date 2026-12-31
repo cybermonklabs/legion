@@ -79,7 +79,7 @@ var rowsOfOldBuilds = []queuedRow{
 	{"role_message", "FIX-1", `{"role":"architect","body":"a message"}`, ""},
 	{"state_admission", "FIX", `{"project":"FIX","run":"r","admission":{}}`, ""},
 	{"state_boot", "FIX", `{"project":"FIX","run":"r","settings":{},"schemaVersion":1}`, ""},
-	{"state_change", "FIX-1", `{"project":"FIX","run":"r","issue":"FIX-1","changes":[{"field":"phase","old":null,"new":"implementing"}]}`, ""},
+	{"state_change", "FIX", `{"project":"FIX","run":"r","issue":"FIX-1","changes":[{"field":"phase","old":null,"new":"implementing"}]}`, ""},
 	{"step_record", "FIX-1", `{"id":"` + uuidA + `","task":"default","step":2,"kind":"step","role":"implementer","type":"implementation","agent":"implementer","generation":1}`, ""},
 	{"supervise", "FIX-1", `{"op":"start","tree":"FIX-1","role":"implementer","generation":1}`, ""},
 	{"supervise", "FIX-1", `{"op":"release","tree":"FIX-1","role":"tester","generation":1}`, "outbox.release-stop"},

@@ -104,6 +104,36 @@ func TestATaskThatWaitsForItsSavedInputsIsRefusedWhereTheyAreLost(t *testing.T) 
 	}
 }
 
+func TestATaskWithTwoInputsIsRefusedWhereOneOfThemIsLostOrAnother(t *testing.T) {
+	t.Parallel()
+	const both = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch, passed_head) values ('FIX-6', 1, 'second', 1, 'built', 'passed', 'legion/FIX-6-second', repeat('4', 40));
+		insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values ('FIX-6', 1, 'second', 1, 'tester', 'testing', '', 'tester');
+		update plan_tasks set needs = '{prior,second}' where issue = 'FIX-6' and task = 'joiner';`
+	saved := strings.NewReplacer("%PRIOR%", "passed", "%ROLE%", "tester", "%TYPE%", "testing", "%ATTEMPT%", "1",
+		"%HEADS%", `jsonb_build_object('heads', jsonb_build_object('legion/FIX-6-prior', repeat('3', 40), 'legion/FIX-6-second', repeat('4', 40)))`).Replace(joining) + both
+	const joined = `update plan_tasks set joined_inputs = %INPUTS% where issue = 'FIX-6' and task = 'joiner';`
+	for name, c := range map[string]struct{ now string }{
+		"both stay":                 {""},
+		"one is gone":               {`joined_inputs - 'second'`},
+		"one is that of the other":  {`jsonb_build_object('prior', repeat('3', 40), 'second', repeat('3', 40))`},
+		"the two have changed over": {`jsonb_build_object('prior', repeat('4', 40), 'second', repeat('3', 40))`},
+		"a third one is there":      {`joined_inputs || jsonb_build_object('third', repeat('3', 40))`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, saved)
+			if c.now == "" {
+				requireOK(t, rehearse(t, store, options{}, "diff"))
+				return
+			}
+			o := rehearse(t, store, losingAtTheEnd(t, strings.ReplaceAll(joined, "%INPUTS%", c.now)), "diff")
+			requireRefused(t, o, "diff", "outbox deleted kind=task_branch", "FIX-6", "hold (outbox.task_branch)")
+			requireRefused(t, o, "diff", "plan_tasks changed [joined_inputs", "FIX-6", "hold (plan_tasks.joined_inputs)")
+		})
+	}
+}
+
 func TestARunningStepThatWasNeverStartedIsRefused(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
@@ -157,12 +187,13 @@ func TestATimedWakeIsExcusedOnlyWhereItsAgentHasAnOpenRun(t *testing.T) {
 	const armed = `insert into pod_wake_backstops (project, issue, role, due_at, claim, fired) values ('fix', 'FIX-1', '%ROLE%', now(), '%CLAIM%', false);`
 	const queued = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"%ROLE%","generation":1,"wakeKind":"backstop"}', 0, now(), '');`
 	for name, c := range map[string]struct{ sql, role, claim, held string }{
-		"armed, and the agent works":           {armed, "implementer", "legion-fix-fix-1-implementer", ""},
-		"armed, and the agent has no run":      {armed, "tester", "legion-fix-fix-1-tester", "hold (pod_wake_backstops.armed)"},
-		"armed, and the row names no agent":    {armed, "implementer", "", "hold (pod_wake_backstops.armed)"},
-		"queued, and the agent works":          {queued, "implementer", "", ""},
-		"queued, and the agent has no run":     {queued, "tester", "", "hold (outbox.backstop-start)"},
-		"queued, for a role that has no agent": {queued, "merger", "", "hold (outbox.backstop-start)"},
+		"armed, and the agent works":                           {armed, "implementer", "legion-fix-fix-1-implementer", ""},
+		"armed, and the agent has no run":                      {armed, "tester", "legion-fix-fix-1-tester", "hold (pod_wake_backstops.armed)"},
+		"armed, names no agent, and its role's own works":      {armed, "implementer", "", ""},
+		"armed, names no agent, and its role's own has no run": {armed, "tester", "", "hold (pod_wake_backstops.armed)"},
+		"queued, and the agent works":                          {queued, "implementer", "", ""},
+		"queued, and the agent has no run":                     {queued, "tester", "", "hold (outbox.backstop-start)"},
+		"queued, for a role that has no agent":                 {queued, "merger", "", "hold (outbox.backstop-start)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

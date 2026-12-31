@@ -119,6 +119,8 @@ func TestAnIncompleteManifestDoesNotLoad(t *testing.T) {
 		"an unread kind that does not hold": {`{"unread":[{"name":"k","reason":"r","verdict":"no longer needed"}]}`, "the unread entry k does not hold"},
 		"an unknown field":                  {`{"migration":[]}`, "unknown field"},
 		"a protected class without a line":  {`{}`, "no line says which rows are the pauses"},
+		"a protected class in a table that another one takes over": {`{"maps":{"tables":{"project_pauses":"pauses"}},"classes":[{"name":"pauses","table":"project_pauses","where":"true","source":"s","control":{}}]}`,
+			"the pauses are in project_pauses, which another table takes over"},
 		"a protected class without a control row": {`{"classes":[{"name":"pauses","table":"project_pauses","where":"true","source":"s"}]}`,
 			"lacks its name, table, condition, source or control row"},
 	} {

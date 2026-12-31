@@ -254,26 +254,41 @@ func (c *check) expectedVersions() []int64 {
 }
 
 func (c *check) readProjects(ctx context.Context, conn *pgx.Conn) error {
-	rows, err := conn.Query(ctx, "select distinct coalesce(project, '') from issues order by 1")
+	tables, err := tablesOf(ctx, conn)
 	if err != nil {
-		return unknown("the store does not say which project it is: %s", c.report.names.cause(err))
+		return err
 	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return unknown("the store does not say which project it is: %s", c.report.names.cause(err))
-	}
-	for _, text := range held {
-		project, is := projectKey(text)
-		if !is {
-			c.report.find(nil, "an issue row names a project that is no project key")
+	holds := map[word][]word{}
+	for _, t := range tables {
+		named := c.manifest.projectOf(t)
+		if named == "" {
 			continue
 		}
-		c.projects = append(c.projects, project)
+		rows, err := conn.Query(ctx, "select distinct upper(coalesce("+named+", '')) from "+t.from())
+		if err != nil {
+			return unknown("the store does not say which project it is: %s", c.report.names.cause(err))
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return unknown("the store does not say which project it is: %s", c.report.names.cause(err))
+		}
+		name := c.report.names.relation(t.schema, t.name)
+		for _, text := range held {
+			if project, is := projectKey(text); is {
+				holds[project] = append(holds[project], name)
+			} else {
+				c.report.find(nil, "a row of %s names a project that is no project key", name)
+			}
+		}
 	}
-	if c.record != nil && len(held) == 0 {
-		c.projects = []word{c.project}
-	} else if c.record != nil && !slices.Equal(c.projects, []word{c.project}) {
-		c.report.find(nil, "the store holds issues of %s, and the record names the project %s", joined(c.projects, " "), c.project)
+	if c.record != nil {
+		holds[c.project] = nil
+	}
+	c.projects = slices.Sorted(maps.Keys(holds))
+	for _, project := range c.projects {
+		if c.record != nil && project != c.project {
+			c.report.find(nil, "the store holds rows of %s in %s, and the record names the project %s", project, joined(holds[project], ", "), c.project)
+		}
 	}
 	if len(c.projects) == 0 {
 		return unknown("the store names no project, so no daemon can boot on it")

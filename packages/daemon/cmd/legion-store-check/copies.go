@@ -190,8 +190,13 @@ func (c *copies) hire(ctx context.Context, conn *pgx.Conn) error {
 func (c *copies) database(role string) string { return c.prefix + role }
 
 func (c *copies) administer(ctx context.Context) (*pgx.Conn, error) {
+	return c.administerIn(ctx, c.admin.Database)
+}
+
+func (c *copies) administerIn(ctx context.Context, database string) (*pgx.Conn, error) {
 	config := c.admin.Copy()
 	c.server.keep(config)
+	config.Database = database
 	maps.Copy(config.RuntimeParams, quietServer)
 	return pgx.ConnectConfig(ctx, config)
 }
@@ -292,7 +297,32 @@ func (c *copies) restore(ctx context.Context, role string, dump *passedDump) err
 	return c.analyze(ctx, role)
 }
 
+const watched = "legion_store_check_login"
+
+func (c *copies) watch(ctx context.Context, role string) error {
+	return c.script(ctx, role, "create schema "+watched+"; create function "+watched+".same_server() returns event_trigger language plpgsql as $watch$ begin if ("+readInstance+") is distinct from "+
+		"'"+c.server.instance+"' then raise exception 'the scratch server is another one than at the start'; end if; end $watch$; "+
+		"create event trigger "+watched+" on login execute function "+watched+".same_server()")
+}
+
+func (c *copies) unwatch(ctx context.Context, role string) error {
+	return c.script(ctx, role, "drop event trigger "+watched+"; drop schema "+watched+" cascade")
+}
+
+func (c *copies) script(ctx context.Context, role, statements string) error {
+	conn, err := c.administerIn(ctx, c.database(role))
+	if err != nil {
+		return err
+	}
+	defer hangUp(ctx, conn)
+	_, err = conn.PgConn().Exec(ctx, statements).ReadAll()
+	return err
+}
+
 func (c *copies) load(ctx context.Context, role string, dump *passedDump, chosen ...string) error {
+	if err := c.watch(ctx, role); err != nil {
+		return unknown("the scratch server does not watch who connects to the copy: %s", c.report.names.cause(err))
+	}
 	arguments := append([]string{"--no-owner", "--no-privileges", "--exit-on-error", "--dbname=" + c.database(role)}, chosen...)
 	command := exec.CommandContext(ctx, "pg_restore", append(arguments, dump.path)...)
 	command.Env = c.environment()
@@ -310,7 +340,7 @@ func (c *copies) load(ctx context.Context, role string, dump *passedDump, chosen
 		}
 		return unknown("pg_restore does not restore the dump (exit status %d)", exit.ExitCode())
 	}
-	return nil
+	return c.unwatch(ctx, role)
 }
 
 func (c *copies) analyze(ctx context.Context, role string) error {

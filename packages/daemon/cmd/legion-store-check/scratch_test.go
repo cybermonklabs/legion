@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type trap struct {
@@ -237,6 +239,53 @@ func TestAServerThatIsAnotherGetsNoWriteAndIsUnknown(t *testing.T) {
 			}
 			if after := s.written(t); after != before {
 				t.Errorf("the check wrote to another server than the one on which it began: it held %q and holds %q", before, after)
+			}
+		})
+	}
+}
+
+func TestARestoreWritesNothingToAServerThatIsAnother(t *testing.T) {
+	t.Parallel()
+	dump := dumpOf(t, seededStore(t))
+	for name, fresh := range map[string]bool{"the same server, started again before the restore connects": false, "a fresh server at the same address": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := serverOfItsOwn(t)
+			next := s
+			if fresh {
+				next = serverOfItsOwn(t)
+			}
+			if err := next.execute("postgres", "alter system set autovacuum = off"); err != nil {
+				t.Fatal(err)
+			}
+			programs := t.TempDir()
+			reached, gone := filepath.Join(programs, "reached"), filepath.Join(programs, "gone")
+			waits := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *_%s*) : > %s; until [ -e %s ]; do sleep 0.02; done;; esac\nexec %s \"$@\"\n", untouched, reached, gone, postgresProgram(t, "pg_restore"))
+			if err := os.WriteFile(filepath.Join(programs, "pg_restore"), []byte(waits), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var before string
+			o := checkDump(t, dump, nil, options{noRecord: true, dsn: s.dsn, path: programs + ":" + os.Getenv("PATH"), during: func(*os.Process, *server) {
+				testwait.Eventually(t, "the check to start the restore", func() bool { _, err := os.Stat(reached); return err == nil })
+				if fresh {
+					_ = next.program.Process.Signal(syscall.SIGINT)
+					<-next.ended
+					s.dir = next.dir
+				}
+				s.restart(t)
+				before = s.written(t)
+				if err := os.WriteFile(gone, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}})
+			if want := "legion-store-check: UNKNOWN: pg_restore does not connect to the scratch server"; o.code != exitUnknown || o.last() != want {
+				t.Errorf("exit %d, last line %q; want exit 2 and %q", o.code, o.last(), want)
+			}
+			if strings.Contains(before, "legion_store_check_") == fresh {
+				t.Errorf("the server holds %q after its start, so this case is not the one that it names", before)
+			}
+			if after := s.written(t); after != before {
+				t.Errorf("the restore wrote to another server than the one on which the check began: it held %q and holds %q", before, after)
 			}
 		})
 	}

@@ -473,6 +473,20 @@ func TestAnImportThatTheNewDaemonHasFinishedIsNotCalledOK(t *testing.T) {
 	}
 }
 
+func TestAStartThatAStopRefusedIsNamedHoweverItNamesItsAgent(t *testing.T) {
+	t.Parallel()
+	for spelled, named := range spelledStarts {
+		t.Run(spelled, func(t *testing.T) {
+			t.Parallel()
+			seeded := seededStore(t)
+			alter(t, seeded, `update claims set retired_at_write_mark = 9 where token = 'legion-fix-fix-1-planner';
+				insert into outbox (kind, issue, payload, attempts, next_at, last_error, write_mark) values ('supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"planner","generation":1}', 0, now(), '', 5);
+				update outbox set payload = payload || `+named+` where payload->>'role' = 'planner'`)
+			requireRefused(t, rehearse(t, seeded, options{}, "stops"), "stops", "claim.retired.start_outlived: 1 in the workflow (FIX-1)")
+		})
+	}
+}
+
 func TestAStoreThatHasTheMigrationsSkipsTheirStopClasses(t *testing.T) {
 	t.Parallel()
 	o := checkStore(t, migratedStore(t), options{})

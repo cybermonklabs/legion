@@ -703,7 +703,8 @@ So an entry for a new migration starts as a hold.
 
 `reviewed.json` also says which rows are the protected classes: live sessions, attempts, workspaces, pauses, queued starts, wait deadlines and valid evidence.
 Each line has a table, a condition, the line of the daemon's source from which the condition comes, and a control row.
-The report counts each class before and after, and a row that is added to a class needs an entry too, so a second start or a second attempt is refused.
+The report counts each class before and after, and a row that is added to a class needs an entry too, also in a table that the move makes, so a second start or a second attempt is refused.
+An entry compares agents as the daemon names them (`record.SuperviseRequest.ClaimOf`), so a start that names its agent and one that leaves it to the daemon are starts of one agent.
 The condition must also find the control row, which the query adds to the table and nothing stores; otherwise the class is not counted, and the run cannot end with exit 0.
 The control row shows a wrong condition, and not one that is too narrow.
 At the end the check restores the dump again and compares it with the first restore, row by row.
@@ -718,7 +719,9 @@ The package's tests read the same list, so they fail in the pull request that ad
 A dump without any table is an empty store: the check takes the project from the record, which must name no version and no row and declare no version, and runs every migration and the boot.
 A version that the build does not know is refused unless the record declares it in `expected_versions`, a list of numbers, because only the deployment knows which database has one.
 The store must then hold each declared version.
-The record must name the one project whose issues the store holds.
+The record must name the one project of the store.
+The check reads the projects from every table with a column `project`, and from the issue of each protected row whose table has no such column.
+Two tables do not count: `dispatch_issues`, where the daemon keeps what Dispatch says of issues of other projects too, and `dispatch_issue_refills`, where a migration left a mark for each project of those issues.
 
 A dump is code: its triggers and functions run during a migration.
 So the check first copies the dump into a directory that only it can write to, hashes that copy, and uses nothing else.
@@ -729,11 +732,12 @@ The functions come first and are compared before a table is made, because Postgr
 Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
 It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.
 The run stops at the first group that differs (functions and types, then tables, then the rest), so the next run can name more.
-The superuser of `SCRATCH_DSN` makes only that user and the empty databases.
+The superuser of `SCRATCH_DSN` makes only that user, the empty databases, and a login trigger in a database while it is restored.
+That trigger needs PostgreSQL 17 or later on the scratch server.
 The check does not start on a server that holds a database beside those of a fresh one.
 Each connection first asks the server for its identifier and start time, and closes if they are not those of the first one.
 So a server that restarted, or another one in its place, gets no statement that writes, and the run ends with exit 2.
-`pg_restore` opens its own connection, which the check cannot ask; it writes only to a database with this run's random name.
+`pg_restore` opens its own connection, so the login trigger asks the same there: a server that restarted refuses the connection before its first statement, and another server does not hold the database with this run's random name.
 The check trusts whoever made the archive for the statements that `pg_restore` runs without listing them.
 It cannot close the network around that server: whoever starts the check must do that.
 

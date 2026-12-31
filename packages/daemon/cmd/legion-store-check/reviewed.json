@@ -702,10 +702,14 @@
       "issue": "select c.issue from claims c where c.token = pending_task_deliveries.claim_token"
     },
     "dispatch_issues": {
-      "issue": "key"
+      "issue": "key",
+      "other_projects": "The daemon keeps in it what Dispatch says of each issue that it reads. Those can be issues of other projects: the children and the blockers of its own."
     },
     "dispatch_claims": {
       "issue": "key"
+    },
+    "dispatch_issue_refills": {
+      "other_projects": "A migration marked each project that dispatch_issues names, and those can be other projects. A daemon takes only its own project's mark, so the marks of the others stay."
     },
     "core_subjects": {
       "issue": "subject"
@@ -826,7 +830,7 @@
       "reason": "It told an agent that its retro was held. The same migration ends every such hold, so the notice is no longer true.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 6ca8f1c4, packages/daemon/internal/workflow/engine_acceptance.go:210-226 and workflow/retro_hold.go:105-132: the daemon sends it only while it holds a task before its retro with the reason children. The entry plan_tasks.released proves for each such task that its hold ends."
+      "cites": "legion 6ca8f1c4, packages/daemon/internal/workflow/engine_acceptance.go:210-226 and workflow/retro_hold.go:105-132: the daemon sends it only while it holds a task before its retro with the reason children. The entry plan_tasks.released proves for each such task that its hold ends. In the new daemon open children hold no retro (legion 49725f9c, packages/daemon/internal/core/workflow/tree.go:56-69)."
     },
     {
       "id": "processed_events.sinks-held",
@@ -1032,12 +1036,12 @@
         "kind": "task_branch",
         "attests": "false"
       },
-      "after": "exists (select from plan_tasks t where t.issue = old->>'issue' and t.generation::text = old#>>'{payload,generation}' and t.task = old#>>'{payload,task}' and t.join_attempt::text = old#>>'{payload,attempt}' and t.state = 'running' and t.step_wait = 'join' and (coalesce(old#>'{payload,heads}', '{}') = '{}' or t.joined_inputs <> '{}' and t.legacy_join_evidence in ('', 'archived')) and exists (select from task_workflow_imports i where i.issue = t.issue and i.generation = t.generation))",
+      "after": "exists (select from plan_tasks t where t.issue = old->>'issue' and t.generation::text = old#>>'{payload,generation}' and t.task = old#>>'{payload,task}' and t.join_attempt::text = old#>>'{payload,attempt}' and t.state = 'running' and t.step_wait = 'join' and (coalesce(old#>'{payload,heads}', '{}') = '{}' or t.legacy_join_evidence in ('', 'archived') and t.joined_inputs = (select coalesce(jsonb_object_agg(n.task, (old#>'{payload,heads}')->(coalesce(nullif(p.branch, ''), 'legion/' || p.issue))), '{}') from unnest(t.needs) as n(task) left join plan_tasks p on p.issue = t.issue and p.generation = t.generation and p.task = n.task) and not exists (select from jsonb_object_keys(case jsonb_typeof((old#>'{payload,heads}')) when 'object' then (old#>'{payload,heads}') else '{}' end) saved where saved <> coalesce(nullif(t.branch, ''), 'legion/' || t.issue) || '.join' and not exists (select from plan_tasks p where p.issue = t.issue and p.generation = t.generation and p.task = any(t.needs) and coalesce(nullif(p.branch, ''), 'legion/' || p.issue) = saved))) and exists (select from task_workflow_imports i where i.issue = t.issue and i.generation = t.generation))",
       "migration": [
         "daemon_task_writes_removed",
         "task_preparation_removed"
       ],
-      "reason": "It had the daemon join the inputs of a task on a branch. The same task still waits at the same attempt, has the inputs that this row had saved (plan_tasks.joined_inputs), and belongs to an issue that the task import takes over.",
+      "reason": "It had the daemon join the inputs of a task on a branch. The same task still waits at the same attempt, has each input at the head that this row had saved (plan_tasks.joined_inputs), and belongs to an issue that the task import takes over.",
       "verdict": "kept elsewhere",
       "basis": "rows",
       "evidence": "the join of that attempt seen finished, or its task seen at work with the same inputs."
@@ -1097,9 +1101,9 @@
         "state": "running",
         "step_wait": "join"
       },
-      "after": "new->>'legacy_join_evidence' = 'archived' and old->'joined_inputs' = '{}' and exists (select from task_branch_rows_removed b where b.issue = new->>'issue' and b.payload->>'task' = new->>'task' and b.payload->>'generation' = new->>'generation' and b.payload->>'attempt' = new->>'join_attempt' and not exists (select from jsonb_each(new->'joined_inputs') i where not exists (select from jsonb_each(b.payload->'heads') h where h.value = i.value)))",
+      "after": "new->>'legacy_join_evidence' = 'archived' and old->'joined_inputs' = '{}' and exists (select from plan_tasks t join task_branch_rows_removed b on b.issue = t.issue and b.payload->>'task' = t.task and b.payload->>'generation' = t.generation::text and b.payload->>'attempt' = t.join_attempt::text where t.issue = new->>'issue' and t.generation::text = new->>'generation' and t.task = new->>'task' and new->'joined_inputs' = (select coalesce(jsonb_object_agg(n.task, (b.payload->'heads')->(coalesce(nullif(p.branch, ''), 'legion/' || p.issue))), '{}') from unnest(t.needs) as n(task) left join plan_tasks p on p.issue = t.issue and p.generation = t.generation and p.task = n.task) and not exists (select from jsonb_object_keys(case jsonb_typeof((b.payload->'heads')) when 'object' then (b.payload->'heads') else '{}' end) saved where saved <> coalesce(nullif(t.branch, ''), 'legion/' || t.issue) || '.join' and not exists (select from plan_tasks p where p.issue = t.issue and p.generation = t.generation and p.task = any(t.needs) and coalesce(nullif(p.branch, ''), 'legion/' || p.issue) = saved)))",
       "migration": "legacy_prepared_join_inputs",
-      "reason": "The task gets the input heads that its archived join row had saved.",
+      "reason": "The task gets the input heads that its archived join row had saved: each input at its own head, and no saved head is left out.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },
@@ -1156,7 +1160,7 @@
         "op": "start",
         "wake": "backstop"
       },
-      "after": "exists (select from step_starts s join issues i on i.key = s.issue and i.generation = s.generation join plan_tasks t on t.issue = s.issue and t.generation = s.generation and t.task = s.task where s.claim = coalesce(nullif(old#>>'{payload,claim}', ''), 'legion-' || split_part(lower(old->>'issue'), '-', 1) || '-' || lower(old->>'issue') || '-' || (old#>>'{payload,role}')) and s.issue = old->>'issue' and s.kind = 'step' and s.run = 'open' and t.state = 'running' and t.running_kind = 'step' and (t.progress).position = (s.attempt).place)",
+      "after": "exists (select from step_starts s join issues i on i.key = s.issue and i.generation = s.generation join plan_tasks t on t.issue = s.issue and t.generation = s.generation and t.task = s.task where s.claim = (select a.agent from agents_before a where a.source = 'outbox' and a.id = old->>'id') and s.issue = old->>'issue' and s.kind = 'step' and s.run = 'open' and t.state = 'running' and t.running_kind = 'step' and (t.progress).position = (s.attempt).place)",
       "migration": "backstop_wakes_removed",
       "reason": "A timed start of an agent that an idle release had stopped. The agent has an open run of the step at which its task stands, so the import carries that run on.",
       "verdict": "kept elsewhere",
@@ -1398,7 +1402,7 @@
       "reason": "It counted how long an unowned pod was kept because a person had suspended its agent. The new daemon releases no unowned pod.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 6ca8f1c4, packages/daemon/internal/daemon/idle.go:351-361: only the release of a pod that no agent uses acts on it, to tell the controller once, and the new daemon has no such release. The state view and the release records only show it. The entry claims.suspended-by-another judges the stop itself."
+      "cites": "legion 6ca8f1c4, packages/daemon/internal/daemon/idle.go:351-361: only the release of a pod that no agent uses acts on it, to tell the controller once. The state view and the release records only show it. That pass of the new daemon closes only the pods of issues that left the workflow (legion 49725f9c, packages/daemon/internal/daemon/idle.go:75-97). The entry claims.suspended-by-another judges the stop itself."
     },
     {
       "id": "issue_releases",
@@ -1466,7 +1470,7 @@
       "match": {
         "fired": "false"
       },
-      "after": "exists (select from step_starts s join issues i on i.key = s.issue and i.generation = s.generation join plan_tasks t on t.issue = s.issue and t.generation = s.generation and t.task = s.task where s.claim = old->>'claim' and s.issue = old->>'issue' and s.kind = 'step' and s.run = 'open' and t.state = 'running' and t.running_kind = 'step' and (t.progress).position = (s.attempt).place)",
+      "after": "exists (select from step_starts s join issues i on i.key = s.issue and i.generation = s.generation join plan_tasks t on t.issue = s.issue and t.generation = s.generation and t.task = s.task where s.claim = (select a.agent from agents_before a where a.source = 'pod_wake_backstops' and a.id = old->>'id') and s.issue = old->>'issue' and s.kind = 'step' and s.run = 'open' and t.state = 'running' and t.running_kind = 'step' and (t.progress).position = (s.attempt).place)",
       "migration": "idle_release_removed",
       "reason": "A timed wake of an agent that an idle release had stopped. The agent has an open run of the step at which its task stands, so the import carries that run on.",
       "verdict": "kept elsewhere",
@@ -1480,7 +1484,7 @@
       "reason": "The time of the listener's last sign of life. The old daemon released no idle pod without a recent one.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 6ca8f1c4, packages/daemon/internal/daemon/idle.go:202-205: only the release of idle pods reads it, through listenerLive (wake.go:36-52), and the new daemon has no such release."
+      "cites": "legion 6ca8f1c4, packages/daemon/internal/daemon/idle.go:202-205: only the release of idle pods reads it, through listenerLive (wake.go:36-52). That pass of the new daemon closes only the pods of issues that left the workflow, and asks no listener (legion 49725f9c, packages/daemon/internal/daemon/idle.go:75-132)."
     },
     {
       "id": "project_pause_pod_holds",
@@ -1559,11 +1563,12 @@
         ],
         "notice": "design-gate-overdue"
       },
+      "after": "not exists (select from issues i where i.key = old->>'issue' and i.tree = i.key and i.phase = 'admitted' and coalesce(nullif(i.tree_generation, 0), i.generation)::text = old#>>'{payload,treeGeneration}' and not exists (select from design_gates g where g.issue = i.key and g.step in ('criteria', 'spec')))",
       "migration": "admission_timer_notices_dropped",
-      "reason": "A reminder to an architect whose tree had no design gate yet. The new daemon sends none, and nothing is owed in its place.",
+      "reason": "A reminder to an architect whose tree had no design gate yet. By now its root has a registered design gate, has left the phase admitted, runs again or is in another tree, so there is nothing to remind of. The daemon that wrote the reminder dropped it in the same cases.",
       "verdict": "no longer needed",
-      "basis": "source",
-      "cites": "the migration admission_timer_notices_dropped: \"Each was a reminder, so nothing is owed in its place: the pass a fact causes starts a missing agent, and a live agent asks for its own work.\""
+      "basis": "rows",
+      "evidence": "that root's design gate seen registered, or its architect told."
     },
     {
       "id": "outbox.tree-stalled",
@@ -1802,10 +1807,10 @@
       "table": "blocker_merge_reads",
       "difference": "table_dropped",
       "migration": "github_read_rows_removed",
-      "reason": "A copy of what GitHub said about a blocker's merge. The new daemon decides a blocker by its status in Dispatch (blockers.completedByClose).",
+      "reason": "A copy of what GitHub said about a blocker's merge. The new daemon decides a blocker by its status in Dispatch.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 6ca8f1c4, packages/daemon/internal/record/blocker_merges.go:277-290: a copy of what GitHub answered, which each later read replaces."
+      "cites": "legion 6ca8f1c4, packages/daemon/internal/record/blocker_merges.go:277-290: a copy of what GitHub answered, which each later read replaces. legion 49725f9c, packages/daemon/internal/blockers/blockers.go:62-76: a blocker is finished when Dispatch says done and its parent did not cancel it."
     },
     {
       "id": "blocker_merge_acceptances",
@@ -1946,20 +1951,20 @@
       "table": "check_states",
       "difference": "table_dropped",
       "migration": "check_states_dropped",
-      "reason": "A copy of the state of each check. Dispatch holds the state, and the new daemon reads it there.",
+      "reason": "A copy of what Dispatch said about each check. The old daemon wrote it and never read it.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 6ca8f1c4, packages/daemon/internal/record/check_states.go:53: its only read, HeadStates, has no caller."
+      "cites": "legion 6ca8f1c4, packages/daemon/internal/record/check_states.go:53: its only read, HeadStates, is called by tests alone."
     },
     {
       "id": "check_state_sets",
       "table": "check_state_sets",
       "difference": "table_dropped",
       "migration": "check_states_dropped",
-      "reason": "A copy of the list of checks at a commit. Dispatch holds it, and the new daemon reads it there.",
+      "reason": "A copy of the list of checks that Dispatch gave for a commit. The old daemon wrote it and never read it.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 6ca8f1c4, packages/daemon/internal/record/check_states.go:53: its only read, HeadStates, has no caller."
+      "cites": "legion 6ca8f1c4, packages/daemon/internal/record/check_states.go:53: its only read, HeadStates, is called by tests alone."
     },
     {
       "id": "dispatch_issue_refills.marked",
@@ -2183,7 +2188,7 @@
         "kind": "supervise",
         "op": "start"
       },
-      "after": "new#>'{payload,resendEntry}' = 'true' and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and not exists (select from outbox q where q.id::text <> new->>'id' and q.kind = 'supervise' and q.payload->>'op' = 'start' and q.issue = new->>'issue' and coalesce(q.payload->>'claim', lower('legion-' || q.project || '-' || q.issue || '-' || (q.payload->>'role'))) = coalesce(new#>>'{payload,claim}', lower('legion-' || (new->>'project') || '-' || (new->>'issue') || '-' || (new#>>'{payload,role}'))))",
+      "after": "new#>'{payload,resendEntry}' = 'true' and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and not exists (select from agents_after a join agents_after q on q.source = 'outbox' and q.agent = a.agent and q.id <> a.id where a.source = 'outbox' and a.id = new->>'id')",
       "migration": "obsolete_holds",
       "reason": "The hold of a step ended, so the migration queues the start of its agent. It names the obligation that it settles, and no other start of that agent is queued.",
       "verdict": "kept elsewhere",
@@ -2197,8 +2202,8 @@
         "kind": "supervise",
         "op": "start"
       },
-      "before": "exists (select from claims c where c.token = coalesce(new#>>'{payload,claim}', lower('legion-' || (new->>'project') || '-' || (new->>'issue') || '-' || (new#>>'{payload,role}'))) and c.issue = new->>'issue' and c.state = 'suspended' and c.suspended_by = 'released')",
-      "after": "not exists (select from outbox q where q.id::text <> new->>'id' and q.kind = 'supervise' and q.payload->>'op' = 'start' and q.issue = new->>'issue' and coalesce(q.payload->>'claim', lower('legion-' || q.project || '-' || q.issue || '-' || (q.payload->>'role'))) = coalesce(new#>>'{payload,claim}', lower('legion-' || (new->>'project') || '-' || (new->>'issue') || '-' || (new#>>'{payload,role}'))))",
+      "before": "exists (select from claims c where c.token = (select a.agent from agents_after a where a.source = 'outbox' and a.id = new->>'id') and c.issue = new->>'issue' and c.state = 'suspended' and c.suspended_by = 'released')",
+      "after": "not exists (select from agents_after a join agents_after q on q.source = 'outbox' and q.agent = a.agent and q.id <> a.id where a.source = 'outbox' and a.id = new->>'id')",
       "migration": "idle_release_removed",
       "reason": "The release of a pod had suspended this agent. The new daemon has no such suspension, so the migration queues its start. No other start of that agent is queued.",
       "verdict": "kept elsewhere",

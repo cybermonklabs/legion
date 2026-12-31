@@ -212,6 +212,43 @@ func TestAMessageOnAKeptPodWithMoreThanItsTextStays(t *testing.T) {
 	requireRefused(t, rehearse(t, store, options{}, "boot"), "boot", "outbox deleted kind=role_message kept_pod=true", "FIX-1", "hold (boot.outbox.kept-pod-message)")
 }
 
+func TestTheReminderOfADesignGateGoesOnlyWhereItsRootHasOneOrHasLeftIt(t *testing.T) {
+	t.Parallel()
+	const root = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, repo, default_branch, github_repo, dispatch_status) values
+			('FIX-7', 'FIX-7', 'FIX', 'a root', '%PHASE%', 1, 'in_progress', 'g', 17, 'admitted', 'acme/widgets', 'main', 'acme/widgets', 'in_progress');
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, given_entry)
+			values ('legion-fix-fix-7-architect', 'fix', 'FIX-7', 'FIX-7', 'architect', 1, 'session-9', 'file-9', 'idle', 0, 0, 0, 0, 1, 1, 1);
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('notice', 'FIX-7', '{"kind":"design-gate-overdue","role":"architect","treeGeneration":1,"reason":"a gate"}', 0, now(), '');`
+	const gate = `insert into design_gates (issue, artifact_id, latest_version, step) values ('FIX-7', 'a-FIX-7', 1, 'spec');`
+	waiting := strings.ReplaceAll(root, "%PHASE%", "admitted")
+	for name, c := range map[string]struct {
+		sql string
+		ok  bool
+	}{
+		"its gate is registered":                                 {waiting + gate, true},
+		"it works at a later phase":                              {strings.ReplaceAll(root, "%PHASE%", "implementing"), true},
+		"its architect is idle and registered no gate":           {waiting, false},
+		"only the document of a step that is gone is registered": {waiting + strings.ReplaceAll(gate, "'spec'", "'decisions'"), false},
+		"the reminder is of a run that has ended": {waiting + `update issues set generation = 2, tree_generation = 2 where key = 'FIX-7';
+			update claims set generation = 2 where issue = 'FIX-7';`, true},
+		"it is in another tree now": {waiting + `update issues set tree = 'FIX-1', parent = 'FIX-1' where key = 'FIX-7';
+			delete from claims where issue = 'FIX-7';`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, c.sql)
+			o := rehearse(t, store, options{}, "diff")
+			if c.ok {
+				requireOK(t, o)
+				return
+			}
+			requireRefused(t, o, "diff", "outbox deleted kind=notice notice=design-gate-overdue: 1 row(s) (FIX-7), hold (outbox.design-gate-overdue)",
+				"that root's design gate seen registered, or its architect told")
+		})
+	}
+}
+
 func TestAPersonsStopIsExcusedOnlyWhereTheNewDaemonLeavesTheAgentAlone(t *testing.T) {
 	t.Parallel()
 	const stopped = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, retired_at_write_mark)
