@@ -148,7 +148,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Delivery is at least once and unordered across topics.
   An unspent fact or a refused production-check report leaves no processed mark, so a later delivery is judged again.
   The workflow engine names every fact type that a handler takes, also one that only admission or another handler acts on (`Engine.apply`, `internal/workflow/engine.go`).
-  A fact of a type it does not name fails, so no event is marked processed that no handler took.
+  It answers a fact of a type it does not name in the same way, and writes one ERROR line with the type and the issue: a missing name does not say whether another handler took the fact.
   This path takes the pool's fact gate before it borrows a connection.
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.

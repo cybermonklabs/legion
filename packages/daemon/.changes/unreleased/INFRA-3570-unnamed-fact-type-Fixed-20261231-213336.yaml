@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  An event of a fact type that the workflow does not name now fails and is tried again. Before,
-  the workflow answered it with nothing and the intake marked it as processed, so it was lost
-  without a sign.
+  An event of a fact type that the workflow does not name now leaves one ERROR line in the
+  daemon's log, with the type and the issue. The workflow still answers it as before, so what
+  another handler does with the event does not change.
 time: 2026-12-31T21:33:36Z
 custom:
   Issue: INFRA-3570
