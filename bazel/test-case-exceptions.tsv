@@ -712,7 +712,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkspaceInitTurnsOnWatchmanAsTheLastThingItDoes"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkspaceInitVirtualReadsTheGitCache"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestWorkspaceInitVirtualReadsTheGitCache"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestWorkspaceInitWritesCloneMaintenanceConfiguration"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestWorkspaceInitWritesCloneMaintenanceConfiguration"]]
 //packages/daemon/internal/admit:admit_test	go	["TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded"]]
 //packages/daemon/internal/admit:admit_test	go	["TestABlockedRootIsSkippedAndTheNextRootTakesItsSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestABlockedRootIsSkippedAndTheNextRootTakesItsSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked"]	300	-
