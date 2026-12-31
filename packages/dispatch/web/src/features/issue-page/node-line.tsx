@@ -3,9 +3,15 @@ import { Link } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
+import type { MarkdownHeadline } from "../refs/markdown-engine";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { usePlainHeadline } from "../refs/plain-text";
+import {
+  type PlainHeadlineReads,
+  type RenderedPlainHeadline,
+  renderPlainHeadline,
+  usePlainHeadline,
+} from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -13,6 +19,13 @@ import { drawnLine, firstLineOf } from "./first-line";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
 import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
+
+interface NodeLine {
+  readonly headline: MarkdownHeadline | undefined;
+  readonly line: string | undefined;
+  readonly reads: PlainHeadlineReads;
+  readonly rendered: RenderedPlainHeadline;
+}
 
 export function useNodeLine(
   node: Pick<TreeNode, "id" | "source" | "text" | "tree" | "type">,
@@ -27,11 +40,7 @@ export function useNodeLine(
       | "outline-crumb"
       | "plan-task-line";
   }
-): {
-  line: string | undefined;
-  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
-  reads: ReactNode;
-} {
+): NodeLine {
   const { id, source, text: stored, tree, type } = node;
   const reading = useMemo(
     () => lineReading({ id, text: stored, tree, type }),
@@ -49,14 +58,31 @@ export function useNodeLine(
   const { reads, text } = usePlainHeadline(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,
-    { firstLine: markdown !== undefined, issue: source?.issue, surface, taskComments: EMPTY_CUT }
+    {
+      firstLine: markdown !== undefined,
+      source,
+      surface,
+      taskComments: EMPTY_CUT,
+    }
   );
   const words = "none" in reading ? "" : text?.text;
   const key = "key" in reading ? reading.key : undefined;
+  const line = words === undefined ? undefined : drawnLine(firstLineOf(words, key));
   return {
-    line: words === undefined ? undefined : drawnLine(firstLineOf(words, key)),
+    headline: text,
+    line,
     reads,
+    get rendered() {
+      return renderPlainHeadline(line, text);
+    },
   };
+}
+
+export function renderNodeLineName(
+  { headline, line }: NodeLine,
+  type: NodeType
+): RenderedPlainHeadline {
+  return line === "" ? NODE_TYPE_NAMES[type] : renderPlainHeadline(line, headline);
 }
 
 export function lineOrKindWord(line: string | undefined, type: NodeType): string {
@@ -64,11 +90,11 @@ export function lineOrKindWord(line: string | undefined, type: NodeType): string
 }
 
 export function FirstLine({ node }: { node: TreeNode }): ReactNode {
-  const { line, reads } = useNodeLine(node, { surface: "node-row-first-line" });
+  const { headline, line, reads } = useNodeLine(node, { surface: "node-row-first-line" });
   return (
     <span data-node-first-line="" {...authorText}>
       {reads}
-      {line ?? ""}
+      {renderPlainHeadline(line, headline)}
     </span>
   );
 }
@@ -100,13 +126,13 @@ export function NodeParentLine({
 function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean }): ReactNode {
   const parent = line.reference === undefined ? undefined : parseNodeReference(line.reference);
   const href = parent === undefined ? undefined : referenceHref(parent);
-  const { line: drawn, reads } = useNodeLine(line, { surface: "node-row-parent-line" });
+  const title = useNodeLine(line, { surface: "node-row-parent-line" });
   const deleted = postDeletion({ deleted_at: line.deletedAt, deleted_by: line.deletedBy });
   const words =
     deleted === null ? (
       <>
-        {reads}
-        {lineOrKindWord(drawn, line.type)}
+        {title.reads}
+        {renderNodeLineName(title, line.type)}
         <EditedMark at={line.editedAt} marks={pageChrome} />
       </>
     ) : (

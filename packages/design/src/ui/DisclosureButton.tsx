@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { CONTROL_TARGET } from "./control-size";
+import { pressOnce } from "./press-once";
 
 export type DisclosureButtonProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -13,6 +14,7 @@ export type DisclosureButtonProps = Omit<
 export function DisclosureButton({
   children,
   dense = false,
+  onKeyDown,
   open,
   ...props
 }: DisclosureButtonProps) {
@@ -23,6 +25,7 @@ export function DisclosureButton({
       className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-left ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11 text-sm text-disclosure"}`}
       data-design-dense={dense ? "" : undefined}
       data-design-focus=""
+      onKeyDown={pressOnce(onKeyDown)}
       type="button"
     >
       <svg
