@@ -3,9 +3,9 @@ import type { RoleMailCopy } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import type { HeartbeatAnswer } from "../native/heartbeat";
-import type { RoleGiven, RoleHost } from "../native/host";
+import type { MailHost, RoleGiven } from "../native/host";
+import { NativeMail } from "../native/native-mail";
 import type { RoleAnswer, RoleRequest } from "../native/role";
-import { RoleMail } from "../native/role-mail";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -42,20 +42,20 @@ class Rig {
   readonly logged: string[] = [];
   readonly given: RoleGiven[] = [];
   readonly beats: Beat[] = [];
-  onGive: RoleHost["give"] = () => {};
+  onGive: MailHost["give"] = () => {};
   onTell: (role: string, kind: string) => void = () => {};
   onSend: (request: RoleRequest) => void = () => {};
   onBeat: () => void = () => {};
   onDrop: (verb: RoleRequest["verb"]) => void = () => {};
   onLog: () => void = () => {};
   random = () => 0;
-  readonly mail: RoleMail;
+  readonly mail: NativeMail;
 
   constructor(settleTurns = 1) {
     this.clock = new Timeline(1_800_000_000_000, settleTurns);
-    const host: RoleHost = {
+    const host: MailHost = {
       give: (given) => {
-        const name = given.kind === "gap" ? "gap" : given.mail.copy;
+        const name = given.kind === "copy" ? given.mail.copy : given.kind;
         this.seen.push(`give ${name}`);
         this.given.push(given);
         return this.onGive(given);
@@ -69,7 +69,7 @@ class Rig {
         this.onTell("session", notice.kind);
       },
     };
-    this.mail = new RoleMail({
+    this.mail = new NativeMail({
       session: "s1",
       process: "p1",
       host,
@@ -265,6 +265,21 @@ describe("a host", () => {
     ]);
     await rig.wait(5 * SECOND);
     expect(rig.since()).toEqual(["give m1", "give m2"]);
+  });
+
+  test("whose give fails with an error of no text has not got the item, and gets it again", async () => {
+    const rig = new Rig();
+    rig.onGive = () => {
+      throw Object.create(null);
+    };
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.answer("claim", HELD);
+    expect(() => rig.answer("catchup", page([1]))).not.toThrow();
+    rig.onGive = () => {};
+    rig.since();
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).toContain("give m1");
   });
 
   test("whose rights end beside a connection that stands gets nothing more, and no role is claimed", async () => {
@@ -731,9 +746,9 @@ describe("the end of the program", () => {
   }
 
   test("E1: a claim that is about to go when the host ends the program inside a call goes no more", async () => {
-    const rig = new Rig();
+    const rig = new Rig().holds();
     rig.mail.want(REVIEWER);
-    rig.mail.up();
+    expect(rig.since()).toEqual(["claim reviewer"]);
     rig.mail.take(REVIEWER, 8n);
     rig.onTell = () => void rig.mail.close();
     rig.since();
@@ -1117,7 +1132,7 @@ describe("a word of the host from inside a callback", () => {
     rig.mail.up();
     rig.answer("claim", HELD);
     void rig.mail.holder(REVIEWER);
-    rig.mail.take(REVIEWER);
+    rig.mail.take(REVIEWER, 8n);
     rig.onDrop = (verb) => {
       if (verb !== "catchup") return;
       rig.onDrop = () => {};
@@ -1586,13 +1601,13 @@ describe("the program's end", () => {
     }
   });
 
-  test("rule 15: a second release is taken once a read has named the epoch that it gives back", async () => {
+  const releasedTwice = async (lookAfter: number) => {
     const rig = new Rig();
     const claims = () => rig.sent.filter(({ request }) => request.verb === "claim").length;
     rig.mail.want(REVIEWER);
     rig.mail.up();
-    rig.answer("claim", { result: "unavailable", retry_after_ms: 5_900 });
-    await rig.wait(5 * SECOND);
+    rig.answer("claim", { result: "unavailable", retry_after_ms: lookAfter + 900 });
+    await rig.wait(lookAfter);
     void rig.mail.release(REVIEWER, "release");
     await rig.wait(100);
     rig.answer("read", { result: "no_lease" });
@@ -1602,13 +1617,29 @@ describe("the program's end", () => {
     expect(claims()).toBe(2);
     rig.answer("claim", { result: "unavailable", retry_after_ms: MINUTE });
     await rig.wait(100);
-    const taken = rig.mail.release(REVIEWER, "release");
+    const said: string[] = [];
+    void rig.mail.release(REVIEWER, "release").then((word) => said.push(word));
     await rig.wait(100);
     rig.answer("read", mine(1n));
     await rig.wait(100);
     rig.answer("release", DONE);
-    await rig.wait(20 * SECOND);
-    expect(await taken).toBe("taken");
+    return { rig, said };
+  };
+
+  test("rule 15: a second release is taken once a read has named the epoch that it gives back", async () => {
+    const { rig, said } = await releasedTwice(10 * SECOND);
+    await rig.wait(0);
+    expect(said).toEqual(["taken"]);
+  });
+
+  test("rule 15: a look five seconds after the first of two claims leaves open which one won the epoch that a later one names", async () => {
+    const { rig, said } = await releasedTwice(5 * SECOND);
+    await rig.wait(4_500);
+    expect(said).toEqual([]);
+    await rig.wait(200);
+    rig.answer("read", { result: "lease", holder: null, holder_epoch: 1n });
+    await rig.wait(0);
+    expect(said).toEqual(["taken"]);
   });
 });
 
@@ -1790,14 +1821,19 @@ describe("the lease's independent facts", () => {
     rig.mail.crash();
   });
 
-  test("C9: the host hears its hold is lost while a newer wish waits, and that wish goes on", async () => {
+  test("C9: the host hears its hold is lost to a session that has lapsed while a newer wish waits, and that wish goes on", async () => {
     const rig = new Rig().holds(1);
     rig.mail.want(REVIEWER);
     rig.answer("claim", { result: "unavailable", retry_after_ms: 30 * MINUTE });
     await rig.wait(90 * SECOND);
     rig.answer("read", {
       result: "lease",
-      holder: { ...ME, session: "s2", client_instance_id: "p2" },
+      holder: {
+        ...ME,
+        session: "s2",
+        client_instance_id: "p2",
+        holder_state: "unresponsive",
+      },
       holder_epoch: 8n,
     });
     expect(rig.since()).toContain("reviewer lost");

@@ -160,12 +160,15 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	kept := keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")
 	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.Context(), `
 			insert into new_issue_settings (singleton, label, session, updated_by)
 			values (true, $1, `+keptNewIssueSession("$4::text", "$2::text", "$5")+`, $3)
-			on conflict (singleton) do update set label = excluded.label, session = `+keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")+`,
+			on conflict (singleton) do update set label = excluded.label, session = `+kept+`,
 				updated_by = excluded.updated_by, updated_at = now()
+			where (new_issue_settings.label, new_issue_settings.session, new_issue_settings.updated_by->>'kind', new_issue_settings.updated_by->>'id')
+				is distinct from (excluded.label, `+kept+`, excluded.updated_by->>'kind', excluded.updated_by->>'id')
 		`, set.Label, set.Session, by, s.Deps.NewIssueSession, access.VisibilityArgument(viewer))
 		return err
 	}); err != nil {

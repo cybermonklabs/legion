@@ -34,9 +34,11 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 		joins, joinerMerged   bool
 		subject, refusedMerge string
 		offDefault, renamed   bool
+		legacyLaunch          bool
 	}{
 		{name: "a direct delivery checks its own protected merge", subject: own},
 		{name: "the original repository was renamed", subject: own, renamed: true},
+		{name: "an existing launch without numeric identity can replay and restart", subject: own, legacyLaunch: true},
 		{name: "a merged-through input checks the joiner's delivered merge", joins: true, joinerMerged: true, subject: joined},
 		{name: "an intermediate merge is refused", joins: true, joinerMerged: true, subject: joined, refusedMerge: intermediate},
 		{name: "an unproven delivery holds the close", joins: true},
@@ -150,6 +152,35 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				f.Call(t, http.MethodPut, path, f.Daemon, proposal), http.StatusOK))
 			if pin := confirmed.Placement; pin == nil || pin.Repository != repository || pin.PullRequest != apitest.SettlementPull || pin.Revision != tc.subject {
 				t.Fatalf("production launch placement %+v does not pin the verified protected delivery %s", confirmed.Placement, tc.subject)
+			}
+			wantRepositoryID, wantPullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+			if pin := confirmed.Placement; pin.RepositoryID != wantRepositoryID || pin.PullID != wantPullID {
+				t.Fatalf("production launch lost its protected pull identity: got %d/%d, want %d/%d",
+					pin.RepositoryID, pin.PullID, wantRepositoryID, wantPullID)
+			}
+			if tc.legacyLaunch {
+				apitest.SeedExec(t, f.Database, "load the placement format stored by an older daemon",
+					`update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
+					where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, check)
+				replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the existing launch",
+					f.Call(t, http.MethodPut, path, f.Daemon, proposal), http.StatusOK))
+				legacy := *confirmed.Placement
+				legacy.RepositoryID, legacy.PullID = 0, 0
+				if replayed.Placement == nil || *replayed.Placement != legacy {
+					t.Fatalf("the existing launch changed on replay: %+v, want %+v", replayed.Placement, legacy)
+				}
+				firstLaunch := strings.TrimSuffix(path, apitest.DurableReportBind)
+				apitest.WantStatus(t, "end the existing launch", f.Call(t, http.MethodDelete, firstLaunch, f.Daemon, nil), http.StatusOK)
+				replacement := f.Worker(t, "session-replacement-production-tester")
+				proposal["binding_id"] = uuid.NewString()
+				proposal["session"] = replacement.Token
+				proposal["readiness_revision"] = f.LaunchRevision(t, check)
+				restarted := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm a new launch of the same attempt",
+					f.Call(t, http.MethodPut, strings.TrimSuffix(firstLaunch, "/1")+"/2"+apitest.DurableReportBind, f.Daemon, proposal), http.StatusOK))
+				if restarted.Placement == nil || *restarted.Placement != *confirmed.Placement {
+					t.Fatalf("the new launch did not restore the original protected pull identity: %+v", restarted.Placement)
+				}
+				return
 			}
 			facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: apitest.TaskWorkflowHead, Verdict: "pass"}
 			apitest.WantStatus(t, "refuse a production report on the pull request head", f.Submit(t, check, binding, worker, facts), http.StatusBadRequest)

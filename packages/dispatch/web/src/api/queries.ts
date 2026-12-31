@@ -28,6 +28,7 @@ import {
   api,
   apiErrorCodeIn,
   isFinalGitHubProxyError,
+  isReadRefusal,
   type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
@@ -47,8 +48,13 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
   ReferenceTarget,
 } from "./types";
+import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -251,6 +257,28 @@ export const issueQuery = (key: string | undefined, full = false) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
+export function heldIssueQuery(client: QueryClient, key: string | undefined) {
+  if (key === undefined) return issueQuery(key);
+  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
+  if (whole?.data === undefined) return issueQuery(key);
+  if (narrow?.data === undefined) return issueQuery(key, true);
+  const told =
+    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
+      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
+      : 0;
+  if (told !== 0) return issueQuery(key, told > 0);
+  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
+}
+
+export function issueQueryToFetch(client: QueryClient, key: string | undefined) {
+  const pending = [issueQuery(key, true), issueQuery(key)].find(({ queryKey }) => {
+    const status = client.getQueryState(queryKey)?.fetchStatus;
+    return status === "fetching" || status === "paused";
+  });
+  return pending ?? heldIssueQuery(client, key);
+}
+
 export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["artifacts", key],
@@ -344,6 +372,7 @@ export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
+    meta: { discardOnAccessRefusal: true },
   });
 
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
@@ -552,16 +581,18 @@ export const usersQuery = () =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-export const architectureSourcesQuery = () =>
-  queryOptions({
-    queryKey: ["architecture-sources"],
-    queryFn: () => api.listArchitectureSources(),
-  });
-
 export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
+  });
+
+export const projectPlansQuery = (project: string, offset: number) =>
+  queryOptions({
+    queryKey: ["project-plans", project, offset],
+    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
+    meta: { discardOnAccessRefusal: true },
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>
@@ -681,23 +712,57 @@ export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
     getNextPageParam: (): number | undefined => undefined,
   });
 
+const LARGEST_PAGE = 200;
+
+const wholePriorityList = wholeList<PrioritiesV2, PriorityRow>({
+  keptChanging: "The priorities kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsMoveUp: true,
+  rowsOf: ({ items }) => items,
+});
+
 export const prioritiesQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "full", ...projects],
-    queryFn: () => api.listPriorities(projects.length ? { project: [...projects] } : {}),
+    queryFn: async (): Promise<PrioritiesV2> => {
+      const { first, rows } = await wholePriorityList((page) =>
+        api.listPriorities({ project: [...projects], ...page })
+      );
+      return { ...first, items: rows };
+    },
   });
 
 export const prioritySummaryQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "summary", ...projects],
-    queryFn: () =>
-      api.listPriorities({ summary: true, ...(projects.length ? { project: [...projects] } : {}) }),
+    queryFn: () => api.listPriorities({ project: [...projects], limit: 0 }),
   });
+
+async function everyPriorityAct(id: string): Promise<PriorityAct[]> {
+  for (let walk = 0; walk < WALKS; walk += 1) {
+    const acts: PriorityAct[] = [];
+    for (;;) {
+      const last = acts.at(-1);
+      const { items, total } = await api.listPriorityActs(id, {
+        limit: LARGEST_PAGE,
+        offset: last === undefined ? 0 : acts.length - 1,
+        sort: "at",
+      });
+      const read = items ?? [];
+      if (last !== undefined && JSON.stringify(read[0]) !== JSON.stringify(last)) break;
+      const next = last === undefined ? read : read.slice(1);
+      acts.push(...next);
+      if (next.length === 0 || acts.length >= total) return acts;
+    }
+  }
+  throw new Error("The history kept changing while it was read. Try again.");
+}
 
 export const priorityHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ["priorities", "history", id],
-    queryFn: () => api.getPriorityHistory(id),
+    queryFn: async () => (await everyPriorityAct(id)).reverse(),
   });
 
 const LIVE = {
@@ -775,25 +840,25 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
+const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsJoinAtEnd: true,
+  rowsOf: ({ items }) => items,
+});
+
 export async function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  const documents: ArtifactV2[] = [];
-  let offset = 0;
-  for (;;) {
-    const page = await api.listProjectArtifacts(project, {
+  const { rows } = await wholeProjectDocumentList((page) =>
+    api.listProjectArtifacts(project, {
       issue: "none",
       ...(includeDeleted ? { include_deleted: true } : {}),
-      limit: 200,
-      offset,
-    });
-    const rows = page.items ?? [];
-    documents.push(...rows);
-    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
-    if (next === undefined || rows.length === 0) return documents;
-    offset = next;
-  }
+      ...page,
+    })
+  );
+  return rows;
 }
 
 export const projectDocumentsQuery = (project: string) =>

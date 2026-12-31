@@ -81,7 +81,7 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 					pair.B.Clock.Advance(apitest.RevokedWithin)
 				}), stop(pair.Cookie))
 			} else {
-				response = answeredBehindALock(t, pair, holdIssueInAnotherProcess, stop(pair.Cookie), func(t *testing.T) {
+				response = answeredBehindAnotherProcess(t, pair, stop(pair.Cookie), func(t *testing.T) {
 					if row.ended {
 						pair.B.SignOut(t)
 					}

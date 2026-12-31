@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import type { Ask, DefineInput, Definition } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { useDocumentDefine } from "./document-define";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -28,7 +29,7 @@ function DocumentHost({
   retryKey: string;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
+  const { define, definition } = useDocumentDefine(root, place, asks, retryKey);
   return (
     <div>
       <button onClick={define} type="button">
@@ -44,7 +45,7 @@ function DocumentHost({
           <p data-testid="block-2">Second block question.</p>
         </div>
       </div>
-      {popover}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
     </div>
   );
 }

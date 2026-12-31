@@ -393,7 +393,7 @@ test("Send hands the focus on once its write lands", async () => {
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await expectCount(0);
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
@@ -462,7 +462,7 @@ test.each([
     }
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     resumeReads();
     realClock();
@@ -516,7 +516,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);

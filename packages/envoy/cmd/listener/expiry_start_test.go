@@ -4,6 +4,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,5 +95,166 @@ func TestALossIsToldWithNoWaitingMessage(t *testing.T) {
 	frame := standIn.receive(t, 1)[0]
 	if gap := frame.msg.Header.Get(bus.RelayHeaderGap); frame.seq != later || gap != "true" {
 		t.Fatalf("the relay judged the loss at its start, and its first frame, of %d, has the gap mark %q, want the message at %d with the mark", frame.seq, gap, later)
+	}
+}
+
+const owedTopic = "notifications.team.expiry-owed"
+
+func returnToOwedMail() expiryReturn {
+	return expiryReturn{epoch: "epoch-2", topics: []string{owedTopic}, confirms: true}
+}
+
+func (r *expiryRig) requireSentFrom(t *testing.T, back expiryReturn, lost uint64, sent ...uint64) {
+	t.Helper()
+	answer := r.comeBackUntilItsConsumerIsMade(t, back)
+	if answer.start != sent[0] {
+		t.Fatalf("the session's new consumer starts at %d, want it at %d, the oldest message that the session is owed and that is still stored", answer.start, sent[0])
+	}
+	if lost == 0 {
+		requireNoLossIn(t, "at its return", answer)
+	} else {
+		r.requireNoLoss(t, "at the confirmation", back.confirming(r.requireLossIn(t, "at its return", answer, lost)))
+	}
+	frames := r.attach(t, answerDone).receive(t, len(sent))
+	requireSequences(t, frames, sent...)
+	for _, frame := range frames {
+		requireFrameWithoutGap(t, frame)
+	}
+	awaitAcked(t, r.consumers, r.sessionID, sent[len(sent)-1])
+}
+
+func TestASessionWhoseConsumerIsGoneIsSentWhatItIsOwed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		away func(t *testing.T, rig *expiryRig, oldest uint64, back *expiryReturn)
+		lost bool
+	}{
+		{name: "where it names no resume point", away: func(*testing.T, *expiryRig, uint64, *expiryReturn) {}},
+		{name: "where it names a resume point after its owed mail", away: func(t *testing.T, rig *expiryRig, _ uint64, back *expiryReturn) {
+			t.Helper()
+			back.resume = new(rig.storeBeside(t))
+		}},
+		{name: "where the oldest message has left the stream and the next is still stored", lost: true, away: func(t *testing.T, rig *expiryRig, oldest uint64, _ *expiryReturn) {
+			t.Helper()
+			rig.ageOut(t, oldest)
+		}},
+		{name: "where its interest row is gone", away: func(t *testing.T, rig *expiryRig, _ uint64, _ *expiryReturn) {
+			t.Helper()
+			interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatalf("open the interest bucket: %v", err)
+			}
+			if err := interests.Delete(rig.sessionID); err != nil {
+				t.Fatalf("remove the interest row of %s: %v", rig.sessionID, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, owedTopic)
+			rig.storeBeside(t)
+			oldest, next := rig.store(t, owedTopic), rig.store(t, owedTopic)
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "after the walk", oldest)
+			back := returnToOwedMail()
+			row.away(t, rig, oldest, &back)
+			own := rig.store(t, rig.inbox())
+			rig.removeConsumer(t)
+			if row.lost {
+				rig.requireSentFrom(t, back, oldest, next, own)
+			} else {
+				rig.requireSentFrom(t, back, 0, oldest, next, own)
+			}
+			rig.pass(t, walkedAge+time.Hour)
+			rig.requireOwed(t, "after the session has answered all of it")
+			rig.requireNoLoss(t, "after the session has answered all of it", back)
+		})
+	}
+}
+
+func TestASessionWhoseConsumerIsGoneIsSentWhatTheBucketsLeaderSaysItIsOwed(t *testing.T) {
+	t.Parallel()
+	watch := &heldWatch{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(watch.wrap))
+	rig.join(t, expirySession, owedTopic)
+	rig.storeBeside(t)
+	watch.hold(t)
+	owed := rig.store(t, owedTopic)
+	rig.nextListener(t).pass(t, walkedAge)
+	rig.requireOwed(t, "after another listener's walk", owed)
+	rig.requireRecordBehind(t, owed)
+	own := rig.store(t, rig.inbox())
+	rig.removeConsumer(t)
+	rig.requireSentFrom(t, returnToOwedMail(), 0, owed, own)
+}
+
+func TestMailOwedOfAnotherStreamMovesNoStart(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t, owedTopic)
+	owed := rig.store(t, owedTopic)
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", owed)
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		for i := range record.Expiry.Owed {
+			record.Expiry.Owed[i].StreamID = "another stream"
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the record as one of another stream: %v", err)
+	}
+	own := rig.store(t, rig.inbox())
+	rig.removeConsumer(t)
+	if answer := rig.comeBackUntilItsConsumerIsMade(t, returnToOwedMail()); answer.start != own {
+		t.Fatalf("the session's new consumer starts at %d, want it at %d, the first message to the session itself: the record's number %d is of another stream", answer.start, own, owed)
+	}
+}
+
+func TestNoConsumerIsMadeWhileItIsUnknownWhatItsSessionIsOwed(t *testing.T) {
+	t.Parallel()
+	rig, reads := newExpiryRig(t, owedTopic), &knownLeaderReads{}
+	reads.open(t, rig.url)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap)))
+	rig.storeBeside(t)
+	owed := rig.store(t, owedTopic)
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", owed)
+	own := rig.store(t, rig.inbox())
+	rig.removeConsumer(t)
+	rig.deps.consumers.beforeRegister = func() {
+		reads.arm(rig.sessionID, func(context.Context, int) error { return errors.New("the bucket's leader answers nothing") }, nil)
+	}
+	recorder := rig.send(t, rig.registration(t, returnToOwedMail()))
+	rig.deps.consumers.beforeRegister = nil
+	reads.disarm()
+	testwait.Eventually(t, "each create of the session's consumer to end", func() bool { return rig.deps.consumers.inFlight(rig.sessionID) == nil })
+	switch info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID); {
+	case err == nil:
+		t.Fatalf("the leader gave no answer about the session's record, and its new consumer starts at %d, want none that could pass the owed message at %d", info.Config.OptStartSeq, owed)
+	case !errors.Is(err, bus.ErrSessionConsumerNotFound):
+		t.Fatalf("UNKNOWN: read whether the session has a consumer: %v", err)
+	}
+	requireStatus(t, recorder, http.StatusServiceUnavailable, "the registration whose session's record could not be read")
+	rig.requireSentFrom(t, returnToOwedMail(), 0, owed, own)
+}
+
+func TestADamagedRecordKeepsNoSessionFromItsConsumer(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t, owedTopic)
+	owed := rig.store(t, owedTopic)
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "before its record is damaged", owed)
+	bucket, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	if _, err := bucket.Put(rig.sessionID, []byte(`{`)); err != nil {
+		t.Fatalf("damage the record of %s: %v", rig.sessionID, err)
+	}
+	rig.store(t, rig.inbox())
+	rig.removeConsumer(t)
+	rig.comeBack(t, returnToOwedMail())
+	if answer := rig.comeBackUntilItsConsumerIsMade(t, returnToOwedMail()); !answer.gap || answer.key == nil {
+		t.Fatalf("nobody can know what the damaged record named, and the answer tells no gap with a key: %s", answer.raw)
 	}
 }

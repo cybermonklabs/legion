@@ -1,10 +1,7 @@
 // Package legionfacts computes one issue's stored Legion facts and writes them to issue_facts
 // (dispatch://INFRA-2915), with the issues Legion sessions filed, which it writes to
-// issue_filings (dispatch://INFRA-2916). The facts are computed once and stored as rows, so a
-// reader of them reads rows and computes nothing but the close of each open part at its own
-// clock (Row.At): the board reads a project's open rows and the closed rows it shows, and joins
-// the two (ReadOpen, ReadShownClosed, Join), and a reader of the Legion measures reads the issues
-// closed in a window (ReadClosedIn) and the filings made in one (ReadFilingsIn).
+// issue_filings (dispatch://INFRA-2916). The facts are computed once and stored as rows, each with
+// how fast its open parts grow (metrics.Growth).
 //
 // The computation holds no loop and no lease: facts.go answers the rows and the filings of a key
 // set (computeKeys) or of a whole project (ComputeProject), and store.go writes them (WriteProject,
@@ -43,7 +40,7 @@ import (
 // (20261128041128). A fact's column is its name in snake case but for PhaseHours, which is
 // hours_by_phase, Tree, which is root_key, and the two hours after the first review,
 // implementing_after_first_review and testing_after_first_review.
-// Root is no column: a read sets it from root_key (scanRow), as the computation answers it.
+// Root is no column: it is true where root_key is the issue's own key.
 //
 // PhaseHours holds the board's column ids, a column with no hours left out, so an issue whose
 // work took no measured time holds an empty map and still has a row: a row means Legion worked
@@ -61,8 +58,8 @@ import (
 // The facts are closed at AsOf, the newest input the issue's facts read: every part of the issue
 // still running at it - its current phase, its current segment, its current wait - began at or
 // before AsOf, and Growth is how fast each fact grows after it (metrics.Growth, empty for a
-// closed issue). A row as stored holds the facts as of AsOf, which no clock moves; a reader gives
-// them at its own clock with At, which is the one computation a read makes.
+// closed issue). A row as stored holds the facts as of AsOf, which no clock moves; Grown gives them
+// at a later clock.
 type Row struct {
 	Project string
 	Issue   string
@@ -194,10 +191,8 @@ func filingsOf(population *metrics.Population, project string) []Filing {
 }
 
 // DefaultRepo is the repository ReadRepos answers for an issue whose own chain names none: the
-// project's default repository, whichever it is. A reader takes it as the project's default at
-// read time, so a write of a project's default repository rewrites no stored row: only the cut of
-// the issues that reach a repository through the default moves, at read time
-// (dispatch://INFRA-2916, plan D1 (vi)). No repository name starts with ':'.
+// project's default repository, whichever it is, so a write of a project's default repository
+// rewrites no stored row (dispatch://INFRA-2916, plan D1 (vi)). No repository name starts with ':'.
 const DefaultRepo = ":default"
 
 // reposStatement resolves the repository of every issue its one argument names, by the server's
@@ -213,11 +208,10 @@ var reposStatement = `
 // ReadRepos is the repository each of the keys resolves to, by key: the nearest repository its
 // own chain names (the issue's, or an ancestor's), else DefaultRepo, which stands for its
 // project's default repository; no entry for a key that is no issue. It is the repository a pass
-// stores in a row of issue_facts, which a reader cuts an issue and a filing by. A parent chain the
-// walk could not finish names no answer either: the issue page refuses
-// such an issue rather than answer its project's default, which would be a wrong one, and a
-// refusal here would stop every pass of the project's facts for good. The row holds no repository
-// for it.
+// stores in a row of issue_facts. A parent chain the walk could not finish names no answer either:
+// the issue page refuses such an issue rather than answer its project's default, which would be a
+// wrong one, and a refusal here would stop every pass of the project's facts for good. The row
+// holds no repository for it.
 func ReadRepos(ctx context.Context, q store.Queryer, keys []string) (map[string]string, error) {
 	repos := map[string]string{}
 	if len(keys) == 0 {

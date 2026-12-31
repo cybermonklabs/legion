@@ -146,9 +146,10 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
       nextRequest.set(index, arrival.resolve)
       return arrival.promise
     },
-    close() {
+    async close() {
       for (const socket of sockets) socket.destroy()
       server.close()
+      await state.idle()
     },
   }
 }
@@ -230,7 +231,7 @@ test("each kind of session answers whether it can be stopped, and why", async ()
     })
     expect(rig.requests).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -248,7 +249,7 @@ test("no stop line is written where the variable is not set or names another soc
     await settled()
     expect(rig.requests).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -262,7 +263,7 @@ test("a stop behind the bridge is written as a stop line and answered by its out
     request.answer({ ok: true, outcome: "nothing" })
     expect(await pending).toEqual({ outcome: "nothing" })
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -286,7 +287,7 @@ test("a bridge refusal or malformed stop outcome does not disable Stop", async (
     })
     expect(stop.capability).toEqual({ stoppable: true, path: "bridge" })
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -305,7 +306,7 @@ test("a second stop of a turn gets the first's answer", async () => {
     ])
     expect(rig.requests.map(({ line }) => line.turn)).toEqual([TURN])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -332,7 +333,7 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
     await notice
   } finally {
     release.resolve()
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -359,7 +360,7 @@ test("Stop holds an accepted slash command until its atomic host handoff, then w
     expect(rig.requests).toHaveLength(2)
     expect(rig.replies).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -409,7 +410,7 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
     expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-6", "event-5"])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -446,7 +447,7 @@ test("they go on in order when there was nothing to stop, or the stop did not ta
       }
       expect(await Promise.all(waiting)).toEqual([true, true, true])
     } finally {
-      rig.close()
+      await rig.close()
     }
   }
 })
@@ -476,7 +477,7 @@ test("a message that arrives after the stop is not withdrawn", async () => {
     next.answer({ ok: true })
     expect(await after).toBe(true)
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -496,7 +497,7 @@ test("a Stop that names a message takes back both its attempt open at the bridge
     expect(await first).toBe("withdrawn")
     expect(rig.replies).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -520,7 +521,7 @@ test("the bridge's withdrawal of a later attempt of a message a Stop named is re
       { id: messageId(1), error: expect.stringMatching(/the Legion bridge withdrew it/) },
     ])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -556,7 +557,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
     expect(await retried).toEqual({ outcome: "nothing" })
   } finally {
     jest.useRealTimers()
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -580,7 +581,7 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
     expect(rig.delivery.inbox()).toEqual([])
   } finally {
     jest.useRealTimers()
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -594,7 +595,7 @@ test("a delivery a stop line of another client withdrew is answered on Dispatch 
     expect(await first).toBe("refused")
     expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -621,7 +622,7 @@ test("a withdrawal that arrives before this server's stop answers waits for that
     expect(await first).toBe("withdrawn")
     expect(rig.replies).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -644,7 +645,7 @@ test("each stop is logged with its session, path, turn, outcome, withdrawn ids a
       ms: expect.any(Number),
     })
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -701,7 +702,7 @@ test("the bridge refuses the 101st queued person message before acceptance, name
       [201, 202, ...Array.from({ length: 100 }, (_, i) => i + 1), 102].map(messageId),
     )
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -731,7 +732,7 @@ test("a closed relay's reservations neither refuse nor enter the next relay's St
     expect(rig.replies).toEqual([])
     expect(rig.requests).toHaveLength(2)
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 

@@ -19,17 +19,16 @@
 # security context, and takes the app container's entries of the settings the command reads
 # (settings, below) as the app declares them, so a value from a Secret stays a reference to that
 # Secret and the Job holds no secret. It mounts each of the app container's volumes that holds a
-# path one of those entries names, where the app mounts it: the NATS credential's, the projected
-# token NATS_SERVICE_TOKEN_FILE names or the seed NATS_NKEY_SEED_FILE names. It takes nothing else
-# of the app: no other setting, mount, volume or init container (not the seeded app's seed-stat),
-# no label, and no probe or resource of the app container.
+# path one of those entries names, where the app mounts it. It takes nothing else of the app: no
+# other setting, mount, volume or init container (not the seeded app's seed-stat), no label, and no
+# probe or resource of the app container.
 
 # settings are the variables `envoy-dispatch ci-backfill` reads (cmd/dispatch/ci_backfill.go):
 # HOME, where it finds its data directory and the user's configuration (os.UserHomeDir);
 # DATABASE_URL; DISPATCH_GITHUB_API_BASE; the App (auth.LoadAppFromEnv); envoy.json's directory and
-# overrides (config.Load); and NATS's permission for a remote server, SOCKS5 proxy and credential,
-# and whether the hub's operator makes its stores (bus.Connect). ci_backfill_job_test.go runs the
-# command with these alone.
+# overrides (config.Load); and NATS's permission for a remote server, SOCKS5 proxy, credential and
+# message-id key, and whether the hub's operator makes its stores (bus.Connect).
+# ci_backfill_job_test.go runs the command with these alone.
 def settings: [
   "HOME",
   "DATABASE_URL",
@@ -37,6 +36,7 @@ def settings: [
   "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_SLUG", "DISPATCH_APP_NAME",
   "XDG_CONFIG_HOME", "DISPATCH_SERVER_URL", "NATS_URLS",
   "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_STREAMS_OPERATOR_MADE",
+  "ENVOY_MESSAGE_ID_KEY_FILE",
   "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"
 ];
 

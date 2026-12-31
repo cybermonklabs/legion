@@ -41,7 +41,7 @@ func TestNoBucketYetNoPass(t *testing.T) {
 
 	h.pass()
 
-	settled := h.settlement(settlements, "after the listener made the bucket")
+	settled := h.settlement(settlements, "after the fixture provisioned the CI bucket")
 	if settled.SHA != headSHA || settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
 	}

@@ -276,7 +276,6 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 		return nil, supported, err
 	}
 	*budget = trial
-	dropNewImageLinks(rows, doc, budget)
 	alignTableRows(rows, table.Children[0])
 
 	out := cloneNode(doc)
@@ -974,6 +973,9 @@ func spliceInline(block *Node, r Range, blockStart int, replacement []*Node) err
 	block.Children = children
 	return nil
 }
+
+// Clone copies n and all that stands under it, with its marks and block ids.
+func (n *Node) Clone() *Node { return cloneNode(n) }
 
 func cloneNode(node *Node) *Node {
 	if node == nil {

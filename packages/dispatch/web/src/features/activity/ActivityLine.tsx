@@ -25,10 +25,8 @@ function LinkedName({
   const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
   return (
     <span>
-      <SentenceParts
-        oneLine={oneLine}
-        parts={description}
-        text={(part, index) => {
+      <SentenceParts oneLine={oneLine} parts={description}>
+        {(part, index) => {
           if (index !== linked) {
             return part;
           }
@@ -43,7 +41,7 @@ function LinkedName({
             </>
           );
         }}
-      />
+      </SentenceParts>
     </span>
   );
 }

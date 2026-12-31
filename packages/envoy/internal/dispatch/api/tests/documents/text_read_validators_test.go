@@ -28,6 +28,7 @@ import (
 
 type scopeDependencyRoute struct {
 	route    string
+	form     string
 	target   func(f *scopeDependencyFixture) string
 	texts    []scopedTextAt
 	artifact bool
@@ -36,16 +37,13 @@ type scopeDependencyRoute struct {
 }
 
 func (route scopeDependencyRoute) Name() string {
-	if route.threads {
-		return http.MethodGet + " " + route.route + "?order=activity"
-	}
-	return http.MethodGet + " " + route.route
+	return http.MethodGet + " " + route.route + route.form
 }
 
 var scopeDependencyRoutes = []scopeDependencyRoute{
 	{route: "/api/v1/issues/{key}/comments", texts: scopedArrayOfComments,
 		target: func(f *scopeDependencyFixture) string { return "/api/v1/issues/" + f.issue + "/comments" }},
-	{route: "/api/v1/issues/{key}/comments", texts: scopedCommentPage, threads: true,
+	{route: "/api/v1/issues/{key}/comments", form: "?order=activity", texts: scopedCommentPage, threads: true,
 		target: func(f *scopeDependencyFixture) string {
 			return "/api/v1/issues/" + f.issue + "/comments?order=activity&limit=100"
 		}},
@@ -53,6 +51,10 @@ var scopeDependencyRoutes = []scopeDependencyRoute{
 		target: func(f *scopeDependencyFixture) string { return "/api/v1/artifacts/" + f.project + "/comments" }},
 	{route: "/api/v2/issues/{key}/comments", texts: scopedItemsOfComments,
 		target: func(f *scopeDependencyFixture) string { return "/api/v2/issues/" + f.issue + "/comments?limit=200" }},
+	{route: "/api/v2/issues/{key}/comment-threads", texts: scopedCommentThreadItems, threads: true,
+		target: func(f *scopeDependencyFixture) string {
+			return "/api/v2/issues/" + f.issue + "/comment-threads?limit=100"
+		}},
 	{route: "/api/v2/artifacts/{id}/comments", texts: scopedItemsOfComments, artifact: true,
 		target: func(f *scopeDependencyFixture) string {
 			return "/api/v2/artifacts/" + f.project + "/comments?limit=200"
@@ -376,9 +378,9 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 			return err
 		}
 		_, err := tx.Exec(context.Background(), `
-			insert into comments (id, issue_key, author, body, reply_to, node_kind, node_address)
-			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $3::uuid, $4, $1)
-		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment)
+			insert into comments (id, issue_key, author, body, created_at, reply_to, node_kind, node_address)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $5, $3::uuid, $4, $1)
+		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment, at)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the end of a chain of replies: %v", err)
@@ -409,7 +411,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	texts.Add("tM", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "A message on the spec."}, "alice").ID)
 	texts.Add("tM2", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "The message itself."}, "alice").ID)
 	for _, name := range []string{"tP", "tP2"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
 			map[string]any{"body": "On the project notes: " + name + "."}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("comment %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
@@ -418,7 +420,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 			ID string `json:"id"`
 		}](t, response).ID)
 	}
-	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/asks",
+	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/asks",
 		map[string]any{"question": "Does the project passage hold?"}, "alice")
 	if askResponse.Code != http.StatusCreated {
 		t.Fatalf("ask on the project document: status=%d body=%s", askResponse.Code, askResponse.Body.String())
@@ -426,7 +428,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	texts.Add("tPA", "ask", apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, askResponse).ID)
-	quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
+	quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
 		map[string]any{"ask_id": texts.id("tPA"), "body": "On the project question.",
 			"reply_to_block": apitest.AskPartID(t, database, texts.id("tPA"), 0)}, "bob")
 	if quoting.Code != http.StatusCreated {
@@ -457,7 +459,15 @@ type scopePageProbe struct {
 var (
 	scopedItemComments   = []scopedTextAt{{path: "items[]", kind: "comment"}}
 	scopedThreadComments = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"}}
+	scopedLoggedComments = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"}}
 )
+
+var secondThreadProbes = []scopePageProbe{
+	{what: "a reply the page answers", node: "tI1", moves: true},
+	{what: "the root the page answers", node: "tI", moves: true},
+	{what: "the thread at the page's cursor, which the first page answers", node: "tN"},
+	{what: "a thread past the page's limit", node: "tC"},
+}
 
 var scopePageBounds = []scopePageBound{
 	{
@@ -506,12 +516,29 @@ var scopePageBounds = []scopePageBound{
 			}
 			return list + "&limit=1&before=" + url.QueryEscape(*before), list + "&limit=100"
 		},
-		probes: []scopePageProbe{
-			{what: "a reply the page answers", node: "tI1", moves: true},
-			{what: "the root the page answers", node: "tI", moves: true},
-			{what: "the thread at the page's cursor, which the first page answers", node: "tN"},
-			{what: "a thread past the page's limit", node: "tC"},
+		probes: secondThreadProbes,
+	},
+	{
+		name: "GET /api/v2/issues/{key}/comment-threads, one thread below the first page's", texts: scopedLoggedComments,
+		holds: []string{"tI", "tI1"},
+		targets: func(t *testing.T, handler http.Handler, f *scopeDependencyFixture) (string, string) {
+			log := "/api/v2/issues/" + f.issue + "/comment-threads"
+			first := scopedGet(t, handler, log+"?limit=1", "bob", false, nil)
+			if first.Code != http.StatusOK {
+				t.Fatalf("bob's read of %s?limit=1: status=%d body=%s", log, first.Code, first.Body.String())
+			}
+			items := apitest.DecodeBody[struct {
+				Items []struct {
+					ID             string `json:"id"`
+					LastActivityAt string `json:"last_activity_at"`
+				} `json:"items"`
+			}](t, first).Items
+			if len(items) != 1 {
+				t.Fatalf("%s?limit=1 answers %d threads, want 1", log, len(items))
+			}
+			return log + "?limit=1&before=" + url.QueryEscape(items[0].LastActivityAt+","+items[0].ID), log + "?limit=100"
 		},
+		probes: secondThreadProbes,
 	},
 }
 

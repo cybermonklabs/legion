@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  The launcher reaches an agent's journal, its saved requests and answers, and its enrolment file
+  through directories that it opens one at a time from `/`, and follows no symlink on the way. A
+  symlink there is refused with an error that names the path. For the enrolment file, the launcher
+  first resolves the root that the image and the pod give it, such as `/var/run/legion`, once. The
+  journal and each saved answer are written to a new file with a name of its own, which is renamed
+  or linked in the directory that is open. When the launcher opens the journal, it removes what an
+  unfinished save left there. An error that refuses the start because of a wrong kind of file or
+  damaged content there says what a person has to do.
+time: 2026-12-31T08:34:06Z
+custom:
+    Issue: INFRA-8609
