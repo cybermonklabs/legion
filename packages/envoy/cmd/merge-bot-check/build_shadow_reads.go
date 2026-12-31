@@ -28,22 +28,21 @@ import (
 )
 
 // shadowStagings reads Dispatch's stagings of the shadowDays UTC days that end on the day of the
-// read. It keeps the stagings at the --group and --planted commits, and every run of main that a
-// staging of those days lists at a kept staging's base: a staging lists the runs of main it
-// launched after its landing, so the run at a base is listed by the staging that landed it.
-func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) error {
-	r.StagingDays, r.Stagings, r.MainRuns = []string{}, []shadowStaging{}, []shadowMainRun{}
+// read, and keeps the stagings at the --group and --planted commits. It gives every staging that
+// those days list, each once, for the runs of main they list (shadowMainRuns).
+func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) ([]shadowStaging, error) {
+	r.StagingDays, r.Stagings = []string{}, []shadowStaging{}
 	var listed []shadowStaging
 	seen := map[string]bool{}
 	for i := range shadowDays {
 		date := utcDay(r.ReadAt).AddDate(0, 0, -i).Format(time.DateOnly)
 		raw, err := c.dispatchDayRaw(ctx, "staging", r.Repo, date)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rows, g := readStagingRows("Dispatch staging for "+date, raw, func(s shadowStaging) string { return s.ID })
 		if len(g) != 0 {
-			return buildReadError(g)
+			return nil, buildReadError(g)
 		}
 		r.StagingDays = append(r.StagingDays, date)
 		for _, s := range rows {
@@ -53,10 +52,41 @@ func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) er
 			}
 		}
 	}
-	bases := map[string]bool{}
 	for _, s := range listed {
 		if s.SHA == r.Group || s.SHA == r.Planted {
-			bases[s.BaseSHA] = true
+			s.MainRuns = nil
+			r.Stagings = append(r.Stagings, s)
+		}
+	}
+	return listed, nil
+}
+
+// shadowMainRuns reads the runs of main at the base of each kept staging the build service
+// tested. A staging lists the runs of main it launched after its landing, and it ends at or after
+// the merge that made the base, so on or after the day of the base commit's committer date. For
+// each base, the check reads that date from GitHub and Dispatch's stagings that ended on each UTC
+// day from that date's through the read's. It keeps every run of main at a base that those
+// stagings or the listed ones list, each staging once. A read that fails is recorded with its
+// error, and the check reads that base's runs as unread.
+func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, listed []shadowStaging) {
+	r.BaseCommits, r.MainRuns = []shadowBaseCommitRead{}, []shadowMainRun{}
+	listed = slices.Clone(listed)
+	seen, bases := map[string]bool{}, map[string]bool{}
+	for _, s := range listed {
+		seen[s.ID] = true
+	}
+	for _, s := range r.buildStagings() {
+		if bases[s.BaseSHA] {
+			continue
+		}
+		bases[s.BaseSHA] = true
+		read, ended := c.readBaseCommit(ctx, r, s.BaseSHA)
+		r.BaseCommits = append(r.BaseCommits, read)
+		for _, e := range ended {
+			if !seen[e.ID] {
+				seen[e.ID] = true
+				listed = append(listed, e)
+			}
 		}
 	}
 	for _, s := range listed {
@@ -65,12 +95,60 @@ func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) er
 				r.MainRuns = append(r.MainRuns, shadowMainRun{Staging: s.ID, Run: run})
 			}
 		}
-		if s.SHA == r.Group || s.SHA == r.Planted {
-			s.MainRuns = nil
-			r.Stagings = append(r.Stagings, s)
-		}
 	}
-	return nil
+}
+
+// readBaseCommit reads a base commit's committer date from GitHub, then Dispatch's stagings
+// that ended on each UTC day from that date's through the read's. Each staging a day lists must
+// have ended on that day: a list that ignores by=ended is no list of the stagings that ended.
+func (c *apiClient) readBaseCommit(ctx context.Context, r *buildShadowRecord, commit string) (shadowBaseCommitRead, []shadowStaging) {
+	read := shadowBaseCommitRead{Commit: commit, Days: []string{}}
+	var got struct {
+		Commit struct {
+			Committer struct {
+				Date time.Time `json:"date"`
+			} `json:"committer"`
+		} `json:"commit"`
+	}
+	if err := c.get(ctx, "/repos/"+r.Repo+"/commits/"+url.PathEscape(commit), &got); err != nil {
+		read.ReadError = err.Error()
+		return read, nil
+	}
+	if got.Commit.Committer.Date.IsZero() {
+		read.ReadError = "GitHub gives commit " + commit + " no committer date"
+		return read, nil
+	}
+	date := got.Commit.Committer.Date.UTC()
+	read.CommittedAt = &date
+	var ended []shadowStaging
+	for d := utcDay(date); !d.After(utcDay(r.ReadAt)); d = d.AddDate(0, 0, 1) {
+		day := d.Format(time.DateOnly)
+		raw, err := c.dispatchRaw(ctx, "merge-bot/staging", url.Values{"repo": {r.Repo}, "day": {day}, "by": {"ended"}})
+		if err != nil {
+			read.ReadError = err.Error()
+			return read, ended
+		}
+		source := "Dispatch stagings that ended on " + day
+		rows, g := readStagingRows(source, raw, func(s shadowStaging) string { return s.ID })
+		if len(g) != 0 {
+			read.ReadError = buildReadError(g).Error()
+			return read, ended
+		}
+		for _, s := range rows {
+			switch {
+			case s.EndedAt == nil:
+				read.ReadError = fmt.Sprintf("%s list staging %s, which has not ended", source, s.ID)
+			case s.EndedAt.UTC().Format(time.DateOnly) != day:
+				read.ReadError = fmt.Sprintf("%s list staging %s, which ended at %s", source, s.ID, s.EndedAt.UTC().Format(time.RFC3339))
+			default:
+				continue
+			}
+			return read, ended
+		}
+		read.Days = append(read.Days, day)
+		ended = append(ended, rows...)
+	}
+	return read, ended
 }
 
 // shadowGroupDays are the days whose groups hold a staging's group: the day before its start, as
@@ -647,11 +725,6 @@ func (c *apiClient) shadowComments(ctx context.Context, issue string) ([]shadowC
 	return comments, nil
 }
 
-// shadowWordByte is a byte that can be part of a word: a letter, a digit or '_'.
-func shadowWordByte(b byte) bool {
-	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
-}
-
 // shadowNamesMember reports whether body names #number, not the start of a longer number.
 func shadowNamesMember(body string, number int) bool {
 	needle := "#" + strconv.Itoa(number)
@@ -668,7 +741,8 @@ func shadowNamesMember(body string, number int) bool {
 	}
 }
 
-// shadowNamesWord reports whether body holds word as a word of its own.
+// shadowNamesWord reports whether body holds word as a whole label: a label that a space, a quote or
+// a bracket opens, and that the end of the text, a space or punctuation closes.
 func shadowNamesWord(body, word string) bool {
 	for i := 0; word != ""; {
 		k := strings.Index(body[i:], word)
@@ -676,10 +750,29 @@ func shadowNamesWord(body, word string) bool {
 			return false
 		}
 		at, end := i+k, i+k+len(word)
-		if (at == 0 || !shadowWordByte(body[at-1])) && (end == len(body) || !shadowWordByte(body[end])) {
+		if (at == 0 || shadowOpensWord(body[at-1])) && shadowClosesWord(body[end:]) {
 			return true
 		}
 		i = at + 1
+	}
+	return false
+}
+
+// shadowOpensWord is a byte a whole label can follow: an ASCII space or an opening quote or bracket.
+func shadowOpensWord(b byte) bool {
+	return strings.IndexByte(" \t\n\r\f\v([\"'`", b) >= 0
+}
+
+// shadowClosesWord reports whether rest, the text after a label, ends the label: the end of the
+// text, an ASCII space, a closing quote or bracket, a comma, a semicolon, '!' or '?', or a full stop
+// at the end of the text or before a space. Any other byte, such as '-', '/', ':' or a letter,
+// continues the label.
+func shadowClosesWord(rest string) bool {
+	switch {
+	case rest == "" || strings.IndexByte(" \t\n\r\f\v)],;!?\"'`", rest[0]) >= 0:
+		return true
+	case rest[0] == '.':
+		return len(rest) == 1 || strings.IndexByte(" \t\n\r\f\v", rest[1]) >= 0
 	}
 	return false
 }
