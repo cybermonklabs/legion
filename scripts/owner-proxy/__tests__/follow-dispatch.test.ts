@@ -14,6 +14,7 @@ import {
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
+import { listWork } from "../../../skills/owner-proxy/scripts/lib/wake-work.ts";
 
 const askId = "672a6884-ab89-4c56-8b92-190040000001";
 const artifact = "672a6884-ab89-4c56-8b92-190040000002";
@@ -149,8 +150,8 @@ function fixture(
   const posted: { path: string; body: Record<string, unknown>; key: string }[] = [];
   const reads: string[] = [];
   const session = options.session ?? "agent-proxy";
-  const inspect = createDispatchInspector(
-    async (_, path) => {
+  const transport = {
+    async read(_config: ProxyConfig, path: string): Promise<unknown> {
       reads.push(path);
       if (path === `/api/v1/asks/${askId}`)
         return {
@@ -237,36 +238,36 @@ function fixture(
       }
       throw new Error(`Unexpected Dispatch read ${path}`);
     },
-    {
-      session: () => session,
-      checkIdentity: async (session) => {
-        operations.push(["identity", session]);
-        if (options.identityFailure)
-          throw new Error("Dispatch says this credential belongs to the owner");
-        return { judge_session: session, token_id: "" };
-      },
-      post: async (path, body, key) => {
-        operations.push(["post", path, body]);
-        keys.push(key);
-        posted.push({ path, body, key });
-        if (options.onPost) return options.onPost(path, body, key);
-        if (path === `/api/v1/comments/${commentId}/deliveries`)
-          return {
-            status: "created",
-            receipt: {
-              comment_id: commentId,
-              target: "session:agent-asker",
-              attempt: options.nextDeliveryAttempt ?? 2,
-              state: "pending",
-              requested_by: proxyAuthor,
-              ...body,
-            },
-          };
-        return { status: "created", receipt: { ...comment, ...body, author: proxyAuthor } };
-      },
-    }
-  );
-  return { inspect, operations, keys, posted, reads };
+  };
+  const inspect = createDispatchInspector(transport.read, {
+    session: () => session,
+    checkIdentity: async (session) => {
+      operations.push(["identity", session]);
+      if (options.identityFailure)
+        throw new Error("Dispatch says this credential belongs to the owner");
+      return { judge_session: session, token_id: "" };
+    },
+    post: async (path, body, key) => {
+      operations.push(["post", path, body]);
+      keys.push(key);
+      posted.push({ path, body, key });
+      if (options.onPost) return options.onPost(path, body, key);
+      if (path === `/api/v1/comments/${commentId}/deliveries`)
+        return {
+          status: "created",
+          receipt: {
+            comment_id: commentId,
+            target: "session:agent-asker",
+            attempt: options.nextDeliveryAttempt ?? 2,
+            state: "pending",
+            requested_by: proxyAuthor,
+            ...body,
+          },
+        };
+      return { status: "created", receipt: { ...comment, ...body, author: proxyAuthor } };
+    },
+  });
+  return { inspect, operations, keys, posted, read: transport.read, reads };
 }
 
 test("only a post-answer comment by the asker advances a question", async () => {
@@ -597,6 +598,233 @@ test("round four B4 exhausted KEY_IN_FLIGHT keeps the exact operation across ses
   ).resolves.toMatchObject({ state: "pending" });
   expect(second.posted).toEqual(first.posted);
   expect(records.at(-1)?.action_key).toBe(checkpoint.action_key);
+});
+
+test.each([
+  ["changed target", false, false, proxyAuthor, "stalled"],
+  ["changed target with a different writer", false, false, cover, "unknown"],
+  ["stopped", true, false, proxyAuthor, "stalled"],
+  ["off", false, true, proxyAuthor, "unknown"],
+] as const)(
+  "keyed recovery settles a sending claim from its original binding after %s",
+  async (_scenario, stopped, off, author, state) => {
+    const { make, records } = workerFixture();
+    const first = fixture({ onPost: () => ({ status: "in_flight" }) });
+    await followWorker(make(first), "pending");
+    const checkpoint = records.at(-1);
+    const original = first.posted[0];
+    if (!checkpoint || !original) throw new Error("No original keyed send");
+    if (stopped) {
+      records.push({ kind: "proxy", type: "stop", id: "stop", at: checkpoint.at });
+    }
+    const source = fixture({
+      ...(stopped ? {} : { asker: { kind: "user", id: "new-asker@example.org" } }),
+      replies: [{ ...comment, ...original.body, author, deliveries: [] }],
+    });
+    const reported: FollowWrite[] = [];
+    const runtime = {
+      ...make(source, "2026-12-20T17:00:00.000Z"),
+      readDispatch: (path: string) => source.read(config, path),
+      async reportUnknown(write: FollowWrite) {
+        reported.push(write);
+      },
+    };
+    const resumed = off
+      ? {
+          ...runtime,
+          read: async () => ({ ...(await runtime.read()), mode: () => "off" as const }),
+        }
+      : runtime;
+    await expect(followWorker(resumed, checkpoint.id)).resolves.toMatchObject({ state });
+    await expect(followWorker(resumed, checkpoint.id)).resolves.toMatchObject({
+      state: "inactive",
+    });
+    const settled = records.find((entry) => entry.claim_id === checkpoint.id);
+    if (!settled) throw new Error("The recovery did not settle the claim");
+    expect(settled.action_receipt).toEqual(
+      state === "stalled"
+        ? { ref: `${issueRef}/comment/${commentId}`, ...proxyAttribution }
+        : undefined
+    );
+    expect(reported).toEqual(
+      state === "unknown" ? [{ key: original.key, item: askRef, operation: "follow_comment" }] : []
+    );
+    if (off) expect(source.reads).toEqual([]);
+    else if (stopped) expect(source.reads).toEqual([`/api/v1/asks/${askId}`]);
+    else expect(source.reads.at(-1)).toBe(`/api/v1/asks/${askId}`);
+    expect(source.operations).toEqual([]);
+    if (state === "unknown" && !off) {
+      await runtime.append({ ...settled, type: "next_due", follow: settled.next });
+      const next = records.at(-1);
+      if (!next) throw new Error("No follow-up due entry");
+      await followWorker(make(source, "2026-12-20T22:00:00.000Z"), next.id);
+      expect(source.operations).toEqual([]);
+    }
+  }
+);
+
+test.each(["off", "shadow"] as const)(
+  "keyed recovery in wake respects %s source scope",
+  async (mode) => {
+    const { make, records } = workerFixture();
+    const first = fixture({ onPost: () => ({ status: "in_flight" }) });
+    await followWorker(make(first), "pending");
+    const claim = records.at(-1);
+    const original = first.posted[0];
+    if (!claim || !original) throw new Error("No original keyed send");
+    const source = fixture();
+    const now = new Date("2026-12-20T17:00:00.000Z");
+    let sequence = 0;
+    const state = new WakeState({
+      now,
+      records,
+      sources: [
+        {
+          kind: mode === "off" ? "approvals" : "questions",
+          mode: () => "shadow",
+          waiting: async () => ({ ok: true, count: 0, items: [] }),
+          full: async () => ({ ok: true, count: 0, items: [] }),
+        },
+      ],
+      append: async (fields) => ({ ...fields, id: `wake-${++sequence}`, at: now.toISOString() }),
+      report: async () => ({ ownerDelivered: true, pending: [], errors: [] }),
+      alwaysAsk: [],
+    });
+    const { due } = await make(source).read();
+    const eligible = await prepareFollowWork(
+      state,
+      { ...config, due },
+      {
+        inspect: source.inspect,
+        async discoverGitHub() {
+          throw new Error("Unexpected GitHub read");
+        },
+        async probeDeployment() {
+          throw new Error("Unexpected deployment read");
+        },
+      }
+    );
+    const { work } = await listWork(state, eligible);
+    if (mode === "off") {
+      expect(eligible).toEqual(new Set());
+      expect(work).toEqual([]);
+      expect(state.records.find((entry) => entry.claim_id === claim.id)).toMatchObject({
+        state: "unknown",
+      });
+      expect(state.reports).toEqual([
+        expect.objectContaining({
+          type: "unknown_write",
+          key: `unknown_write:follow-through:${original.key}`,
+        }),
+      ]);
+    } else {
+      expect(work).toMatchObject([{ entry_id: claim.id, reason: "overdue" }]);
+      expect(state.records.find((entry) => entry.claim_id === claim.id)).toBeUndefined();
+      expect(state.reports).toEqual([]);
+    }
+    expect(source.reads).toEqual([]);
+    expect(source.operations).toEqual([]);
+  }
+);
+
+test.each([
+  [2, false],
+  [2, true],
+  [3, false],
+] as const)(
+  "keyed recovery of a moved delivery reads the exact next attempt (%s, legacy body %s)",
+  async (attempt, legacy) => {
+    const { make, records } = workerFixture();
+    const first = fixture();
+    await followWorker(make(first), "pending");
+    const due = records.at(-1);
+    const original = first.posted[0];
+    if (!due || !original) throw new Error("The initial comment was not written");
+    const stopped = {
+      ...comment.deliveries[0],
+      delivery: "btw",
+      state: "failed",
+      stopped_at: after,
+    };
+    const reply = { ...comment, ...original.body, author: proxyAuthor, deliveries: [stopped] };
+    const retry = fixture({ replies: [reply], onPost: () => ({ status: "in_flight" }) });
+    await expect(
+      followWorker(make(retry, "2026-12-20T21:00:00.000Z"), due.id)
+    ).resolves.toMatchObject({ state: "pending" });
+    expect(retry.posted).toMatchObject([
+      {
+        path: `/api/v1/comments/${commentId}/deliveries`,
+        body: { target: "session:agent-asker", delivery: "btw" },
+      },
+    ]);
+    const claim = records.at(-1);
+    if (!claim) throw new Error("The retry did not leave a claim");
+    if (legacy) delete claim.action_body;
+    const moved = {
+      ...reply,
+      deliveries: [stopped, { ...stopped, attempt, state: "pending", requested_by: proxyAuthor }],
+    };
+    const source = fixture({ replies: [moved], issueComment: moved, session: "agent-restarted" });
+    await expect(
+      followWorker(
+        {
+          ...make(source, "2026-12-20T22:00:00.000Z"),
+          readDispatch: (path) => source.read(config, path),
+        },
+        claim.id
+      )
+    ).resolves.toMatchObject({ state: attempt === 2 ? "stalled" : "unknown" });
+    expect(source.reads.at(-1)).toBe(`/api/v1/comments/${commentId}`);
+    expect(source.operations).toEqual([]);
+    expect(records.find((entry) => entry.claim_id === claim.id)?.action_receipt).toEqual(
+      attempt === 2
+        ? { ref: `${issueRef}/comment/${commentId}#delivery-attempt-2`, ...proxyAttribution }
+        : undefined
+    );
+  }
+);
+
+test("keyed recovery never replays a legacy claim with a matching key but no saved body", async () => {
+  const { make, records } = workerFixture();
+  const first = fixture({ onPost: () => ({ status: "in_flight" }) });
+  await followWorker(make(first), "pending");
+  const claim = records.at(-1);
+  if (!claim) throw new Error("No original keyed send");
+  delete claim.action_body;
+  const source = fixture();
+  const runtime = {
+    ...make(source, "2026-12-20T17:00:00.000Z"),
+    readDispatch: (path: string) => source.read(config, path),
+  };
+  expect((await runtime.inspect(question, String(claim.mark))).action?.write?.key).toBe(
+    claim.action_key
+  );
+  await expect(followWorker(runtime, claim.id)).resolves.toMatchObject({ state: "unknown" });
+  expect(source.reads.at(-1)).toBe(`/api/v1/asks/${askId}`);
+  expect(source.operations).toEqual([]);
+});
+
+test("keyed recovery settles a definite refusal without an unknown notice", async () => {
+  const { make, records } = workerFixture();
+  const first = fixture({ onPost: () => ({ status: "in_flight" }) });
+  await followWorker(make(first), "pending");
+  const claim = records.at(-1);
+  if (!claim) throw new Error("No original keyed send");
+  const source = fixture({ onPost: () => ({ status: "refused", code: "INVALID_TARGET" }) });
+  const reported: FollowWrite[] = [];
+  const runtime = {
+    ...make(source, "2026-12-20T17:00:00.000Z"),
+    async reportUnknown(write: FollowWrite) {
+      reported.push(write);
+    },
+  };
+  await expect(followWorker(runtime, claim.id)).rejects.toThrow("Dispatch refused");
+  expect(source.posted).toEqual(first.posted);
+  expect(records.findLast((row) => row.type === "followed")).toMatchObject({
+    state: "stalled",
+    action_error: expect.stringContaining("INVALID_TARGET"),
+  });
+  expect(reported).toEqual([]);
 });
 
 test.each([

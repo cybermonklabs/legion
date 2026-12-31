@@ -1,14 +1,17 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { LedgerConflictError } from "../../lib/ledger.ts";
+import { isSendingFollowClaim } from "../../lib/lifecycle-state.ts";
 import type { WakeState } from "../../lib/wake-state.ts";
 import { FOLLOW_CLAIM_WINDOW_MS } from "./claims.ts";
 import { dueFields, recordedProgress } from "./follow-result.ts";
+import { recoverKeyedFollow, unknownFollowWrite } from "./keyed-recovery.ts";
 import {
   currentRevisionEntry,
   followDue,
   followFields,
   followMarker,
   latestDecisionEntries,
+  latestFollowEntries,
   previousDelivery,
 } from "./records.ts";
 import { nextDue } from "./steps.ts";
@@ -18,6 +21,7 @@ import {
   sources,
   unreadable,
 } from "./wake-discovery.ts";
+import { readFollowWrite } from "./write-record.ts";
 
 export { observeDispatchDecision } from "./wake-discovery.ts";
 
@@ -29,6 +33,47 @@ export async function prepareFollowWork(
   await observeGitHubDecisions(state, config, followSources);
   const eligible = new Set<string>();
   const now = state.runtime.now.getTime();
+  for (const claim of latestFollowEntries(state.records)) {
+    if (!isSendingFollowClaim(claim) || now - Date.parse(claim.at) < FOLLOW_CLAIM_WINDOW_MS)
+      continue;
+    const write = readFollowWrite(claim);
+    if (!write) continue;
+    const pending = followDue(claim.follow);
+    const scope = state.runtime.sources.find((source) => source.kind === pending.decision.kind);
+    if (scope && scope.mode(pending.decision.project) !== "off") {
+      eligible.add(claim.id);
+      continue;
+    }
+    const snapshot = {
+      records: state.records,
+      now: state.runtime.now,
+      due: config.due,
+      mode: () => "off" as const,
+    };
+    try {
+      await recoverKeyedFollow(
+        {
+          read: async () => snapshot,
+          append: async (fields, ifLatest) => {
+            try {
+              return await state.append(fields, ifLatest);
+            } catch (error) {
+              if (error instanceof LedgerConflictError) return;
+              throw error;
+            }
+          },
+          reportUnknown: (write) => state.report(unknownFollowWrite(write)),
+        },
+        snapshot,
+        claim,
+        pending,
+        followMarker(pending),
+        write
+      );
+    } catch (error) {
+      await unreadable(state, pending.decision.kind, pending.decision.item, write.key, error);
+    }
+  }
   for (const { decision, latest } of latestDecisionEntries(state.records)) {
     const source = state.runtime.sources.find((scope) => scope.kind === decision.kind);
     if (!source) continue;
@@ -49,6 +94,7 @@ export async function prepareFollowWork(
     )
       continue;
     const sending = entry.type === "follow_claim" && entry.state === "sending";
+    if (sending && readFollowWrite(entry)) continue;
     const key = JSON.stringify([decision.receipt, pending.step]);
     try {
       const observed = await followSources.inspect(

@@ -138,20 +138,26 @@ test("a resumed judge reads a ledger with a follow-through decision before testi
   });
 });
 
-test.each(["terminal row", "ledger report"])(
+test.each(["terminal row", "ledger report", "private journal", "deferred owner notice"])(
   "a restarted wake repairs a committed follow report after the %s",
   async (cut) => {
     await withLedger(async (directory, location) => {
       const args = [
         "-e",
-        `import { reconcileCommittedFollowReports } from ${JSON.stringify(new URL("kinds/follow/command.ts", skill).pathname)};
+        `import { registerFollowCommand } from ${JSON.stringify(new URL("kinds/follow/command.ts", skill).pathname)};
          import { newEntry } from ${JSON.stringify(new URL("lib/entry.ts", skill).pathname)};
          import { openLedger } from ${JSON.stringify(new URL("lib/ledger.ts", skill).pathname)};
-         import { runReportPath } from ${JSON.stringify(new URL("lib/run-report-file.ts", skill).pathname)};
+         import { appendActRunReport, runReportPath } from ${JSON.stringify(new URL("lib/run-report-file.ts", skill).pathname)};
+         import { registeredOverdueWork } from ${JSON.stringify(new URL("lib/wake-hooks.ts", skill).pathname)};
+         import { retryWakeReports } from ${JSON.stringify(new URL("lib/wake-reports.ts", skill).pathname)};
+         import { WakeState } from ${JSON.stringify(new URL("lib/wake-state.ts", skill).pathname)};
          const session = ${JSON.stringify(session)};
          process.env.OMP_SESSION_ID = session;
          const ledger = openLedger(${JSON.stringify(location)});
-         const config = { ledger: ${JSON.stringify(location)}, path: ${JSON.stringify(join(directory, "proxy.yaml"))} };
+         const config = {
+           ledger: ${JSON.stringify(location)}, path: ${JSON.stringify(join(directory, "proxy.yaml"))},
+           due: { answer: 3600000 },
+         };
          const observation = (await ledger.readDays()).find((row) => row.type === "decision_observed");
          const decision = observation.decision;
          const actionKey = "owner-proxy:" + "a".repeat(64);
@@ -167,21 +173,53 @@ test.each(["terminal row", "ledger report"])(
            follow: { decision, step: "asker_action", since: decision.at, due: decision.at, stalls: 0 },
            action_key: actionKey, action_item: decision.item, action_operation: "follow_comment",
          }));
-         if (${cut === "ledger report"}) await ledger.append(newEntry(report));
+         if (${cut !== "terminal row"}) {
+           const saved = await ledger.append(newEntry(report));
+           if (${cut === "private journal"}) {
+             await appendActRunReport(failureKey, { ...saved, type: report.failure_type });
+           }
+         }
          const before = (await ledger.readDays()).find((row) => row.type === "report");
-         for (let pass = 0; pass < 2; pass++) {
-           await reconcileCommittedFollowReports(await ledger.readDays(), config);
+         const notices = [];
+         registerFollowCommand();
+         for (let pass = 0; pass < 3; pass++) {
+           const state = new WakeState({
+             now: new Date(decision.at), records: await ledger.readDays(), sources: [],
+             alwaysAsk: [],
+             append: (fields, ifLatest) => ledger.append(newEntry({ ...fields, session, actor: session }), { ifLatest }),
+             report: async (failure, previous) => {
+               if (${cut === "deferred owner notice"} && !previous) {
+                 return { ownerDelivered: false, pending: ["owner"], errors: [] };
+               }
+               notices.push(failure);
+               return { ownerDelivered: true, pending: [], errors: [] };
+             },
+           });
+           await retryWakeReports(state);
+           await registeredOverdueWork(config)(state);
          }
          const reports = (await ledger.readDays()).filter((row) => row.type === "report");
          const journal = (await Bun.file(runReportPath()).text()).trim().split("\\n").map(JSON.parse);
-         console.log(JSON.stringify({ reports, journal, before }));`,
+         console.log(JSON.stringify({ reports, journal, before, notices }));`,
       ];
       const result = await invoke(args, directory);
       expect(result.code, result.stderr).toBe(0);
-      const { reports, journal, before } = JSON.parse(result.stdout);
-      expect(reports).toHaveLength(1);
+      const { reports, journal, before, notices } = JSON.parse(result.stdout);
+      expect(notices).toEqual([
+        expect.objectContaining({
+          type: "unknown_write",
+          item,
+          key: `unknown_write:follow-through:owner-proxy:${"a".repeat(64)}`,
+        }),
+      ]);
+      expect(reports).toHaveLength(cut === "deferred owner notice" ? 3 : 2);
+      expect(
+        reports.findLast((row: { failure_type: string }) => row.failure_type === "unknown_write")
+      ).toMatchObject({ owner_delivered: true, delivery_pending: [] });
       expect(journal).toHaveLength(1);
-      const report = reports[0];
+      const report = reports.find(
+        (row: { failure_type: string }) => row.failure_type === "dispatch_committed_unattributed"
+      );
       expect(report).toMatchObject({
         type: "report",
         kind: "proxy",
@@ -198,7 +236,7 @@ test.each(["terminal row", "ledger report"])(
         type: "dispatch_committed_unattributed",
         key: report.failure_key,
       });
-      if (cut === "ledger report") expect(report.at).toBe(before.at);
+      if (cut !== "terminal row") expect(report.at).toBe(before.at);
     });
   }
 );
@@ -267,8 +305,10 @@ test("a damaged committed-write journal does not stop the follow wake", async ()
     );
     expect(result.code, result.stderr).toBe(0);
     const { reports, due } = JSON.parse(result.stdout);
-    expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({ type: "follow_report_recovery_failed" });
+    expect(reports).toMatchObject([
+      { type: "follow_report_recovery_failed" },
+      { type: "unknown_write", item },
+    ]);
     expect(due).toHaveLength(1);
     expect(due[0]).toMatchObject({ item: item.replace("EXAMPLE-42", "EXAMPLE-43") });
   });

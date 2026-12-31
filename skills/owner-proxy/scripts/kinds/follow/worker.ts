@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { asObject } from "../../lib/json.ts";
 import {
   activeEntry,
   cancelSending,
@@ -7,7 +9,8 @@ import {
   finishClaim,
   selectFollowAction,
 } from "./claims.ts";
-import { dueFields, recordedProgress, recoverUnkeyedFollow } from "./follow-result.ts";
+import { recordedProgress, recordFollowStall, recoverUnkeyedFollow } from "./follow-result.ts";
+import { followWriters, recoverKeyedFollow } from "./keyed-recovery.ts";
 import {
   type FollowRecord,
   followDue,
@@ -15,9 +18,8 @@ import {
   followMarker,
   previousDelivery,
 } from "./records.ts";
-import { followDeadline } from "./steps.ts";
-import type { FollowActionResult, FollowDue, FollowWrite } from "./types.ts";
-import { followWriteFields, readFollowAttribution, readFollowWrite } from "./write-record.ts";
+import type { FollowActionResult, FollowDue, FollowInspection, FollowWrite } from "./types.ts";
+import { followWriteFields, readFollowWrite } from "./write-record.ts";
 
 export type { FollowRuntime } from "./claims.ts";
 export { dueFields, recordedProgress } from "./follow-result.ts";
@@ -29,16 +31,52 @@ async function actOnClaim(
   mark: string,
   replay?: FollowWrite
 ) {
+  const recover = async (entry: FollowRecord, observed?: FollowInspection) => {
+    if (!replay) return { state: "inactive" };
+    const result = await recoverKeyedFollow(
+      runtime,
+      await runtime.read(),
+      entry,
+      pending,
+      mark,
+      replay,
+      observed
+    );
+    if (result.entry && observed?.readFailure)
+      await runtime.reportReadFailure?.(pending, observed.readFailure.error);
+    return result;
+  };
+  const inspect = async (): Promise<FollowInspection> => {
+    try {
+      return await runtime.inspect(pending, mark);
+    } catch (error) {
+      if (!replay) throw error;
+      return { readFailure: { error } };
+    }
+  };
   let current = await runtime.read();
-  if (!activeEntry(current, claim.id, pending)) return { state: "inactive" };
-  let observed = await runtime.inspect(pending, mark);
-  if (observed.outOfScope) return { state: "inactive" };
-  if (observed.readFailure) await runtime.reportReadFailure?.(pending, observed.readFailure.error);
+  if (!activeEntry(current, claim.id, pending)) return recover(claim);
+  let observed = await inspect();
+  if (observed.outOfScope) return recover(claim);
+  if (observed.readFailure && !replay)
+    await runtime.reportReadFailure?.(pending, observed.readFailure.error);
   current = await runtime.read();
   const active = activeEntry(current, claim.id, pending);
-  if (!active) return { state: "inactive" };
+  if (!active) return recover(claim, observed);
   const recordedDelivery = previousDelivery(current.records, pending);
   const action = selectFollowAction(current.records, pending, observed, undefined, replay);
+  const requestBody = replay ? (asObject(claim.action_body) ?? undefined) : undefined;
+  if (
+    replay &&
+    (!action ||
+      !requestBody ||
+      !isDeepStrictEqual(requestBody, action.write?.body) ||
+      observed.progress ||
+      observed.readFailure ||
+      observed.delivered ||
+      recordedDelivery)
+  )
+    return recover(claim, observed);
   let closingClaim = claim.id;
   let receipt: FollowActionResult;
   let actionError: string | undefined;
@@ -62,22 +100,24 @@ async function actOnClaim(
         action_target: action.target,
         ...(action.retrySource && { action_comment: action.retrySource.comment }),
         ...(action.retryOf && { action_retry_of: action.retryOf }),
-        ...(write && { ...followWriteFields(write), action_writer: writer }),
+        ...(write && {
+          ...followWriteFields(write),
+          action_writer: writer,
+          action_body: requestBody ?? write.body,
+        }),
       },
       active.latest
     );
     if (!leaving) return { state: "inactive" };
     closingClaim = leaving.id;
     if (!activeEntry(await runtime.read(), leaving.id, pending)) {
-      return replay
-        ? { state: "pending", entry: leaving.id }
-        : cancelSending(runtime, pending, leaving.id, active.mode);
+      return replay ? recover(leaving) : cancelSending(runtime, pending, leaving.id, active.mode);
     }
     const beforeWrite = async () => {
       const latest = await runtime.read();
       if (!activeEntry(latest, leaving.id, pending)) return false;
-      observed = await runtime.inspect(pending, mark);
-      if (observed.readFailure)
+      observed = await inspect();
+      if (observed.readFailure && !replay)
         await runtime.reportReadFailure?.(pending, observed.readFailure.error);
       if (observed.outOfScope || observed.progress || observed.delivered || observed.readFailure)
         return false;
@@ -87,18 +127,13 @@ async function actOnClaim(
         eligible.target === action.target &&
         eligible.retryOf === action.retryOf &&
         eligible.write?.key === write?.key &&
+        isDeepStrictEqual(eligible.write?.body, write?.body) &&
         !!activeEntry(await runtime.read(), leaving.id, pending)
       );
     };
-    const writers = writer && [
-      writer,
-      ...current.records.flatMap((row) => {
-        const prior = row.action_key === write?.key && readFollowAttribution(row.action_writer);
-        return prior ? [prior] : [];
-      }),
-    ];
+    const writers = writer && write && [writer, ...followWriters(current.records, write)];
     try {
-      receipt = await action.send(mark, beforeWrite, writers);
+      receipt = await action.send(mark, beforeWrite, writers, requestBody);
     } catch (error) {
       actionError = error instanceof Error ? error.message : String(error);
     }
@@ -114,13 +149,10 @@ async function actOnClaim(
     }
     if (typeof receipt === "object" && receipt.state === "committed_unattributed")
       committedWrite = write;
+    if (!actionError && receipt === undefined && replay) return recover(leaving, observed);
     if (!actionError && receipt === undefined && !observed.progress && !observed.delivered) {
-      return replay
-        ? { state: "pending", entry: leaving.id }
-        : cancelSending(runtime, pending, leaving.id, active.mode);
+      return cancelSending(runtime, pending, leaving.id, active.mode);
     }
-  } else if (replay && !observed.progress && !observed.delivered && !recordedDelivery) {
-    return { state: "pending", entry: claim.id };
   }
   if (observed.progress) {
     const progress = recordedProgress(pending, observed.progress, active.mode);
@@ -128,41 +160,16 @@ async function actOnClaim(
     return { state: completed ? "advanced" : "inactive", entry: completed?.id };
   }
 
-  const next = {
-    ...pending,
-    stalls: pending.stalls + 1,
-    due: followDeadline(pending.step, current.now.toISOString(), current.due),
-  };
-  const delivery = observed.delivered ?? recordedDelivery;
-  const actionReceipt =
-    typeof receipt === "object" && receipt.state === "confirmed"
-      ? receipt.receipt
-      : typeof receipt === "string"
-        ? receipt
-        : undefined;
-  const state = committedWrite ? "committed_unattributed" : "stalled";
-  const followed = await finishClaim(runtime, pending, closingClaim, {
-    ...followFields(pending, active.mode),
-    type: "followed",
-    state,
-    stalls: next.stalls,
-    next,
-    cause: observed.cause ?? { reason: "unresolved", evidence: pending.decision.item },
-    ...(committedWrite && followWriteFields(committedWrite)),
-    ...(delivery && { delivery }),
-    ...(actionReceipt && { action_receipt: actionReceipt }),
-    ...(actionError && { action_error: actionError }),
+  const result = await recordFollowStall(runtime, pending, closingClaim, active.mode, current, {
+    observed,
+    delivery: observed.delivered ?? recordedDelivery,
+    receipt,
+    actionError,
+    committedWrite,
   });
-  if (followed) {
-    if (committedWrite) {
-      const { key, item, operation } = committedWrite;
-      await runtime.reportCommitted?.({ key: `follow-through:${key}`, item, operation });
-    }
-    await runtime.append(dueFields(next, active.mode), followed.id);
-  }
   if (actionError)
     throw new Error(`Follow-through operation has no confirmed response: ${actionError}`);
-  return { state: followed ? state : "inactive", entry: followed?.id };
+  return result;
 }
 
 async function resumeFollow(

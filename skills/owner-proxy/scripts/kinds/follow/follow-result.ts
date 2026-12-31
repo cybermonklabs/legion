@@ -6,8 +6,15 @@ import {
   provenUnsentReceipt,
 } from "./claims.ts";
 import { type FollowRecord, followFields, followMarker } from "./records.ts";
-import { progressFields } from "./steps.ts";
-import type { FollowDue, FollowInspection, FollowWitness } from "./types.ts";
+import { followDeadline, progressFields } from "./steps.ts";
+import type {
+  FollowActionResult,
+  FollowDue,
+  FollowInspection,
+  FollowWitness,
+  FollowWrite,
+} from "./types.ts";
+import { followWriteFields } from "./write-record.ts";
 
 export function recordedProgress(
   pending: FollowDue,
@@ -30,6 +37,64 @@ export function dueFields(pending: FollowDue, mode: "shadow" | "decide") {
     due: pending.due,
     ...(pending.decision_window_ms && { decision_window_ms: pending.decision_window_ms }),
   };
+}
+
+export async function recordFollowStall(
+  runtime: FollowRuntime,
+  pending: FollowDue,
+  claim: string,
+  mode: "shadow" | "decide",
+  { now, due }: Pick<FollowSnapshot, "now" | "due">,
+  {
+    observed,
+    delivery,
+    receipt,
+    actionError,
+    committedWrite,
+  }: {
+    observed: FollowInspection;
+    delivery: FollowInspection["delivered"];
+    receipt: FollowActionResult;
+    actionError: string | undefined;
+    committedWrite: FollowWrite | undefined;
+  }
+) {
+  const next = {
+    ...pending,
+    stalls: pending.stalls + 1,
+    due: followDeadline(pending.step, now.toISOString(), due),
+  };
+  const actionReceipt =
+    typeof receipt === "object" && receipt.state === "confirmed"
+      ? receipt.receipt
+      : typeof receipt === "string"
+        ? receipt
+        : undefined;
+  const state = committedWrite ? "committed_unattributed" : "stalled";
+  const followed = await finishClaim(runtime, pending, claim, {
+    ...followFields(pending, mode),
+    type: "followed",
+    state,
+    stalls: next.stalls,
+    next,
+    cause: observed.cause ?? { reason: "unresolved", evidence: pending.decision.item },
+    ...(committedWrite && followWriteFields(committedWrite)),
+    ...(delivery && { delivery }),
+    ...(actionReceipt && { action_receipt: actionReceipt }),
+    ...(actionError && { action_error: actionError }),
+  });
+  if (followed) {
+    await runtime.append(dueFields(next, mode), followed.id);
+    if (committedWrite) {
+      const { key, item, operation } = committedWrite;
+      try {
+        await runtime.reportCommitted?.({ key: `follow-through:${key}`, item, operation });
+      } finally {
+        await runtime.reportUnknown?.({ key, item, operation });
+      }
+    }
+  }
+  return { state: followed ? state : "inactive", entry: followed?.id };
 }
 
 export async function recoverUnkeyedFollow(

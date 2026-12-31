@@ -87,11 +87,15 @@ export interface FollowAction {
   target: string;
   retryOf?: string;
   retrySource?: { comment: string; attribution?: FollowAttribution };
-  write?: FollowWrite & { identify(): Promise<FollowAttribution> };
+  write?: FollowWrite & {
+    body: Record<string, unknown>;
+    identify(): Promise<FollowAttribution>;
+  };
   send(
     mark: string,
     beforeWrite?: () => Promise<boolean>,
-    writers?: readonly FollowAttribution[]
+    writers?: readonly FollowAttribution[],
+    requestBody?: Record<string, unknown>
   ): Promise<FollowActionResult>;
 }
 

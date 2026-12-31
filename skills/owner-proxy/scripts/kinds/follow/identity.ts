@@ -40,5 +40,7 @@ export function sameAttribution(
   a: FollowAttribution | undefined,
   b: FollowAttribution | undefined
 ): boolean {
-  return !!a && !!b && a.judge_session === b.judge_session && a.token_id === "" && b.token_id === "";
+  return (
+    !!a && !!b && a.judge_session === b.judge_session && a.token_id === "" && b.token_id === ""
+  );
 }

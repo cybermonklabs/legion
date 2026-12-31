@@ -1,4 +1,5 @@
 import { object, text } from "../dispatch/shape.ts";
+import { sessionDelivery } from "./dispatch-attempt.ts";
 import { type DispatchScope, type ReadPath, timeOf } from "./dispatch-source.ts";
 import { sameAttribution, sourceAttribution } from "./identity.ts";
 import type { FollowActionReceipt, FollowAttribution, FollowDue } from "./types.ts";
@@ -87,7 +88,7 @@ interface RetryBinding {
   ref: string;
   target: string;
   attempt: number;
-  mode: string;
+  mode?: string;
   mark: string;
 }
 
@@ -99,12 +100,13 @@ export async function confirmFollowDelivery(
 ): Promise<FollowActionReceipt | undefined> {
   const { scope, id, ref, target, attempt, mode, mark } = binding;
   const returned = object(response);
-  const attemptNumber = (receipt: Record<string, unknown> | undefined) => {
+  const attemptNumber = (receipt: Record<string, unknown> | undefined, delivery = mode) => {
     const number = receipt?.attempt;
     if (
       receipt?.comment_id === id &&
       receipt.target === target &&
-      receipt.delivery === mode &&
+      delivery !== undefined &&
+      receipt.delivery === delivery &&
       typeof number === "number" &&
       Number.isSafeInteger(number) &&
       number === attempt + 1
@@ -129,10 +131,20 @@ export async function confirmFollowDelivery(
     !Array.isArray(comment.deliveries)
   )
     return;
+  const delivery =
+    mode ??
+    sessionDelivery(
+      {
+        ...comment,
+        deliveries: comment.deliveries.filter((value) => object(value)?.attempt === attempt),
+      },
+      target,
+      "comment"
+    )?.retryMode;
   let match: FollowActionReceipt | undefined;
   for (const value of comment.deliveries) {
     const receipt = object(value);
-    const number = attemptNumber(receipt);
+    const number = attemptNumber(receipt, delivery);
     if (number === undefined || (returnedNumber !== undefined && number !== returnedNumber))
       continue;
     const requester = sourceAttribution(receipt?.requested_by);

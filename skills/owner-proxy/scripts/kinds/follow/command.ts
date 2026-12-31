@@ -1,21 +1,34 @@
 import { parseArgs } from "node:util";
 import { registerCommand } from "../../lib/cli.ts";
-import { effectiveMode, loadConfig, type ProxyConfig } from "../../lib/config.ts";
+import { effectiveMode, loadConfig } from "../../lib/config.ts";
 import { recordDispatchCommittedUnattributed } from "../../lib/dispatch-committed-unattributed.ts";
 import { newEntry } from "../../lib/entry.ts";
 import { type ProxyFailure, proxySession, report } from "../../lib/failure-report.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
-import { actRunReportKeys, appendActRunReport } from "../../lib/run-report-file.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
+import { readAsDispatchOwner } from "../dispatch/transport.ts";
+import { reconcileCommittedFollowReports } from "./committed-reports.ts";
 import { requireDispatchSession } from "./identity.ts";
 import { inspectFollow } from "./inspect.ts";
-import type { FollowRecord } from "./records.ts";
-import type { FollowWrite } from "./types.ts";
+import { unknownFollowWrite } from "./keyed-recovery.ts";
+import { type FollowRecord, followDue } from "./records.ts";
 import { observeDispatchDecision, prepareFollowWork } from "./wake.ts";
 import { followReadFailure } from "./wake-discovery.ts";
 import { followWorker } from "./worker.ts";
 import { readFollowWrite } from "./write-record.ts";
+
+function hasFollowNotice(records: readonly FollowRecord[], key: string) {
+  return records.some(
+    (row) =>
+      row.type === "report" &&
+      (row.failure_key === key ||
+        row.key === key ||
+        (row.attempted_key === key &&
+          Array.isArray(row.delivery_pending) &&
+          row.delivery_pending.length > 0))
+  );
+}
 
 async function followCommand(args: string[], configPath?: string) {
   const { values } = parseArgs({ args, options: { entry: { type: "string" } } });
@@ -34,12 +47,12 @@ async function followCommand(args: string[], configPath?: string) {
 
   async function reportOnce(failure: Omit<ProxyFailure, "at" | "session"> & { key: string }) {
     const { current, records } = await readCurrent();
-    if (records.some((row) => row.type === "report" && row.failure_key === failure.key)) return;
+    if (hasFollowNotice(records, failure.key)) return;
     if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
     await report(current, { ...failure, at: new Date().toISOString(), session });
   }
 
-  let reportingCommittedWrite = false;
+  let reportingWrite = false;
   try {
     return await followWorker(
       {
@@ -58,18 +71,22 @@ async function followCommand(args: string[], configPath?: string) {
             effectiveMode(current, records, pending.decision.kind, project)
           );
         },
+        async readDispatch(path) {
+          const { current, records } = await readCurrent();
+          const entry = records.find((row) => row.id === id);
+          if (!entry?.follow) return;
+          const { decision } = followDue(entry.follow);
+          if (effectiveMode(current, records, decision.kind, decision.project) === "off") return;
+          return readAsDispatchOwner(current, path);
+        },
         async reportCommitted(write) {
-          reportingCommittedWrite = true;
+          reportingWrite = true;
           if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
           await recordDispatchCommittedUnattributed(ledger, { ...write, session });
         },
-        reportUnknown({ item, key }) {
-          return reportOnce({
-            type: "unknown_write",
-            key: `unknown_write:follow-through:${key}`,
-            item,
-            message: `The Dispatch follow-through write for ${item} has no confirmed transport outcome.`,
-          });
+        reportUnknown(write) {
+          reportingWrite = true;
+          return reportOnce(unknownFollowWrite(write));
         },
         reportReadFailure({ decision, step }, error) {
           return reportOnce(
@@ -97,7 +114,7 @@ async function followCommand(args: string[], configPath?: string) {
       id
     );
   } catch (error) {
-    if (reportingCommittedWrite) throw error;
+    if (reportingWrite) throw error;
     const records = await ledger.readDays();
     const entry = records.find(
       (row) => row.id === id && (row.type === "next_due" || row.type === "follow_claim")
@@ -124,44 +141,6 @@ async function followCommand(args: string[], configPath?: string) {
   }
 }
 
-export async function reconcileCommittedFollowReports(
-  records: readonly FollowRecord[],
-  config: ProxyConfig,
-  onFailure?: (key: string, error: unknown) => Promise<void>
-) {
-  const pending = new Map<string, FollowWrite>();
-  for (const entry of records) {
-    if (entry.type !== "followed" || entry.state !== "committed_unattributed") continue;
-    const write = readFollowWrite(entry);
-    if (write) pending.set(`follow-through:${write.key}`, write);
-  }
-  if (pending.size === 0) return;
-  const type = "dispatch_committed_unattributed";
-  const journaled = await actRunReportKeys(type);
-  const reports = new Map(
-    records
-      .filter((row) => row.type === "report" && row.failure_type === type)
-      .map((row) => [row.failure_key, row] as const)
-  );
-  for (const [key, write] of pending) {
-    if (journaled.has(key)) continue;
-    try {
-      const report = reports.get(key);
-      if (report) {
-        await appendActRunReport(key, { ...report, type });
-      } else {
-        const location = requireCurrentLedger(config);
-        const session = proxySession();
-        if (location.startsWith("dispatch://")) await requireDispatchSession(session);
-        await recordDispatchCommittedUnattributed(openLedger(location), { ...write, key, session });
-      }
-    } catch (error) {
-      if (!onFailure) throw error;
-      await onFailure(key, error);
-    }
-  }
-}
-
 export function registerFollowCommand() {
   registerDispatchDecisionObserver(observeDispatchDecision);
   registerOverdueWork(async (state, config) => {
@@ -175,6 +154,22 @@ export function registerFollowCommand() {
       await reconcileCommittedFollowReports(state.records, config, unreadable);
     } catch (error) {
       await unreadable("journal", error);
+    }
+    for (const entry of state.records) {
+      if (
+        entry.type !== "followed" ||
+        (entry.state !== "committed_unattributed" && entry.action_outcome !== "unknown")
+      )
+        continue;
+      const write = readFollowWrite(entry);
+      if (!write) continue;
+      const failure = unknownFollowWrite(write);
+      if (hasFollowNotice(state.records, failure.key)) continue;
+      try {
+        await state.report(failure);
+      } catch (error) {
+        await unreadable(failure.key, error);
+      }
     }
     return prepareFollowWork(state, config);
   });

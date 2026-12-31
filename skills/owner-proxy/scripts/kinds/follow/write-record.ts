@@ -4,11 +4,7 @@ import type { FollowActionReceipt, FollowAttribution, FollowWrite } from "./type
 
 export function readFollowAttribution(value: unknown): FollowAttribution | undefined {
   const row = asObject(value);
-  if (
-    typeof row?.judge_session === "string" &&
-    row.judge_session.trim() &&
-    row.token_id === ""
-  )
+  if (typeof row?.judge_session === "string" && row.judge_session.trim() && row.token_id === "")
     return { judge_session: row.judge_session, token_id: row.token_id };
 }
 

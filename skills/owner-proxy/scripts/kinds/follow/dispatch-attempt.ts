@@ -5,7 +5,9 @@ export function sessionDelivery(post: DispatchRow, target: string, kind: "commen
   const { deliveries } = post;
   if (deliveries === null) return undefined;
   if (!Array.isArray(deliveries)) throw new Error("Dispatch returned unreadable delivery attempts");
-  let latest: { number: number; state: string; retryMode?: string; requester?: unknown } | undefined;
+  let latest:
+    | { number: number; state: string; retryMode?: string; requester?: unknown }
+    | undefined;
   let uncertain = false;
   for (const value of deliveries) {
     const receipt = row(value, "delivery attempt");
@@ -29,7 +31,13 @@ export function sessionDelivery(post: DispatchRow, target: string, kind: "commen
       (state === "sent" || (kind === "message" && receipt.accepted_at != null)) &&
       (post.edited_at == null || timeOf(post.edited_at) <= timeOf(receipt.created_at))
     )
-      return { number: attempt, state: "sent", unsent: false, retryMode: undefined, requester: undefined };
+      return {
+        number: attempt,
+        state: "sent",
+        unsent: false,
+        retryMode: undefined,
+        requester: undefined,
+      };
     const mode = text(receipt.delivery);
     const unsent =
       state === "failed" &&

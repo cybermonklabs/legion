@@ -152,7 +152,7 @@ export function followFields(pending: FollowDue, mode: "shadow" | "decide") {
   return { ...decisionFields(pending.decision, mode), follow: pending };
 }
 
-export function latestDecisionEntries(records: readonly FollowRecord[]) {
+function decisionAndFollowEntries(records: readonly FollowRecord[]) {
   const decisions = new Map<string, FollowDecision>();
   const latest = new Map<string, FollowRecord>();
   for (const entry of records) {
@@ -167,6 +167,15 @@ export function latestDecisionEntries(records: readonly FollowRecord[]) {
       latest.set(decision.receipt, entry);
     }
   }
+  return { decisions, latest };
+}
+
+export function latestFollowEntries(records: readonly FollowRecord[]) {
+  return decisionAndFollowEntries(records).latest.values();
+}
+
+export function latestDecisionEntries(records: readonly FollowRecord[]) {
+  const { decisions, latest } = decisionAndFollowEntries(records);
   return [...decisions.values()].map((decision) => ({
     decision,
     latest: latest.get(decision.receipt),

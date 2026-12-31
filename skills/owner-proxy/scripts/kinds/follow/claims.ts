@@ -1,5 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { lifecycleState } from "../../lib/lifecycle-state.ts";
+import type { ReadPath } from "./dispatch-source.ts";
 import { sameAttribution } from "./identity.ts";
 import {
   currentRevisionEntry,
@@ -29,6 +30,7 @@ export interface FollowSnapshot {
 export interface FollowRuntime {
   read(): Promise<FollowSnapshot>;
   inspect(due: FollowDue, mark: string): Promise<FollowInspection>;
+  readDispatch?: ReadPath;
   append(
     fields: { kind: string; type: string; [key: string]: unknown },
     ifLatest?: string
@@ -58,7 +60,7 @@ export function claimHead(records: readonly FollowRecord[], pending: FollowDue, 
 }
 
 export async function finishClaim(
-  runtime: FollowRuntime,
+  runtime: Pick<FollowRuntime, "read" | "append">,
   pending: FollowDue,
   id: string,
   fields: Parameters<FollowRuntime["append"]>[0]
@@ -113,6 +115,16 @@ function canSendFollowAction(
   pending: FollowDue,
   action: FollowAction
 ) {
+  if (
+    action.write &&
+    records.some((entry) => {
+      if (entry.type !== "followed" || entry.action_outcome !== "unknown" || !entry.follow)
+        return false;
+      const prior = followDue(entry.follow);
+      return prior.decision.receipt === pending.decision.receipt && prior.step === pending.step;
+    })
+  )
+    return false;
   const cancelled = new Set(
     records.flatMap((entry) =>
       entry.type === "followed" && typeof entry.cancelled_claim === "string"

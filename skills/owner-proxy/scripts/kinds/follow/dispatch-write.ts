@@ -81,12 +81,12 @@ export function dispatchAction(
       retryOf: deliveryAttemptRef(retry.ref, retry.attempt),
       retrySource: { comment: retry.ref, attribution: retry.attribution },
     }),
-    write: { ...write, identify },
-    async send(sendMark, beforeWrite, recordedWriters) {
+    write: { ...write, body, identify },
+    async send(sendMark, beforeWrite, recordedWriters, requestBody = body) {
       if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
       const writers = recordedWriters ?? [await identify()];
       if (beforeWrite && !(await beforeWrite())) return;
-      const outcome = object(await notification.post(path, body, key));
+      const outcome = object(await notification.post(path, requestBody, key));
       if (outcome?.status === "refused")
         throw new Error(`Dispatch refused the follow-through write (${String(outcome.code)})`);
       if (outcome?.status === "in_flight") return { state: "pending" };
@@ -102,7 +102,7 @@ export function dispatchAction(
         : confirmFollowComment(
             read,
             due,
-            { scope, since: due.since, target, body: body.body ?? "" },
+            { scope, since: due.since, target, body: String(requestBody.body) },
             writers,
             response
           )
