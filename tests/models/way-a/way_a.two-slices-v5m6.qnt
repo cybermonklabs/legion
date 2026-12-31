@@ -452,11 +452,11 @@ module wayATwoSlices {
 }
 
 module twoForm3 {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoForm4 {
-  import wayATwoSlices(N = 4, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 4, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 
@@ -469,101 +469,101 @@ module twoSpare60 {
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoAsk71 {
-  import wayATwoSlices(N = 3, ASK = 71, SPARE = 46, BACK = 120, CAP = 6, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 71, SPARE = 40, BACK = 120, CAP = 6, FAULT = "none", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoOwnPlace {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "own-place", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "own-place", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoByEndedMail {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "by-ended-mail", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "by-ended-mail", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoStartEndsSum {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "start-ends-sum", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "start-ends-sum", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoPlaceBeforeGaps {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "place-before-gaps", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "place-before-gaps", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoOldMailOnly {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "old-mail-only", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "old-mail-only", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoNewMailSparesLook {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "new-mail-spares-look",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "new-mail-spares-look",
     DATES = false, SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoTakeoverWritesUnchecked {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "takeover-writes-unchecked",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "takeover-writes-unchecked",
     DATES = false, SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoOldMailFree {
-  import wayATwoSlices(N = 4, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "old-mail-free", DATES = false,
+  import wayATwoSlices(N = 4, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "old-mail-free", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoYoungLook {
-  import wayATwoSlices(N = 4, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "young-look", DATES = false,
+  import wayATwoSlices(N = 4, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "young-look", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoSleep {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
     SLEEP = "may-write", LONG = false, STRETCH = false).*
 }
 module twoSleepReadsFirst {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
     SLEEP = "reads-first", LONG = false, STRETCH = false).*
 }
 
 module twoSince95 {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 95, CAP = 2, FAULT = "none", DATES = true, SLEEP = "none",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 95, CAP = 2, FAULT = "none", DATES = true, SLEEP = "none",
     LONG = false, STRETCH = false).*
 }
 module twoSince96 {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 96, CAP = 2, FAULT = "none", DATES = true, SLEEP = "none",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 96, CAP = 2, FAULT = "none", DATES = true, SLEEP = "none",
     LONG = false, STRETCH = false).*
 }
 module twoReached {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 6, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 6, FAULT = "none", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoLaterGapSpares {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "later-gap-spares", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "later-gap-spares", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoRefusedGapForgotten {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "refused-gap-forgotten",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "refused-gap-forgotten",
     DATES = false, SLEEP = "none", LONG = false, STRETCH = false).*
 }
 module twoSinceOfOneCause {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "since-of-one-cause", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "since-of-one-cause", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = false).*
 }
 
 module twoDebtLives {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "none", DATES = true, SLEEP = "none",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "none", DATES = true, SLEEP = "none",
     LONG = true, STRETCH = false).*
 }
 module twoRewriteDropsOwedGap {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "rewrite-drops-owed-gap",
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "rewrite-drops-owed-gap",
     DATES = false, SLEEP = "none", LONG = true, STRETCH = false).*
 }
 module twoLaterGapEndsDebt {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "later-gap-ends-debt", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "later-gap-ends-debt", DATES = false,
     SLEEP = "none", LONG = true, STRETCH = false).*
 }
 module twoSecondRefusalWins {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "second-refusal-wins", DATES = true,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "second-refusal-wins", DATES = true,
     SLEEP = "none", LONG = true, STRETCH = false).*
 }
 
 module twoFromStart {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "none", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = true).*
 }
 module twoLookBeforeSum {
-  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "look-before-sum", DATES = false,
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 40, BACK = 120, CAP = 2, FAULT = "look-before-sum", DATES = false,
     SLEEP = "none", LONG = false, STRETCH = true).*
 }
