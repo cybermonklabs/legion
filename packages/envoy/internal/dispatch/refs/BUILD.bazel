@@ -94,6 +94,7 @@ go_library(
         "version_texts.go",
         "visibility.go",
         "window_membership_repair.go",
+        "words_revision.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
     visibility = ["//packages/envoy:__subpackages__"],

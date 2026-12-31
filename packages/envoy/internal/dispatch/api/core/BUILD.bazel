@@ -500,6 +500,7 @@ go_library(
         "v2_refusals.go",
         "v2_threads.go",
         "visible_sessions.go",
+        "words_changed.go",
         "workflow_people.go",
         "workflow_people_asks.go",
         "workflow_reports.go",
