@@ -172,3 +172,87 @@ func TestTaskWorkflowImportStartsALeftCountedReviewAtThePassItAttests(t *testing
 		})
 	}
 }
+
+// The release before left task a at its review, step 2, with a counted start and no commit it started
+// at, after several runs of the implementer's step 1. The review read the work of the latest pass that
+// had ended when it started: not a failed run, not a pass that ended after it started, and not a pass
+// that started after it. The import gives the review that pass as the input it attests and starts the
+// review's launch at that pass's commit, where the pass kept one. A review that names the commit it
+// started at takes the pass that ended there.
+func TestTaskWorkflowImportGivesALeftReviewThePassThatEndedBeforeItStarted(t *testing.T) {
+	t.Parallel()
+	const (
+		issue       = "TRC0C4DA-1"
+		importID    = "e3b6d9f2-4a18-4c7e-9f53-8d2a1c6e0b74"
+		counted     = "1f9c4e7b-3d26-4a8f-b5e0-6c2d8a4f1e93"
+		first       = "a2d7f5c1-8e39-4b64-9a0d-3f6b2e8c7d15"
+		second      = "b4e1a8d6-2f73-4c95-8d1b-7a3e9f5c0e26"
+		failed      = "c6f3b2e9-5a14-4d87-a2c6-9e1d4b7f3a38"
+		later       = "d8a5c7f4-1b62-4e39-b7d8-2c5f8a1e6b49"
+		implementer = "legion-trc0c4da-trc0c4da-1-implementer"
+		reviewer    = "legion-trc0c4da-trc0c4da-1-reviewer"
+		session     = "ses_reviewer_trc0c4da-1"
+		headOne     = "8888888888888888888888888888888888888888"
+		headTwo     = "9999999999999999999999999999999999999999"
+		headThree   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		headFour    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	run := func(starts int, id, started, ended, result, commit string) string {
+		return fmt.Sprintf(`{"task":"a","kind":"step","place":1,"starts":%d,"generation":1,"run":"ended","claim":%q,"role":"implementer",
+			"started_at":"2026-12-27T%s:00Z","end_commit":%q,"record":{"id":%q,"type":"implementation","session":"ses_implementer_trc0c4da-1",
+			"result":%q,"ended_at":"2026-12-27T%s:00Z"}},`, starts, implementer, started, commit, id, result, ended)
+	}
+	for _, tc := range []struct {
+		name, runs, started string
+		input, revision     string
+	}{
+		{name: "a pass that ended after the review started, where no pass kept a commit",
+			runs:  run(1, first, "19:00", "20:00", "passed", "") + run(2, second, "21:00", "23:30", "passed", ""),
+			input: first},
+		{name: "a pass that ended after the review started, where each pass kept its commit",
+			runs:  run(1, first, "19:00", "20:00", "passed", headOne) + run(2, second, "21:00", "23:30", "passed", headTwo),
+			input: first, revision: headOne},
+		{name: "two passes, a later failed run and a pass after the review",
+			runs: run(1, first, "19:00", "19:30", "passed", headOne) + run(2, second, "20:00", "20:30", "passed", headTwo) +
+				run(3, failed, "21:00", "21:30", "failed", headThree) + run(4, later, "23:30", "23:45", "passed", headFour),
+			input: second, revision: headTwo},
+		{name: "a review that started at the older pass's commit", started: headOne,
+			runs: run(1, first, "19:00", "19:30", "passed", headOne) + run(2, second, "20:00", "20:30", "passed", headTwo) +
+				run(3, failed, "21:00", "21:30", "failed", headThree) + run(4, later, "23:30", "23:45", "passed", headFour),
+			input: first, revision: headOne},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stage := store.TaskWorkflowImportStage{ID: importID, Generation: 1, Tasks: json.RawMessage(`[
+				{"id":"a","role":"implementer","type":"implementation","generation":1,"legacy_task":"a","legacy_place":1},
+				{"id":"converted-review","role":"reviewer","type":"review","generation":1,"legacy_task":"a","legacy_place":2,
+				 "needs":["a"],"attests":["a"]}
+			]`), Legacy: json.RawMessage(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2,"step_wait":"","plan_version":1}],
+				"phases":[{"role":"reviewer","claim":%q,"entry":1,"step_task":"a","step_place":2,"entry_raised_at":"2026-12-27T23:00:00Z"}],
+				"claims":[{"token":%q,"role":"reviewer","session":%q,"generation":1,"state":"launching","serving_generation":1,"served_entry":1}],
+				"runs":[%s{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"entry":1,"run":"open","claim":%q,"role":"reviewer",
+					"started_at":"2026-12-27T23:00:00Z","start_commit":%q,"record":{"id":%q,"type":"review","session":%q}}]
+			}`, reviewer, reviewer, session, tc.runs, reviewer, tc.started, counted, session))}
+			source, err := decodeTaskImportSource(issue, stage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, importID, source, nil)
+			if err != nil {
+				t.Fatalf("convert the import: %v", err)
+			}
+			review := findImportAttempt(imported.Attempts, counted)
+			if review == nil || !review.Current || len(review.Launches) == 0 || review.Launches[len(review.Launches)-1].Placement == nil {
+				t.Fatalf("the import's attempts are %+v, want the current review attempt %s with a placed launch", imported.Attempts, counted)
+			}
+			if want := []dispatch.WorkflowInput{{Attempt: tc.input, Attests: true}}; !slices.Equal(review.Inputs, want) {
+				t.Fatalf("the review attempt %s, started at 23:00, has the inputs %+v, want %+v: the latest pass that had ended when the review started",
+					counted, review.Inputs, want)
+			}
+			if got := review.Launches[len(review.Launches)-1].Placement.Revision; got != tc.revision {
+				t.Fatalf("the review attempt %s starts its launch at %q, want %q, the commit of the pass it attests", counted, got, tc.revision)
+			}
+		})
+	}
+}
