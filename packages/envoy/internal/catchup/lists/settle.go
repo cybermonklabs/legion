@@ -114,7 +114,7 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 			return f, err
 		}
 	}
-	f.RecordsCurrent = r.counts
+	f.RecordsCurrent, f.RestoreNoted = r.counts, r.Record.RecordsID == r.RecordAt.StoreID
 
 	first := r.Log.Info.State.FirstSeq
 	named := r.row.LogID == r.Log.Name && r.row.LogSeq != 0

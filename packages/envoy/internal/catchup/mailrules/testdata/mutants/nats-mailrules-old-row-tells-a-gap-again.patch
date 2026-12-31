@@ -3,12 +3,12 @@
 # must fail: TestListShortRuleModel/outlived_by_its_copy
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -369,7 +369,7 @@
+@@ -372,7 +372,7 @@
  	}
  	if selected == nil {
  		out.Status = "no_list"
 -		outlived := f.RowExpired && f.Copied
 +		outlived := f.RowExpired && f.Copied && f.Row.LogSeq == 0
- 		if f.Row.LogSeq != 0 && !outlived || !f.RecordsCurrent {
+ 		if f.Row.LogSeq != 0 && !outlived || restored {
  			gap = gap.join(unknownListGap(f.Now))
  		}

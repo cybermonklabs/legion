@@ -326,6 +326,92 @@ func TestAWriteOfTheServiceCountsOnceAtTwoReplicas(t *testing.T) {
 	}
 }
 
+func (r *rig) recordsCameBack(session string) {
+	r.t.Helper()
+	at, copied := r.copyOf(session)
+	copied.RecordsID = "records-old"
+	r.rewrites(at, copied)
+	at, record, _ := r.recordOf(session)
+	record.RecordsID = "records-old"
+	got, err := r.store.WriteSession(r.ctx(), time.Second, at, record, false)
+	require.NoError(r.t, err)
+	require.Equal(r.t, stores.Stored, got.Operation)
+}
+
+func TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, loss := range []struct {
+		name  string
+		needs func(r *rig)
+	}{
+		{"the records came back", func(r *rig) { r.recordsCameBack("ses_a") }},
+		{"the records came back without a record of the session", func(r *rig) {
+			r.recordsCameBack("ses_a")
+			r.delete("session.ses_a")
+		}},
+		{"the log came back and still has the list", func(r *rig) {
+			r.loses(r.last(), "log-b", hex32("a2"))
+			r.compared()
+			r.places(r.last())
+		}},
+	} {
+		t.Run(loss.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.stores("ses_a", "one")
+			r.reads("ses_a")
+			loss.needs(r)
+			network, beside := testnats.StartProxy(t, r.cluster.URLs()[0]), testnats.StartProxy(t, r.cluster.URLs()[0])
+			settles := func(p service) <-chan error {
+				ctx, settled := r.ctx(), make(chan error, 1)
+				go func() {
+					_, err := p.Settle(ctx, p.store, "ses_a", Ask{AllSlices: true})
+					settled <- err
+				}()
+				return settled
+			}
+			first, second := r.replica(network.URL()), r.replica(beside.URL())
+			copied := network.Withhold(recordsSubject+"list.ses_a", "")
+			answered := settles(first)
+			testwait.Receive(t, "the first replica to write the copy behind the gap", copied.Held())
+			late := []*testnats.Withheld{beside.Withhold(recordsSubject+"session.ses_a", ""), beside.Withhold(recordsSubject+"list.ses_a", "")}
+			settled := settles(second)
+			testwait.Eventually(t, "the second replica to write what it has found", func() bool { return late[0].Count()+late[1].Count() != 0 })
+			copied.Release()
+			require.NoError(t, testwait.Receive(t, "the first replica to settle", answered))
+			_, _, told := r.recordOf("ses_a")
+			require.Len(t, told, 1)
+			for _, held := range late {
+				held.Release()
+			}
+			require.NoError(t, testwait.Receive(t, "the second replica to settle", settled))
+			_, _, gaps := r.recordOf("ses_a")
+			require.Equal(t, told, gaps)
+		})
+	}
+}
+
+func TestEachRestoreOfTheRecordsIsAGapOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.stores("ses_a", "one")
+	r.reads("ses_a")
+	told := []stores.StoredGap{}
+	for range 2 {
+		r.recordsCameBack("ses_a")
+		_, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		require.NoError(t, err)
+		_, _, gaps := r.recordOf("ses_a")
+		require.Len(t, gaps, len(told)+1)
+		require.Equal(t, told, gaps[:len(told)])
+		told = gaps
+		_, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		require.NoError(t, err)
+		_, _, gaps = r.recordOf("ses_a")
+		require.Equal(t, told, gaps)
+	}
+}
+
 func TestACopyOfAnOlderRecordStoreDoesNotCount(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -333,8 +419,8 @@ func TestACopyOfAnOlderRecordStoreDoesNotCount(t *testing.T) {
 	at, held := r.copyOf("ses_a")
 	newer := r.stores("ses_a", "one", "two")
 	r.others(3)
-	held.RecordsID = "records-old"
 	r.rewrites(at, held)
+	r.recordsCameBack("ses_a")
 	r.row("ses_a", newer.Newest.Number, newer.Newest.WriteID)
 	r.places(newer.Newest.Number)
 	r.duty(stores.Compared{}, stores.Compared{LogID: r.logID(), RecordsID: "records-a", LogLast: r.last()})
