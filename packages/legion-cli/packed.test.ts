@@ -36,6 +36,7 @@ test.each(cases)(
         checker,
         ".github/scripts/repo-paths.sh",
         ".github/scripts/release-check-packed-legion-cli.sh",
+        "packages/legion-cli/launcher.js",
       ]) {
         const target = join(scratch, path);
         await mkdir(dirname(target), { recursive: true });

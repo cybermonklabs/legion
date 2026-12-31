@@ -15,7 +15,8 @@ launcher=$root/packages/legion-cli/launcher.js
 unpacked=$(mktemp -d)
 trap 'rm -rf "$unpacked"' EXIT
 tar -xzf "$tarball" -C "$unpacked"
-copies=$(find "$unpacked" -type f -size "$(wc -c < "$launcher" | tr -d ' ')c")
+launcher_size=$(wc -c < "$launcher" | tr -d ' ')
+copies=$(find "$unpacked" -type f -size "${launcher_size}c")
 while IFS= read -r file; do
   if [[ -z $file ]] || ! cmp -s "$file" "$launcher"; then continue; fi
   member=${file#"$unpacked"/}

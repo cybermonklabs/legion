@@ -3,6 +3,14 @@ load("//bazel/go:defs.bzl", "all_files")
 
 all_files()
 
+exports_files(
+    [
+        "carry.ts",
+        "launcher.js",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
