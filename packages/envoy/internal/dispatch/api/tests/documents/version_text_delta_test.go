@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -523,8 +524,42 @@ func deltaRouteOf(mux *http.ServeMux, target string) string {
 	return pattern
 }
 
-func (w *deltaWorld) Read(t *testing.T, rig *deltaRig, read deltaRead) apitest.AsOfAnswer {
+var deltaTally struct {
+	mu    sync.Mutex
+	phase string
+	mux   *http.ServeMux
+	lines map[string]int
+}
+
+func deltaCount(what string, read deltaRead, status int) {
+	deltaTally.mu.Lock()
+	defer deltaTally.mu.Unlock()
+	deltaTally.lines[fmt.Sprintf("%s | %s | %s | cut=%t trees=%t versioned=%t | %d", what, deltaRouteOf(deltaTally.mux, read.target), read.row, read.atCut, read.trees, read.version != "", status)]++
+}
+
+func deltaPhase(t *testing.T, phase string, mux *http.ServeMux) {
+	deltaTally.mu.Lock()
+	defer deltaTally.mu.Unlock()
+	if deltaTally.lines == nil {
+		deltaTally.lines = map[string]int{}
+	}
+	deltaTally.phase, deltaTally.mux = phase, mux
+	if phase != "end" {
+		return
+	}
+	var all strings.Builder
+	sums := map[string]int{}
+	for _, line := range slices.Sorted(maps.Keys(deltaTally.lines)) {
+		fmt.Fprintf(&all, "%d %s\n", deltaTally.lines[line], line)
+		t.Logf("TALLY %d %s", deltaTally.lines[line], line)
+		sums[strings.SplitN(line, " | ", 2)[0]] += deltaTally.lines[line]
+	}
+	t.Logf("TALLYSUM %v lines=%d sha256=%x", sums, len(deltaTally.lines), sha256.Sum256([]byte(all.String())))
+}
+
+func (w *deltaWorld) Read(t *testing.T, rig *deltaRig, read deltaRead) (answer apitest.AsOfAnswer) {
 	t.Helper()
+	defer func() { deltaCount("read "+deltaTally.phase, read, answer.Status) }()
 	target := read.target
 	if read.atCut {
 		target = testserver.WithAsOf(t, target, w.cut)
@@ -676,23 +711,30 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 
 func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
+	begun := time.Now()
 	rig := newDeltaRig(t)
+	t.Logf("LAP %-22s ends at %7.3fs", "rig", time.Since(begun).Seconds())
 	world := seedDeltaWorld(t, rig)
+	t.Logf("LAP %-22s ends at %7.3fs", "seed", time.Since(begun).Seconds())
 	mux, ok := rig.handler.(*http.ServeMux)
 	if !ok {
 		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
 	}
 	reads := world.Reads(t, mux)
 
+	deltaPhase(t, "warm", mux)
 	for _, read := range reads {
 		world.Read(t, rig, read)
 	}
 	rig.Settle(t)
+	t.Logf("LAP %-22s ends at %7.3fs", "warm reads, settle", time.Since(begun).Seconds())
+	deltaPhase(t, "whole", mux)
 	whole := make([]apitest.AsOfAnswer, len(reads))
 	for index, read := range reads {
 		whole[index] = world.Read(t, rig, read)
 	}
 	rig.Settle(t)
+	t.Logf("LAP %-22s ends at %7.3fs", "whole reads, settle", time.Since(begun).Seconds())
 	ids := make([]string, 0, len(world.artifacts))
 	for _, artifact := range world.artifacts {
 		ids = append(ids, artifact.id)
@@ -850,6 +892,8 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
+	t.Logf("LAP %-22s ends at %7.3fs", "deltas, four subtests", time.Since(begun).Seconds())
+	deltaPhase(t, "delta", mux)
 	byRoute := map[string][]int{}
 	for index, read := range reads {
 		route := deltaRouteOf(mux, read.target)
@@ -872,6 +916,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 						read.row, name, whole[index].Status, apitest.AbbreviateAnswer(whole[index].Body), read.want)
 					continue
 				}
+				deltaCount("compare", read, whole[index].Status)
 				if difference := deltaDifference(route, whole[index], world.Read(t, rig, read)); difference != "" {
 					t.Errorf("%s: %s %s", read.row, name, difference)
 				}
@@ -879,6 +924,8 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		})
 	}
 
+	t.Logf("LAP %-22s ends at %7.3fs", "delta reads, routes", time.Since(begun).Seconds())
+	deltaPhase(t, "end", mux)
 	t.Run("the going items' text (goingItemText) reads each newest version as before the change", func(t *testing.T) {
 		if goingWholeErr != nil {
 			t.Fatalf("goingItemText while every row was whole: %v", goingWholeErr)
