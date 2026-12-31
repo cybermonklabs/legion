@@ -175,7 +175,7 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 				return err
 			}
 		}
-		return w.tellUnwaitedAnswers(ctx, tx, *issue, answers, now)
+		return nil
 	})
 }
 
