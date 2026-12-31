@@ -674,6 +674,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 	const firstComment = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
 	const threadRoot = "the read answers its thread's first message, whichever message it is asked for"
 	const noThread = "the read answers an open ask without its thread"
+	const setOnPurpose = "only a document writes a link of a kind other than mentions, and only to a block of a document, so the row names a document"
 	cannotHold := map[string]string{}
 	for reason, places := range map[string][]string{
 		firstMessage: {
@@ -699,6 +700,10 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v2/issues/{key} open_asks[].thread.replies[].reply_block",
 			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[]",
 			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
+		},
+		setOnPurpose: {
+			"GET /api/v2/issues/{key}/reference-summary linked_from.deliberate[].node",
+			"GET /api/v2/issues/{key}/reference-summary links.deliberate[].node",
 		},
 	} {
 		for _, place := range places {
