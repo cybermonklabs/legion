@@ -36,6 +36,7 @@ CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
+GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
     'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
@@ -65,6 +66,7 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -74,6 +76,14 @@ PUBLISH_ORDER = {
     'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
     'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
 }
+# docs/site/cipher_reference.bzl reads the broker's Go sources, all under packages/envoy, and cipher-refgen stops on
+# one it cannot describe, such as a setting with no comment. A change there selects the small checks that run it.
+BROKER_TREE = 'packages/envoy'
+BROKER_PACKAGE = 'docs/site'
+BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
+# The selector names these for changes in other packages, so a change that removed or renamed one would drop that
+# coverage and still pass. check_demotions refuses that as it refuses a demotion.
+BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 
 KNOWN_FAILURES = {
 }
@@ -138,6 +148,7 @@ def changed_inputs(base, head):
     script_tests = set()
     entries = False
     build_changed = False
+    notes_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -149,6 +160,7 @@ def changed_inputs(base, head):
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
+        notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
@@ -180,7 +192,7 @@ def changed_inputs(base, head):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, script_tests)
+            entries, build_changed, notes_changed, script_tests)
 
 
 def root_module(paths):
@@ -205,6 +217,8 @@ def related_targets(changed, definitions, script_tests):
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
+    if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
+        targets[BROKER_PACKAGE] = BROKER_CHECKS
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -275,17 +289,14 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), gazelle=False):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
-    patterns.extend(extra_tests)
-    if not patterns and not gazelle:
+    patterns.extend(sorted(extra_tests))
+    if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    gazelle_rule = 'workspace_gazelle_test'
-    if gazelle:
-        pool += f' union kind("^{gazelle_rule} rule$", //:*)'
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
@@ -304,9 +315,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), gazell
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        extra = label in extra_tests or (
-            gazelle and package == '' and rule is not None and rule['ruleClass'] == gazelle_rule
-        )
+        extra = label in extra_tests
         if (not label.startswith('//') or (package not in packages and not extra)
                 or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
@@ -327,27 +336,31 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), gazell
     return labels
 
 
-def base_tests(base, packages, related, gazelle):
+def base_tests(base, packages, related, extra_tests):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    labels = query_labels(packages, 'required', cwd=workspace, related=related, gazelle=gazelle)
+    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
     return labels.difference(KNOWN_FAILURES)
 
 
 def check_demotions(missing, packages):
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
-    for label in sorted(missing - present):
+    for label in sorted(missing - present - BROKER_LABELS):
         print(f'Removed or renamed required test: {label}', file=sys.stderr)
-    for label in sorted(missing & present & DEMOTION_EXCEPTIONS):
+    kept = missing & (present | BROKER_LABELS)
+    for label in sorted(kept & DEMOTION_EXCEPTIONS):
         print(f'Approved change to required test: {label}', file=sys.stderr)
-    demoted = (missing & present) - DEMOTION_EXCEPTIONS
-    if demoted:
-        for label in sorted(demoted):
+    refused = kept - DEMOTION_EXCEPTIONS
+    if refused:
+        for label in sorted(refused & present):
             print(f'Required test is no longer small and nonmanual: {label}', file=sys.stderr)
+        for label in sorted(refused - present):
+            print(f'Removed or renamed a required test that the selector names: {label}', file=sys.stderr)
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
-                 'approved and merged separately on main. Or keep a small nonmanual test at that label '
+                 'approved and merged separately on main, or for a label in BROKER_LABELS, merge a selector that '
+                 'no longer names it. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
 
 
@@ -390,17 +403,19 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     script_tests) = changed_inputs(base, head)
+     notes_changed, script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
+    extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
+        if notes_changed:
+            extra_tests.add(NOTE_CHECK)
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), gazelle)
-    guards = ()
+        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), extra_tests)
     if workspace_changed(base, head):
-        guards = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages, mode, related=related, extra_tests=guards, gazelle=gazelle)
+        extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
+    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

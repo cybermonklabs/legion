@@ -73,7 +73,7 @@ func TestADocumentsAsksReadCountsTheQuestionReferencesBetweenItsBlocksOnceTheyOp
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		return listedCounts(t, response.Body.Bytes(), asks)
+		return apitest.ListedCounts(t, response.Body.Bytes(), asks)
 	}
 	live := func() map[string]int {
 		t.Helper()

@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { markedText } from "./mark-text";
 import { typeText, withMarksEditor } from "./marks-editor";
-import { pasteHtml, withHTMLElementGlobal } from "./paste";
+import { inputOf, pasteEvent, withHTMLElementGlobal } from "./paste";
 
 type Runs = [string, string | null][];
 
@@ -176,16 +178,47 @@ const PASTES: { label: string; html: string; text: string; runs: Runs }[] = [
   },
 ];
 
-for (const { label, html, text, runs } of PASTES) {
-  test(`${label} pasted over another author's code is marked as the paste's own, and their code around it stays theirs`, async () => {
-    await withMarksEditor(BOBS_CODE_BLOCK, ({ view, ydoc }) => {
-      expect(documentRuns(view.state.doc)).toEqual([[BOBS_CODE, OTHER_AUTHOR]]);
-      select(view, inBlock(view, 0, "const ".length), inBlock(view, 0, "const left".length));
-      withHTMLElementGlobal(() => pasteHtml(view, html, text));
-      expect(documentRuns(view.state.doc)).toEqual(runs);
-      const fragment = ydoc.getXmlFragment("prosemirror");
-      const shared = yXmlFragmentToProseMirrorRootNode(fragment, view.state.schema);
-      expect(documentRuns(shared)).toEqual(runs);
+function holdShift(view: EditorView): void {
+  inputOf(view).shiftKey = true;
+  inputOf(view).lastKeyCode = 86;
+}
+
+for (const shift of [false, true]) {
+  for (const { label, html, text, runs } of PASTES) {
+    test(`${label} pasted${shift ? " with Shift" : ""} over another author's code is marked as the paste's own, and their code around it stays theirs`, async () => {
+      await withMarksEditor(BOBS_CODE_BLOCK, ({ view, ydoc }) => {
+        expect(documentRuns(view.state.doc)).toEqual([[BOBS_CODE, OTHER_AUTHOR]]);
+        select(view, inBlock(view, 0, "const ".length), inBlock(view, 0, "const left".length));
+        if (shift) holdShift(view);
+        withHTMLElementGlobal(() => pasteEvent(view, { html, text }));
+        expect(documentRuns(view.state.doc)).toEqual(runs);
+        const fragment = ydoc.getXmlFragment("prosemirror");
+        const shared = yXmlFragmentToProseMirrorRootNode(fragment, view.state.schema);
+        expect(documentRuns(shared)).toEqual(runs);
+      });
     });
+  }
+}
+
+for (const proofMarks of [true, false]) {
+  test(`a Shift paste over commented words of another author's code, ${proofMarks ? "with" : "without"} proof marks, takes neither the comment nor the authorship around it`, async () => {
+    await withMarksEditor(
+      BOBS_CODE_BLOCK,
+      ({ view }) => {
+        const from = inBlock(view, 0, 0);
+        const { id } = comment(view, BOBS_CODE, "alice", "", { from, to: from + BOBS_CODE.length });
+        select(view, inBlock(view, 0, "const ".length), inBlock(view, 0, "const left".length));
+        holdShift(view);
+        withHTMLElementGlobal(() => pasteEvent(view, { text: "pasted" }));
+
+        expect(markedText(view.state.doc, id)).toBe("const  = 1; const right = 2;");
+        expect(documentRuns(view.state.doc)).toEqual([
+          PREFIX,
+          ["pasted", proofMarks ? PASTED : null],
+          SUFFIX,
+        ]);
+      },
+      { proofMarks }
+    );
   });
 }

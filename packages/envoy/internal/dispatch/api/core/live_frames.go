@@ -186,6 +186,10 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 	},
 }
 
+// LegionLiveView reports whether kind is a live view of what Dispatch recorded of Legion, which is
+// served only to a subscriber who sees the project of the board or the issue that it names.
+func LegionLiveView(kind string) bool { return DeliveryLiveKinds[kind].reads == viewReadsLegion }
+
 func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return DeliveryLiveKinds[spec.kind]
 }
