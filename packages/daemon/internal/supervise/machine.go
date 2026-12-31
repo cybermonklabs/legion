@@ -2737,6 +2737,9 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
+	if m.claim.ProjectReleaseStopped {
+		return "", runtime.ErrProjectReleased
+	}
 	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
