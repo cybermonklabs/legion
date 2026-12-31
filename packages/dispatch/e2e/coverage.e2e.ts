@@ -10,6 +10,7 @@ import {
   getIssueCoverage,
 } from "./api";
 import { placeCaret } from "./editor";
+import { viewPanel } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -36,7 +37,7 @@ ${WORDS.r3}
 
 function checkC1(key: string): string {
   return `:::check{#c1 serves="dispatch://${key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/coverage.e2e.ts"}
-The Spec tab is opened in a real browser and read there.
+The Spec view is opened in a real browser and read there.
 :::
 `;
 }
@@ -95,7 +96,7 @@ async function seedIssue() {
 }
 
 function liveSpec(page: Page): Locator {
-  return page.locator('#issue-spec-panel article[aria-label="Document"]');
+  return viewPanel(page, "Spec").locator('article[aria-label="Document"]');
 }
 
 function requirementBlock(page: Page, id: RequirementId): Locator {
@@ -110,13 +111,13 @@ function linkTo(region: Locator, key: string, slug: string, blockId: string): Lo
   return region.locator(`a[href="/issues/${key}/artifacts/${slug}#b-${blockId}"]`);
 }
 
-async function specTabDrawn(page: Page): Promise<void> {
+async function specViewDrawn(page: Page): Promise<void> {
   await expect(liveSpec(page)).toHaveAttribute(DOCUMENT_DRAWN, "true");
   await expect(page.getByText("has no check").first()).toBeVisible();
 }
 
 // SLOW(>=2s): one sign-in, three documents seeded and the coverage read polled until it counts
-test("the Spec tab draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list", async ({
+test("the Spec view draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list", async ({
   browser,
 }) => {
   const { issue } = await seedIssue();
@@ -124,7 +125,7 @@ test("the Spec tab draws each requirement's words once, each block with its own 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await specTabDrawn(page);
+    await specViewDrawn(page);
 
     for (const words of Object.values(WORDS)) {
       await expect(page.getByText(words, { exact: true }), words).toHaveCount(1);
@@ -146,7 +147,7 @@ test("the Spec tab draws each requirement's words once, each block with its own 
   }
 });
 
-// SLOW(>=2s): one sign-in, three documents seeded, one load of the Spec tab, then a second version
+// SLOW(>=2s): one sign-in, three documents seeded, one load of the Spec view, then a second version
 test("a check written under the open page takes the gap it fills off its requirement's block, and leaves every other mark", async ({
   browser,
 }) => {
@@ -155,7 +156,7 @@ test("a check written under the open page takes the gap it fills off its require
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await specTabDrawn(page);
+    await specViewDrawn(page);
     const r2 = requirementBlock(page, "r2");
     const r3 = requirementBlock(page, "r3");
     await expect(gapMark(r2, "has no check")).toBeVisible();
@@ -182,7 +183,7 @@ The marks are read again once a check is written.
   }
 });
 
-// SLOW(>=2s): one sign-in, three documents seeded, one load of the Spec tab, two reads of the
+// SLOW(>=2s): one sign-in, three documents seeded, one load of the Spec view, two reads of the
 test("a requirement's Referenced by toggle opens and closes from the keyboard and writes nothing into the spec, and the requirement's words still take typing", async ({
   browser,
 }) => {
@@ -191,7 +192,7 @@ test("a requirement's Referenced by toggle opens and closes from the keyboard an
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await specTabDrawn(page);
+    await specViewDrawn(page);
     const r3 = requirementBlock(page, "r3");
     const toggle = r3.getByRole("button", { name: "Referenced by" });
     const region = r3.getByRole("region", { name: "Referenced by" });
@@ -216,7 +217,7 @@ test("a requirement's Referenced by toggle opens and closes from the keyboard an
   }
 });
 
-// SLOW(>=2s): one sign-in, three documents seeded, two loads of the Spec tab, since a block's
+// SLOW(>=2s): one sign-in, three documents seeded, two loads of the Spec view, since a block's
 test("a plan task that goes leaves its requirement's Referenced by list after a reload, and the check that serves it stays", async ({
   browser,
 }) => {
@@ -225,7 +226,7 @@ test("a plan task that goes leaves its requirement's Referenced by list after a 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await specTabDrawn(page);
+    await specViewDrawn(page);
     const r1 = requirementBlock(page, "r1");
     const region = r1.getByRole("region", { name: "Referenced by" });
     await r1.getByRole("button", { name: "Referenced by" }).click();
@@ -241,7 +242,7 @@ test("a plan task that goes leaves its requirement's Referenced by list after a 
       .toEqual({ checks: 1, plan_tasks: 0 });
 
     await page.reload();
-    await specTabDrawn(page);
+    await specViewDrawn(page);
     await r1.getByRole("button", { name: "Referenced by" }).click();
     await expect(linkTo(region, issue.key, "verification-md", "c1").first()).toBeVisible();
     await expect(linkTo(region, issue.key, "plan-md", "t1")).toHaveCount(0);
@@ -250,8 +251,8 @@ test("a plan task that goes leaves its requirement's Referenced by list after a 
   }
 });
 
-// SLOW(>=2s): one sign-in, one spec seeded, one load of the Spec tab, and a coverage read that
-test("a coverage read that fails is said once on the Spec tab, and each requirement's words are still drawn once", async ({
+// SLOW(>=2s): one sign-in, one spec seeded, one load of the Spec view, and a coverage read that
+test("a coverage read that fails is said once on the Spec view, and each requirement's words are still drawn once", async ({
   browser,
 }) => {
   const issue = await seedSpec();
