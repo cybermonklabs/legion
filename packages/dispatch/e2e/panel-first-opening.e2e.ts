@@ -800,6 +800,47 @@ test("a list opened before the panels' script has come keeps the row that an arr
   }
 });
 
+// SLOW(>=2s): the page is drawn, and a column's filter is typed into before and after its script comes.
+test("the Title filter takes words before the panels' script has come, and keeps them, the focus and its place as the script comes @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    const row = page.getByText("First opening row");
+    await expect(row).toBeVisible();
+    await panels.asked;
+    const funnel = page.getByRole("button", { name: /^Filter Title/u });
+    const words = page.getByRole("textbox", { name: "Filter Title" });
+    await funnel.click();
+    await page.keyboard.type("first op");
+    await expect(words).toHaveValue("first op");
+    const early = await place(words);
+
+    await scriptComes(page, panels.release);
+    await expect(words).toBeFocused();
+    await page.keyboard.type("x");
+    await expect(words).toHaveValue("first opx");
+    await expect(row).toHaveCount(0);
+    await page.keyboard.press("Backspace");
+    await expect(row).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(words).toHaveCount(0);
+    await expect(funnel).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(words).toBeFocused();
+    await expect(words).toHaveValue("first op");
+    const { left, top } = await place(words);
+    expect(top).toBe(early.top);
+    expect(Math.abs(left - early.left)).toBeLessThan(1);
+  } finally {
+    await context.close();
+  }
+});
+
 const PEOPLE = Array.from({ length: 16 }, (_, at) => `person-${String(at + 1).padStart(2, "0")}`);
 
 // SLOW(>=2s): sixteen people sign in, and a list of them is opened on the new issue page before and after its script comes.
