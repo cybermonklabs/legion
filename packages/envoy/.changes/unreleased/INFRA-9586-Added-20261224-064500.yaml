@@ -10,8 +10,7 @@ body: |-
 
   `gcp:Dispatch` and `aws:Dispatch` take `ownReplyInbox`, `false` by default. When true, Dispatch gets
   `ENVOY_MACHINE_ID`, the machine id of its NATS grant: the `hostname` on `gcp:Dispatch`, for
-  `envoy-dispatch` and the migrate Job, and the component's name on `aws:Dispatch`. Dispatch cuts
-  white space off both ends of the value. False sets
+  `envoy-dispatch` and the migrate Job, and the component's name on `aws:Dispatch`. False sets
   nothing. Turn the input on only after the stack's brokers, or
   its hub's static user, grant the reply prefix: a Dispatch release that reads the variable does not
   become ready without that grant. Without the variable, such a release starts and sends one event
