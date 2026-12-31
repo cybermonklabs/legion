@@ -103,8 +103,6 @@ const GoingRunCallerCheckForTest = goingRunCallerCheck
 
 const GoingRunStreamIdleForTest = goingRunStreamIdle
 
-const GoingStoppedByPersonForTest = goingStoppedByPerson
-
 const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine

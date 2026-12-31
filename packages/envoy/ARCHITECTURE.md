@@ -70,7 +70,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
-  It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
+  It sits at the module's root, where the daemon, another Go module, can import it, and the one package of this module that it imports, `internal/logging`, imports the standard library alone.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
@@ -835,9 +835,19 @@ The four share one module, which pins their dependency versions, and one image; 
   Row or statement triggers on the rows it derives from write it in the writing transaction.
   Otherwise it is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
+  The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
-  The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
+  The readers of the event log need a timer that does more: each process reads the newest event id every 50 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
+  That read proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
+  A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the Legion facts (`heldRetry`), the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
+
+- A reader of the event log stores no position above the safe horizon (`events.Horizon`), since an event at a lower id can still commit.
+  The delivery live hub and the Legion facts act on a committed event without waiting for an older write that is still open: they keep the events they took above their position in memory (`events.Taken`).
+  After a restart the facts worker reads those events again and writes the same rows, so what it does with an event must hold when it is done twice.
+  A hub that starts only marks them as taken, since it reads every view after that.
+  Neither waits for the delivery change log's lock, which a write holds until it commits: they only try it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
+  The facts worker keeps those ids when another process moves the stored position, since what it wrote for them stands: otherwise two processes that take turns would each read every event above the horizon again on each wake while an open write holds it.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
@@ -845,7 +855,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
-  Only while such a reader subscribes, the relay reads above the horizon after a notification, and again when the limit of 10,000 below had cut a read short and the ordered feed has since made room.
+  Only while such a reader subscribes, the relay reads above the horizon at each wake, of which `events.LogWaker` gives four a second while a write holds the horizon back, and again when the limit of 10,000 below had cut a read short and the ordered feed has since made room.
   These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
   One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
   A late one stays in PostgreSQL until its cancel arrives, so that wait begins only once the driver has ended it and cleaned its connection up (`readEventsAhead`), and one read ahead runs at a time.
@@ -867,6 +877,7 @@ The four share one module, which pins their dependency versions, and one image; 
   That delete and its restart belong in one transaction: between two commits the log is empty and still the same log, so `/auth/whoami` can hand out a position of the old one.
   An observation of the horizon, a page of the ordered feed and a read ahead each read the identity in the statement that reads their events, so both are of one log.
   An observation of a new log forgets what the horizon held.
+  The delivery live hub therefore observes the horizon as it starts, after it has read the log: an old log's horizon would move its position past an event of the new log that is still open.
   A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.
   Its start takes several statements, so it reads the identity before and after them; an identity never comes back.
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
@@ -934,12 +945,12 @@ The four share one module, which pins their dependency versions, and one image; 
   When that read succeeds again and the state is the one last published, no event follows, so the web app reads a results answer that holds `ci_unread` again on a timer.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
 
-- The check states settler commits a settle in transactions of at most 50 events, since every live reader of the event log waits for the oldest open event write.
+- The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
   A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
   So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
-  Such a transaction leaves the set's Verification stamp alone, since an empty stamp can be all that says that a settle is owed.
+  Every transaction but the last leaves the issue's Verification stamp different from its serial, so a settle that stopped is owed whatever had owed it.
   Only the last transaction deletes the rows of heads that left the issue.
   Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
 
@@ -1989,6 +2000,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
+- Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
+  A reader of this tree's own build takes that form alone (`dispatchlog.ServerLines`).
+  A reader that can meet an older build takes the older forms too (`dispatchlog.ServerLinesEitherForm`).
+
 - A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
   A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
   `POST /api/v2/me/capability-checks` names no fence rule for a step: the check is itself a write, so a daemon's epoch is judged before any step is, and no command raises a fence.
@@ -2075,7 +2090,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   The counts follow a write when the search items worker takes it, and lag it until then: they only weigh the words a check searches by, so no answer names or returns an item from them.
-  Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
+  Every writer of an item's text or `project_key` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
+  The row security triggers of documents, comments, asks and messages write an item's access columns alone, without that lock, in the write that moves the row, and the counts do not change with them.
+  So a batch of the worker can wait for an item that such a write holds until the server's limit ends the batch, and what the worker does with the item after that passes over a row that another transaction holds.
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
   `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
   A change that admits a visibility that splits a project's readers for a node kind that the word counts hold keeps such rows out of them in the same pull request.

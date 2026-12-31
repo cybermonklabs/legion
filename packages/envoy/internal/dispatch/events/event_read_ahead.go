@@ -61,8 +61,9 @@ type CommittedSubscription struct {
 // fields for the server alone, such as result_sources, event_projects and each reference's project:
 // pass no payload on, and send a page only what the API's EncodeLiveEvent makes of the event.
 // A reset of the log, or a statement that rewrites its table into a new file, ends the subscription
-// at the relay's next look at the log. A reset that leaves the log empty brings about no look, so
-// the subscription then stands until the next commit.
+// at the relay's next look at the log. A reset that leaves the log empty notifies nobody: the
+// process's LogWaker brings that look about, and without one the subscription stands until the next
+// commit.
 func (r *EventStreamRelay) SubscribeCommitted(ctx context.Context, buffer int) (CommittedSubscription, error) {
 	var subscription CommittedSubscription
 	err := r.join(ctx, func(g *relayGeneration) {
@@ -262,7 +263,7 @@ type readAheadCounts struct {
 func (r *EventStreamRelay) Count(registry *metrics.Registry) {
 	r.counts = readAheadCounts{
 		turns: registry.NewCounter(readAheadTurnsMetric,
-			"Turns of the event stream relay's read ahead of the safe horizon, which runs beside its ordered read while a list feed subscribes: one after a notification, one once the ordered feed has made room that a limit had cut off, one more after each full page and one for each new try of a statement with no answer"),
+			"Turns of the event stream relay's read ahead of the safe horizon, which runs beside its ordered read while a list feed subscribes: one after each wake, one once the ordered feed has made room that a limit had cut off, one more after each full page and one for each new try of a statement with no answer"),
 		statements: registry.NewCounter(readAheadStatementsMetric,
 			"Statements the event stream relay began to read ahead of the safe horizon, at most one a turn, failed and timed-out ones included"),
 		timeouts: registry.NewCounter(readAheadTimeoutsMetric,
