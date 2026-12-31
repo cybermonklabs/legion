@@ -2527,15 +2527,21 @@ OUT int old_glob64(const char *restrict pattern, int flags, glob_error error, gl
 FIRST(glob);
 FIRST(glob64);
 
-// ftw and nftw: a directory that the walk read, from the caller's function, which is kept for the walk in this thread.
+// ftw and nftw, from the caller's function, which is kept for the walk in this thread: a directory that the walk read, or
+// could not read (FTW_DNR); what it depended on that it could not look at an entry (FTW_NS); and that it may not go into a
+// directory, with which a walk that goes there ends.
 static __thread struct {
     void *function;
     int flags;
 } walking __attribute__((tls_model("initial-exec")));
 
 static int walked(const char *path, int flag, int answer, const struct FTW *f) {
-    if ((flag == FTW_D && !answer) || flag == FTW_DP)
-        note_at('d', LISTS, AT_FDCWD, f && (walking.flags & FTW_CHDIR) ? path + f->base : path, NULL);
+    int goes_there = f && (walking.flags & FTW_CHDIR);
+    const char *at = goes_there ? path + f->base : path;
+    if ((flag == FTW_D && !answer) || flag == FTW_DP || flag == FTW_DNR) note_at('d', LISTS, AT_FDCWD, at, NULL);
+    else if (flag == FTW_NS) failed_at(EACCES, 0, 0, AT_FDCWD, at, NULL);
+    if (flag == FTW_D && !answer && goes_there && K4(SYS_faccessat, AT_FDCWD, at, X_OK, 0) == -EACCES)
+        note_rights(X_OK, 0, 0, 0, AT_FDCWD, at, NULL);
     return answer;
 }
 static int walk_old(const char *path, const struct stat *s, int flag) {
@@ -2581,12 +2587,15 @@ FIRST(nftw);
 FIRST(nftw64);
 
 // fts: a directory that it is about to read, by the path from the directory where fts is then; an entry that it could not
-// look at (FTS_NS), what that depended on; and an l for a path that was given and is no directory.
+// look at (FTS_NS), what that depended on; that it may not go into a directory, whose entries it then leaves out; and an l
+// for a path that was given and is no directory.
 static int is_given(int level, int info) { return level == FTS_ROOTLEVEL && info != FTS_DP; }
+static int is_shut(int info, int error) { return info == FTS_DP && error == EACCES; }
 OUT FTSENT *fts_read(FTS *f) {
     REAL(fts_read, NULL);
     FTSENT *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
+    else if (e && is_shut(e->fts_info, e->fts_errno)) note_rights(X_OK, 0, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && e->fts_info == FTS_NS) failed_at(e->fts_errno, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && is_given(e->fts_level, e->fts_info)) note_at('l', LOOKS, AT_FDCWD, e->fts_accpath, NULL);
     return e;
@@ -2595,6 +2604,7 @@ OUT FTSENT64 *fts64_read(FTS64 *f) {
     REAL(fts64_read, NULL);
     FTSENT64 *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
+    else if (e && is_shut(e->fts_info, e->fts_errno)) note_rights(X_OK, 0, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && e->fts_info == FTS_NS) failed_at(e->fts_errno, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && is_given(e->fts_level, e->fts_info)) note_at('l', LOOKS, AT_FDCWD, e->fts_accpath, NULL);
     return e;

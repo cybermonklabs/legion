@@ -243,8 +243,8 @@ FAULTS = {
         "asks_for_a_directory",
     ),
     "a failed call notes s without a look": (
-        "kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';",
-        "kind = ((void)there, 's');",
+        "return !there ? 'l' : there == -EFAULT",
+        "return !there ? 's' : there == -EFAULT",
         "failed_for_the_new_name or asks_for_a_directory",
     ),
     "a failed call notes nothing": (
@@ -269,7 +269,7 @@ FAULTS = {
     ),
     "a name that was there notes nothing": (
         "} else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';",
-        "} else if (error == ENOTEMPTY && !lists) kind = 'l';",
+        "} else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 0;",
         "failed_to_make",
     ),
     "the names from after a change are those from before": (
@@ -440,7 +440,7 @@ FAULTS = {
     ),
     "a readlink that found what is no link notes nothing": (
         "answered(answer >= 0 || errno == EINVAL, AT_FDCWD, p, FROM);",
-        "answered(answer >= 0, AT_FDCWD, p, FROM);",
+        "if (answer >= 0 || errno != EINVAL) answered(answer >= 0, AT_FDCWD, p, FROM);",
         "cell_of_the_table and readlink and error",
     ),
     "an unnamed file notes nothing of its directory": (
@@ -475,7 +475,7 @@ FAULTS = {
         "    FTSENT *e = real_(f);\n"
         "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
         "    else if (0 && ",
-        "cell_of_the_table and fts_read and no",
+        "walk_that_was_not_let_see_all and stays and fts",
     ),
     "chdir notes nothing where it worked": (
         "        note_at('l', 0, AT_FDCWD, left, from);",
@@ -785,7 +785,7 @@ FAULTS = {
     ),
     "a look of a row notes nothing where it worked": (
         "    case LOOK:\n        if (answer >= 0)",
-        "    case LOOK:\n        if (0)",
+        "    case LOOK:\n        if (answer >= 0) (void)0;\n        else if (0)",
         "cell_of_the_table and yes and (utime or statfs)",
     ),
     "syscall() finds no row by its number": (
