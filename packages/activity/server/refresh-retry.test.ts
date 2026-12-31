@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "./http";
@@ -13,7 +14,10 @@ import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
-const temp = temporaryDirectories("activity-store-retry");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-store-retry", {
+  root: memoryRoot({ need: 2 * 1024 * 1024 }),
+});
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
 
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers

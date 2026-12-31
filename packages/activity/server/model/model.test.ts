@@ -504,7 +504,7 @@ test("rejects duplicate markers before fetching the heavy session rows", async (
 
 // The row migrates and publishes a SQLite file, so a busy shared disk would set its time.
 const walDirectory = temporaryDirectories("activity-wal", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
 
 test("a read model that an earlier build migrated through core.015 gets the claims stamp and reads", async () => {
