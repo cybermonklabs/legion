@@ -4279,7 +4279,9 @@ function installRoleRecord(
 
   const takeRole = async (role: string): Promise<void> => {
     if (vars.shuttingDown) return
+    const isNew = !sameRole(role, vars.heldRole)
     await moveToRole(role, options.clientInstanceID, true)
+    if (isNew) vars.registrationFailed = false
     vars.roleTransferFrom = undefined
     await giveBackLeft()
   }

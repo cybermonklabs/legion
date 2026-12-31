@@ -8218,7 +8218,7 @@ function installReconcile(
     if (heartbeatRegistered) return;
     let heartbeatOutageNotified = false;
     let stallNotified = false;
-    let registrationFailed = false;
+    let heldInOutage: string | undefined;
     let healing = false;
     let refreshing = false;
     const writeHeartbeatTitle = dispatchTitleWriter();
@@ -8272,14 +8272,13 @@ function installReconcile(
       healing = true;
       const settleHeartbeat = registrations.heartbeatBegan();
       let registrationReachedNothing = false;
-      const afterOutage = registrationFailed;
       const settled = (decided: boolean) => {
-        if (decided) registrationFailed = false;
+        if (decided) heldInOutage = undefined;
         heartbeatOutageNotified = false;
         stallNotified = false;
         settleHeartbeat();
       };
-      void reconcile(context, { heartbeat: true, afterOutage })
+      void reconcile(context, { heartbeat: true, heldInOutage })
         .then(
           async (decided) => {
             settled(decided);
@@ -8299,12 +8298,12 @@ function installReconcile(
           (error: unknown) => {
             if (error instanceof InboundError) return settled(error.decided);
             if (taskWasAbandoned(error)) {
-              registrationFailed = true;
+              heldInOutage = registrationState.heldRole();
               noteStall(messageFor(error));
               return;
             }
             if (error instanceof RegistrationError) {
-              registrationFailed = true;
+              heldInOutage = registrationState.heldRole();
               registrationReachedNothing = error.cause instanceof EnvoyUnreachedError;
             }
             throw error instanceof RegistrationError ? error.cause : error;
@@ -8712,7 +8711,7 @@ function installReconcile(
 
   interface PassCause {
     readonly heartbeat?: boolean;
-    readonly afterOutage?: boolean;
+    readonly heldInOutage?: string;
     readonly registeredSince?: number;
   }
 
@@ -9241,7 +9240,7 @@ function installReconcile(
     ) {
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
-      const checked = await handle.reassertRole(desired, cause.afterOutage === true);
+      const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
       const { regain } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;

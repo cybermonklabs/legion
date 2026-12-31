@@ -11237,6 +11237,31 @@ describe("envoy OMP extension", () => {
     expect(regained).toEqual([]);
   });
 
+  test("a role taken after an outage fires no regain at the next heartbeat", async () => {
+    const { roleTool, refuseRegistrations, tick, nextRegistration } = await gatedRoleFixture(
+      "role-taken-after-outage",
+      "ses_ta",
+      { claimAtStart: "by the model" }
+    );
+    const regained: string[] = [];
+    onEnvoyRoleRegained(async (role: string, reason: string) => {
+      regained.push(`${role}:${reason}`);
+    });
+    const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const refused = refuseRegistrations(2);
+    tick();
+    await refused;
+    await drain();
+    await roleTool.execute("", { role: "release-captain" });
+    const recovered = nextRegistration("ses_ta");
+    tick();
+    await recovered;
+    await drain();
+    await roleTool.execute("", { role: "release-captain" });
+    await drain();
+    expect(regained).toEqual([]);
+  });
+
   test("a regain an outage owes is made once, by the first pass that decides after it", async () => {
     const { fixture, live, roleTool, refuseRegistrations, tick, gate } = await gatedRoleFixture(
       "heartbeat-owed-regain",

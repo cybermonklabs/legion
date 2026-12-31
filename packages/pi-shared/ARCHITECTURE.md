@@ -119,6 +119,8 @@ This file owns the interface between those two plugins and the rules both follow
   Where a repeat finds the role still with an earlier session of the same process, because handing it back failed in the outage, pi-envoy hands it back again and asks once more in that try.
   If handing it back fails again, the role stays with the earlier session: the try fails with that session's name and the reason, and the claim is made again like any claim that met that failure.
   A claim that a person typed stops after five tries and shows its failure.
+  A role that the session held in an outage counts as regained at the first heartbeat that the listener answers again, and a Legion claim then sends `claims/ready` once more.
+  A role that the session took after the outage does not, since the outage took nothing from it.
 
 - The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.
   The daemon's owed answer normally establishes that wait.
