@@ -12,6 +12,9 @@ const roleEnv = "CASE_CAP_REEXEC_ROLE"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(roleEnv) != "" {
+		if os.Getenv(roleEnv) != "helper" {
+			testwait.SkipChildTests("TestHelperBody")
+		}
 		os.Exit(testwait.Run(m))
 	}
 	exe, err := os.Executable()
