@@ -425,7 +425,7 @@ func (world *outsiderViewWorld) openAll(t *testing.T) (listed *outsiderPage, out
 	t.Helper()
 	world.hearNotices(t)
 	listed = world.openListed(t)
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 	return listed, world.openOutsiders(t)
 }
@@ -864,7 +864,7 @@ func TestAReaderWhoJoinsWhileAViewIsMadeWaitsForItsOwnRead(t *testing.T) {
 			client := world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
 			client.Send(t, testserver.DeliverySubscribe("timeline", view))
 			requireAllOf(t, "the outsider's timeline", client.Snapshot(t, "timeline").Body, []string{"plum jam"})
-			world.hub.SettleConnected(t)
+			world.hub.Settle(t)
 			world.hub.SettlePastQuiet(t)
 			caller := model.BrowserActor(secondOutside)
 			viewer, err := access.Resolve(t.Context(), world.rig.Database.Pool, caller)
@@ -1110,30 +1110,84 @@ func TestAPersonWhoJoinsADeliveryViewFindsNothingHiddenSinceItsLastRead(t *testi
 	requireAllOf(t, "the listed member's timeline", world.openListed(t).bodies["timeline"], []string{"kiwi bump", "rowan jelly"})
 }
 
-// TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt: all three pages are open while VAULT
-// is public, and a P0 of VAULT's has views read again, one after the other. Once the rows of the first
-// are read, and before anyone is sent them, VAULT turns private to the listed member. The two others
-// are sent each of the three views, and no frame holds the P0 or anything else of VAULT.
+// TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt: the outsiders share the three views with the listed
+// member while nothing is private. A P0 and a merge of VAULT owe each view a read; the hub makes the three beside one
+// another, and all of them have their rows when VAULT turns private and one of its deliveries fails. The check that
+// VAULT's change owes every reader waits until they ended, so only the one that each read makes for itself, or the
+// one that the failure makes, stands between VAULT and the outsiders, whichever read ends first.
 func TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt(t *testing.T) {
 	t.Parallel()
-	world := newOutsiderViewWorld(t)
-	pause := pauseNotes(world.hub.Hub)
-	_, outsiders := world.openAll(t)
-	world.hub.SettlePastQuiet(t)
-	for _, page := range outsiders {
-		page.takeWhatWasSent(t)
-	}
+	const failure = "the ibis session ended"
+	timeline, measures, pipeline := core.DeliveryLiveTimelineForTest, core.DeliveryLiveMeasuresForTest, core.DeliveryLivePipelineForTest
+	for name, row := range map[string]struct {
+		order       []string
+		failedFirst bool
+	}{
+		"the timeline first":            {order: []string{timeline, measures, pipeline}},
+		"the measures first":            {order: []string{measures, pipeline, timeline}},
+		"the pipeline first":            {order: []string{pipeline, timeline, measures}},
+		"the failure before every read": {order: []string{timeline, measures, pipeline}, failedFirst: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newOutsiderViewWorld(t)
+			pauses := map[string]*notePause{}
+			for _, kind := range row.order {
+				pauses[kind] = pauseNotes(world.hub.Hub)
+			}
+			checks := pauseNotes(world.hub.Hub)
+			listed, outsiders := world.openAll(t)
+			world.hub.SettlePastQuiet(t)
+			listed.takeWhatWasSent(t)
+			for _, page := range outsiders {
+				page.takeWhatWasSent(t)
+				page.taken = nil
+			}
 
-	read := pause.At(testserver.NoteIs("recompute read"))
-	world.file(t, "VAULT", "Ibex outage", map[string]any{"priority": 0})
-	world.hub.PassQuiet(t)
-	read.Wait(t, "of the read that VAULT's P0 owes")
-	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
-	world.makeVault(t, model.ProjectPrivate)
-	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
-	read.proceed()
-	for _, page := range outsiders {
-		page.takeWithout(t, append([]string{"Ibex"}, world.vaultMarkers...), "views without VAULT", cameEach)
+			world.merge(t, outsiderMerge{number: 9101, ago: time.Minute, title: "feat: ibex export", delivered: world.vault})
+			world.file(t, "VAULT", "Ibex outage", map[string]any{"priority": 0})
+			reads := map[string]*pausePoint{}
+			for _, kind := range row.order {
+				reads[kind] = pauses[kind].At(func(note core.DeliveryHubNoteForTest) bool {
+					return core.DeliveryHubNoteWhatForTest(&note) == "recompute read" && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), kind+"|")
+				})
+			}
+			world.hub.PassQuiet(t)
+			views := map[string]string{}
+			for _, kind := range row.order {
+				note := reads[kind].Wait(t, "of the "+kind+"'s read, beside the others")
+				views[kind] = core.DeliveryHubNoteViewForTest(&note)
+			}
+			check := checks.At(testserver.NoteIs("access check begin"))
+			world.makeVault(t, model.ProjectPrivate)
+			check.Wait(t, "of the check that VAULT's change owes")
+			fail := func() {
+				world.fail(t, "record issue.deployed for acme/widgets#9101 on "+world.vault+": "+failure)
+				listed.takeUntilError(t, failure)
+			}
+			if row.failedFirst {
+				fail()
+			}
+			for _, kind := range row.order {
+				mark := world.hub.Mark()
+				reads[kind].proceed()
+				world.hub.WaitFor(t, mark, "the end of the "+kind+"'s read", func(note core.DeliveryHubNoteForTest) bool {
+					return core.DeliveryHubNoteWhatForTest(&note) == "recompute end" && core.DeliveryHubNoteViewForTest(&note) == views[kind]
+				})
+			}
+			if !row.failedFirst {
+				fail()
+			}
+			listed.takeUntil(t, "views with VAULT's P0", showsP0("Ibex outage"))
+			check.proceed()
+			world.hub.SettlePastQuiet(t)
+			markers := append([]string{"Ibex", "ibex", "#9101", failure}, world.vaultMarkers...)
+			for _, page := range outsiders {
+				page.takeWithout(t, markers, "views without VAULT", cameEach)
+				page.takeWhatWasSent(t)
+				page.requireNothingOfVaultSoFar(t, "since VAULT turned private", markers)
+			}
+		})
 	}
 }
 
@@ -1148,7 +1202,7 @@ func TestASessionFindsItselfInItsOwnDeliveryViewsAndNoOtherReaderDoes(t *testing
 	world.makeVault(t, model.ProjectPrivate)
 	world.hearNotices(t)
 	itself := world.openSession(t, vaultSession, "Okapi notes")
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 	requireAllOf(t, itself.who+"'s timeline", itself.bodies["timeline"], append([]string{"Plum harvest"}, vaultSessionWords...))
 	ofVault := slices.DeleteFunc(slices.Clone(world.vaultMarkers), func(marker string) bool {

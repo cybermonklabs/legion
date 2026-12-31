@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,6 +23,8 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 		return
 	case <-g.ready:
 	}
+	var reads sync.WaitGroup
+	defer reads.Wait()
 	var timer HubTimer
 	defer func() {
 		if timer != nil {
@@ -29,7 +32,7 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 		}
 	}()
 	for {
-		for h.runDue(g) {
+		for h.startDue(g, &reads) {
 		}
 		now := h.judge(g)
 		h.mu.Lock()
@@ -50,9 +53,13 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 	}
 }
 
-func (h *DeliveryHub) runDue(g *hubGeneration) bool {
+func (h *DeliveryHub) startDue(g *hubGeneration, reads *sync.WaitGroup) bool {
 	now := h.Clock.Now()
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if g.reads == viewReadsAtOnce {
+		return false
+	}
 	var due *deliveryView
 	var dueAt time.Time
 	var cause string
@@ -62,15 +69,22 @@ func (h *DeliveryHub) runDue(g *hubGeneration) bool {
 			due, dueAt, cause = view, at, why
 		}
 	}
-	h.mu.Unlock()
-	switch {
-	case due == nil:
+	if due == nil {
 		return false
-	case cause == deliveryCauseExpiry:
-		h.expire(g, due)
-	default:
-		h.recompute(g, due, cause)
 	}
+	due.computing = true
+	g.reads++
+	reads.Go(func() {
+		if cause == deliveryCauseExpiry {
+			h.expire(g, due)
+		} else {
+			h.recompute(g, due, cause)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		g.reads--
+		Signal(g.wakeWork)
+	})
 	return true
 }
 
@@ -104,9 +118,11 @@ func (h *DeliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 			next = at
 		}
 	}
-	for _, view := range g.views {
-		if at, _, ok := view.dueAt(); ok {
-			consider(at)
+	if g.reads < viewReadsAtOnce {
+		for _, view := range g.views {
+			if at, _, ok := view.dueAt(); ok {
+				consider(at)
+			}
 		}
 	}
 	if g.known && g.fresh.lastReconcileAt != nil {
@@ -129,8 +145,9 @@ type deliveryViewRead struct {
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
 	p0                map[string]struct{}
+	p0Read            int64
 	prs, runs         int
-	unfetchable       int
+	unfetchable       unfetchableCount
 	lastError         *string
 	times             deliveryRecomputeTimes
 	marks             map[string]int
@@ -139,7 +156,6 @@ type deliveryViewRead struct {
 func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
 	h.mu.Lock()
-	view.computing = true
 	spec, epoch, heard := view.spec, g.epoch, g.heard
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
@@ -160,10 +176,8 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
 	h.holdSubsLocked(g, view, checked, now)
-	if read.p0 != nil {
-		g.installP0Locked(read.p0)
-	}
-	g.p0Heard = nil
+	h.installP0Locked(g, view, read, now)
+	view.p0Heard = nil
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
@@ -212,7 +226,9 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				h.judgeLocked(g, now, false)
 			}
 		} else {
-			g.fresh.unfetchable = read.unfetchable
+			if read.unfetchable.read > g.fresh.unfetchable.read {
+				g.fresh.unfetchable = read.unfetchable
+			}
 			h.judgeLocked(g, now, false)
 		}
 	}
@@ -258,7 +274,8 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		read.marks, view.marks = view.marks, nil
 	}
 	if classes.unownedP0 {
-		g.p0Heard = map[string]bool{}
+		g.p0Reads++
+		read.p0Read, view.p0Heard = g.p0Reads, map[string]bool{}
 	}
 	h.mu.Unlock()
 	if classes.unownedP0 {
