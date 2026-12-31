@@ -198,9 +198,10 @@ func (r *keptRun) queueACatchUpFor(ref string) record.OutboxRow {
 	r.act(r.readmit)
 	var catchUp record.OutboxRow
 	r.advance("a catch-up that names the decision is queued", 0, func() bool {
-		at := slices.IndexFunc(r.rows(false), func(row record.OutboxRow) bool { return r.catchUpNames(row, ref) })
+		rows := r.rows(false)
+		at := slices.IndexFunc(rows, func(row record.OutboxRow) bool { return r.catchUpNames(row, ref) })
 		if at >= 0 {
-			catchUp = r.rows(false)[at]
+			catchUp = rows[at]
 		}
 		return at >= 0
 	})
