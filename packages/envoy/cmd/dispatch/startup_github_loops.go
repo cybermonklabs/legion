@@ -208,7 +208,6 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.Default()
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	runner.startJob(jobArchitectureImport, func() {
 		boot.beforeArchitectureImport(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
