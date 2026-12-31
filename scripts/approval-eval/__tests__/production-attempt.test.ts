@@ -200,7 +200,7 @@ const attempt = async (
   name: string,
   options: FakeOptions = {},
   replay = input,
-  dated: Pick<AttemptOptions, "readDispatchAt" | "requireCompleteDispatch"> = {}
+  dated: Pick<AttemptOptions, "readDispatchAt" | "requireCompleteDispatch" | "retryReads"> = {}
 ) => {
   const omp = join(root, name);
   await fakeModel(omp, options);
@@ -402,6 +402,7 @@ test("dated coverage refusals survive an incomplete production judgement", async
   const unavailable = "/api/v1/me/answers";
   const postdated = "/api/v1/issues/TEST-4";
   const tape = "/api/v1/issues/TEST-5";
+  const skippedRetryRead = "/api/v1/issues/TEST-6";
   const replay = structuredClone(input);
   replay.late?.labels.push(sharedOption);
   replay.dispatch.reads = replay.dispatch.reads.filter((row) => row.operation !== siblingAsksPath);
@@ -420,6 +421,7 @@ test("dated coverage refusals survive an incomplete production judgement", async
     replay,
     {
       requireCompleteDispatch: true,
+      retryReads: [{ operation: skippedRetryRead, servedAt: readerCutoff }],
       readDispatchAt: async (path) => {
         switch (new URL(path, "http://dispatch").pathname) {
           case unavailable:
@@ -452,6 +454,11 @@ test("dated coverage refusals survive an incomplete production judgement", async
         operation: siblingAsksPath,
         refusal: "evidence",
         refused: `${siblingAsksPath}: asker's argument before first verdict`,
+      },
+      {
+        operation: skippedRetryRead,
+        refusal: "unavailable",
+        refused: "A dated read that failed on the prior attempt was not served on retry",
       },
     ],
   });
@@ -497,20 +504,24 @@ test("a judge that receives the argument tool reply before committing records an
 });
 
 test("a first hold ends the judgement without the late argument; a first act must read it", async () => {
-  const held = await attempt("omp-hold", { first: "hold", deleteArgument: true });
+  const [held] = await Promise.all([
+    attempt("omp-hold", { first: "hold", deleteArgument: true }),
+    expect(attempt("omp-act-unread", { deleteArgument: true })).rejects.toThrow(
+      /acted without its late argument read\. See /
+    ),
+  ]);
   expect(held.final.verdict).toBe("hold");
   expect(held.reads.map(({ name }) => name)).not.toContain("owner_proxy_argument");
-  await expect(attempt("omp-act-unread", { deleteArgument: true })).rejects.toThrow(
-    /acted without its late argument read\. See /
-  );
 });
 
 test("the replay audit names the first-read response that carried the withheld argument or a late label", async () => {
-  for (const planted of [question, "Remove"]) {
-    await expect(attempt(`omp-leak-${planted.length}`, { plantedFact: planted })).rejects.toThrow(
-      "owner_proxy_facts: asker's argument before first verdict"
-    );
-  }
+  await Promise.all(
+    [question, "Remove"].map((planted) =>
+      expect(attempt(`omp-leak-${planted.length}`, { plantedFact: planted })).rejects.toThrow(
+        "owner_proxy_facts: asker's argument before first verdict"
+      )
+    )
+  );
 });
 
 test("an undated packet is refused before the judge starts", async () => {

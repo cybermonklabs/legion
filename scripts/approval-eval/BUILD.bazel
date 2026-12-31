@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
@@ -17,10 +18,18 @@ _CONTROL_TESTS = [
     "__tests__/shadow-sample.test.ts",
 ]
 
-_STAGED_TESTS = [
-    "__tests__/c8-packets.test.ts",
-    "__tests__/production-attempt.test.ts",
-]
+_C8_PACKETS_TEST = "__tests__/c8-packets.test.ts"
+
+_PRODUCTION_ATTEMPT_TEST = "__tests__/production-attempt.test.ts"
+
+_PRODUCTION_ATTEMPT_READS = "(" + "|".join([
+    "the replay launches the judge with the model",
+    "the production child judges staged historical packets",
+    "the native decision reader sees a sibling ask",
+    "a dated reader read the tape lacks",
+    "full coverage ",
+    "dated coverage refusals",
+]) + ")"
 
 _DATA = glob(["*.ts"]) + [
     "__tests__/c6-staged-fixture.ts",
@@ -36,14 +45,25 @@ _ARCHIVED_C8_TEST = "__tests__/c8-answer-scoring.test.ts"
 
 _ARCHIVED_C8_REQUESTS = "C8 (retries an UNKNOWN|records missing and unreadable)"
 
-_ARCHIVED_C8_DATA = _DATA + [
+_ARCHIVED_C8_DATA = glob(["*.ts"]) + [
     "__tests__/historical-skill-fixture.ts",
     "__tests__/runtime-tools.ts",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+    "//skills:owner_proxy_files",
+]
+
+_C6_PROOF_SCENARIOS = [
+    "guide",
+    "leak",
+    "coverage",
+    "retry",
+    "transient",
 ]
 
 bun_test(
     name = "measurement_controls_test",
-    size = "medium",
+    size = "small",
     srcs = _CONTROL_TESTS,
     bun_args = ["scripts/approval-eval/" + test for test in _CONTROL_TESTS],
     data = _DATA,
@@ -54,15 +74,53 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_staged_controls",
-    size = "medium",
-    srcs = _STAGED_TESTS,
-    bun_args = ["--timeout=60000"] + ["scripts/approval-eval/" + test for test in _STAGED_TESTS],
+    name = "bun_test_c8_packets",
+    size = "small",
+    srcs = [_C8_PACKETS_TEST],
+    bun_args = ["scripts/approval-eval/" + _C8_PACKETS_TEST],
     data = _DATA,
+    deadline = 60,
     directory = "",
     overlay = API_GENERATED,
     script = None,
     tools = ["git"],
+)
+
+[
+    bun_test(
+        name = "bun_test_production_attempt_" + partition,
+        size = "small",
+        srcs = [_PRODUCTION_ATTEMPT_TEST],
+        bun_args = [
+            shell.quote("--test-name-pattern=" + pattern),
+            "scripts/approval-eval/" + _PRODUCTION_ATTEMPT_TEST,
+        ],
+        data = _DATA,
+        deadline = 60,
+        directory = "",
+        overlay = API_GENERATED,
+        script = None,
+        tools = ["git"],
+    )
+    for partition, pattern in [
+        (
+            "reads",
+            "^" + _PRODUCTION_ATTEMPT_READS,
+        ),
+        (
+            "verdicts",
+            "^(?!" + _PRODUCTION_ATTEMPT_READS + ")",
+        ),
+    ]
+]
+
+test_suite(
+    name = "bun_test_staged_controls",
+    tests = [
+        ":bun_test_c8_packets",
+        ":bun_test_production_attempt_reads",
+        ":bun_test_production_attempt_verdicts",
+    ],
 )
 
 bun_test(
@@ -70,7 +128,7 @@ bun_test(
     size = "small",
     srcs = [_ARCHIVED_C8_TEST],
     bun_args = [
-        "--test-name-pattern=^" + _ARCHIVED_C8_REQUESTS,
+        shell.quote("--test-name-pattern=^" + _ARCHIVED_C8_REQUESTS),
         "scripts/approval-eval/" + _ARCHIVED_C8_TEST,
     ],
     data = _ARCHIVED_C8_DATA,
@@ -88,7 +146,7 @@ bun_test(
     size = "small",
     srcs = [_ARCHIVED_C8_TEST],
     bun_args = [
-        "--test-name-pattern=^(?!" + _ARCHIVED_C8_REQUESTS + ")",
+        shell.quote("--test-name-pattern=^(?!" + _ARCHIVED_C8_REQUESTS + ")"),
         "scripts/approval-eval/" + _ARCHIVED_C8_TEST,
     ],
     data = _ARCHIVED_C8_DATA,
@@ -101,18 +159,27 @@ bun_test(
     ],
 )
 
-bun_script_test(
+[
+    bun_script_test(
+        name = "c6_staged_proof_" + scenario + "_test",
+        size = "small",
+        command = [
+            "bun",
+            "scripts/approval-eval/c6-staged-proof.ts",
+            "--" + scenario + "-only",
+        ],
+        data = _DATA,
+        deadline = 60,
+        directory = "",
+        overlay = API_GENERATED,
+        tools = ["git"],
+    )
+    for scenario in _C6_PROOF_SCENARIOS
+]
+
+test_suite(
     name = "c6_staged_proof_test",
-    size = "medium",
-    command = [
-        "bun",
-        "scripts/approval-eval/c6-staged-proof.ts",
-    ],
-    data = _DATA,
-    deadline = 270,
-    directory = "",
-    overlay = API_GENERATED,
-    tools = ["git"],
+    tests = [":c6_staged_proof_" + scenario + "_test" for scenario in _C6_PROOF_SCENARIOS],
 )
 
 all_files()

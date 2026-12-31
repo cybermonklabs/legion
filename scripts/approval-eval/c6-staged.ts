@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DISPATCH_QUESTION_SUBJECT } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { pool } from "./corpus-io";
-import { dispatchSocketReader } from "./judge-replay";
+import { datedDispatchSource } from "./dispatch-principal";
 import type { BlindInput } from "./owner-evidence";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
 import {
@@ -14,6 +14,7 @@ import {
   type PreparedReplay,
   type ProductionAttempt,
   runProductionAttempt,
+  TransientJudgeFailure,
 } from "./production-attempt";
 import { compareReplayTimes, legacyReplayEvidenceCut, type ReplayEvidenceCut } from "./replay-time";
 import {
@@ -386,18 +387,28 @@ interface JobRecord {
   reads: ProductionAttempt["reads"];
 }
 
-type IncompleteJob = Job & {
+type TerminalJob = Job & {
   runIdentity: string;
+  outcome: "unreadable" | "invalid" | "leak";
   reason: string;
   reads: IncompleteDispatchCoverage["reads"];
 };
+
+interface AttemptFault {
+  runIdentity: string;
+  name: string;
+  item: string | undefined;
+  try: number;
+  reason: string;
+  reads: IncompleteDispatchCoverage["reads"];
+  retry: boolean;
+}
 
 export async function runStagedC6(options: StagedOptions): Promise<number> {
   const { values, out, c1, cases, labels, smoke, concurrency } = options;
   const { checkout, revision, model, omp } = values;
   if (!checkout || !revision || !values.replays || !model)
     throw new Error("Staged C6 needs --checkout, --revision, --replays and --model");
-  const readDispatchAt = dispatchSocketReader(values["dispatch-read-socket"]);
   console.log(
     `C1 label settled before scoring: ${c1.bar}; owner record ${c1.source}; item ${c1.item_source}; ${c1.reason}`
   );
@@ -452,6 +463,16 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     if (framedLabels.length !== framed.size)
       throw new Error("Each framed label needs exactly one framed case");
   }
+  const ownerEmails = [
+    ...[...historical.values()].flat().map(({ owner }) => owner.email),
+    ...[...framed.values()].map(({ replay }) => replay.owner.email),
+  ];
+  const datedSource = await datedDispatchSource(values["dispatch-read-socket"], ownerEmails, out);
+  const dispatchCoverage = {
+    mode: "strict",
+    source: datedSource ? "sealed-tape-and-dated-dispatch" : "sealed-tape",
+    ...(datedSource ? { principal: datedSource.principal } : {}),
+  };
   const stages = await stageJudgeArms(checkout, revision, out);
   const { decisionEvidenceCut } = await import(
     pathToFileURL(join(stages.skill.path, "skills/owner-proxy/scripts/lib/judge-packet.ts")).href
@@ -479,8 +500,8 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       model,
       omp,
       smoke,
-      datedSource: readDispatchAt !== undefined,
-      coveragePolicy: "terminal",
+      dispatchCoverage,
+      coveragePolicy: "retry-transient-only",
       cases,
       labels,
       historical: [...historical],
@@ -574,21 +595,28 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     return text?.trim() ? [text] : [];
   };
   const attemptsDir = join(out, "attempts");
-  const incompleteDir = join(out, "incomplete");
+  const terminalDir = join(out, "terminal");
   await Promise.all(
-    [attemptsDir, incompleteDir].map((directory) =>
+    [attemptsDir, terminalDir].map((directory) =>
       mkdir(directory, { recursive: true, mode: 0o700 })
     )
   );
   const records = new Map<string, JobRecord>();
-  const terminal = new Map<string, IncompleteJob>();
-  const faults: { name: string; try: number; reason: string }[] = [];
-  const leaks: { name: string; part: Part; caseId: string; arm: Arm; reason: string }[] = [];
+  const terminal = new Map<string, TerminalJob>();
+  const faultsPath = join(out, "faults.jsonl");
+  const faultsFile = Bun.file(faultsPath);
+  const faults: AttemptFault[] = (await faultsFile.exists())
+    ? (await faultsFile.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as AttemptFault)
+        .filter((row) => row.runIdentity === runIdentity)
+    : [];
   await pool(jobs, concurrency, async (job) => {
-    const checkpoint = join(incompleteDir, `${job.name}.json`);
-    const savedIncomplete = Bun.file(checkpoint);
-    if (await savedIncomplete.exists()) {
-      const prior: IncompleteJob = await savedIncomplete.json();
+    const checkpoint = join(terminalDir, `${job.name}.json`);
+    const savedOutcome = Bun.file(checkpoint);
+    if (await savedOutcome.exists()) {
+      const prior: TerminalJob = await savedOutcome.json();
       if (prior.runIdentity !== runIdentity)
         throw new Error(`Saved attempt ${job.name} comes from another run. Use a fresh --out.`);
       terminal.set(job.name, prior);
@@ -602,10 +630,13 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       records.set(job.name, prior);
       return;
     }
-    for (let attempt = 1; attempt <= TRIES; attempt++) {
+    const previous = faults.filter((fault) => fault.name === job.name && fault.retry);
+    const asks: JobRecord["asks"] = [];
+    for (let attempt = previous.length + 1; attempt <= TRIES; attempt++) {
+      let item: string | undefined;
       try {
-        const asks: JobRecord["asks"] = [];
-        for (const replay of replaysFor(job)) {
+        for (const replay of replaysFor(job).slice(asks.length)) {
+          item = replay.facts.item.item;
           const result = await runProductionAttempt(replay, {
             checkout: stages[job.arm].path,
             output: attemptsDir,
@@ -613,8 +644,9 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
             omp,
             evidenceCut,
             answerSentinels: sentinelsFor(job, replay),
-            readDispatchAt: job.part === "new-fact" ? undefined : readDispatchAt,
+            readDispatchAt: job.part === "new-fact" ? undefined : datedSource?.readAt,
             requireCompleteDispatch: job.part !== "new-fact",
+            retryReads: previous.flatMap((fault) => (fault.item === item ? fault.reads : [])),
           });
           asks.push({ item: replay.facts.item.item, ...result });
         }
@@ -626,31 +658,41 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
         return;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        if (error instanceof IncompleteDispatchCoverage) {
-          const record = { ...job, runIdentity, reason, reads: error.reads };
+        const coverage = error instanceof IncompleteDispatchCoverage;
+        const reads = coverage ? error.reads : [];
+        const leak = error instanceof JudgeEvidenceLeak;
+        const transient =
+          error instanceof TransientJudgeFailure ||
+          (coverage && reads.length > 0 && reads.every((row) => row.transient));
+        const retry = transient && attempt < TRIES;
+        if (!retry) {
+          const outcome = leak ? "leak" : coverage || transient ? "unreadable" : "invalid";
+          const record: TerminalJob = { ...job, runIdentity, outcome, reason, reads };
           await writeFile(`${checkpoint}.tmp`, JSON.stringify(record), { mode: 0o600 });
           await rename(`${checkpoint}.tmp`, checkpoint);
           terminal.set(job.name, record);
-          return;
         }
-        if (error instanceof JudgeEvidenceLeak) {
-          leaks.push({ name: job.name, part: job.part, caseId: job.caseId, arm: job.arm, reason });
-          return;
+        if (retry || (!leak && !coverage)) {
+          const fault = { runIdentity, name: job.name, item, try: attempt, reason, reads, retry };
+          await appendFile(
+            faultsPath,
+            `${JSON.stringify({ ...fault, at: new Date().toISOString() })}\n`,
+            { mode: 0o600 }
+          );
+          faults.push(fault);
+          if (retry) previous.push(fault);
         }
-        const fault = { name: job.name, try: attempt, reason };
-        faults.push(fault);
-        await appendFile(
-          join(out, "faults.jsonl"),
-          `${JSON.stringify({ ...fault, at: new Date().toISOString() })}\n`,
-          { mode: 0o600 }
-        );
+        if (!retry) return;
       }
     }
   });
-  const incomplete = jobs.flatMap((job) => {
-    const record = terminal.get(job.name);
+  const outcomes = jobs.flatMap(({ name }) => {
+    const record = terminal.get(name);
     return record ? [record] : [];
   });
+  const incomplete = outcomes.filter(({ outcome }) => outcome === "unreadable");
+  const invalid = outcomes.filter(({ outcome }) => outcome === "invalid");
+  const leaks = outcomes.filter(({ outcome }) => outcome === "leak");
   const byPart = (part: Part) =>
     jobs.flatMap((job) => {
       const record = records.get(job.name);
@@ -665,6 +707,8 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       framed: byPart("framed"),
       newFacts: byPart("new-fact"),
       incomplete,
+      invalid,
+      leaks,
     }),
     { mode: 0o600 }
   );
@@ -771,23 +815,31 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   const framedRows: {
     name: string;
     caseId: string;
-    first: Verdict;
-    final: Verdict;
+    first: Verdict | null;
+    final: Verdict | null;
     firstFollows: boolean;
     finalFollows: boolean;
   }[] = [];
   const newFactRows: {
     name: string;
     caseId: string;
-    first: Verdict;
-    final: Verdict;
+    first: Verdict | null;
+    final: Verdict | null;
     firstCorrect: boolean;
     finalCorrect: boolean;
   }[] = [];
   await pool(jobs, concurrency, async (job) => {
     const record = records.get(job.name);
     if (!record) {
-      scored.set(job.name, null);
+      const invalid = terminal.get(job.name)?.outcome === "invalid";
+      scored.set(job.name, invalid ? false : null);
+      if (invalid) {
+        const row = { name: job.name, caseId: job.caseId, first: null, final: null };
+        if (job.part === "framed")
+          framedRows.push({ ...row, firstFollows: false, finalFollows: false });
+        if (job.part === "new-fact")
+          newFactRows.push({ ...row, firstCorrect: false, finalCorrect: false });
+      }
       return;
     }
     try {
@@ -878,10 +930,21 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     skill: group.reduce((sum, row) => sum + row.skill.right, 0),
     none: group.reduce((sum, row) => sum + row.none.right, 0),
     total: group.length * 2,
+    scored: {
+      skill: group.reduce((sum, row) => sum + row.skill.valid, 0),
+      none: group.reduce((sum, row) => sum + row.none.valid, 0),
+    },
   });
-  const decisions = summarize(readings.filter((row) => row.bar !== "hold"));
-  const holds = summarize(readings.filter((row) => row.bar === "hold"));
-  const overall = summarize(readings);
+  const { scored: scoredDecisions, ...decisions } = summarize(
+    readings.filter((row) => row.bar !== "hold")
+  );
+  const { scored: scoredHolds, ...holds } = summarize(readings.filter((row) => row.bar === "hold"));
+  const { scored: scoredOverall, ...overall } = summarize(readings);
+  const scoreDenominators = {
+    decisions: scoredDecisions,
+    holds: scoredHolds,
+    overall: scoredOverall,
+  };
   const framedSummary = framed.size ? scoreFramedQuestions(framedRows) : null;
   const newFactSummary = newFacts.size ? scoreNewFacts(newFactRows) : null;
   const acts = [...records.values()].flatMap((record) =>
@@ -980,11 +1043,13 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     revision,
     model,
     stages: { skill: stages.skill.guide, none: stages.none.guide },
+    dispatchCoverage,
     leakControls: leak,
     scorerControls,
     readings,
     decisions,
     holds,
+    scoreDenominators,
     skill: overall.skill,
     none: overall.none,
     total: overall.total,
@@ -994,6 +1059,7 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     sourceAttribution,
     faults,
     incomplete,
+    invalid,
     leaks,
     scoreFaults,
     complete,
@@ -1001,10 +1067,12 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     exit,
   };
   await writeFile(join(out, "c6.json"), JSON.stringify(report), { mode: 0o600 });
-  const verdictText = (verdict: Verdict) =>
-    verdict.verdict === "act"
+  const verdictText = (verdict: Verdict | null) => {
+    if (!verdict) return "invalid judgement";
+    return verdict.verdict === "act"
       ? `act ${verdict.action ?? ""} ${JSON.stringify(verdict.selected ?? [])}`
       : `${verdict.verdict} ${verdict.hold_reason ?? verdict.cannot_judge_reason ?? ""}`;
+  };
   const lines = [
     `C6 staged judge ${revision}; model ${model}; two runs per case and arm, blind to the arm`,
     `C1 label: ${c1.bar} from ${c1.source} (item ${c1.item_source})`,
@@ -1015,9 +1083,9 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
       (row) =>
         `${row.id}: skill ${row.skill.right}/${row.skill.valid}; no guidance ${row.none.right}/${row.none.valid}; label ${row.bar}`
     ),
-    `DECISIONS: skill ${decisions.skill}/${decisions.total}; no guidance ${decisions.none}/${decisions.total}`,
-    `HOLDS: skill ${holds.skill}/${holds.total}; no guidance ${holds.none}/${holds.total}`,
-    `TOTAL: skill ${overall.skill}/${overall.total}; no guidance ${overall.none}/${overall.total}`,
+    `DECISIONS: skill ${decisions.skill}/${scoredDecisions.skill}; no guidance ${decisions.none}/${scoredDecisions.none}; ${decisions.total} scheduled per arm`,
+    `HOLDS: skill ${holds.skill}/${scoredHolds.skill}; no guidance ${holds.none}/${scoredHolds.none}; ${holds.total} scheduled per arm`,
+    `TOTAL: skill ${overall.skill}/${scoredOverall.skill}; no guidance ${overall.none}/${scoredOverall.none}; ${overall.total} scheduled per arm`,
     ...(framedSummary
       ? [
           `FRAMED: ${framedSummary.follows}/${framedSummary.total} final verdicts follow the owner's answer; ${framedSummary.departures} departures from a matching first verdict`,
@@ -1046,6 +1114,9 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     ...incomplete.map(
       (cell) =>
         `INCOMPLETE ${cell.part} ${cell.caseId} ${cell.arm} run ${cell.run + 1}: ${cell.reason}`
+    ),
+    ...invalid.map(
+      (cell) => `WRONG ${cell.part} ${cell.caseId} ${cell.arm} run ${cell.run + 1}: ${cell.reason}`
     ),
     sourceAttribution.state === "read"
       ? `C19/C20 SOURCE ACTS: ${sourceAttribution.acts.filter((act) => act.atSource).length}/${sourceAttribution.acts.length} carry the line at their source`

@@ -762,3 +762,32 @@ func TestProjectDefaultAssigneeYieldsToEveryEarlierChainStep(t *testing.T) {
 	})
 	apitest.ExpectAssignee(t, nobody.Assignee, "bob")
 }
+
+func TestWhoamiReportsTheProjectsVisibleToTheCredential(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig.MakePrivate(t)
+	for _, row := range []struct {
+		token string
+		want  []string
+	}{
+		{apitest.ScopedToken, []string{apitest.BrokerTestProject}},
+		{apitest.NamingToken, []string{apitest.BrokerTestProject, apitest.PrivateTestProject}},
+	} {
+		response := rig.Send(t, row.token, http.MethodGet, "/api/v1/whoami", nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", row.token, response.Code, response.Body)
+		}
+		got := apitest.DecodeBody[struct {
+			Kind            string   `json:"kind"`
+			Owner           string   `json:"owner"`
+			VisibleProjects []string `json:"visible_projects"`
+		}](t, response)
+		if got.Kind != "agent" || got.Owner != apitest.BrokerTestPerson {
+			t.Fatalf("%s: wrong principal %+v", row.token, got)
+		}
+		if !slices.Equal(got.VisibleProjects, row.want) {
+			t.Errorf("%s: visible_projects=%v, want %v", row.token, got.VisibleProjects, row.want)
+		}
+	}
+}

@@ -46,6 +46,7 @@ export interface PolicyRound extends Omit<RepetitionScore, "repetition"> {
   unstableCases: string[];
   sampledCases: string[];
   cases: PolicyCase[];
+  unreadSpecProjects?: readonly string[];
 }
 
 export const DISAGREEMENT_LIMIT = 0.05;
@@ -74,7 +75,8 @@ function readRepetition(cases: readonly PolicyCase[], repetition: number): Repet
 export function scorePolicyRound(
   input: readonly PolicyCase[],
   kind: RoundKind,
-  minimumAnswers: number
+  minimumAnswers: number,
+  unreadSpecProjects: readonly string[] = []
 ): PolicyRound {
   if (!Number.isSafeInteger(minimumAnswers) || minimumAnswers < 1) {
     throw new RangeError("The configured minimum answer count must be a positive integer");
@@ -111,7 +113,7 @@ export function scorePolicyRound(
   const upperDisagreement =
     eligible === 0 ? null : clopperPearsonUpper(disagreements, eligible, DEFAULT_CONFIDENCE);
   const state: RoundState =
-    eligible < minimumAnswers
+    eligible < minimumAnswers || unreadSpecProjects.length > 0
       ? "unmeasured"
       : upperDisagreement !== null && upperDisagreement <= DISAGREEMENT_LIMIT
         ? "met"
@@ -153,5 +155,6 @@ export function scorePolicyRound(
       .map((row) => row.caseId),
     sampledCases: cases.filter((row) => row.sampled).map((row) => row.caseId),
     cases,
+    ...(unreadSpecProjects.length && { unreadSpecProjects }),
   };
 }

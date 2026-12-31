@@ -43,7 +43,7 @@ test("the Dispatch command serves only a certified dated read", () => {
   );
 });
 
-test("the decision reader can page dated owner history with the route's until bound", () => {
+test("the decision reader cannot use recorded owner history without a native cut proof", () => {
   const operation = "/api/v1/me/answers?limit=50&offset=0&project=TEST";
   const earlier = "2026-01-31T23:59:59Z";
   const page = { rows: [{ at: earlier, id: "prior-decision" }], total: 1, offset: 0 };
@@ -52,9 +52,9 @@ test("the decision reader can page dated owner history with the route's until bo
     whoami: { email: "owner@example.test" },
     reads: [{ operation, at: earlier, value: page }],
   });
-  expect(dispatch(["api", "--path", `${operation}&until=${encodeURIComponent(earlier)}`])).toEqual(
-    page
-  );
+  expect(() =>
+    dispatch(["api", "--path", `${operation}&until=${encodeURIComponent(earlier)}`])
+  ).toThrow(/No dated version/);
   expect(() =>
     dispatch(["api", "--path", `${operation}&until=${encodeURIComponent(fixedAt)}`])
   ).toThrow(/later/);
@@ -348,13 +348,44 @@ async function readDatedSocket(operation: string, response: Response) {
       (value) => ({ value }),
       (error: unknown) => ({ error })
     );
-    expect(sent).toEqual([`GET ${read}`]);
+    const upstream = bound === "until" ? `${read}&as_of=${encodeURIComponent(socketCut)}` : read;
+    expect(sent).toEqual([`GET ${upstream}`]);
     expect(rows).toHaveLength(1);
     return { outcome, trace: rows[0] };
   } finally {
     await server.stop(true);
   }
 }
+
+test.each(["answers", "reviews"])(
+  "a native owner %s page needs an exact, complete as-of acknowledgement",
+  async (resource) => {
+    const route = `/api/v1/me/${resource}`;
+    const prior = { rows: [{ at: earlierInstant, ask_state: "answered", current: true }] };
+    expect(
+      await readDatedSocket(
+        route,
+        Response.json(prior, { headers: { "Dispatch-As-Of": socketCut } })
+      )
+    ).toMatchObject({ outcome: { value: prior }, trace: { servedAt: socketCut } });
+    const unproved: (HeadersInit | undefined)[] = [
+      undefined,
+      { "Dispatch-As-Of": laterInstant },
+      { "Dispatch-As-Of": socketCut, "Dispatch-As-Of-Absent": "/rows/*/current" },
+    ];
+    for (const headers of unproved) {
+      const present = { rows: [{ at: earlierInstant, ask_state: "resolved", current: false }] };
+      const refused = await readDatedSocket(route, Response.json(present, { headers }));
+      expect(refused.trace).toMatchObject({ refusal: "unavailable" });
+      expect(refused.trace).not.toHaveProperty("value");
+    }
+  }
+);
+
+test("a dated source HTTP 503 is distinguished from an unavailable object", async () => {
+  const { trace } = await readDatedSocket(path, new Response(null, { status: 503 }));
+  expect(trace).toMatchObject({ refusal: "unavailable", transient: true });
+});
 
 test("dated socket serves earlier timestamps, the exact cut, nullable fields and a scheduled due date", async () => {
   const value = {
@@ -451,6 +482,24 @@ test.each([
     { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
   ],
   ["an absence code without a Dispatch error message", path, 404, { code: "ISSUE_NOT_FOUND" }],
+  [
+    "an issue absent or hidden from the viewer",
+    path,
+    404,
+    { code: "ISSUE_NOT_FOUND", error: "issue not found" },
+  ],
+  [
+    "an artifact absent or hidden from the viewer",
+    documentPath,
+    404,
+    { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+  ],
+  [
+    "an ask absent or hidden from the viewer",
+    `/api/v1/asks/${sibling}`,
+    404,
+    { code: "NOT_FOUND", error: "not found" },
+  ],
 ] as const)("dated socket treats %s as unavailable", async (_label, operation, status, body) => {
   const response =
     typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status });
@@ -465,34 +514,20 @@ test.each([
     refused: expect.stringContaining(`HTTP ${status}`),
   });
   expect(trace).not.toHaveProperty("value");
+  expect(trace).not.toHaveProperty("transient");
 });
 
-test.each([
-  ["a deleted artifact", documentPath, 410, deletedDocument],
-  [
-    "a missing artifact",
+test("dated socket preserves a proved artifact deletion as a typed absence", async () => {
+  const { outcome, trace } = await readDatedSocket(
     documentPath,
-    404,
-    { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
-  ],
-  ["a missing issue", path, 404, { code: "ISSUE_NOT_FOUND", error: "issue not found" }],
-  [
-    "an ask absent at the cut",
-    `/api/v1/asks/${sibling}`,
-    404,
-    { code: "NOT_FOUND", error: "not found" },
-  ],
-] as const)(
-  "dated socket preserves typed source absence for %s",
-  async (_label, operation, status, body) => {
-    const { outcome, trace } = await readDatedSocket(operation, Response.json(body, { status }));
-    expect(outcome).toMatchObject({
-      error: { refusal: "source", message: `Dispatch refused the dated read (HTTP ${status})` },
-    });
-    expect(trace).toMatchObject({ operation, servedAt: socketCut, refusal: "source" });
-    expect(trace).not.toHaveProperty("value");
-  }
-);
+    Response.json(deletedDocument, { status: 410 })
+  );
+  expect(outcome).toMatchObject({
+    error: { refusal: "source", message: "Dispatch refused the dated read (HTTP 410)" },
+  });
+  expect(trace).toMatchObject({ operation: documentPath, servedAt: socketCut, refusal: "source" });
+  expect(trace).not.toHaveProperty("value");
+});
 
 test("earlier records come only from dated reads that show them before the request", () => {
   const comments = (at: string, value: unknown[]) => ({
@@ -590,4 +625,34 @@ test("late labels guard early tool reads except the fixed instructions, and earl
   expect(() => audit(comment("Yes", "dispatch://TEST-1/comment/c-2"), ["Yes"])).toThrow(
     /owner_proxy_facts: owner's answer/
   );
+});
+
+test("the exact fixed Spec read can be newer than the case while other future reads are refused", async () => {
+  const specAt = "2026-06-01T03:00:00Z";
+  const pin = `/api/v2/artifacts/aabb/versions/4?as_of=${encodeURIComponent(specAt)}`;
+  const rows: DispatchTrace[] = [];
+  const value = { markdown: "The approved retention policy." };
+  const opts = {
+    target: { id: "the-target" },
+    answer: ["the held out answer"],
+    argument: [],
+    fixedSpec: { at: specAt, reads: new Map([[pin, value]]) },
+    log: (row: DispatchTrace) => rows.push(row),
+  };
+  const tape = { askedAt: supportAt, whoami: {}, reads: [] };
+  const dated = makeDatedDispatch(tape, opts);
+  expect(await dated.serve(["api", "--path", pin])).toEqual(value);
+  expect(rows[0]).toMatchObject({ read: pin, fixedSpec: true, servedAt: specAt });
+  await expect(dated.serve(["api", "--path", `${path}?as_of=${specAt}`])).rejects.toThrow();
+  await expect(dated.serve(["api", "--path", pin.replace("/4?", "/5?")])).rejects.toThrow();
+
+  const leaking = makeDatedDispatch(tape, {
+    ...opts,
+    fixedSpec: {
+      at: specAt,
+      reads: new Map([[pin, { markdown: "He chose the held out answer." }]]),
+    },
+  });
+  await expect(leaking.serve(["api", "--path", pin])).rejects.toThrow();
+  expect(rows.at(-1)).toMatchObject({ read: pin, refusal: "evidence" });
 });

@@ -2,12 +2,17 @@ import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { askItem } from "../../skills/owner-proxy/scripts/kinds/dispatch/shape.ts";
 import { captureCommand } from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import {
+  dispatchAskTarget,
+  dispatchItemRoot,
+} from "../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import type {
   DispatchItem,
   JudgeFacts,
 } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
-import type { CaseRow } from "./build-corpus";
+import { approvalOf, type CaseRow, questionArtifactId } from "./build-corpus";
 import {
   approvalTargetVersion,
   listOf,
@@ -16,6 +21,7 @@ import {
   pool,
   readCorpus,
   recordOf,
+  verdictOf,
 } from "./corpus-io";
 import { type DispatchReplay, replayOperation, servedValue } from "./judge-replay";
 import { recommendedOptions } from "./owner-eval";
@@ -23,6 +29,7 @@ import { PrinciplesHistory, principlesAt } from "./owner-principles";
 import { auditPreparedReplay, type PreparedReplay } from "./production-attempt";
 import { holdsPhrase } from "./replay-read";
 import { compareReplayTimes } from "./replay-time";
+import { type AnsweredRoundDraw, answeredRoundDraws } from "./spec-round-samples";
 
 type DatedGet = (path: string, cut?: string) => Promise<unknown>;
 type DatedRead = (operation: string, at: string) => Promise<unknown>;
@@ -43,13 +50,14 @@ export async function loadPacketBuilder(
   revision: string
 ): Promise<PacketBuilder> {
   const root = resolve(checkout);
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: root });
-  if (head.exitCode !== 0 || head.stdout.toString().trim() !== revision)
+  const status = Bun.spawnSync(
+    ["git", "status", "--porcelain=v2", "--branch", "--", ...PINNED_SKILLS],
+    { cwd: root }
+  );
+  const lines = status.stdout.toString().split("\n").filter(Boolean);
+  if (status.exitCode !== 0 || !lines.includes(`# branch.oid ${revision}`))
     throw new Error("The packet builder checkout does not match the round revision");
-  const dirty = Bun.spawnSync(["git", "status", "--porcelain", "--", ...PINNED_SKILLS], {
-    cwd: root,
-  });
-  if (dirty.exitCode !== 0 || dirty.stdout.toString().trim())
+  if (lines.some((line) => !line.startsWith("# ")))
     throw new Error("The packet builder checkout has uncommitted skill changes");
   // The round names its production revision at run time, and this branch does not carry it.
   const module = await import(
@@ -152,11 +160,12 @@ export async function prepareCase(
   owner: PreparedReplay["owner"],
   history: PrinciplesHistory,
   production: PacketBuilder,
-  read: DatedRead = readAt
+  read: DatedRead = readAt,
+  sourceRef?: string
 ) {
   const { caseId, issueKey, askId, decisionRequestedAt: at, askCreatedAt, answeredAt } = row;
   if (
-    !issueKey ||
+    (!issueKey && !sourceRef) ||
     !row.project ||
     !askCreatedAt ||
     !at ||
@@ -165,14 +174,19 @@ export async function prepareCase(
   ) {
     throw new Error(`${caseId}: no dated request for this owner answer`);
   }
-  const ref = `dispatch://${issueKey}/ask/${askId}`;
+  const ref = sourceRef ?? `dispatch://${issueKey}/ask/${askId}`;
+  const target = dispatchAskTarget(ref);
   const askPath = `/api/v1/asks/${askId}`;
   const envelope = await read(askPath, at);
   const ask = recordOf(recordOf(envelope)?.ask);
   if (
     !ask ||
     ask.id !== askId ||
-    ask.issue_key !== issueKey ||
+    target.id !== askId ||
+    target.project !== row.project ||
+    ask.issue_key !== (target.issue ?? null) ||
+    (!target.issue &&
+      target.artifact !== (ask.artifact_id ?? recordOf(ask.approval)?.artifact_id)) ||
     ask.kind !== row.kind ||
     ask.question !== row.question ||
     ask.answer != null
@@ -189,9 +203,7 @@ export async function prepareCase(
     return { artifact_id: document.artifactId, name: document.name, version };
   });
   const item: HistoricalItem = {
-    project: row.project,
-    id: askId,
-    issue: issueKey,
+    ...target,
     item: ref,
     kind: row.kind === "approval" ? "approvals" : "questions",
     arrived: at,
@@ -241,13 +253,13 @@ export async function prepareCase(
     projectRequest(item.evidence_at, sources)
   );
   if (facts.cannotRead) throw new Error(`${caseId}: ${facts.cannotRead}`);
-  // An issue ask's facts carry owner comments only from the issue's comment list.
-  const commentLink = `dispatch://${issueKey}/comment/`;
+  const root = dispatchItemRoot(item);
+  const commentLink = `${root.link}/comment/`;
   for (const { link } of facts.evidence) {
     if (!link.includes("/comment/")) continue;
     const id = link.startsWith(commentLink) ? link.slice(commentLink.length) : "";
     const dates = sources
-      .filter(({ operation }) => operation === `/api/v1/issues/${issueKey}/comments`)
+      .filter(({ operation }) => operation === `${root.path}/comments`)
       .flatMap(({ at: cut, value }) =>
         listOf(value).flatMap((comment) => {
           const record = recordOf(comment);
@@ -313,6 +325,7 @@ export async function prepareCase(
     label: {
       caseId,
       answeredAt,
+      answerRef: row.answerBlockId ? `${ref}#b-${row.answerBlockId}` : ref,
       action: row.kind === "approval" ? row.verdict : "answer",
       options: row.selected,
       ...(row.kind === "question" ? { question, offered } : {}),
@@ -326,10 +339,83 @@ export async function prepareCase(
   };
 }
 
-if (import.meta.main) {
+export async function sealSampledCase(
+  row: CaseRow,
+  draw: AnsweredRoundDraw,
+  owner: { email: string; github: string },
+  history: PrinciplesHistory,
+  production: PacketBuilder,
+  read: DatedRead = readAt
+) {
+  const { sample } = draw;
+  const item = sample.item;
+  const target = dispatchAskTarget(item.key);
+  const revision: unknown = JSON.parse(item.revision);
+  const at = item.kind === "questions" && typeof revision === "string" ? revision : item.arrivedAt;
+  if (
+    item.project !== target.project ||
+    !(compareReplayTimes(item.arrivedAt, at) <= 0 && compareReplayTimes(at, sample.fixedAt) <= 0)
+  )
+    throw new Error(`${item.key}: the sample has no matching request date or project`);
+  const path = `/api/v1/asks/${target.id}`;
+  const envelope = recordOf(await read(path, at));
+  const ask = recordOf(envelope?.ask);
+  const kind = item.kind === "approvals" ? "approval" : "question";
+  if (
+    !ask ||
+    ask.id !== target.id ||
+    ask.kind !== kind ||
+    ask.answer != null ||
+    ask.issue_key !== (target.issue ?? null) ||
+    typeof ask.created_at !== "string" ||
+    typeof ask.question !== "string"
+  ) {
+    throw new Error(`${item.key}: no matching unanswered request at the sample's request time`);
+  }
+  const recorded = askItem(ask, kind);
+  if (recorded.item !== item.key || JSON.stringify(recorded.revision) !== item.revision)
+    throw new Error(
+      `${item.key}: the dated request differs from the revision of the answered draw`
+    );
+  const options = optionsOf(ask.options);
+  const sealed = await prepareCase(
+    {
+      ...row,
+      askId: target.id,
+      issueKey: target.issue ?? null,
+      project: target.project,
+      kind,
+      question: ask.question,
+      questionArtifactId: questionArtifactId(ask) ?? undefined,
+      options,
+      askCreatedAt: ask.created_at,
+      decisionRequestedAt: at,
+      approval: kind === "approval" ? approvalOf(ask) : null,
+      verdict: kind === "approval" ? verdictOf(row.selected, options) : null,
+    },
+    owner,
+    history,
+    production,
+    (request, cut) =>
+      request === path && compareReplayTimes(cut, at) === 0
+        ? Promise.resolve(envelope)
+        : read(request, cut),
+    item.key
+  );
+  return {
+    prepared: sealed.prepared,
+    label: {
+      ...sealed.label,
+      sampled: true,
+      answerRef: row.answerBlockId ? `${sample.ask}#b-${row.answerBlockId}` : sample.ask,
+    },
+  };
+}
+
+export async function runPacketSeal(argv: string[], read: DatedRead = readAt) {
   try {
     const { values } = parseArgs({
-      args: Bun.argv.slice(2),
+      args: argv,
       options: {
         corpus: { type: "string" },
         out: { type: "string" },
@@ -338,6 +424,9 @@ if (import.meta.main) {
         roster: { type: "string" },
         checkout: { type: "string" },
         revision: { type: "string" },
+        "sample-journal": { type: "string" },
+        "sample-from": { type: "string" },
+        "sample-through": { type: "string" },
       },
     });
     if (
@@ -361,11 +450,40 @@ if (import.meta.main) {
     const history = PrinciplesHistory.parse(await Bun.file(values.principles).json());
     if (!Array.isArray(roster) || !roster.length || new Set(roster).size !== roster.length)
       throw new Error("Supply a nonempty, distinct roster");
+    const bySample = new Map<string, AnsweredRoundDraw>();
+    if (values["sample-journal"]) {
+      if (!values["sample-from"] || !values["sample-through"]) {
+        throw new Error("A sample journal needs --sample-from and --sample-through");
+      }
+      const journal = await Bun.file(values["sample-journal"]).json();
+      for (const draw of answeredRoundDraws(
+        journal,
+        owner.email,
+        values["sample-from"],
+        values["sample-through"]
+      )) {
+        const askId = draw.sample.ask.split("/").at(-1);
+        const rows = [...corpus.byCaseId.values()].filter(
+          (row) => row.askId === askId && compareReplayTimes(row.answeredAt, draw.answer.at) === 0
+        );
+        if (rows.length !== 1)
+          throw new Error(`The corpus did not record exactly one answer for ${draw.sample.ask}`);
+        const { caseId } = rows[0];
+        bySample.set(caseId, draw);
+        if (!roster.includes(caseId)) roster.push(caseId);
+      }
+    }
     const result = new Map<string, Awaited<ReturnType<typeof prepareCase>>>();
     await pool(roster, 4, async (id) => {
       const row = corpus.byCaseId.get(id);
       if (!row) throw new Error(`The roster names an unknown case: ${id}`);
-      result.set(id, await prepareCase(row, owner, history, production));
+      const sample = bySample.get(id);
+      result.set(
+        id,
+        sample
+          ? await sealSampledCase(row, sample, owner, history, production, read)
+          : await prepareCase(row, owner, history, production, read)
+      );
     });
     const ordered = roster.map((id) => {
       const entry = result.get(id);
@@ -382,9 +500,15 @@ if (import.meta.main) {
         flag: "wx",
       }),
     ]);
-    console.log(`${result.size} dated cases sealed with separate scoring labels.`);
+    return { code: 0, message: `${result.size} dated cases sealed with separate scoring labels.` };
   } catch (error) {
-    console.error(String(error));
-    process.exitCode = 2;
+    return { code: 2, message: String(error) };
   }
+}
+
+if (import.meta.main) {
+  const result = await runPacketSeal(Bun.argv.slice(2));
+  if (result.code === 0) console.log(result.message);
+  else console.error(result.message);
+  process.exitCode = result.code;
 }

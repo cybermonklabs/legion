@@ -66,7 +66,8 @@ Use a fixed roster of corpus case IDs and the principles history described below
 ```bash
 bun scripts/approval-eval/c8-packets.ts --corpus "$R/corpus" \
   --roster "$R/roster.json" --principles "$R/principles-history.json" \
-  --owner-github '<login>' --out "$R/sealed"
+  --owner-github '<login>' --out "$R/sealed" \
+  --checkout '<production checkout>' --revision '<full commit>'
 bun scripts/approval-eval/c8-production.ts --cases "$R/sealed/cases.json" \
   --labels "$R/sealed/labels.json" --checkout '<production checkout>' \
   --revision '<full commit>' --cut '<ISO time>' --model '<model>' \
@@ -76,22 +77,44 @@ bun scripts/approval-eval/c8-production.ts --cases "$R/sealed/cases.json" \
 
 Take the minimum counts from the measured owner's configuration.
 The runner starts the production `judge --work-json -` in a fresh shadow session for each attempt. It refuses undated Dispatch requests and carries the prompt inputs, tool reads, session IDs and both verdicts in private output.
-The evaluator serves recorded tool replies first. `--dispatch-read-socket` gives it a private, read-only dated Dispatch source for other allowed reads. It checks, redacts and logs each reply before returning it to the judge. Uncaptured reads and unsafe replies make the affected kind incomplete. The report records the coverage mode.
+The evaluator serves sealed tool replies first.
+`--dispatch-read-socket` supplies a private Dispatch source for other reads. The same socket must pass through the native `GET /api/v1/whoami` and dated requests under the measured owner's full person view.
+A wrong principal stops the run before the first judgment. `dispatch-principal-refusal.json` records the authenticated identity and the visible project set that Dispatch reports.
+Owner answer and review history must carry `Dispatch-As-Of` for the exact cutoff. An ambiguous missing object or a partial owner-history response makes the affected kind incomplete.
+The evaluator checks, redacts and logs each served reply. The private report records strict coverage and the verified principal when a socket is used.
 The scorer keeps the owner's labels outside the files read by the judge.
 The first attempt per case supplies the bound. Later attempts show how the answer varies. A hold or a cannot-judge verdict does not count toward the bound.
 
-Run the same roster, snapshots, cut, model, repetition count and configured minimums on the previous judge version. Test changed principles separately on the current judge with `--principles <case-id-to-text.json>`. The `--checkout` must contain the staged judge command.
+For a skill comparison, run the same roster, snapshots, cut, model, repetitions and minimums on both judge revisions.
+If the judge reads Specs, supply the same `--spec-snapshot <file>` to both runs.
+The file combines `specs` and optional `learningTo` with the `at`, `versions` and optional `reads` fields described below.
+The registered current receipt carries the checked set and its read cutoff so the next edit can use that measured baseline.
+
+For an approved Spec edit, use `--spec-comparison <file>` on a checkout with the approved-Spec selector.
+The comparison input has `specs` from the owner's config, `learningTo` when learning is configured, `editedAt` from the approval evidence, and `reviewAt` from `review_at`.
+Its `previous` and `current` objects each carry `at` and `versions`. `versions` maps each project to its ordered list of versioned Dispatch document links. The previous set is the one the last measured round scored. The current set is fixed at the first `review_at` after the edit.
+An arm may include `reads`, a map from the selector's exact native API requests to their captured responses. Without a tape, the command resolves that arm through `--dispatch-read-socket`.
+Pass the private draw journal as `--sample-journal` for a Spec comparison. Use an empty array when the source journal contains no draws in the measurement window.
+Pass the same journal to `c8-packets.ts` with `--sample-from <cut>` and `--sample-through <scheduled review time>`.
+The sealer joins each draw's answer to the original request at the revision recorded in the journal.
+It keeps the sample answer's identity in the private labels.
+The command verifies both version sets through the pinned judge's selector and writes the scores to `previous/production-round.json` and `current/production-round.json` under `--out`.
+It names and counts contributing answers separately and uses the same remaining cases in both arms.
+Each kind needs a case that read the Spec in each changed project before its round can authorize `decide`.
 
 ```bash
 bun scripts/approval-eval/publish-round.ts --report "$R/current/production-round.json" \
   --source '<access-matched report link>' --owner '<eval owner>' \
   --person '<person>' --receipt "$R/current/registration.json"
 bun scripts/approval-eval/compare-rounds.ts --previous "$R/previous/registration.json" \
-  --current "$R/current/registration.json" --principles "$R/principles/registration.json"
+  --current "$R/current/registration.json" --receipt-file "$R/round-receipts.json" \
+  --session '<session>' --actor '<actor>'
 ```
 
-The publisher reads back its metrics from the evaluation platform before it writes the receipt.
-Use the comparison output beside the pull request's verification.
+The publisher requires a strict coverage report and reads back its metrics from the evaluation platform before it writes the receipt.
+For a skill change, put both reports beside the pull request's verification.
+For a Spec comparison, the output names both version sets. After both registrations are read back, each prepared receipt can be written through `owner-proxy record --entry-json -` for the active ledger.
+Record the linked comparison on the owning issue in production. Use the scratch issue for isolated acceptance.
 
 ## C9 sampling and shadow receipts
 
@@ -203,7 +226,10 @@ The no-guidance arm starts from the same revision with the owner-proxy guide rem
 Ten framed questions and three locked new-fact cases score the first and final verdicts separately. Full runs use the pinned judge's exact evidence cutoff and require the pre-recorded new-fact digest.
 Keep real-model pilots in a separate output directory by setting `--case-ids`.
 The staged run keeps completed attempts in `attempts/` and reports their first-verdict hashes and dated reads in `staged-attempts.json` and `tool-calls.md`.
-An eligible historical or framing read that the tape and dated source cannot serve makes its cell incomplete. The runner stops that cell on a coverage fault or a withheld reply. A leak means the recorded judge received held-out evidence. The synthetic new-fact cases use only their fixture evidence. To resume a counted run, use its original inputs and output directory.
+An unavailable historical or framing read makes that cell incomplete and leaves it out of the score.
+The runner retries only transient transport failures, records each retry, and requires the retry to complete the failed reads. It scores an invalid judgment as wrong.
+The runner saves terminal outcomes, including leaks, before scoring. To resume a counted run, use its original inputs, dated source and output directory.
+The synthetic new-fact cases use only their fixture evidence.
 `--source-acts` is a private array of `{check, act, proposed, source, source_link}` records for C19 and C20, with the proposed text and independent source read.
 
 For one-packet historical archives, seal the original case and framing files with read-only sources.

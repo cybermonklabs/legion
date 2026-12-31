@@ -60,12 +60,14 @@ async function makeFixtureCheckout(root: string) {
   return { checkout, revision: git(checkout, "rev-parse", "HEAD") };
 }
 
-async function fakeModel(executable: string, coverage = false) {
+async function fakeModel(executable: string, coverage = false, invalidMarker?: string) {
   await writeFile(
     executable,
     `#!${process.execPath}
+import { writeFileSync } from "node:fs";
 const tools = new Map();
 const coverage = ${JSON.stringify(coverage)};
+const invalidMarker = ${JSON.stringify(invalidMarker)};
 const unavailable = process.env.XDG_STATE_HOME + "/reader-unavailable";
 if (!Bun.argv.includes("--no-tools")) {
   const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
@@ -100,7 +102,17 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
       }
     } else if (frame.id === "judgement-1") {
       let guide = "";
-      for (const tool of tools.values()) {
+      let invalid = false;
+      if (invalidMarker) {
+        try {
+          writeFileSync(invalidMarker, "omitted owner_proxy_instructions", { flag: "wx" });
+          invalid = true;
+        } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+        }
+      }
+      for (const [name, tool] of tools) {
+        if (invalid && name === "owner_proxy_instructions") continue;
         const result = await tool.execute();
         if (tool.name === "owner_proxy_instructions") guide = result.details.skill;
       }
@@ -135,7 +147,7 @@ type Attempt = {
   reads: { name: string; value: Record<string, unknown> }[];
 };
 
-async function guideArmsShareReads({ root, checkout, revision, omp }: Staged) {
+async function guideArgs({ root, checkout, revision, omp }: Staged, concurrency = "4") {
   const inputs = join(root, "inputs");
   await mkdir(join(inputs, "replays"), { recursive: true });
   await writeFile(join(inputs, "replays", "C2.json"), JSON.stringify(replay));
@@ -155,7 +167,7 @@ async function guideArmsShareReads({ root, checkout, revision, omp }: Staged) {
     })
   );
   const out = join(root, "out");
-  const code = await runC6([
+  const args = [
     "--checkout",
     checkout,
     "--revision",
@@ -173,10 +185,17 @@ async function guideArmsShareReads({ root, checkout, revision, omp }: Staged) {
     "--omp",
     omp,
     "--concurrency",
-    "4",
+    concurrency,
     "--out",
     out,
-  ]);
+  ];
+  return { args, out };
+}
+
+async function guideArmsShareReads(staged: Staged) {
+  const { args, out } = await guideArgs(staged);
+  const { checkout } = staged;
+  const code = await runC6(args);
   const report = await Bun.file(join(out, "c6.json")).json();
   assert.equal(report.readings.length, 1, "one reading, for C2");
   const [reading] = report.readings;
@@ -265,6 +284,32 @@ async function guideArmsShareReads({ root, checkout, revision, omp }: Staged) {
   );
 }
 
+async function invalidAttemptEndsCell(staged: Staged) {
+  const marker = join(staged.root, "omitted-first-read");
+  await fakeModel(staged.omp, false, marker);
+  const { args, out } = await guideArgs({ ...staged, root: join(staged.root, "invalid-attempt") });
+  const code = await runC6(args);
+  assert.equal(await Bun.file(marker).text(), "omitted owner_proxy_instructions");
+  const report = await Bun.file(join(out, "c6.json")).json();
+  const attempts = await Bun.file(join(out, "staged-attempts.json")).json();
+  assert.equal(attempts.historical.length, 3, "an invalid judgement is never retried into a score");
+  assert.equal(
+    code,
+    0,
+    "the two arms still differ after counting the invalid skill trial as wrong"
+  );
+  assert.equal(report.readings[0].skill.valid, 2);
+  assert.equal(report.readings[0].none.valid, 2);
+  assert.deepEqual(report.incomplete, []);
+  assert.equal(report.invalid.length, 1);
+  assert.equal(report.readings[0].skill.right, report.invalid[0].arm === "skill" ? 1 : 2);
+  assert.match(report.invalid[0].reason, /required first read/);
+  assert.equal(await runC6(args), 0, "resume retains this cell's terminal failure");
+  const resumed = await Bun.file(join(out, "staged-attempts.json")).json();
+  assert.deepEqual(resumed.historical, attempts.historical);
+  assert.deepEqual(resumed.invalid, attempts.invalid);
+}
+
 async function ownerAnswerInToolAnswerFails({ root, checkout, revision, omp }: Staged) {
   const inputs = join(root, "leak-inputs");
   await mkdir(join(inputs, "replays"), { recursive: true });
@@ -337,7 +382,7 @@ async function ownerAnswerInToolAnswerFails({ root, checkout, revision, omp }: S
     })
   );
   const out = join(root, "leak-run");
-  const code = await runC6([
+  const args = [
     "--checkout",
     checkout,
     "--revision",
@@ -360,7 +405,8 @@ async function ownerAnswerInToolAnswerFails({ root, checkout, revision, omp }: S
     "4",
     "--out",
     out,
-  ]);
+  ];
+  const code = await runC6(args);
   const report = await Bun.file(join(out, "c6.json")).json();
   const controls: { plant: string; caseId: string; caught: string | null }[] = report.leakControls;
   assert.ok(
@@ -395,10 +441,18 @@ async function ownerAnswerInToolAnswerFails({ root, checkout, revision, omp }: S
   const c2 = report.readings.find((row: { id: string }) => row.id === "C2");
   assert.deepEqual(c2?.skill, { right: 2, valid: 2 }, "C2 is still judged in the skill arm");
   assert.equal(code, 1, "the staged C6 run exits 1");
+  for (const leak of report.leaks) {
+    const checkpoint = Bun.file(join(out, "terminal", `${leak.name}.json`));
+    assert.ok(await checkpoint.exists(), "each measured leak has a durable checkpoint");
+    assert.deepEqual(await checkpoint.json(), leak);
+  }
+  assert.equal(await runC6(args), 1, "resume still fails from the saved leaks");
+  const resumed = await Bun.file(join(out, "c6.json")).json();
+  assert.deepEqual(resumed.leaks, report.leaks);
   assert.match(await Bun.file(join(out, "c6.md")).text(), /LEAKS: 4 measured runs refused/);
 }
 
-async function datedCoverageEndsCells({ root, checkout, revision }: Staged) {
+async function datedCoverage({ root, checkout, revision }: Staged, transientRecovery = false) {
   const inputs = join(root, "coverage-inputs");
   const replays = join(inputs, "replays");
   const cases = join(inputs, "cases.json");
@@ -434,6 +488,21 @@ async function datedCoverageEndsCells({ root, checkout, revision }: Staged) {
     )
   );
   const socket = join(socketDir, "s");
+  const principal = {
+    kind: "user",
+    login: replay.owner.email,
+    member_kind: "full",
+    scopes: ["person", "approve", "p0", "settings", "issue-create"],
+  };
+  const agentPrincipal = {
+    kind: "agent",
+    owner: replay.owner.email,
+    member_kind: "full",
+    project_scope: "person",
+    scopes: ["person", "read"],
+    visible_projects: ["TEST"],
+  };
+  let sourcePrincipal: typeof principal | typeof agentPrincipal = principal;
   let historyReads = 0;
   let siblingReads = 0;
   try {
@@ -441,16 +510,20 @@ async function datedCoverageEndsCells({ root, checkout, revision }: Staged) {
       unix: socket,
       fetch(request) {
         const { pathname, searchParams } = new URL(request.url);
+        if (pathname === "/api/v1/whoami" && !searchParams.size)
+          return Response.json(sourcePrincipal);
         if (pathname === ownerHistoryPath) {
           assert.equal(searchParams.get("until"), readerCut);
+          assert.equal(searchParams.get("as_of"), readerCut);
           historyReads++;
-          if (historyReads <= 2) return new Response(null, { status: 403 });
-          return Response.json({ items: [] });
+          if (transientRecovery && historyReads === 1) return new Response(null, { status: 503 });
+          if (!transientRecovery && historyReads <= 2) return new Response(null, { status: 403 });
+          return Response.json({ rows: [] }, { headers: { "Dispatch-As-Of": readerCut } });
         }
         if (pathname === siblingAsksPath) {
           assert.equal(searchParams.get("as_of"), readerCut);
           siblingReads++;
-          return Response.json(siblingReads <= 4 ? [earlierSiblingAsk] : []);
+          return Response.json(!transientRecovery && siblingReads <= 4 ? [earlierSiblingAsk] : []);
         }
         return Response.json(pathname === "/api/v1/search" ? { results: [] } : {});
       },
@@ -480,6 +553,32 @@ async function datedCoverageEndsCells({ root, checkout, revision }: Staged) {
         "--out",
         out,
       ];
+      if (transientRecovery) {
+        assert.equal(await runC6(args), 0);
+        assert.deepEqual({ historyReads, siblingReads }, { historyReads: 5, siblingReads: 5 });
+        const recovered = await Bun.file(join(out, "staged-attempts.json")).json();
+        assert.equal(recovered.historical.length, 4);
+        assert.deepEqual(recovered.incomplete, []);
+        const retries = (await Bun.file(join(out, "faults.jsonl")).text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        assert.equal(retries.length, 1);
+        assert.equal(retries[0].retry, true);
+        assert.equal(retries[0].reads[0].operation, ownerHistoryPath);
+        assert.equal(retries[0].reads[0].transient, true);
+        return;
+      }
+      const refusedOut = join(root, "wrong-principal");
+      sourcePrincipal = agentPrincipal;
+      await assert.rejects(runC6([...args.slice(0, -1), refusedOut]), /wrong principal/);
+      assert.deepEqual({ historyReads, siblingReads }, { historyReads: 0, siblingReads: 0 });
+      const refusal = await Bun.file(join(refusedOut, "dispatch-principal-refusal.json")).json();
+      assert.equal(refusal.reason, "wrong principal");
+      assert.equal(refusal.principal.owner, replay.owner.email);
+      assert.deepEqual(refusal.principal.visible_projects, ["TEST"]);
+      assert.equal(await Bun.file(join(refusedOut, "c6.json")).exists(), false);
+      sourcePrincipal = principal;
       const exit = await runC6(args);
       assert.deepEqual(
         { historyReads, siblingReads },
@@ -488,11 +587,14 @@ async function datedCoverageEndsCells({ root, checkout, revision }: Staged) {
       );
       assert.equal(exit, 2, "refused dated replies make the staged C6 run incomplete");
       const report = await Bun.file(join(out, "c6.json")).json();
+      assert.equal(report.dispatchCoverage.principal.login, principal.login);
+      assert.equal(report.dispatchCoverage.principal.kind, principal.kind);
       assert.equal(report.complete, false);
       assert.equal(report.passes, false);
       assert.deepEqual(report.leaks, [], "the judge never received the withheld sibling reply");
       assert.deepEqual(report.readings[0].skill, { right: 0, valid: 0 });
       assert.deepEqual(report.readings[0].none, { right: 0, valid: 0 });
+      assert.deepEqual(report.scoreDenominators.decisions, { skill: 0, none: 0 });
       assert.equal(report.incomplete.length, 4);
       assert.deepEqual(
         report.incomplete
@@ -550,20 +652,44 @@ async function scenario(name: string, run: () => Promise<void>) {
 const root = await mkdtemp(join(bunModuleRoot(), "c6-staged-"));
 try {
   const staged = { root, ...(await makeFixtureCheckout(root)), omp: join(root, "omp") };
-  if (!Bun.argv.includes("--coverage-only")) {
+  const selector = Bun.argv.find((arg) =>
+    ["--guide-only", "--leak-only", "--coverage-only", "--retry-only", "--transient-only"].includes(
+      arg
+    )
+  );
+  const all = selector === undefined;
+  if (all || selector === "--guide-only" || selector === "--leak-only") {
     await fakeModel(staged.omp);
+  }
+  if (all || selector === "--guide-only") {
     await scenario(
       "staged C6 blanks only the owner-proxy guide in the no-guidance arm and serves both arms the same reads",
       () => guideArmsShareReads(staged)
     );
+  }
+  if (all || selector === "--leak-only") {
     await scenario(
       "an owner's answer in a tool answer of a measured run fails the round and names the read",
       () => ownerAnswerInToolAnswerFails(staged)
     );
   }
-  await scenario("dated coverage refusals end the cell without retrying or recording a leak", () =>
-    datedCoverageEndsCells(staged)
-  );
+  if (all || selector === "--coverage-only") {
+    await scenario(
+      "dated coverage refusals end the cell without retrying or recording a leak",
+      () => datedCoverage(staged)
+    );
+  }
+  if (all || selector === "--retry-only") {
+    await scenario("an invalid attempt ends the cell and is preserved on resume", () =>
+      invalidAttemptEndsCell(staged)
+    );
+  }
+  if (all || selector === "--transient-only") {
+    await scenario(
+      "a staged C6 attempt retries a transient failure and serves the failed read",
+      () => datedCoverage({ ...staged, root: join(root, "transient") }, true)
+    );
+  }
   await rm(root, { recursive: true, force: true });
 } catch (error) {
   console.error(error);

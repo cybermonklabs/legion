@@ -20,6 +20,7 @@ filegroup(
     name = "owner_proxy_files",
     srcs = glob(["owner-proxy/**"]),
     visibility = [
+        "//scripts/approval-eval:__pkg__",
         "//scripts/owner-proxy:__pkg__",
         "//scripts/owner-proxy-audit:__pkg__",
     ],

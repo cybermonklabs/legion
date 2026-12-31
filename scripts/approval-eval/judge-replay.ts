@@ -9,6 +9,8 @@ import {
 } from "./replay-read";
 import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 
+const OWNER_HISTORY_ROUTE = /^\/api\/v1\/me\/(?:answers|reviews)(?:\?|$)/;
+
 type DatedRead = { operation: string; at: string; value: unknown };
 export interface DispatchReplay {
   askedAt: string;
@@ -37,7 +39,9 @@ export interface DispatchTrace {
   value?: unknown;
   refused?: string;
   refusal?: DispatchRefusal;
+  transient?: true;
   read?: string;
+  fixedSpec?: true;
 }
 
 export class ReplayRefusal extends Error {
@@ -58,39 +62,24 @@ export class DispatchSourceRefusal extends Error {
   }
 }
 
-function datedObjectAbsent(status: number, url: URL, body: Record<string, unknown>) {
-  const { code, error } = body;
-  if (typeof error !== "string" || !error) return false;
+class TransientDispatchFailure extends Error {}
+
+function isTransientConnectionFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = asObject(error)?.code ?? asObject(error.cause)?.code;
+  return error.name === "TimeoutError" || code === "ETIMEDOUT" || code === "ECONNRESET";
+}
+
+function datedArtifactDeleted(url: URL, body: Record<string, unknown>): boolean {
+  if (body.code !== "ARTIFACT_DELETED" || typeof body.error !== "string" || !body.error)
+    return false;
   const [, api, version, resource, id, child, member] = url.pathname.split("/");
   if (api !== "api" || version !== "v1" || !id) return false;
-  const issue = resource === "issues";
-  const artifact = resource === "artifacts" || (issue && child === "artifacts" && Boolean(member));
-  if (status === 410) {
-    if (code !== "ARTIFACT_DELETED" || !artifact) return false;
-    const deletedAt = sourceNanoseconds(body.deleted_at);
-    const cutoff = replayNanoseconds(url.searchParams.get("as_of"));
-    return deletedAt !== null && cutoff !== null && deletedAt <= cutoff;
-  }
-  const ask = resource === "asks";
-  const comment = resource === "comments";
-  switch (code) {
-    case "ISSUE_NOT_FOUND":
-      return issue;
-    case "ARTIFACT_NOT_FOUND":
-      return artifact;
-    case "VERSION_NOT_FOUND":
-      return resource === "artifacts" && child === "versions" && Boolean(member);
-    case "COMMENT_NOT_FOUND":
-      return comment;
-    case "NOT_FOUND":
-      return (
-        ((issue || artifact || ask || comment) && error === "not found") ||
-        (ask && error === "ask not found") ||
-        (comment && error === "comment not found")
-      );
-    default:
-      return false;
-  }
+  if (resource !== "artifacts" && !(resource === "issues" && child === "artifacts" && member))
+    return false;
+  const deletedAt = sourceNanoseconds(body.deleted_at);
+  const cutoff = replayNanoseconds(url.searchParams.get("as_of"));
+  return deletedAt !== null && cutoff !== null && deletedAt <= cutoff;
 }
 
 export function dispatchSocketReader(socket: string | undefined) {
@@ -98,7 +87,14 @@ export function dispatchSocketReader(socket: string | undefined) {
   if (!socket.startsWith("/"))
     throw new Error("The dated Dispatch read socket needs an absolute path");
   return async (path: string): Promise<unknown> => {
-    const address = `http://dispatch${path}`;
+    const address = new URL(path, "http://dispatch");
+    const ownerHistory = OWNER_HISTORY_ROUTE.test(address.pathname);
+    const cutoff = address.searchParams.get("as_of") ?? address.searchParams.get("until");
+    if (ownerHistory) {
+      if (cutoff === null || replayNanoseconds(cutoff) === null)
+        throw new Error("Dated owner history needs an exact cutoff");
+      address.searchParams.set("as_of", cutoff);
+    }
     const response = await fetch(address, {
       unix: socket,
       method: "GET",
@@ -106,12 +102,21 @@ export function dispatchSocketReader(socket: string | undefined) {
       signal: AbortSignal.timeout(40_000),
     });
     const detail = `Dated Dispatch returned HTTP ${response.status} for ${path}`;
-    if (response.status === 404 || response.status === 410) {
+    if (response.status === 410) {
       const body = asObject(await response.json().catch(() => null));
-      if (body && datedObjectAbsent(response.status, new URL(address), body))
+      if (body && datedArtifactDeleted(address, body))
         throw new DispatchSourceRefusal(detail, response.status);
     }
+    if (response.status >= 500) throw new TransientDispatchFailure(detail);
     if (!response.ok) throw new Error(detail);
+    if (ownerHistory) {
+      const servedAt = response.headers.get("Dispatch-As-Of");
+      if (servedAt === null || cutoff === null || compareReplayTimes(servedAt, cutoff) !== 0)
+        throw new Error(`Dated Dispatch did not confirm ${path} at its cutoff`);
+      const absent = response.headers.get("Dispatch-As-Of-Absent");
+      if (absent)
+        throw new Error(`Dated Dispatch left out owner-history fields for ${path}: ${absent}`);
+    }
     return await response.json();
   };
 }
@@ -229,12 +234,14 @@ export function makeReplayDispatch(
   log: (row: DispatchTrace) => void = () => {}
 ) {
   const withheld = data.withheld ?? [];
-  const versions: ReplayVersion[] = data.reads.map(({ operation, at, value }) => ({
-    key: operation,
-    phase: "facts",
-    at,
-    text: JSON.stringify(value),
-  }));
+  const versions: ReplayVersion[] = data.reads
+    .filter(({ operation }) => !OWNER_HISTORY_ROUTE.test(operation))
+    .map(({ operation, at, value }) => ({
+      key: operation,
+      phase: "facts",
+      at,
+      text: JSON.stringify(value),
+    }));
   const history = new ReplayRead(data.askedAt, versions, { answer: [], argument: [] });
   return (args: string[]): unknown => {
     let operation = args.join(" ");
@@ -257,7 +264,7 @@ export function makeReplayDispatch(
           throw new ReplayRefusal("request", "A replay API read needs a canonical path");
         const date = url.searchParams.getAll("as_of");
         const until = url.searchParams.getAll("until");
-        const historyRoute = /^\/api\/v1\/me\/(?:answers|reviews)$/.test(url.pathname);
+        const historyRoute = OWNER_HISTORY_ROUTE.test(url.pathname);
         const bound =
           historyRoute && date.length === 0 && until.length === 1 && until[0] ? "until" : "as_of";
         if (bound === "until") {
@@ -359,6 +366,7 @@ export interface DatedDispatchOptions {
   labels?: string[];
   earlier?: EarlierRecord[];
   readAt?: (path: string) => Promise<unknown>;
+  fixedSpec?: { at: string; reads: ReadonlyMap<string, unknown> };
   log?: (row: DispatchTrace) => void;
 }
 
@@ -377,8 +385,20 @@ export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOp
     read: string
   ): Promise<unknown> {
     const { operation, servedAt } = miss;
-    const refuse = (refusal: DispatchRefusal, detail: string, told = hidden): never => {
-      log({ operation, servedAt, read, refused: detail, refusal });
+    const refuse = (
+      refusal: DispatchRefusal,
+      detail: string,
+      told = hidden,
+      transient = false
+    ): never => {
+      log({
+        operation,
+        servedAt,
+        read,
+        refused: detail,
+        refusal,
+        ...(transient ? { transient: true } : {}),
+      });
       throw new ReplayRefusal(refusal, told);
     };
     try {
@@ -402,7 +422,12 @@ export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOp
           `Dispatch refused the dated read${error.status ? ` (HTTP ${error.status})` : ""}`
         );
       }
-      return refuse("unavailable", detail);
+      return refuse(
+        "unavailable",
+        detail,
+        hidden,
+        error instanceof TransientDispatchFailure || isTransientConnectionFailure(error)
+      );
     }
     if (value === undefined) return refuse("unavailable", "The dated source returned no value");
     const cutoff = replayNanoseconds(servedAt);
@@ -436,6 +461,24 @@ export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOp
   return {
     earlier,
     async serve(args: string[]): Promise<unknown> {
+      const [command, flag, path] = args;
+      const spec = options.fixedSpec;
+      if (args.length === 3 && command === "api" && flag === "--path" && spec?.reads.has(path)) {
+        const operation = replayOperation(path);
+        const value = servedValue(spec.reads.get(path), withheld);
+        const row = { operation, read: path, servedAt: spec.at, fixedSpec: true as const };
+        try {
+          new ReplayRead(data.askedAt, [], { answer, argument, earlier: known }).packet(
+            operation,
+            JSON.stringify(value)
+          );
+        } catch (error) {
+          log({ ...row, refusal: "evidence", refused: String(error) });
+          throw new ReplayRefusal("evidence", hidden);
+        }
+        log({ ...row, versionAt: spec.at, value });
+        return value;
+      }
       try {
         const value = tape(args);
         for (const row of pending.splice(0)) log(row);
@@ -468,6 +511,7 @@ interface JudgeReadAudit {
   argument: string[];
   labels?: string[];
   earlier?: EarlierRecord[];
+  specAt?: string;
 }
 
 export function verifyJudgeReads(input: JudgeReadAudit) {
@@ -484,6 +528,12 @@ export function verifyJudgeReads(input: JudgeReadAudit) {
   guard.packet(caseId, JSON.stringify(packet));
   for (const row of dispatch) {
     if (row.refused) continue;
+    if (row.fixedSpec) {
+      if (!input.specAt || row.servedAt !== input.specAt || row.versionAt !== input.specAt)
+        throw new Error(`${row.operation}: the Spec read differs from its fixed scope`);
+      rules.packet(row.operation, JSON.stringify(row.value));
+      continue;
+    }
     if (
       !row.versionAt ||
       !(compareReplayTimes(row.versionAt, row.servedAt) <= 0) ||

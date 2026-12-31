@@ -20,6 +20,7 @@ import {
 } from "./judge-replay";
 import { ReplayRead } from "./replay-read";
 import { compareReplayTimes, legacyReplayEvidenceCut, type ReplayEvidenceCut } from "./replay-time";
+import type { FrozenSpecReads } from "./spec-round-input";
 
 type HistoricalItem = DispatchItem & { evidence_at: string };
 
@@ -47,6 +48,7 @@ interface IncompleteDispatchRead {
   servedAt: string;
   refusal: Extract<DispatchRefusal, "miss" | "unavailable" | "postdated" | "tape" | "evidence">;
   refused?: string;
+  transient?: true;
 }
 
 export class IncompleteDispatchCoverage extends Error {
@@ -78,6 +80,8 @@ export class IncompleteDispatchCoverage extends Error {
 
 export class JudgeEvidenceLeak extends Error {}
 
+export class TransientJudgeFailure extends Error {}
+
 function judgeReadError(error: unknown, root?: string) {
   const reason = error instanceof Error ? error.message : String(error);
   const message = root ? `${reason}. See ${root}` : reason;
@@ -93,8 +97,10 @@ export interface AttemptOptions {
   answerSentinels: string[];
   omp?: string;
   evidenceCut?: ReplayEvidenceCut;
+  fixedSpec?: FrozenSpecReads;
   readDispatchAt?: (path: string) => Promise<unknown>;
   requireCompleteDispatch?: boolean;
+  retryReads?: readonly Pick<IncompleteDispatchRead, "operation" | "servedAt">[];
 }
 
 interface Verdict {
@@ -225,6 +231,7 @@ export async function runProductionAttempt(
   const config = join(root, "config.yaml");
   const packetDir = join(root, "packet");
   const trace = join(root, "dispatch.jsonl");
+  const specPins = join(root, "spec-pins.json");
   await mkdir(bin, { mode: 0o700 });
   await mkdir(packetDir, { mode: 0o700 });
   const shim = `#!${process.execPath}\nimport { serveHistoricalDispatch } from ${JSON.stringify(pathToFileURL(import.meta.path).href)};\nawait serveHistoricalDispatch(Bun.argv.slice(2));\n`;
@@ -232,6 +239,19 @@ export async function runProductionAttempt(
     writeFile(join(bin, "dispatch"), shim, { mode: 0o700 }),
     writeFile(join(packetDir, "facts.json"), JSON.stringify(input.facts), { mode: 0o600 }),
     writeFile(join(packetDir, "argument.json"), JSON.stringify(input.argument), { mode: 0o600 }),
+    ...(opts.fixedSpec?.documents
+      ? [
+          writeFile(
+            specPins,
+            JSON.stringify({
+              project: item.project,
+              at: opts.fixedSpec.at,
+              documents: opts.fixedSpec.documents,
+            }),
+            { mode: 0o600 }
+          ),
+        ]
+      : []),
     writeFile(
       config,
       JSON.stringify({
@@ -248,6 +268,11 @@ export async function runProductionAttempt(
         instructions: input.instructions,
         always_ask: input.alwaysAsk ?? [],
         ...(input.principles ? { principles: { text: input.principles } } : {}),
+        ...(opts.fixedSpec && {
+          specs: opts.fixedSpec.specs,
+          learning_to: opts.fixedSpec.learningTo,
+          report_to: `file:${join(root, "report.json")}`,
+        }),
       }),
       { mode: 0o600 }
     ),
@@ -262,6 +287,7 @@ export async function runProductionAttempt(
       labels: readAudit.labels,
       earlier: readAudit.earlier,
       readAt: opts.readDispatchAt,
+      fixedSpec: opts.fixedSpec,
       log: (row) => served.push(row),
     }
   );
@@ -272,6 +298,8 @@ export async function runProductionAttempt(
     PATH: `${bin}:${process.env.PATH ?? ""}`,
     XDG_STATE_HOME: root,
     OWNER_PROXY_REPLAY_SOCKET: socket,
+    ...(opts.fixedSpec && { OWNER_PROXY_REPLAY_GUIDANCE_AT: opts.fixedSpec.at }),
+    ...(opts.fixedSpec?.documents && { OWNER_PROXY_REPLAY_SPEC_PINS: specPins }),
   };
   for (const key of [
     "HOME",
@@ -293,6 +321,8 @@ export async function runProductionAttempt(
   let closeReplay: (() => Promise<void>) | undefined;
   let out: string;
   let code: number;
+  let err: string;
+  let timedOut: boolean;
   try {
     closeReplay = await listenForReplay(socket, dated.serve, (args) =>
       served.push({
@@ -302,6 +332,8 @@ export async function runProductionAttempt(
         refusal: "unavailable",
       })
     );
+    const timeoutMs = 21 * 60_000;
+    const deadline = performance.now() + timeoutMs;
     const proc = Bun.spawn(
       [process.execPath, launcher, "judge", "--config", config, "--work-json", "-"],
       {
@@ -310,15 +342,15 @@ export async function runProductionAttempt(
         stdin: new Blob([JSON.stringify(work)]),
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 21 * 60_000,
+        timeout: timeoutMs,
       }
     );
-    let err: string;
     [out, err, code] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    timedOut = proc.signalCode !== null && performance.now() >= deadline;
     await writeFile(join(root, "launcher.stderr"), err, { mode: 0o600 });
   } finally {
     await closeReplay?.();
@@ -328,24 +360,63 @@ export async function runProductionAttempt(
     });
   }
   const uncovered = opts.requireCompleteDispatch
-    ? served.flatMap(({ operation, servedAt, refusal, refused }): IncompleteDispatchRead[] => {
-        switch (refusal) {
-          case "miss":
-          case "unavailable":
-          case "postdated":
-          case "tape":
-          case "evidence":
-            return [{ operation, servedAt, refusal, refused }];
-          default:
-            return [];
+    ? served.flatMap(
+        ({ operation, servedAt, refusal, refused, transient }): IncompleteDispatchRead[] => {
+          switch (refusal) {
+            case "miss":
+            case "unavailable":
+            case "postdated":
+            case "tape":
+            case "evidence":
+              return [
+                { operation, servedAt, refusal, refused, ...(transient ? { transient } : {}) },
+              ];
+            default:
+              return [];
+          }
         }
-      })
+      )
     : [];
+  for (const { operation, servedAt } of opts.retryReads ?? []) {
+    const sameRead = (row: { operation: string; servedAt: string }) =>
+      row.operation === operation && compareReplayTimes(row.servedAt, servedAt) === 0;
+    const completed = served.some(
+      (row) => sameRead(row) && (!row.refusal || row.refusal === "source")
+    );
+    if (completed || uncovered.some(sameRead)) continue;
+    uncovered.push({
+      operation,
+      servedAt,
+      refusal: "unavailable",
+      refused: "A dated read that failed on the prior attempt was not served on retry",
+    });
+  }
+  const usedSpecPaths = new Set(
+    served.filter(({ fixedSpec, refusal }) => fixedSpec && !refusal).map(({ read }) => read)
+  );
+  if (opts.fixedSpec) {
+    for (const path of opts.fixedSpec.reads.keys()) {
+      if (!usedSpecPaths.has(path)) {
+        uncovered.push({
+          operation: path,
+          servedAt: opts.fixedSpec.at,
+          refusal: "unavailable",
+          refused: "The judge did not read a required part of its fixed Spec input",
+        });
+      }
+    }
+  }
   const incomplete = uncovered.length ? new IncompleteDispatchCoverage(root, uncovered) : undefined;
-  const result = await readProductionResult(checkout, root, code, out, {
+  if (code !== 0) {
+    if (incomplete) throw incomplete;
+    const failure = `Production judge exited ${code}${err.trim() ? `: ${err.trim()}` : ""}. See ${root}`;
+    throw timedOut ? new TransientJudgeFailure(failure) : new Error(failure);
+  }
+  const result = await readProductionResult(checkout, root, out, {
     ...readAudit,
     earlier: [...readAudit.earlier, ...dated.earlier],
     dispatch: served,
+    specAt: opts.fixedSpec?.at,
   }).catch((error: unknown) => {
     throw incomplete && !(error instanceof JudgeEvidenceLeak) ? incomplete : error;
   });
@@ -356,11 +427,9 @@ export async function runProductionAttempt(
 async function readProductionResult(
   checkout: string,
   root: string,
-  code: number,
   out: string,
   readAudit: Omit<Parameters<typeof verifyJudgeReads>[0], "fixedAt" | "tools">
 ): Promise<ProductionAttempt> {
-  if (code !== 0) throw new Error(`Production judge exited ${code}. See ${root}`);
   const { session } = JSON.parse(out);
   if (typeof session !== "string" || !/^[a-f0-9-]{36}$/.test(session))
     throw new Error("Production launcher returned no judge session");
@@ -497,7 +566,7 @@ async function listenForReplay(
   };
 }
 
-export async function serveHistoricalDispatch(args: string[]) {
+export async function requestHistoricalDispatch(args: string[]) {
   const socket = process.env.OWNER_PROXY_REPLAY_SOCKET;
   if (!socket) throw new Error("Historical Dispatch needs its private replay socket");
   const answered = Promise.withResolvers<{ value?: unknown; refused?: string }>();
@@ -514,7 +583,11 @@ export async function serveHistoricalDispatch(args: string[]) {
     }
   });
   connection.on("error", answered.reject);
-  const reply = await answered.promise;
+  return answered.promise;
+}
+
+export async function serveHistoricalDispatch(args: string[]) {
+  const reply = await requestHistoricalDispatch(args);
   if (reply.refused !== undefined) {
     console.error(reply.refused);
     process.exitCode = 1;

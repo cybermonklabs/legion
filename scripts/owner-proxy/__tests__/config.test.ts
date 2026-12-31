@@ -387,6 +387,25 @@ test.each([
   ).toBe("shadow");
 });
 
+test("adopting an older met historical comparison cannot restore decide", () => {
+  const loaded = config(base + dispatchCredentials);
+  const shadow = round();
+  const records = [shadow, report(shadow), ...checkedGrant()];
+  const met = historicalRound({
+    at: "2026-06-05T03:00:00Z",
+    spec_guidance_at: "2026-06-02T03:00:00Z",
+    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v2"] } },
+  });
+  const unmet = historicalRound({
+    state: "unmet",
+    at: "2026-06-04T03:00:00Z",
+    spec_guidance_at: "2026-06-03T03:00:00Z",
+    spec_versions: { current: { DEMO: ["dispatch://DEMO/artifact/policy@v3"] } },
+  });
+  expect(effectiveMode(loaded, [...records, met], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, unmet, met], "approvals")).toBe("shadow");
+});
+
 test.each(["code_owner_reviews", "deployments"] as const)(
   "%s can qualify from a shadow round and receipt alone",
   (kind) => {

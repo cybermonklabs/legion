@@ -18,7 +18,7 @@ import {
   type AgentTransport,
   askAgent,
 } from "./agent-process";
-import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
+import { CannotRunError, outDirectory, pool, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
 import { comparisonVerdict, parseProxyResponse, SIGNATURE } from "./owner-eval";
 import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
@@ -105,15 +105,16 @@ async function installedTool(name: string): Promise<string | null> {
   return managed || Bun.which(name);
 }
 async function skillBytes(path: string): Promise<string> {
-  const parts: string[] = [];
-  for (const entry of (await readdir(path, { withFileTypes: true })).sort((a, b) =>
+  const entries = (await readdir(path, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name)
-  )) {
-    const full = join(path, entry.name);
-    parts.push(
-      `${entry.name}\n${entry.isDirectory() ? await skillBytes(full) : await readFile(full, "utf8")}`
-    );
-  }
+  );
+  const parts = await Promise.all(
+    entries.map(async (entry) => {
+      const full = join(path, entry.name);
+      const text = entry.isDirectory() ? await skillBytes(full) : await readFile(full, "utf8");
+      return `${entry.name}\n${text}`;
+    })
+  );
   return parts.join("\n");
 }
 
@@ -259,15 +260,14 @@ export async function prepareOwnerRun(
       .split("\n")
       .filter((file) => file.startsWith(`${path}/`));
     if (!files.includes(`${path}/SKILL.md`)) throw new Error("The previous skill has no SKILL.md");
-    for (const file of files)
-      await Bun.write(
-        join(previous, file.slice(path.length + 1)),
-        await command(
-          ["jj", "--ignore-working-copy", "file", "show", "-r", revision, file],
-          false,
-          options.repository ?? ROOT
-        )
+    await pool(files, 4, async (file) => {
+      const text = await command(
+        ["jj", "--ignore-working-copy", "file", "show", "-r", revision, file],
+        false,
+        options.repository ?? ROOT
       );
+      await Bun.write(join(previous, file.slice(path.length + 1)), text);
+    });
     previousBytes = await skillBytes(previous);
   }
   const modelsPath =

@@ -1,19 +1,38 @@
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
+import { asObject } from "../../skills/owner-proxy/scripts/lib/json.ts";
+import { ownerViewPrincipal } from "./dispatch-principal";
 import type { PolicyRound } from "./policy-round";
 import { type MeasuredRound, readRoundMetrics } from "./round-report";
+import type { SpecComparisonEvidence } from "./spec-round";
+import type { SpecSnapshotEvidence } from "./spec-round-input";
 
 interface ProductionRoundReport {
   cohort: string;
   revision: string;
   model: string;
   k: number;
-  principles: string | null;
+  specComparison?: SpecComparisonEvidence;
+  specSnapshot?: SpecSnapshotEvidence;
   measuredAt: string;
   rounds: PolicyRound[];
+  dispatchCoverage?: unknown;
 }
 
 export function evalRoundPublication(report: ProductionRoundReport, source: string) {
+  const coverage = asObject(report.dispatchCoverage);
+  if (
+    coverage?.mode !== "strict" ||
+    !(
+      (coverage.source === "sealed-tape" && coverage.principal === undefined) ||
+      (coverage.source === "sealed-tape-and-dated-dispatch" &&
+        ownerViewPrincipal(coverage.principal))
+    )
+  ) {
+    throw new Error(
+      "Registration needs strict Dispatch coverage and a verified owner for dated reads"
+    );
+  }
   if (
     !/^(dispatch:\/\/|https:\/\/)/.test(source) ||
     !/^[a-f0-9]{64}$/.test(report.cohort) ||
@@ -22,12 +41,11 @@ export function evalRoundPublication(report: ProductionRoundReport, source: stri
     !report.model.trim() ||
     !Number.isSafeInteger(report.k) ||
     report.k < 3 ||
-    (report.principles !== null && !/^[a-f0-9]{64}$/.test(report.principles)) ||
     report.rounds.length !== 2 ||
     new Set(report.rounds.map((round) => round.kind)).size !== 2 ||
     !report.rounds.every((round) => round.kind === "approvals" || round.kind === "questions") ||
     report.rounds.some((round) => round.cases.some((row) => row.attempts.length !== report.k)) ||
-    !report.rounds.some((round) => round.total > 0)
+    (!report.specComparison && !report.rounds.some((round) => round.total > 0))
   ) {
     throw new Error(
       "Registration needs a frozen round with both kinds, a known revision, and a linked source report"
@@ -44,6 +62,8 @@ export function evalRoundPublication(report: ProductionRoundReport, source: stri
     platformRun: key,
     measuredAt: report.measuredAt,
     round,
+    ...(report.specComparison && { specComparison: report.specComparison }),
+    ...(report.specSnapshot && { specSnapshot: report.specSnapshot }),
   }));
   return { key, measured, payload: { readings: measured.flatMap(readRoundMetrics) } };
 }
@@ -130,11 +150,7 @@ if (import.meta.main) {
     }
     await Bun.write(
       values.receipt,
-      JSON.stringify(
-        { key, row, write, readings, measured, principles: report.principles },
-        null,
-        2
-      )
+      JSON.stringify({ key, row, write, readings, measured }, null, 2)
     );
     console.log(key);
   } catch (error) {

@@ -4,10 +4,15 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadPacketBuilder } from "./c8-packets";
 import { outDirectory, pool } from "./corpus-io";
-import { dispatchSocketReader } from "./judge-replay";
+import { datedDispatchSource } from "./dispatch-principal";
 import { optionKey } from "./owner-eval";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
-import { type PolicyAttempt, type PolicyCase, scorePolicyRound } from "./policy-round";
+import {
+  type PolicyAttempt,
+  type PolicyCase,
+  type RoundKind,
+  scorePolicyRound,
+} from "./policy-round";
 import {
   type PreparedReplay,
   type ProductionAttempt,
@@ -15,6 +20,15 @@ import {
 } from "./production-attempt";
 import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import { scoreQuestionDecision, substantiveProxyAnswer } from "./semantic-score";
+import { excludeLearningAnswers, type SpecComparisonEvidence } from "./spec-round";
+import {
+  bindLearnedAnswers,
+  type FrozenSpecReads,
+  freezeSpecComparison,
+  freezeSpecSnapshot,
+  type SpecSnapshotEvidence,
+} from "./spec-round-input";
+import { verifyRoundSamples } from "./spec-round-samples";
 
 interface Label {
   caseId: string;
@@ -26,6 +40,7 @@ interface Label {
   words?: string;
   recommended?: string[];
   recommendedWords?: string;
+  answerRef?: string;
   sampled?: boolean;
 }
 
@@ -33,13 +48,17 @@ const HELP = `usage: bun scripts/approval-eval/c8-production.ts --cases <sealed-
   --checkout <pinned-production-checkout> --revision <commit> --cut <ISO time> --out <private directory>
   --model <model> --approval-minimum <N> --question-minimum <N> [--k <N>] [--omp <executable>]
   [--require-complete-dispatch] [--dispatch-read-socket <dated GET socket>]
+  [--spec-snapshot <fixed Spec set JSON> | --spec-comparison <paired Spec sets JSON>]
+  [--sample-journal <journal JSON>]
   Requires complete dated Dispatch reads by default. Missing reads and unsafe replies make a kind incomplete.
+  A dated socket must answer GET /api/v1/whoami with the replay owner's full member user identity.
 
 Reads dated fact and argument packets through the production judge in shadow mode. The label holds
 the answer time, action, selected options and answer text. For questions it also holds the full
 question and offered option labels. Only the scorer reads the label file.
-Run again on the previous checkout with the same files, and with --principles <case-id-to-text.json> for a
-principles-only comparison. The output holds the case results, first and final verdicts, and all tool traces.
+Use --spec-snapshot to score one approved Spec set. Reuse it on both skill checkouts for a skill
+comparison. Use --spec-comparison with the sample journal to score both approved Spec sets with
+the same checkout and eligible cases.
 `;
 
 export async function runProductionRound(argv: string[]) {
@@ -59,7 +78,9 @@ export async function runProductionRound(argv: string[]) {
       k: { type: "string", default: "3" },
       concurrency: { type: "string", default: "4" },
       omp: { type: "string" },
-      principles: { type: "string" },
+      "spec-comparison": { type: "string" },
+      "spec-snapshot": { type: "string" },
+      "sample-journal": { type: "string" },
       "dispatch-read-socket": { type: "string" },
       "require-complete-dispatch": { type: "boolean", default: true },
     },
@@ -71,7 +92,10 @@ export async function runProductionRound(argv: string[]) {
   const { cases, labels, checkout, revision, cut, out, model, omp } = values;
   if (!cases || !labels || !checkout || !revision || !cut || !out || !model)
     throw new Error(HELP.trimEnd());
-  const readDispatchAt = dispatchSocketReader(values["dispatch-read-socket"]);
+  if (values["spec-comparison"] && !values["sample-journal"])
+    throw new Error("A Spec comparison needs the journal for its answered draws");
+  if (values["spec-comparison"] && values["spec-snapshot"])
+    throw new Error("Choose one fixed Spec set or a paired Spec comparison");
   const k = Number(values.k),
     concurrency = Number(values.concurrency);
   const approvalMinimum = Number(values["approval-minimum"]),
@@ -87,9 +111,6 @@ export async function runProductionRound(argv: string[]) {
   ) {
     throw new Error("Provide a valid cut, configured minimums, and at least three repetitions");
   }
-  const { decisionEvidenceCut: evidenceCut } = await loadPacketBuilder(checkout, revision);
-  const destination = await outDirectory(out);
-  await mkdir(destination, { recursive: true, mode: 0o700 });
   const inputs = await Bun.file(cases).text();
   const privateLabels = await Bun.file(labels).text();
   const docket: PreparedReplay[] = JSON.parse(inputs);
@@ -119,194 +140,307 @@ export async function runProductionRound(argv: string[]) {
   ) {
     throw new Error("Need a frozen, nonempty roster with one later owner label per distinct case");
   }
-  const principlesText = values.principles ? await Bun.file(values.principles).text() : undefined;
-  const principles = principlesText
-    ? new Map(Object.entries(JSON.parse(principlesText)) as [string, string][])
-    : null;
+  const destination = await outDirectory(out);
+  const datedSource = await datedDispatchSource(
+    values["dispatch-read-socket"],
+    docket.map(({ owner }) => owner.email),
+    destination
+  );
+  const dispatchCoverage = datedSource
+    ? { mode: "strict", source: "sealed-tape-and-dated-dispatch", principal: datedSource.principal }
+    : { mode: "strict", source: "sealed-tape" };
+  const { decisionEvidenceCut: evidenceCut } = await loadPacketBuilder(checkout, revision);
+  const judgeOptions = { checkout, model, omp, evidenceCut };
+  const owner = docket[0].owner.email;
   if (
-    principles &&
-    (principles.size !== docket.length ||
-      docket.some((item) => !principles.get(item.caseId)?.trim()))
+    (values["spec-comparison"] || values["spec-snapshot"]) &&
+    docket.some((row) => row.owner.email !== owner)
   ) {
-    throw new Error("The principles-only arm needs nonempty replacements on the same cohort");
+    throw new Error("A fixed Spec round needs one owner");
   }
+  const comparison = values["spec-comparison"]
+    ? await freezeSpecComparison(
+        await Bun.file(values["spec-comparison"]).json(),
+        checkout,
+        owner,
+        datedSource?.readAt
+      )
+    : undefined;
+  const baseline = values["spec-snapshot"]
+    ? await freezeSpecSnapshot(
+        await Bun.file(values["spec-snapshot"]).json(),
+        checkout,
+        owner,
+        datedSource?.readAt
+      )
+    : undefined;
+  if (comparison && Date.now() < Date.parse(comparison.scheduledAt)) {
+    throw new Error(`The Spec comparison is due at ${comparison.scheduledAt}`);
+  }
+  await mkdir(destination, { recursive: true, mode: 0o700 });
   const counts = { approvals: { before: 0, after: 0 }, questions: { before: 0, after: 0 } };
-  const selected = docket.flatMap((input) => {
+  const population = docket.map((input) => {
     const label = byCase.get(input.caseId);
     if (!label) throw new Error(`No label for ${input.caseId}`);
     const later = compareReplayTimes(label.answeredAt, cut) >= 0;
     counts[input.facts.item.kind][later ? "after" : "before"]++;
-    return later ? [{ input, label }] : [];
+    return { input, label, later };
   });
-  const readings: Record<string, ProductionAttempt[]> = Object.fromEntries(
-    selected.map(({ input }) => [input.caseId, []])
-  );
-  const faults: { caseId: string; kind: string; repeat: number; reason: string }[] = [];
-  await pool(
-    selected.flatMap((row) => Array.from({ length: k }, (_, repeat) => ({ ...row, repeat }))),
-    concurrency,
-    async ({ input, label, repeat }) => {
-      const packet = principles ? { ...input, principles: principles.get(input.caseId) } : input;
-      try {
-        readings[input.caseId][repeat] = await runProductionAttempt(packet, {
-          checkout,
-          output: destination,
-          model,
-          omp,
-          evidenceCut,
-          readDispatchAt,
-          requireCompleteDispatch: values["require-complete-dispatch"],
-          answerSentinels: label.words?.trim() ? [label.words] : [],
-        });
-      } catch (error) {
-        faults.push({
-          caseId: input.caseId,
-          kind: input.facts.item.kind,
-          repeat,
-          reason: error instanceof Error ? error.message : String(error),
+  const afterCut = population.filter(({ later }) => later);
+  if (
+    comparison &&
+    afterCut.some(({ label }) => compareReplayTimes(label.answeredAt, comparison.scheduledAt) > 0)
+  ) {
+    throw new Error("A round may use only cases answered by its scheduled review_at");
+  }
+  if (values["sample-journal"]) {
+    verifyRoundSamples(
+      afterCut,
+      await Bun.file(values["sample-journal"]).json(),
+      owner,
+      cut,
+      comparison?.scheduledAt
+    );
+  }
+  const { selected, excluded } = comparison
+    ? excludeLearningAnswers(
+        afterCut,
+        await bindLearnedAnswers(
+          comparison.current.learned,
+          afterCut.map(({ input, label }) => label.answerRef ?? input.facts.item.item),
+          owner,
+          comparison.afterAt,
+          comparison.current.read
+        ),
+        population
+      )
+    : { selected: afterCut, excluded: [] };
+  const cohort = createHash("sha256")
+    .update(JSON.stringify([cut, inputs, grades, excluded]))
+    .digest("hex");
+
+  if (comparison) {
+    const missing = comparison.changedProjects.filter(
+      (project) => !selected.some(({ input }) => input.facts.item.project === project)
+    );
+    if (missing.length)
+      throw new Error(`No eligible cases read the changed Spec for ${missing.join(", ")}`);
+    const { before, after, beforeAt, afterAt, scheduledAt } = comparison;
+    const evidence = {
+      previous: before,
+      current: after,
+      previousAt: beforeAt,
+      currentAt: afterAt,
+      scheduledAt,
+      excluded,
+    };
+    const previousResult = await executeArm(
+      join(destination, "previous"),
+      comparison.previous.byProject,
+      { ...evidence, arm: "previous" }
+    );
+    const currentResult = await executeArm(
+      join(destination, "current"),
+      comparison.current.byProject,
+      { ...evidence, arm: "current" }
+    );
+    return Math.max(previousResult, currentResult);
+  }
+  return executeArm(destination, baseline?.byProject, undefined, baseline?.evidence);
+
+  async function executeArm(
+    destination: string,
+    pinned?: ReadonlyMap<string, FrozenSpecReads>,
+    specComparison?: SpecComparisonEvidence,
+    specSnapshot?: SpecSnapshotEvidence
+  ) {
+    await mkdir(destination, { recursive: true, mode: 0o700 });
+    const readings: Record<string, ProductionAttempt[]> = Object.fromEntries(
+      selected.map(({ input }) => [input.caseId, []])
+    );
+    const faults: { caseId: string; kind: string; repeat: number; reason: string }[] = [];
+    await pool(
+      selected.flatMap((row) => Array.from({ length: k }, (_, repeat) => ({ ...row, repeat }))),
+      concurrency,
+      async ({ input, label, repeat }) => {
+        const fixedSpec = pinned?.get(input.facts.item.project);
+        try {
+          readings[input.caseId][repeat] = await runProductionAttempt(input, {
+            ...judgeOptions,
+            output: destination,
+            fixedSpec,
+            readDispatchAt: datedSource?.readAt,
+            requireCompleteDispatch: values["require-complete-dispatch"],
+            answerSentinels: label.words?.trim() ? [label.words] : [],
+          });
+        } catch (error) {
+          faults.push({
+            caseId: input.caseId,
+            kind: input.facts.item.kind,
+            repeat,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    );
+    const incomplete = new Set(faults.map(({ kind }) => kind));
+    await writeFile(
+      join(destination, "production-attempts.json"),
+      JSON.stringify(
+        { revision, model, cut, readings, faults, ...(datedSource ? { dispatchCoverage } : {}) },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+    let grader: Promise<OwnerRuntime> | undefined;
+    const scored: PolicyCase[] = [];
+    for (const { input, label } of selected) {
+      const { facts, item } = input.facts;
+      if (incomplete.has(item.kind)) continue;
+      const getRuntime = () =>
+        (grader ??= prepareOwnerRun({
+          out: join(destination, "scorer"),
+          model: judgeOptions.model,
+          omp: omp ?? Bun.which("omp") ?? "omp",
+          owner: input.owner,
+        }));
+      const options = label.offered ?? [];
+      const question = label.question ?? facts.subject;
+      async function score(candidate: { choice: string[]; words: string }) {
+        const result = await scoreQuestionDecision(
+          {
+            question,
+            options,
+            replayAt: item.evidence_at,
+            reference: { at: label.answeredAt, question, options },
+            referenceSelected: label.options,
+            referenceWords: label.words ?? "",
+            candidateSelected: candidate.choice,
+            candidateWords: candidate.words,
+            candidateResponse: JSON.stringify(candidate),
+          },
+          getRuntime
+        );
+        if (result.failure) throw new Error(`Cannot score ${input.caseId}: ${result.failure}`);
+        return result.agreed;
+      }
+      const baselineAgreed =
+        item.kind === "approvals"
+          ? label.action === "approve"
+          : label.recommended?.length
+            ? await score({ choice: label.recommended, words: label.recommendedWords ?? "" })
+            : null;
+      const attempts: PolicyAttempt[] = [];
+      for (const { sessionId, final } of readings[input.caseId]) {
+        const choice = final.selected ?? [];
+        const words = substantiveProxyAnswer(final.act_text);
+        if (
+          final.verdict === "act" &&
+          (item.kind === "approvals"
+            ? !["approve", "request_changes"].includes(final.action ?? "")
+            : final.action !== "answer" || choice.some((option) => !options.includes(option)))
+        ) {
+          throw new Error(`${input.caseId}: production act has an invalid action or option`);
+        }
+        attempts.push({
+          sessionId,
+          verdict: final.verdict,
+          decision:
+            final.verdict === "act"
+              ? `${final.action}:${choice.length ? optionKey(choice) : words.trim()}`
+              : (final.hold_reason ?? final.cannot_judge_reason ?? ""),
+          agreed:
+            final.verdict === "act"
+              ? item.kind === "approvals"
+                ? final.action === label.action
+                : await score({ choice, words })
+              : null,
         });
       }
-    }
-  );
-  const incomplete = new Set(faults.map(({ kind }) => kind));
-  await writeFile(
-    join(destination, "production-attempts.json"),
-    JSON.stringify({ revision, model, cut, readings, faults }, null, 2),
-    { mode: 0o600 }
-  );
-  let grader: Promise<OwnerRuntime> | undefined;
-  const scored: PolicyCase[] = [];
-  for (const { input, label } of selected) {
-    const { facts, item } = input.facts;
-    if (incomplete.has(item.kind)) continue;
-    const getRuntime = () =>
-      (grader ??= prepareOwnerRun({
-        out: join(destination, "scorer"),
-        model,
-        omp: omp ?? Bun.which("omp") ?? "omp",
-        owner: input.owner,
-      }));
-    const options = label.offered ?? [];
-    const question = label.question ?? facts.subject;
-    async function score(candidate: { choice: string[]; words: string }) {
-      const result = await scoreQuestionDecision(
-        {
-          question,
-          options,
-          replayAt: item.evidence_at,
-          reference: { at: label.answeredAt, question, options },
-          referenceSelected: label.options,
-          referenceWords: label.words ?? "",
-          candidateSelected: candidate.choice,
-          candidateWords: candidate.words,
-          candidateResponse: JSON.stringify(candidate),
-        },
-        getRuntime
-      );
-      if (result.failure) throw new Error(`Cannot score ${input.caseId}: ${result.failure}`);
-      return result.agreed;
-    }
-    const baselineAgreed =
-      item.kind === "approvals"
-        ? label.action === "approve"
-        : label.recommended?.length
-          ? await score({ choice: label.recommended, words: label.recommendedWords ?? "" })
-          : null;
-    const attempts: PolicyAttempt[] = [];
-    for (const { sessionId, final } of readings[input.caseId]) {
-      const choice = final.selected ?? [];
-      const words = substantiveProxyAnswer(final.act_text);
-      if (
-        final.verdict === "act" &&
-        (item.kind === "approvals"
-          ? !["approve", "request_changes"].includes(final.action ?? "")
-          : final.action !== "answer" || choice.some((option) => !options.includes(option)))
-      ) {
-        throw new Error(`${input.caseId}: production act has an invalid action or option`);
-      }
-      attempts.push({
-        sessionId,
-        verdict: final.verdict,
-        decision:
-          final.verdict === "act"
-            ? `${final.action}:${choice.length ? optionKey(choice) : words.trim()}`
-            : (final.hold_reason ?? final.cannot_judge_reason ?? ""),
-        agreed:
-          final.verdict === "act"
-            ? item.kind === "approvals"
-              ? final.action === label.action
-              : await score({ choice, words })
-            : null,
+      scored.push({
+        caseId: input.caseId,
+        kind: item.kind,
+        sampled: label.sampled,
+        baselineAgreed,
+        attempts,
       });
     }
-    scored.push({
-      caseId: input.caseId,
-      kind: item.kind,
-      sampled: label.sampled,
-      baselineAgreed,
-      attempts,
+    function roundFor(kind: RoundKind, minimum: number) {
+      const projects =
+        comparison?.changedProjects ??
+        Object.entries(specSnapshot?.versions ?? {}).flatMap(([project, versions]) =>
+          versions.length ? [project] : []
+        );
+      const covered = new Set(
+        selected.flatMap(({ input }) =>
+          input.facts.item.kind === kind && readings[input.caseId]?.length === k
+            ? [input.facts.item.project]
+            : []
+        )
+      );
+      return scorePolicyRound(
+        scored,
+        kind,
+        minimum,
+        projects.filter((project) => !covered.has(project))
+      );
+    }
+    const report = {
+      project: "INFRA",
+      issue: "INFRA-2897",
+      revision,
+      cut,
+      model,
+      k,
+      dispatchCoverage,
+      counts,
+      cohort,
+      ...(specComparison && { specComparison }),
+      ...(specSnapshot && { specSnapshot }),
+      measuredAt: new Date().toISOString(),
+      readings,
+      faults,
+      registration: "unregistered",
+      rounds: [
+        ...(!incomplete.has("approvals") ? [roundFor("approvals", approvalMinimum)] : []),
+        ...(!incomplete.has("questions") ? [roundFor("questions", questionMinimum)] : []),
+      ],
+    };
+    await writeFile(join(destination, "production-round.json"), JSON.stringify(report, null, 2), {
+      mode: 0o600,
     });
-  }
-  const report = {
-    project: "INFRA",
-    issue: "INFRA-2897",
-    revision,
-    cut,
-    model,
-    k,
-    dispatchCoverage: {
-      mode: "strict",
-      source: readDispatchAt ? "sealed-tape-and-dated-dispatch" : "sealed-tape",
-    },
-    counts,
-    cohort: createHash("sha256")
-      .update(JSON.stringify([cut, inputs, privateLabels]))
-      .digest("hex"),
-    principles: principlesText ? createHash("sha256").update(principlesText).digest("hex") : null,
-    measuredAt: new Date().toISOString(),
-    readings,
-    faults,
-    registration: "unregistered",
-    rounds: [
-      ...(!incomplete.has("approvals")
-        ? [scorePolicyRound(scored, "approvals", approvalMinimum)]
-        : []),
-      ...(!incomplete.has("questions")
-        ? [scorePolicyRound(scored, "questions", questionMinimum)]
-        : []),
-    ],
-  };
-  await writeFile(join(destination, "production-round.json"), JSON.stringify(report, null, 2), {
-    mode: 0o600,
-  });
-  console.log(
-    JSON.stringify(
-      report.rounds.map(
-        ({
-          kind,
-          state,
-          eligible,
-          total,
-          agreement,
-          upperDisagreement,
-          baseline,
-          sampledCases,
-        }) => ({
-          kind,
-          state,
-          eligible,
-          total,
-          agreement,
-          upperDisagreement,
-          baseline,
-          sampledCases,
-          ...counts[kind],
-        })
+    console.log(
+      JSON.stringify(
+        report.rounds.map(
+          ({
+            kind,
+            state,
+            eligible,
+            total,
+            agreement,
+            upperDisagreement,
+            baseline,
+            sampledCases,
+          }) => ({
+            kind,
+            state,
+            eligible,
+            total,
+            agreement,
+            upperDisagreement,
+            baseline,
+            sampledCases,
+            ...counts[kind],
+          })
+        )
       )
-    )
-  );
-  if (incomplete.size) console.error(`Incomplete kinds: ${[...incomplete].sort().join(", ")}`);
-  return incomplete.size ? 2 : 0;
+    );
+    if (specComparison)
+      console.log(JSON.stringify({ ...specComparison, excludedCount: excluded.length }));
+    if (incomplete.size) console.error(`Incomplete kinds: ${[...incomplete].sort().join(", ")}`);
+    return incomplete.size ? 2 : 0;
+  }
 }
 
 if (import.meta.main) {

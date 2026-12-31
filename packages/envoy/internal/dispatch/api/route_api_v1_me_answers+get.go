@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -32,6 +33,16 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&server{Server: apiMoveServer}).listMyAnswers(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the caller's answers and replies written by the cut, with the question, answer state, owner and recipient at the cut. Filters apply before the total and page are read. The current flag refers to the ask's answer at the cut."},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/rows/*/question", Reason: asof.ReasonAskWording},
+		{Pointer: "/rows/*/question_tree", Reason: asof.ReasonAskWording},
+		{Pointer: "/rows/*/waiting_on_person", Reason: asof.ReasonProjectDefault},
+		{Pointer: "/rows/*/through_token/scopes", Reason: "The act did not record token scopes."},
+		{Pointer: "/rows/*/reply/body", Reason: "The records at the cut do not give the reply body, or its author deleted it after the cut."},
+		{Pointer: "/rows/*/reply/body_tree", Reason: "The records at the cut do not give the reply body, or its author deleted it after the cut."},
+		{Pointer: "/rows/*/reply/deleted_at", Reason: "The author deleted this reply after the cut."},
+		{Pointer: "/rows/*/reply/deleted_by", Reason: "The author deleted this reply after the cut."},
+	},
 })

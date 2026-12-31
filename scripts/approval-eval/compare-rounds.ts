@@ -1,18 +1,15 @@
+import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { type MeasuredRound, pairRoundReports } from "./round-report";
+import { newEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
+import { type MeasuredRound, makeRoundReceipt, pairRoundReports } from "./round-report";
 
 interface Publication {
   key: string;
   measured: MeasuredRound[];
-  principles: string | null;
 }
 
-export function comparePublications(
-  previous: Publication,
-  current: Publication,
-  principles: Publication
-) {
-  const all = [previous, current, principles];
+export function comparePublications(previous: Publication, current: Publication) {
+  const all = [previous, current];
   if (
     new Set(all.map(({ key }) => key)).size !== all.length ||
     all.some(
@@ -23,31 +20,15 @@ export function comparePublications(
     )
   ) {
     throw new Error(
-      "Use three different verified round registration receipts from the INFRA evaluation platform"
+      "Use two different verified round registration receipts from the INFRA evaluation platform"
     );
   }
   const kinds = ["approvals", "questions"] as const;
   return kinds.map((kind) => {
     const older = previous.measured.find((row) => row.round.kind === kind);
     const candidate = current.measured.find((row) => row.round.kind === kind);
-    const changed = principles.measured.find((row) => row.round.kind === kind);
-    if (
-      !older ||
-      !candidate ||
-      !changed ||
-      previous.principles !== current.principles ||
-      !principles.principles ||
-      principles.principles === current.principles ||
-      candidate.revision !== changed.revision
-    )
-      throw new Error(`Missing the ${kind} candidate, previous or principles-only arm`);
-    return {
-      ...pairRoundReports(older, candidate),
-      principlesOnly: pairRoundReports(candidate, {
-        ...changed,
-        revision: `${changed.revision}+${principles.principles}`,
-      }).current,
-    };
+    if (!older || !candidate) throw new Error(`Missing a registered ${kind} score`);
+    return pairRoundReports(older, candidate);
   });
 }
 
@@ -58,18 +39,30 @@ if (import.meta.main) {
       options: {
         previous: { type: "string" },
         current: { type: "string" },
-        principles: { type: "string" },
+        "receipt-file": { type: "string" },
+        session: { type: "string" },
+        actor: { type: "string" },
       },
     });
-    if (!values.previous || !values.current || !values.principles) {
-      throw new Error(
-        "Use --previous <registration receipt> --current <registration receipt> --principles <registration receipt>"
-      );
+    if (!values.previous || !values.current) {
+      throw new Error("Use --previous <registration receipt> --current <registration receipt>");
     }
     const previous = await Bun.file(values.previous).json();
     const current = await Bun.file(values.current).json();
-    const principles = await Bun.file(values.principles).json();
-    console.log(JSON.stringify(comparePublications(previous, current, principles), null, 2));
+    const comparison = comparePublications(previous, current);
+    if (values["receipt-file"]) {
+      const { session, actor } = values;
+      if (!session || !actor) throw new Error("A receipt file needs --session and --actor");
+      const receipts = (current as Publication).measured.map((measured) => {
+        const writer = newEntry({ type: "round", kind: measured.round.kind, session, actor });
+        return makeRoundReceipt(measured, writer);
+      });
+      await writeFile(values["receipt-file"], JSON.stringify(receipts, null, 2), {
+        mode: 0o600,
+        flag: "wx",
+      });
+    }
+    console.log(JSON.stringify(comparison, null, 2));
   } catch (error) {
     console.error(String(error));
     process.exitCode = 2;

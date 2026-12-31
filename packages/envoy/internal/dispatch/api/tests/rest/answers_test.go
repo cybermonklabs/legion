@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -486,5 +487,69 @@ func TestMyAnswersFiltersIncludeReplies(t *testing.T) {
 	page := testserver.GetMyAnswers(t, f.handler, "alice", query)
 	if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].Kind != "reply" || page.Rows[0].Reply == nil || page.Rows[0].Reply.ID != reply.ID {
 		t.Fatalf("reply filters: %+v", page)
+	}
+}
+
+func TestMyAnswersUsesTheHistoricalOwnerAndAnswerAtTheCut(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	root := apitest.CreateInteractionIssue(t, handler, "TEST", "Original root", "A spec")
+	other := apitest.CreateAnswerListIssue(t, handler, "New root")
+	issue := apitest.CreateAnswerListIssue(t, handler, "Original title")
+	patchIssue := func(body map[string]any) {
+		t.Helper()
+		apitest.WantStatus(t, "edit the owning issue", apitest.DispatchRequest(t, handler,
+			http.MethodPatch, "/api/v1/issues/"+issue.Key, body, "alice"), http.StatusOK)
+	}
+	patchIssue(map[string]any{"parent": root.Key, "assignee": "alice"})
+	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	first := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
+	if first.Answer == nil {
+		t.Fatal("first answer is missing")
+	}
+	replyAsk := apitest.CreateAnswerListAsk(t, handler, issue.Key, "When should we ship?")
+	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"ask_id": replyAsk.ID, "body": "Original reply",
+	}, "alice")
+	cut := apitest.DatabaseCut(t, database)
+	firstAt := core.TimestampValueForTest(first.Answer.At)
+	apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
+	apitest.EditThreadComment(t, handler, reply.ID, "New reply", "alice")
+	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+replyAsk.ID+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "Settled after the cut."})
+	patchIssue(map[string]any{"parent": other.Key, "title": "New title", "assignee": "bob"})
+
+	const route = "/api/v1/me/answers"
+	read := func(path string, historical bool) displaymodel.MyAnswersResponse {
+		t.Helper()
+		response := apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		if historical && response.Header().Get("Dispatch-As-Of") != cut.String() {
+			t.Fatalf("%s did not acknowledge the cut: %v", path, response.Header())
+		}
+		return apitest.DecodeBody[displaymodel.MyAnswersResponse](t, response)
+	}
+	window := read(route+"?until="+url.QueryEscape(cut.String()), false)
+	if window.Total != 2 || len(window.Rows) != 2 || window.Rows[0].Reply == nil ||
+		window.Rows[0].Reply.Body != "New reply" || window.Rows[0].AskState != "resolved" || window.Rows[1].Current {
+		t.Fatalf("the until-only control must expose the later edit and replaced answer: %+v", window)
+	}
+	filtered := route + "?project=TEST&root=" + root.Key + "&limit=1"
+	page := read(testserver.WithAsOf(t, filtered, cut), true)
+	if page.Total != 2 || len(page.Rows) != 1 || page.Rows[0].Reply == nil ||
+		page.Rows[0].Reply.Body != "Original reply" || page.Rows[0].Reply.EditedAt != nil || page.Rows[0].AskState != "open" {
+		t.Fatalf("reply page at the cut = %+v, want the unedited reply and total 2", page)
+	}
+	page = read(testserver.WithAsOf(t, filtered+"&offset=1", cut), true)
+	if page.Total != 2 || page.Limit != 1 || page.Offset != 1 || len(page.Rows) != 1 {
+		t.Fatalf("answer page at the cut = %+v, want the older row and total 2", page)
+	}
+	row := page.Rows[0]
+	if row.Answer == nil || !reflect.DeepEqual(row.Answer.Selected, []string{"Ship"}) || row.AskState != "answered" || !row.Current ||
+		row.Owner.Issue == nil || row.Owner.Issue.Key != issue.Key || row.Owner.Issue.Title != "Original title" || row.Root != root.Key || row.WaitingOnPerson != "alice" {
+		t.Fatalf("historical answer = %+v, want original choice, owner, root, recipient and current state", row)
+	}
+	page = read(testserver.WithAsOf(t, filtered+"&offset=2", cut), true)
+	if page.Total != 2 || len(page.Rows) != 0 {
+		t.Fatalf("empty page at the cut = %+v, want the total before pagination", page)
 	}
 }

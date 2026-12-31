@@ -2,6 +2,7 @@ import type { Kind, Mode, ProxyConfig } from "./config.ts";
 import { credentialFor } from "./config-credentials.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
+import { latestHistoricalRound } from "./spec-round-versions.ts";
 
 export type EffectiveModeResult =
   | { mode: "decide"; scope: "owner" | "project"; reason?: never }
@@ -33,7 +34,7 @@ function measuredMode(
         shadowRound = latest(shadowRound, record);
       }
       if (record.measurement === "historical" && record.project === undefined) {
-        historicalRound = latest(historicalRound, record);
+        historicalRound = latestHistoricalRound(historicalRound, record);
       }
     } else if (record.type === "mode_hold" || record.type === "mode_hold_cleared") {
       if (record.project === undefined) {

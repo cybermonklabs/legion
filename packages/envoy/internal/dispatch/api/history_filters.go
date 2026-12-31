@@ -18,6 +18,7 @@ type myHistoryQuery struct {
 	ThroughToken string   `query:"through_token"`
 	Since        string   `query:"since"`
 	Until        string   `query:"until"`
+	AsOf         string   `query:"as_of"`
 }
 
 type historyFilters struct {

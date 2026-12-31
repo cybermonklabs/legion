@@ -182,6 +182,7 @@ export interface CaseRow {
   /** Whether `issueTreeRoot` is in version 3's list, read as `askRootListed` is. */
   issueRootListed?: boolean | null;
   answeredAt: string;
+  answerBlockId?: string;
   eventCreatedAt: string;
   approval: CaseApproval | null;
   verdict: CaseVerdict | null;
@@ -306,6 +307,7 @@ export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
   if (answer === null || stringOf(answer.user) !== person) return null;
   const askId = stringOf(payload.id);
   const answeredAt = stringOf(answer.at);
+  const answerId = stringOf(answer.id);
   if (askId === null || answeredAt === null) return null;
   const kind: CaseKind = stringOf(payload.kind) === "approval" ? "approval" : "question";
   const artifactId = kind === "question" ? questionArtifactId(payload) : null;
@@ -339,6 +341,7 @@ export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
         ? decisionRequestedAt
         : null,
     answeredAt,
+    ...(answerId && /^[a-z0-9-]+$/i.test(answerId) && { answerBlockId: answerId }),
     eventCreatedAt: event.created_at,
     approval: kind === "approval" ? approvalOf(payload) : null,
     verdict: kind === "approval" ? verdictOf(selected, options) : null,
