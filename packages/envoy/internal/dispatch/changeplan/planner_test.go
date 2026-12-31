@@ -233,8 +233,10 @@ func TestAWordShapedLikeAKeyIsNotAlwaysAnIssue(t *testing.T) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 	source.yes = map[string]bool{"op:status": true, "key:DEMO-99": true}
-	if got, want := planned(t, source, Request{Words: "close DEMO-99", Project: "DEMO"}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
-		t.Fatalf("answer = %q, want %q", got, want)
+	for _, words := range []string{"close DEMO-99", "close demo-0099"} {
+		if got, want := planned(t, source, Request{Words: words, Project: "DEMO"}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
+			t.Fatalf("answer to %q = %q, want %q", words, got, want)
+		}
 	}
 }
 

@@ -68,7 +68,8 @@ function abbreviationEndsAt(text: string, at: number): boolean {
 
 export function firstLineOf(
   text: string,
-  lead = ""
+  lead = "",
+  limit = FIRST_LINE_LIMIT
 ): {
   readonly cut: boolean;
   readonly line: string;
@@ -81,18 +82,18 @@ export function firstLineOf(
   const sentenceLength = firstSentenceLength(own);
   const first =
     sentenceLength === undefined ? undefined : whole.slice(0, opening.length + sentenceLength);
-  if (first !== undefined && first.length <= FIRST_LINE_LIMIT) {
+  if (first !== undefined && first.length <= limit) {
     return { cut: first.length < whole.length, line: first, sentence: true };
   }
-  if (whole.length <= FIRST_LINE_LIMIT) {
+  if (whole.length <= limit) {
     return { cut: false, line: whole, sentence: false };
   }
-  const window = whole.slice(0, FIRST_LINE_LIMIT + 1);
+  const window = whole.slice(0, limit + 1);
   const lastSpace = window.lastIndexOf(" ");
   if (lastSpace > head.length) {
     return { cut: true, line: window.slice(0, lastSpace), sentence: false };
   }
-  return { cut: true, line: cutText(whole, FIRST_LINE_LIMIT), sentence: false };
+  return { cut: true, line: cutText(whole, limit), sentence: false };
 }
 
 export function drawnLine({

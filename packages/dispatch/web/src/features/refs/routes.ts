@@ -627,8 +627,12 @@ export function appHref(path: string): string | undefined {
 
 const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
+export function isTreeNodeRoute(route: DispatchReferenceRoute | undefined): route is TreeNodeRoute {
+  return route?.kind === "requirement" || route?.kind === "check";
+}
+
 export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
+  return route.kind === "person" || isTreeNodeRoute(route);
 }
 
 export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute | undefined {
@@ -636,7 +640,7 @@ export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute |
 }
 
 function opensPage(route: DispatchReferenceRoute): route is PagedReferenceRoute {
-  return route.kind !== "person" && route.kind !== "requirement" && route.kind !== "check";
+  return !namedWithoutPage(route);
 }
 
 export function referenceHref(

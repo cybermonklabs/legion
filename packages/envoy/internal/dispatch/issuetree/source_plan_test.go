@@ -34,7 +34,11 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		}
 	}
 	source := NewStoreSource(database.Pool, "TREE-1", model.Actor{Kind: "user", ID: "alice"}, model.Viewer{Open: true, All: true})
-	parents := source.arguments([]Position{{Kind: "lens", ID: "parent-1"}, {Kind: "lens", ID: "parent-2"}})
+	positions := []Position{{Kind: "lens", ID: "parent-1"}, {Kind: "lens", ID: "parent-2"}}
+	for _, p := range positions {
+		source.placed[branchOwner{p.Kind, p.ID}] = true
+	}
+	parents := source.arguments(positions)
 	keys := explaintest.NewIndexKeys(database.Pool)
 	byKey := map[string]string{"graph_tuples": explaintest.AnyIndex}
 	for _, read := range []struct {
@@ -47,9 +51,8 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, read.Statement, mode, "json")
 			forbidden, allowed := explaintest.UnprobedReads(t, keys, plan, byKey)
-			// Each of these walks holds the ancestors of one node alone, so a scan of it for each parent reads no batch again.
 			forbidden = slices.DeleteFunc(forbidden, func(line string) bool {
-				return strings.HasPrefix(line, "CTE Scan on placed ran ") || strings.HasPrefix(line, "CTE Scan on stale_walk ran ")
+				return strings.HasPrefix(line, "CTE Scan on stale_walk ran ")
 			})
 			if len(forbidden) > 0 {
 				t.Errorf("%s under %s reads its batch more than once or a table other than by its key:\n  %s\nplan:\n%s",

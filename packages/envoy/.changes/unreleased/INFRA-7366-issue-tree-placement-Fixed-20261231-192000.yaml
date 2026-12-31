@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A page of an issue's conversation tree is read faster on an issue with many comments: the server
+  checks where a branch stands once for the page, and no longer in each statement that reads the
+  branch's rows.
+time: 2026-12-31T19:20:00Z
+custom:
+  Issue: INFRA-7366

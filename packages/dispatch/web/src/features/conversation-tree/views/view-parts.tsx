@@ -139,7 +139,7 @@ export function Item({
       <OpenLink
         className="grid h-[22px] w-5 place-items-center rounded-full hover:bg-page-guide"
         id={row.id}
-        label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
+        label={VIEW_WORDS.open(firstLineIn(tree, row, 60))}
       >
         <BulletMark
           hollow={isProposalKind(row.kind) && row.state === "proposed"}

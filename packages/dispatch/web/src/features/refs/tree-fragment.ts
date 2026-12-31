@@ -74,6 +74,21 @@ export function wordsOf(node: DisplayTree): string {
   return joinedRuns(node, textOf);
 }
 
+function linkedTextOf(node: DisplayTree): string | undefined {
+  const text = textOf(node);
+  if (text === undefined || text.trim() !== "") return text;
+  const marks: unknown = node.marks;
+  const link: unknown = Array.isArray(marks)
+    ? marks.find((mark: { readonly type?: unknown }) => mark.type === "link")
+    : undefined;
+  const href = (link as { readonly attrs?: { readonly href?: unknown } } | undefined)?.attrs?.href;
+  return typeof href === "string" ? href : text;
+}
+
+export function linkedWordsOf(node: DisplayTree): string {
+  return joinedRuns(node, linkedTextOf);
+}
+
 export function bodyWordsOf(node: DisplayTree): string {
   return joinedRuns(node, (current) => textOf(current) ?? htmlOf(current));
 }

@@ -19,6 +19,7 @@ import {
 import { capabilityLabel } from "../conversation/delivery";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
@@ -110,15 +111,14 @@ type ChangedNodeLine = {
 
 const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
   ask: "question",
+  check: "check",
   comment: "post",
+  requirement: "requirement",
 };
 
 function nodeKind(node: ChangedNodeLine): string {
-  const kind =
-    node.kind ??
-    /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1] ??
-    /^dispatch:\/\/[^/]+\/(ask|comment)\/[^/]+$/u.exec(node.address)?.[1];
-  return kind === undefined ? "node" : (NODE_KIND_WORDS[kind] ?? kind);
+  if (node.kind !== undefined) return NODE_KIND_WORDS[node.kind] ?? node.kind;
+  return NODE_KIND_WORDS[parseDispatchReference(node.address)?.kind ?? ""] ?? "node";
 }
 
 function nodeVerb(act: string): string {
