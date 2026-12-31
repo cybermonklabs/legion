@@ -204,7 +204,9 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       return rows;
     };
     const ordinaryReplies = new Set<string>();
-    const refusals = new Set<string>();
+    // Each delivery of the refused routine copy, and when the recipient refused each, as this test saw them.
+    const routineDeliveries: { readonly reply: string; readonly at: number }[] = [];
+    const refusals = new Map<string, number>();
     const refused = Promise.withResolvers<void>();
     const ordinaryBodies: string[] = [];
     const delivery = connection.subscribe(deliverSubject(recipient.sid));
@@ -218,13 +220,14 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
         ordinaryBodies.push(body);
         if (!body.includes(routine) || !each.reply) continue;
         ordinaryReplies.add(each.reply);
+        routineDeliveries.push({ reply: each.reply, at: performance.now() });
         if (refusals.has(each.reply)) refused.resolve();
       }
     })();
     void (async () => {
       for await (const each of replies) {
         if (each.string() !== "nak") continue;
-        refusals.add(each.subject);
+        if (!refusals.has(each.subject)) refusals.set(each.subject, performance.now());
         if (ordinaryReplies.has(each.subject)) refused.resolve();
       }
     })();
@@ -507,7 +510,17 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     if (!switchInHostInput && control !== "lost-ack") {
       expect(recipient.turns.some((turn) => toolResultsIn(turn.request).some((result) => result.text.includes(routine))),
         "the solicited Inbox output names the routine body").toBe(true);
-      expect(ordinaryReplies.size, "ordinary copy sends before the task settles").toBe(1);
+      // The refused copy backs off while the task settles: each later delivery follows the recipient's
+      // refusal of the one before, no sooner than the relay's nak ladder allows (1 s after the first
+      // refusal, then 2 s, 4 s, ...). How many copies arrive depends on how long the task took, so a
+      // count at this moment would prove nothing.
+      const early = routineDeliveries.slice(1).flatMap((next, index) => {
+        const refusedAt = refusals.get(routineDeliveries[index]?.reply ?? "");
+        const rung = 1_000 * 2 ** index;
+        if (refusedAt !== undefined && next.at - refusedAt >= rung - 250) return [];
+        return [{ delivery: index + 2, rung, waited: refusedAt === undefined ? "before any refusal" : Math.round(next.at - refusedAt) }];
+      });
+      expect(early, "a routine copy delivered again sooner than the relay's back-off").toEqual([]);
     }
 
     // A recipient busy past the sender's wait takes the task at once and runs it after its current work.
