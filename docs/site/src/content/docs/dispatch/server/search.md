@@ -152,8 +152,6 @@ Block windows give a passage late in a long document its own vector rather than 
 Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
-It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
-Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
 Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again about ten minutes after one that failed or that skipped an item whose lock another session held.

@@ -28,9 +28,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
 		return err
 	}
-	if _, err := upkeep.HoldKeptTriggers(ctx, tx); err != nil {
-		return err
-	}
 	if err := write(tx); err != nil {
 		return err
 	}

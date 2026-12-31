@@ -30,10 +30,6 @@ var olderUpkeepWork = []olderWork{
 	{"the recount", func(ctx context.Context, database *store.Store) error {
 		return CountsDeps{Store: database}.recount(ctx)
 	}},
-	{"the record of the issues' sources", func(ctx context.Context, database *store.Store) error {
-		_, err := recordSources(ctx, database)
-		return err
-	}},
 	{"the coverage report", func(ctx context.Context, database *store.Store) error {
 		_, err := Coverage(ctx, database, configuredIdentity)
 		return err
@@ -148,7 +144,7 @@ func TestARemovalBeforeAnyTransactionOfTheOlderUpkeepEndsItsWorkWithoutAnError(t
 	}
 }
 
-var olderUpkeepObjects = regexp.MustCompile(`search_coverage_(counts|deltas|issues|issue_refresh|issue_inputs)|embedding_issue_sources|update embeddings e set dead`)
+var olderUpkeepObjects = regexp.MustCompile(`search_coverage_(counts|deltas|issues|issue_refresh|issue_inputs)`)
 
 func requireRemovalHeldOff(t *testing.T, database *store.Store, name string, run func(*store.Store) error) {
 	t.Helper()
@@ -187,24 +183,4 @@ func TestEachStatementOfTheOlderUpkeepHoldsARemovalOff(t *testing.T) {
 			})
 		})
 	}
-	t.Run("the schedule of a retry", func(t *testing.T) {
-		t.Parallel()
-		database := openBeforeUpkeepSwitch(t)
-		seedIssue(t, database, "RTRY", "RTRY-1", "An issue the embedder refused")
-		activateTestQueue(t, database)
-		enqueueLegacyFixtures(t, database)
-		deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
-		rows, _, err := scanPending(t.Context(), deps, nil, scanStart)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("scanPending = %+v, %v, want RTRY-1's row", rows, err)
-		}
-		requireRemovalHeldOff(t, database, "the schedule of a retry", func(traced *store.Store) error {
-			held := deps
-			held.Store = traced
-			if _, failed := retryRows(t.Context(), held, rows, true); failed {
-				return errors.New("the retry was not written")
-			}
-			return nil
-		})
-	})
 }

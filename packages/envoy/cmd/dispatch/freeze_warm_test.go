@@ -863,15 +863,10 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}
 }
 
-// This tree's server would migrate the database past the schema under test, so none runs here. Its
-// passes over stored text would find none, and are recorded as finished.
 func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		t.Fatalf("build the search indexes: %v", err)
-	}
+	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `with seeded as (update refs_one_source_seed_cursor set done_at = now()),
 			repaired as (update embedding_window_membership_repair set writers_drained_at = now(), seed_kind = 4, completed_at = now())
 		insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, pmdoc.DisplayTreeVersionNow()); err != nil {
