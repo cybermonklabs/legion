@@ -114,7 +114,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			}
 		}
 
-		if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects",
+		if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/projects",
 			map[string]string{"key": apitest.BrokerTestProject, "name": "The token's project"}, "alice"); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: %d %s", apitest.BrokerTestProject, created.Code, created.Body.String())
 		}

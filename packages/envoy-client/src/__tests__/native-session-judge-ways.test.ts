@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, page, read } from "../../test/native/session-judge/cases";
+import { Bench, copy, ID, page, read, receipt } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import { NOTHING } from "../../test/native/session-judge/nothing";
 import type { SessionRequest } from "../../test/native/session-judge/types";
@@ -26,14 +26,14 @@ class Splits extends Sides {
   }
 }
 
-test("the judge follows eight ways and says so when there are more", () => {
+test("the judge follows sixteen ways and says so when there are more", () => {
   const sides = new Splits([NOTHING]);
-  for (let n = 0; n < 3; n += 1) sides.split();
+  for (let n = 0; n < 4; n += 1) sides.split();
   sides.join();
-  for (let n = 0; n < 3; n += 1) sides.split();
+  for (let n = 0; n < 4; n += 1) sides.split();
   expect(sides.faults).toEqual([]);
   sides.split();
-  expect(sides.faults).toEqual(["judge: more than 8 ways stay open side by side"]);
+  expect(sides.faults).toEqual(["judge: more than 16 ways stay open side by side"]);
 });
 
 function behind(): Bench {
@@ -74,4 +74,34 @@ test("another mailbox lets the reads that name one wait, and the first read of a
   expect(again(read)).toEqual([]);
   expect(again(named())).toContain(PAUSE);
   expect(again(undefined)).toContain(FIRST);
+});
+
+test("`other_mailbox` to an older try of a receipt asks for a read for two minutes, and may count for nothing then", () => {
+  const unasked = "calls: no read of another mailbox goes at once";
+  for (const age of [119_999, 120_000]) {
+    const b = behind();
+    b.answer(b.send(named()), page([copy(5)]));
+    b.host = { ...b.host, handled: new Set([ID(1), ID(5)]) };
+    const start = b.now;
+    const first = b.send(receipt(5));
+    b.now += 6_250;
+    b.answer(b.send(receipt(5)), {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, { seq: 5n, log_id: "log-1", log_seq: 6n }]]),
+    });
+    b.now = start + age;
+    b.judge.answered(
+      first,
+      {
+        request_id: first.toString(16).padStart(32, "0"),
+        refusal: { code: "other_mailbox", mailbox_id: OTHER },
+      },
+      receipt(5),
+      [],
+      b.seen
+    );
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).toEqual(age < 120_000 ? [unasked] : []);
+  }
 });
