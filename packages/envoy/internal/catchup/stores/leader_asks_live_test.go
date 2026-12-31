@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -30,9 +29,9 @@ func TestAPassOfTheWriterGivesTheReaderTheListOfPrivateProjectsAgain(t *testing.
 		name, key, state string
 		projects         []string
 	}{
-		{"a private project", "PRIV", privacyentry.Committed, []string{"PRIV"}},
-		{"an old deletion", "PRIV", privacyentry.Cancelled, nil},
-		{"the completion marker", bus.PrivateProjectsSyncedKey, privacyentry.Committed, []string{"PRIV"}},
+		{"a private project", "PRIV", "committed", []string{"PRIV"}},
+		{"an old deletion", "PRIV", "cancelled", nil},
+		{"the completion marker", bus.PrivateProjectsSyncedKey, "committed", []string{"PRIV"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -45,7 +44,7 @@ func TestAPassOfTheWriterGivesTheReaderTheListOfPrivateProjectsAgain(t *testing.
 					createStream(t, cluster, config)
 				}
 			}
-			says := bus.ProjectPrivacy{Explained: true, Newest: 1, NewestState: privacyentry.Committed}
+			says := bus.ProjectPrivacy{Explained: true, Newest: 1, NewestState: "committed"}
 			pass := func(url string) bus.PrivateProjectsSync {
 				writer, err := bus.ConnectPrivateProjects([]string{url}, bus.WithName("private-projects-writer"),
 					bus.WithEnvironment(func(string) (string, bool) { return "", false }))
@@ -58,7 +57,7 @@ func TestAPassOfTheWriterGivesTheReaderTheListOfPrivateProjectsAgain(t *testing.
 				return synced
 			}
 			pass(cluster.URLs()[0])
-			if row.state == privacyentry.Cancelled {
+			if row.state == "cancelled" {
 				says.Newest, says.NewestState = 2, row.state
 				pass(cluster.URLs()[0])
 			}

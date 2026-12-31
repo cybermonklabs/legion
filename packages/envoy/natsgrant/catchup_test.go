@@ -34,6 +34,8 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
 			"$JS.API.STREAM.INFO.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+			"$JS.API.STREAM.INFO.KV_envoy_presence",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
 		},
 		Subscribe:   []string{"_INBOX_envoy._catchup_store.>"},
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},

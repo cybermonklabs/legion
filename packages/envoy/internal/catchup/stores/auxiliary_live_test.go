@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -132,7 +131,7 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
 	require.Equal(t, PrivateProjects{}, got)
 
-	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("125 preparing []"))
+	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("x"))
 	require.NoError(t, err)
 	require.NoError(t, kvpublish.Delete(testnats.Context(t), admin, prefix+"PRJ", project))
 	_, err = kvpublish.UpdateHeaders(testnats.Context(t), admin, stream, prefix+bus.PrivateProjectsSyncedKey, nil, map[string][]string{"Other": {"1"}}, synced)
@@ -166,9 +165,9 @@ func TestPrivateProjectsReadWhatTheirWriterStored(t *testing.T) {
 		stored   string
 		projects []string
 	}{
-		{123, privacyentry.Preparing, "123 preparing", []string{"PRJ"}},
-		{124, privacyentry.Committed, "124 committed", []string{"PRJ"}},
-		{125, privacyentry.Cancelled, "", nil},
+		{123, "preparing", "123 preparing", []string{"PRJ"}},
+		{124, "committed", "124 committed", []string{"PRJ"}},
+		{125, "cancelled", "", nil},
 	} {
 		synced, err := writer.Sync(testnats.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
 			return map[string]bus.ProjectPrivacy{"PRJ": {Explained: true, Newest: step.revision, NewestState: step.state}}, nil
@@ -183,14 +182,13 @@ func TestPrivateProjectsReadWhatTheirWriterStored(t *testing.T) {
 		require.Equal(t, step.projects, got.Projects, step.state)
 		require.NotZero(t, got.Synced.Seq, step.state)
 	}
-	for project, channels := range map[string][]string{"EMPTY": {}, "NAMED": {"C0123456789"}} {
-		value := privacyentry.Encode(privacyentry.Entry{Revision: 126, State: privacyentry.Preparing, SlackChannels: channels})
-		_, err := kvpublish.Update(testnats.Context(t), admin, prefix+project, value, 0)
+	for project, value := range map[string]string{"NAMED": `124 committed ["C0123456789"]`, "UNKNOWN": "x"} {
+		_, err := kvpublish.Update(testnats.Context(t), admin, prefix+project, []byte(value), 0)
 		require.NoError(t, err)
 	}
 	got, err := store.ReadPrivateProjects(testnats.Context(t))
 	require.NoError(t, err)
-	require.Equal(t, []string{"EMPTY", "NAMED"}, got.Projects)
+	require.Equal(t, []string{"NAMED", "UNKNOWN"}, got.Projects)
 }
 
 func TestOneLostInfoAnswerLeavesAFiveSecondReadTimeToFinish(t *testing.T) {
