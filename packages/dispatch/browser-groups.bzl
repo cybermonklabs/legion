@@ -61,6 +61,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-list-refilling.e2e.ts",
             "e2e/prefix-links.e2e.ts",
+            "e2e/priority-status-keys.e2e.ts",
         ],
     },
     {
@@ -493,6 +494,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/document-opening.e2e.ts",
             "e2e/document-picture.e2e.ts",
             "e2e/document-return.e2e.ts",
             "e2e/document-way-back.e2e.ts",

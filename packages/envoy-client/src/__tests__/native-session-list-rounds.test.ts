@@ -212,6 +212,67 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
   });
 });
 
+describe("rule 11: a removal of a newer list that each stored leaves standing", () => {
+  const heardOf = (listSeq: bigint, hasChange: boolean): Rig => {
+    const rig = hasChange ? following() : idle();
+    saveAll(rig);
+    hostDoesAll(beat(rig, { ...known(), list_seq: listSeq, ...off("T") }));
+    return rig;
+  };
+  test.each([true, false])(
+    "the list waits longer each time, with a change out: %p",
+    (hasChange) => {
+      const times = rounds(heardOf(3n, hasChange), () => stored(2, off("T")));
+      expect(times.filter((time) => time > 0)).toEqual([5, 15, 35, 65, 95]);
+      expect(times.length).toBeLessThanOrEqual(7);
+    }
+  );
+
+  test("it ends with the first stored of the list that named the removal", () => {
+    const said: (readonly string[])[] = [];
+    const times = rounds(heardOf(3n, false), ({ saved }, nth) => {
+      said.push(saved);
+      return stored(nth < 3 ? 2 : 3, off("T"));
+    });
+    expect(said).toEqual([[], ["T"], ["T"]]);
+    expect(times).toEqual([0, 0, 5]);
+  });
+});
+
+test("a part of a list that was too long takes saved with it, and waits for no newer removal", () => {
+  const rig = idle();
+  saveAll(rig);
+  const changes = ["A", "B", "C"].map((topic) => ({ id: topic, topic, kind: "follow" as const }));
+  rig.event({ kind: "changes", changes }).run();
+  const added = new Map<string, number>();
+  const times = rounds(rig, ({ add }, nth) => {
+    if (nth === 1) return { code: "list_too_large" };
+    for (const topic of add) added.set(topic, rig.now / 1_000);
+    return stored(nth, { topics: [...added.keys()], ...off(`X${nth}`) });
+  });
+  expect([...added]).toEqual([
+    ["A", 0],
+    ["B", 0],
+    ["C", 0],
+  ]);
+  expect(times.filter((time) => time === 0).length).toBeLessThanOrEqual(5);
+});
+
+test("a part that is too long together with saved goes alone, and no list goes without a pause", () => {
+  const rig = idle();
+  saveAll(rig);
+  const changes = ["A", "B"].map((topic) => ({ id: topic, topic, kind: "follow" as const }));
+  rig.event({ kind: "changes", changes }).run();
+  const added: string[] = [];
+  const times = rounds(rig, ({ add, saved }, nth) => {
+    if (add.length + saved.length > 1) return { code: "list_too_large" };
+    added.push(...add);
+    return stored(nth, { topics: added, ...(nth < 8 ? off(`X${nth}`) : {}) });
+  });
+  expect(added).toEqual(["A", "B"]);
+  expect(times.filter((time) => time === 0).length).toBeLessThanOrEqual(6);
+});
+
 test.each(STARTS)(
   "rule 11: ended to each list, after $start, lets the next one wait longer each time",
   ({ begin }) => {
