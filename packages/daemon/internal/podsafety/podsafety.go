@@ -160,37 +160,6 @@ func EnsureGhExtensions(environ []string, shipped string) error {
 	return nil
 }
 
-const prepareVolume = `umask 077
-shipped=$1; shift
-mkdir -p -- "$@" || exit
-case $TMPDIR in /*) [ ! -g "$TMPDIR" ] || chmod g-s -- "$TMPDIR" || exit ;; esac
-case $XDG_DATA_HOME in /*) ;; *) exit 0 ;; esac
-for extension in "$shipped"/gh-*/; do
-	extension=${extension%/}
-	link=$XDG_DATA_HOME/gh/extensions/${extension##*/}
-	[ -d "$extension" ] && [ ! -L "$extension" ] || continue
-	mkdir -p -- "${link%/*}" || exit
-	[ -e "$link" ] || [ -L "$link" ] || ln -sn -- "$extension" "$link" || [ -L "$link" ] || exit
-done`
-
-// VolumeCommand is EnsureScratch and EnsureGhExtensions as one command, for a process that has another
-// one do that work with its own rights. The command runs with environ. It is nil where environ names no
-// directory to make.
-func VolumeCommand(environ []string, shipped string) []string {
-	env := lookup(environ)
-	argv := []string{"/bin/sh", "-c", prepareVolume, "sh", shipped}
-	named := len(argv)
-	for _, name := range ScratchVariables {
-		if filepath.IsAbs(env[name]) {
-			argv = append(argv, env[name])
-		}
-	}
-	if len(argv) == named {
-		return nil
-	}
-	return argv
-}
-
 func lookup(environ []string) map[string]string {
 	env := make(map[string]string, len(environ))
 	for _, pair := range environ {
@@ -199,3 +168,5 @@ func lookup(environ []string) map[string]string {
 	}
 	return env
 }
+
+func VolumeCommand([]string, string) []string { return nil }
