@@ -415,7 +415,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		offers := listenerwire.TaskOfferPrefix + project + ".*"
 		reply := listenerwire.TaskOfferReplyPrefix + project + "."
 		publish = append(publish, offers, reply+"*.*", taskWrites+project+".*")
-		subscribe = append(subscribe, offers, reply+bus.ListenerSpelling(machineID)+".*")
+		subscribe = append(subscribe, listenerwire.TaskOfferPrefix+"*.*", reply+bus.ListenerSpelling(machineID)+".*")
 	}
 	return built(Permissions{
 		Publish:     publish,

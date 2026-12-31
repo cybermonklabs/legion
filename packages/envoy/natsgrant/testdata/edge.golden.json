@@ -106,7 +106,7 @@
     "envoy.dispatch.edge-controller-claim-reply.m.*",
     "envoy.controller-feed.intake-answers.m.*",
     "envoy.task.v1.*",
-    "envoy.task-offer.v1.PRIV.*",
+    "envoy.task-offer.v1.*.*",
     "envoy.task-offer-reply.v1.PRIV.m.*"
   ],
   "publish_deny": [
