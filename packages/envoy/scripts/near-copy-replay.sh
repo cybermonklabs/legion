@@ -64,14 +64,10 @@ readonly window_from window_to
 list_issue_keys "$project" "$workdir/keys"
 readonly issues_read="$(wc -l <"$workdir/keys")"
 
-# shellcheck disable=SC2016 # $id is jq's variable, not a shell expansion
-readonly issue_summary="$times"'{key, title, created_at: (.created_at | t), status, parent,
-  spec_artifact: .primary_artifact_id,
-  versions: ((.primary_artifact_id as $id | .artifacts[]? | select(.id == $id)
-              | [.versions[] | {number, created_at: (.created_at | t)}]) // [])}'
+readonly issue_summary='{key, title, created_at: (.created_at | t), status, parent}'
 read_count=0
 while read -r key; do
-  get "/issues/$(uri "$key")" | jq "$issue_summary" >"$workdir/issues/$key.json"
+  read_issue "$key" "$issue_summary"
   read_count=$((read_count + 1))
   if ((read_count % 100 == 0)); then
     printf 'read %d of %d issues\n' "$read_count" "$issues_read" >&2

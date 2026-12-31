@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -536,7 +538,11 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
 	if r.stopBudget != 0 {
-		intake.durable.SetStopBudget(r.stopBudget)
+		durable, tagged := any(intake.durable).(interface{ SetStopBudget(time.Duration) })
+		if !tagged {
+			r.t.Fatal("this test sets the intake's stop budget: run it with -tags testhooks")
+		}
+		durable.SetStopBudget(r.stopBudget)
 	}
 	if set != nil {
 		set(intake)
@@ -1159,7 +1165,6 @@ func (r *intakeRig) awaitWholeReads(want int) {
 // test names another store for (publishIn). rigRun is the rig's own run (intakeRig.run), the
 // daemon.stateRun every state daemonState builds serves.
 const (
-	rigStateID   = "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"
 	otherStateID = "c2a94f17-5e3b-4d08-9b6a-7e1f0d8c5b32"
 	rigRun       = "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
 )
@@ -2720,14 +2725,6 @@ func currentDifference(events, reads map[string]string) []string {
 		}
 	}
 	return differing
-}
-
-// orNone is *value's text, or "none" for nil.
-func orNone[T any](value *T) string {
-	if value == nil {
-		return "none"
-	}
-	return fmt.Sprint(*value)
 }
 
 // TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites: the rows the daemon's state events write

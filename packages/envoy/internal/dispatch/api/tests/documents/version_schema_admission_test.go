@@ -152,6 +152,10 @@ func declaredStoredReads(t *testing.T) {
 		for _, target := range []string{owner + "/artifacts/" + d.plain.Slug + "/blocks", project + "/artifacts/" + d.inProject.Slug + "/blocks"} {
 			requireDeclaredOutcome(t, "GET "+target+" at a cut (artifactBlocksAtTheCut)", v, read(testserver.WithAsOf(t, target, cut)), http.StatusOK)
 		}
+		for _, include := range []string{"blocks", "text,blocks"} {
+			target := testserver.WithAsOf(t, "/api/v2/artifacts/"+d.plain.ID+"?include="+include, cut)
+			requireDeclaredOutcome(t, "GET "+target, v, read(target), http.StatusOK)
+		}
 		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
 		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
 		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut), false)
@@ -727,7 +731,7 @@ func declaredDefineAtAVersion(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, document, version, v)
 			defined, asked := rig.DefineAsks(map[string]any{"ask_id": blockID, "version": version, "words": []string{words}})
 			if asked == v.Newer {
-				t.Errorf("POST /api/v1/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
+				t.Errorf("POST /api/v2/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
 					words, version, v.Name, asked, defined.Agent, !v.Newer)
 			}
 		})
