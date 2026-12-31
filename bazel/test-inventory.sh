@@ -185,9 +185,9 @@ def manifest_text(path):
     return manifests.text(path) if path in tracked else None
 
 
-# A Bun runner holds the test files its command runs, read as the Bun timeout ratchet reads a
-# command (casecap.bun_timeouts.files_run); where that reader gives None, the test files of its
-# data count as run.
+# A Bun runner holds the test files its command runs, read with the Bun timeout ratchet's reader
+# and Bun's path words (casecap.bun_timeouts.files_run); where that gives None, the test files of
+# its data count as run.
 wrappers_of = {}
 for wrapper in service_wrappers:
     for runner in graph.values(wrapper, "test"):
