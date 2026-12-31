@@ -835,6 +835,39 @@ func TestADraftIsJudgedAndHoldsNobody(t *testing.T) {
 	})
 }
 
+// TestADraftIsNeverTheRunningHolder: a draft is never the running holder, the pull request that
+// is ready but for required CI that still runs and so holds the pull requests below it. #1 at rank
+// 10 is ready but for ci-ok, which still runs at its head, and conflicts with ready #2 at rank 20.
+// With #1 ready for review, #2 is Held by #1; with #1 a draft, #2 is Free. Each row runs with the
+// merge bot off, and on with the bot taking both and reporting #1's CI running. A window that lets
+// a draft be the running holder holds #2 by draft #1.
+func TestADraftIsNeverTheRunningHolder(t *testing.T) {
+	t.Parallel()
+	ciOKRunning := func(p *mergewindow.PullRequest) {
+		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+		p.RequiredCheckStart = time.Unix(1_700_000_000, 0).UTC()
+	}
+	for _, bot := range []bool{false, true} {
+		for _, isDraft := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the merge bot on %t, #1 a draft %t", bot, isDraft), func(t *testing.T) {
+				t.Parallel()
+				s := window(pull(1, issueAt("ACME", 10), ciOKRunning, func(p *mergewindow.PullRequest) { p.Draft = isDraft }),
+					pull(2, issueAt("ACME", 20)))
+				s.RunningHolderLimit = 90 * time.Minute
+				if bot {
+					s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true, Running: true}, 2: {Take: true}}}
+				}
+				e := evaluate(s, conflictEdges(headOf(1), headOf(2))...)
+				if isDraft {
+					requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(2))
+				} else {
+					requireKind(t, e.Heads, 2, mergewindow.Held, "Held by #1", 1)
+				}
+			})
+		}
+	}
+}
+
 // The window ranks two projects' issues in the one board order, and a start prerequisite at the
 // rank of each unfinished issue that waits on it: each row's #1 and #2 are ready and conflict both
 // ways, and #1 holds #2, which holds nothing of #1.
