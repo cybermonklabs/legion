@@ -36,11 +36,11 @@ type pointerWritten struct {
 	From   *core.ReasoningEnd `json:"from"`
 }
 
-func (pointer *pointerWritten) nodes() []string {
+func (pointer *pointerWritten) nodes() (live, gone []string) {
 	if pointer.From == nil {
-		return []string{pointer.Node.Address, pointer.To.Address}
+		return []string{pointer.Node.Address, pointer.To.Address}, nil
 	}
-	return []string{pointer.Node.Address, pointer.To.Address, pointer.From.Address}
+	return []string{pointer.Node.Address, pointer.To.Address, pointer.From.Address}, nil
 }
 
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, core.StoredEnd, error) {

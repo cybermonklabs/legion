@@ -57,6 +57,7 @@ type KeyedRoute struct {
 	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
 
@@ -69,7 +70,7 @@ func UploadReplayV1(s *Server) KeyedReplay {
 func (row RouteRow) Keyed() KeyedRoute {
 	return KeyedRoute{
 		Replay: row.Replay, Resumes: row.Resumes, Reread: row.Reread, Refuse: row.RefuseKey,
-		authorizeStoredSuccess: row.AuthorizeStoredSuccess,
+		authorizeStoredSuccess: row.AuthorizeStoredSuccess, withholdsStoredSuccess: row.WithholdsStoredSuccess,
 	}
 }
 
@@ -389,7 +390,15 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 }
 
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
-	if held.Kept && !ended {
+	withheld := false
+	if held.Kept && !ended && route.withholdsStoredSuccess != nil && held.Succeeded() {
+		var err error
+		if withheld, err = route.withholdsStoredSuccess(r, held.Response); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if held.Kept && !ended && !withheld {
 		if route.authorizeStoredSuccess != nil && held.Succeeded() &&
 			!route.authorizeStoredSuccess(w, r, held.Response) {
 			return
@@ -447,8 +456,11 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
-	if ended {
+	switch {
+	case ended:
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
+	case withheld:
+		cause = "it names a node of the graph that the caller may not read now"
 	}
 	if held.Committed {
 		message := fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: read what the request wrote to see it", *held.Status, cause)

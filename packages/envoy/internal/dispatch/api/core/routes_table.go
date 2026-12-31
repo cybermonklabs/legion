@@ -132,6 +132,7 @@ type RouteDecl struct {
 	AnswerHoldsSecret bool
 
 	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
+	WithholdsStoredSuccess func(*Server, *http.Request, []byte) (bool, error)
 
 	StatusChangeForm   bool
 	RefusesClosedOwner bool

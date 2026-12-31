@@ -265,6 +265,7 @@ type RouteRow struct {
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Replay                 KeyedReplay
@@ -383,6 +384,11 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
 		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 			return authorize(s, w, r, stored)
+		}
+	}
+	if withholds := declaration.WithholdsStoredSuccess; withholds != nil {
+		row.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
+			return withholds(s, r, stored)
 		}
 	}
 	row.DocumentOwner = DocumentOwnerOf(row.Pattern)

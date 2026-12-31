@@ -1,14 +1,15 @@
 kind: Fixed
 body: |-
   A repeat of a keyed graph write gives its caller no node that a fresh read refuses it. Before, the
-  repeat replayed the kept success to any caller of the key's login. Two broker sessions of one job
-  share that login, so one session could read through the repeat a lens, a finding, a risk or a
-  constraint that the other had kept for its own author. Each node that a kept success names is now
-  read for the caller of the repeat. A node that the caller may not read makes the repeat answer
-  `ANSWER_NOT_KEPT` at the first answer's status, and the write is not made again. This covers the
-  lens routes of /api/v1 and /api/v2, and the risk, constraint, finding, pointer, node state, settle
-  and pre-mortem conversion routes. Each such repeat costs one more statement for each node that the
-  success names.
+  repeat replayed the kept success to any caller of the key's login, and two broker sessions of one
+  job share that login. One session could read, through the repeat, a lens, a finding, a risk or a
+  constraint that the other had kept for its own author. Any caller could also read a node that was
+  taken to gone after the write. Each node that a kept success names is now read for the caller of
+  the repeat, as a fresh read reads it. Where the caller may not read one, or it is gone or stale,
+  the repeat answers `ANSWER_NOT_KEPT` at the first answer's status, and the write is not made
+  again. The repeat of a write that took a node to gone still gets its answer, if the caller may see
+  that node. This covers the lens routes of /api/v1 and /api/v2, and the risk, constraint, finding,
+  pointer, node state, settle and pre-mortem conversion routes.
 time: 2026-12-31T12:00:00Z
 custom:
   Issue: INFRA-7303

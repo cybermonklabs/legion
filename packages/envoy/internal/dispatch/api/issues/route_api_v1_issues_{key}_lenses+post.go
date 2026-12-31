@@ -21,5 +21,5 @@ var RoutePostV1IssuesKeyLenses = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusCreated, Response: lensInvoked{}, Request: LensInvocationInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
-	AuthorizeStoredSuccess: authorizeStoredLensInvocation,
+	WithholdsStoredSuccess: withholdsStoredLensInvocation,
 })

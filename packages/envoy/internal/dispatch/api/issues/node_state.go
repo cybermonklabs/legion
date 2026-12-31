@@ -129,11 +129,14 @@ type nodeStateWritten struct {
 	Previous string            `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
 }
 
-func (written *nodeStateWritten) nodes() []string {
-	return []string{written.Node.Address}
+func (written *nodeStateWritten) nodes() (live, gone []string) {
+	if written.Node.State == graphstore.StateGone {
+		return nil, []string{written.Node.Address}
+	}
+	return []string{written.Node.Address}, nil
 }
 
-var authorizeStoredNodeState = core.AuthorizeStoredGraphNodes((*nodeStateWritten).nodes)
+var withholdsStoredNodeState = core.WithholdsStoredGraphNodes((*nodeStateWritten).nodes)
 
 func stateWritten(target stateTarget, node graphstore.Node, previous string) nodeStateWritten {
 	return nodeStateWritten{

@@ -81,7 +81,7 @@ func (report *PremortemReport) shape(reader *texttrees.Reader) {
 	report.texts(reader.Text)
 }
 
-func (report *PremortemReport) nodes() []string {
+func (report *PremortemReport) nodes() (live, gone []string) {
 	size := 5
 	for index := range report.Risks {
 		size += 1 + len(report.Risks[index].PreventedBy)
@@ -100,7 +100,7 @@ func (report *PremortemReport) nodes() []string {
 		}
 		nodes = append(nodes, report.Risks[index].PreventedBy...)
 	}
-	return nodes
+	return nodes, nil
 }
 
 type PremortemMapError struct {

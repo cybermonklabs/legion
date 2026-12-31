@@ -25,8 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: LensInvocationInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensInvoked{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		AuthorizeStoredSuccess: func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-			return authorizeStoredLensInvocation(s, w, r, stored)
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredLensInvocation(s, r, stored)
 		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,

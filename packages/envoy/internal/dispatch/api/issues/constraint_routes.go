@@ -92,8 +92,8 @@ func (constraint *constraintRead) shape(reader *texttrees.Reader) {
 	constraint.texts(reader.Text)
 }
 
-func (constraint *constraintRead) nodes() []string {
-	return []string{constraint.Address}
+func (constraint *constraintRead) nodes() (live, gone []string) {
+	return []string{constraint.Address}, nil
 }
 
 type issueConstraints struct {
