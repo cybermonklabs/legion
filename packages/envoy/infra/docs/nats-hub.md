@@ -993,7 +993,10 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+2. Restore the database. If it is the broker's own, run `envoy-broker after-restore` on it before any
+   broker or auth process starts on it: "After a restore of the broker's database" in
+   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs no such run.
+   Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
    the writer hold by its own log, before any path. If the backup brought the row, the request gets 409

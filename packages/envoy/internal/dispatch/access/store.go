@@ -255,8 +255,9 @@ func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string)
 // it before. It appends project.access_changed in tx, whose principal is the person the project was
 // taken from, when that is another: a reader that held the project's rows through its ownership
 // alone learns from it that it no longer reads them. Where that person no longer sees the project,
-// every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
-// project its owner already owns is answered as it is, and nothing is written: no event, no record.
+// every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects), and
+// the secrets broker gets a note of it (noteLostProject). A project its owner already owns is answered
+// as it is, and nothing is written: no event, no record, no note.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	// The project's owner lock comes before the new owner's people row, the order SetMemberKind
 	// takes them in, and the previous owner is read under it, the lock updateProject takes before
@@ -285,6 +286,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 	}
 	if previous != "" {
 		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if err := noteLostProject(ctx, tx, key, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
@@ -332,7 +336,8 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (record_project_made_private), so a switch made by an SQL statement
-// alone records them too; it does not withdraw what sessions read while the project was public.
+// alone records them too; it does not withdraw what sessions read while the project was public. The
+// note of it for the secrets broker comes from writeVisibility, so an SQL statement alone writes none.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -360,6 +365,7 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	return access, event, nil
 }
 
+// writeVisibility also writes a note for the secrets broker where the project turns private.
 func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -367,6 +373,11 @@ func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, vis
 	access, err := readProjectWritten(ctx, tx, key)
 	if err != nil || access.Visibility == visibility {
 		return access, model.Event{}, err
+	}
+	if visibility == model.ProjectPrivate {
+		if err := noteTurnedPrivate(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -512,7 +523,8 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 // name leaves it as it was. It appends project.access_changed in tx, whose record names the
 // principal only where the list did, so nobody is told of a loss that they did not have. Each person
 // the list admitted through the principal who no longer sees the project leaves it on every session
-// tied to them as a project it reached (accessrule.RecordReachedProjects).
+// tied to them as a project it reached (accessrule.RecordReachedProjects), and the secrets broker gets
+// a note of each (noteLostProject).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -554,6 +566,9 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := noteLostProject(ctx, tx, key, admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil

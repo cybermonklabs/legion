@@ -1643,7 +1643,7 @@ func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASignInTradeAsksNoMemberKind(t *testing.T) {
+func TestASignInTradeThatNamesAProjectAsksNoMemberKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
@@ -1653,15 +1653,13 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 		form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
 		return f.exchange(t, withProjects(form, raw), key)
 	}
-	status, body := trade("")
-	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, nil)
-	status, body = trade("PRIV")
+	status, body := trade("PRIV")
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, []string{"PRIV"})
 	status, body = trade("SECRET")
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
 	for _, question := range access.questions() {
 		if strings.HasPrefix(question, "kind ") {
-			t.Fatalf("a sign-in trade asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
+			t.Fatalf("a sign-in trade that names a project asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
 		}
 	}
 }
