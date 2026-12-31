@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An open merger that the import converted from the older workflow can launch again after its
+  daemon ended its launch at a handoff or a restart, also when its pull request's head moved
+  since that launch. Dispatch kept the ended launch's place at the old head and refused the next
+  launch at the present head with `409 RUN_REPORT_CONFLICT`, as it did for a generated merger
+  before. The launch right after the ended one now takes the pull request's present head.
+time: 2026-12-31T06:10:10Z
+custom:
+  Issue: INFRA-4843
