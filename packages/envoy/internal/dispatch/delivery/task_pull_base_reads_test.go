@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTaskBoundMergedPullRetriesAfterAReadWithNoBase(t *testing.T) {
@@ -390,4 +393,49 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 	if err != nil || len(parents) != 1 || parents[0].Number != parent || parents[0].Repo != deliveryRepo || parents[0].taskBaseDue {
 		t.Fatalf("the ordinary proof population changed the parent worker's offer: %+v, %v", parents, err)
 	}
+
+	t.Run("a row becomes checked while offers are selected", func(t *testing.T) {
+		changed, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null
+			where repo = $1 and number = $2 and checked_at is not null`, deliveryRepo, missingBase)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("make the merged pull unread: changed=%d, err=%v", changed.RowsAffected(), err)
+		}
+		pause := &pauseAfterQuery{sql: stalePullRequestOffersQuery, paused: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(pause.release) })
+		defer release()
+		traced := storetest.Traced(t, pool, pause, nil)
+		type result struct {
+			offers []PullRequestHead
+			err    error
+		}
+		done := make(chan result, 1)
+		go func() {
+			offers, err := listStalePullRequestHeads(ctx, traced, PullRequestHeadBatch, now)
+			done <- result{offers: offers, err: err}
+		}()
+		testwait.Receive(t, "selection to read the still unread pull", pause.paused)
+		changed, err = pool.Exec(ctx, `update pull_request_heads set checked_at = $3
+			where repo = $1 and number = $2 and checked_at is null`, deliveryRepo, missingBase, now)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("complete the ordinary read after the query takes its snapshot: changed=%d, err=%v", changed.RowsAffected(), err)
+		}
+		release()
+		offerModes := func(offers []PullRequestHead) []bool {
+			var modes []bool
+			for _, offer := range offers {
+				if offer.Repo == deliveryRepo && offer.Number == missingBase {
+					modes = append(modes, offer.taskBaseDue)
+				}
+			}
+			return modes
+		}
+		selection := testwait.Receive(t, "selection that overlapped the completed read", done)
+		if modes := offerModes(selection.offers); selection.err != nil || !slices.Equal(modes, []bool{false}) {
+			t.Errorf("the overlapping selection offered one pull in base-read modes %v, err=%v, want one ordinary read", modes, selection.err)
+		}
+		next, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now)
+		if modes := offerModes(next); err != nil || !slices.Equal(modes, []bool{true}) {
+			t.Fatalf("the next selection offered base-read modes %v, err=%v, want one base recovery", modes, err)
+		}
+	})
 }

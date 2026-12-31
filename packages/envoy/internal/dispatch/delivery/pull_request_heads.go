@@ -2025,52 +2025,49 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	return listStalePullRequestHeads(ctx, pool, limit, time.Now())
 }
 
-func listStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int, now time.Time) ([]PullRequestHead, error) {
-	heads, err := listStaleHeads(ctx, pool, `
-		select repo, number, false, 0::bigint, 0::bigint from pull_request_heads
-		where read_via is null
-		  and ((state = 'open' and checked_at is null)
-		    or (state = 'merged' and checked_at is null))
+var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID + `,
+	unread as materialized (
+		select repo, number from pull_request_heads
+		where read_via is null and state in ('open', 'merged') and checked_at is null
 		order by repo, number
-		limit $1
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	rejudge := min(RejudgedHeadsPerPass, limit-len(heads))
-	if rejudge <= 0 {
-		return heads, nil
-	}
-	rejudged, err := listStaleHeads(ctx, pool, `
-		with recursive `+issuesAwaitingRepositoryID+`, due as (
-			select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
-			       0::bigint as proof_repository_id, 0::bigint as proof_pull_id
-			from pull_request_heads where read_via is null and checked_at is not null
-			  and ((state in ('open', 'merged') and attribution_rule < $1 and not `+headAwaitsRepositoryID+`)
-			    or (state = 'open' and attribution_complete and
-			        ((attribution_rule = $1 and read_inputs_digest is null)
-			         or (issue_key is not null and (base_sha_head is null or base_sha_unordered)))))
-			union all
-			select repo, number, true, true, coalesce(task_base_refresh_after, checked_at), 0::bigint, 0::bigint
-			from pull_request_heads where read_via is null and attribution_rule >= $1
-			  and (task_base_refresh_after is null or task_base_refresh_after <= $3)
-			  and `+taskPullBaseOwed+`
-			union all
-			select h.repo, h.number, false, true, coalesce(h.task_repository_refresh_after, h.checked_at),
-			       h.pull_repository_id, h.pull_request_id
-			`+legacyTaskPullsNeedingRepositoryProof+` and h.attribution_rule >= $1
-			  and not (h.state = 'open' and ((h.attribution_rule = $1 and h.read_inputs_digest is null)
-			        or (h.base_sha_head is null or h.base_sha_unordered)))
-			  and (h.task_repository_refresh_after is null or h.task_repository_refresh_after <= $3)
-		)
-		select repo, number, task_base_due, proof_repository_id, proof_pull_id from due
-		order by proof_repository_id > 0, task_base_due, merged, due_at, repo, number
 		limit $2
-	`, AttributionRuleVersion, rejudge, now)
-	if err != nil {
-		return nil, err
-	}
-	return append(heads, rejudged...), nil
+	), due as (
+		select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
+		       0::bigint as proof_repository_id, 0::bigint as proof_pull_id
+		from pull_request_heads where read_via is null and checked_at is not null
+		  and ((state in ('open', 'merged') and attribution_rule < $1 and not ` + headAwaitsRepositoryID + `)
+		    or (state = 'open' and attribution_complete and
+		        ((attribution_rule = $1 and read_inputs_digest is null)
+		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered)))))
+		union all
+		select repo, number, true, true, coalesce(task_base_refresh_after, checked_at), 0::bigint, 0::bigint
+		from pull_request_heads where read_via is null and attribution_rule >= $1
+		  and (task_base_refresh_after is null or task_base_refresh_after <= $3)
+		  and ` + taskPullBaseOwed + `
+		union all
+		select h.repo, h.number, false, true, coalesce(h.task_repository_refresh_after, h.checked_at),
+		       h.pull_repository_id, h.pull_request_id
+		` + legacyTaskPullsNeedingRepositoryProof + ` and h.attribution_rule >= $1
+		  and not (h.state = 'open' and ((h.attribution_rule = $1 and h.read_inputs_digest is null)
+		        or (h.base_sha_head is null or h.base_sha_unordered)))
+		  and (h.task_repository_refresh_after is null or h.task_repository_refresh_after <= $3)
+	), rejudged as (
+		select repo, number, task_base_due, merged, due_at, proof_repository_id, proof_pull_id from due
+		order by proof_repository_id > 0, task_base_due, merged, due_at, repo, number
+		limit least($4::bigint, $2::bigint - (select count(*) from unread))
+	), offers as (
+		select repo, number, false as rejudged, false as task_base_due, false as merged,
+		       null::timestamptz as due_at, 0::bigint as proof_repository_id, 0::bigint as proof_pull_id
+		from unread
+		union all
+		select repo, number, true, task_base_due, merged, due_at, proof_repository_id, proof_pull_id
+		from rejudged
+	)
+	select repo, number, task_base_due, proof_repository_id, proof_pull_id from offers
+	order by rejudged, proof_repository_id > 0, task_base_due, merged, due_at, repo, number`
+
+func listStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int, now time.Time) ([]PullRequestHead, error) {
+	return listStaleHeads(ctx, pool, stalePullRequestOffersQuery, AttributionRuleVersion, limit, now, RejudgedHeadsPerPass)
 }
 
 // RejudgedHeadsPerPass bounds reads for older attribution, missing inputs, missing or ambiguous bases, and missing repository proof.
