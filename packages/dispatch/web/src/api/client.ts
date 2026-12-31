@@ -1490,7 +1490,7 @@ export class DispatchApiClient {
   }
 
   getArchitecture(project: string) {
-    return this.read("/api/v2/projects/{key}/architecture", { key: project });
+    return this.read("/api/v1/projects/{key}/architecture", { key: project });
   }
 
   listAgentTokens() {
@@ -1523,7 +1523,7 @@ export class DispatchApiClient {
   }
 
   listUsers(): Promise<DispatchUser[]> {
-    return everyRow((offset) => this.read("/api/v2/users", {}, { limit: LIST_PAGE, offset }));
+    return this.read("/api/v1/users", {}).then(({ users }) => users ?? []);
   }
 
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
@@ -1814,7 +1814,9 @@ export class DispatchApiClient {
   }
 
   listPersonNodes(person: string, page: { limit: number; offset: number }) {
-    return this.read("/api/v2/nodes", {}, { person, ...page });
+    return this.read("/api/v1/people/{login}/nodes", { login: person }, page).then(
+      ({ rows, ...rest }) => ({ ...rest, items: rows })
+    );
   }
 
   listMyReplies(
@@ -2345,7 +2347,7 @@ export class DispatchApiClient {
   ): Promise<GitHubSnippetRead> {
     const startedAt = Date.now();
     return this.exchange(
-      routeUrl("/api/v2/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      routeUrl("/api/v1/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
       {},
       undefined,
       async (response) => {
