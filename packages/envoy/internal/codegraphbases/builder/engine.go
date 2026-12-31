@@ -62,6 +62,8 @@ type BuildInputs struct {
 	TracePath    string
 	RepositoryID int64
 	observePhase func(context.Context, enginePhase) error
+	// observeMemoryBound, when set, receives the engine's memory bound just before the engine starts.
+	observeMemoryBound func(memoryBound)
 	// cgroupRoot and cgroupMembership replace /sys/fs/cgroup and /proc/self/cgroup in tests.
 	cgroupRoot, cgroupMembership string
 }
@@ -73,9 +75,6 @@ type BuildOutput struct {
 	LeasePath    string
 	PeakRSSBytes int64
 	WriteBytes   *int64
-	// NodeHeapLimitBytes is the old-space limit the engine ran with, from NodeHeapLimitSource.
-	NodeHeapLimitBytes  int64
-	NodeHeapLimitSource string
 }
 
 type InvariantError struct {
@@ -357,13 +356,14 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 	if in.Parent != "" {
 		verb, flag, rev = "update", "--parent", in.Parent
 	}
-	// Unreadable membership leaves nodeHeapLimit with the Job's rendered memory limit.
+	// Unreadable membership leaves engineMemoryBound with the Job's rendered memory limit.
 	membership, _ := os.ReadFile(cmp.Or(in.cgroupMembership, jobCgroupMembership))
-	heapLimit, heapSource := nodeHeapLimit(cmp.Or(in.cgroupRoot, jobCgroupRoot), membership)
+	bound := engineMemoryBound(cmp.Or(in.cgroupRoot, jobCgroupRoot), membership)
 	cmd := builderCommand(ctx, c.launcher, "base", verb, "--repo", in.Repo, flag, rev, "--generation", in.Generation)
 	cmd.Dir = private
+	// The bound's settings follow the engine settings, and exec keeps only the last value of a name.
 	cmd.Env = append(builderProcessEnv(private), c.settings...)
-	cmd.Env = append(cmd.Env, "CODEGRAPH_SHARED_CONFIG="+config, "NODE_OPTIONS=--max-old-space-size="+strconv.FormatInt(heapLimit>>20, 10))
+	cmd.Env = append(append(cmd.Env, "CODEGRAPH_SHARED_CONFIG="+config), bound.environment()...)
 	if in.TracePath != "" {
 		if !filepath.IsAbs(in.TracePath) {
 			return BuildOutput{}, errors.New("CODEGRAPH_TRACE_PARSE path must be absolute")
@@ -378,6 +378,9 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		cmd.Env = append(cmd.Env, "CODEGRAPH_TRACE_PARSE="+in.TracePath, "CODEGRAPH_TRACE_PARSE_COMPLETE=1")
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if in.observeMemoryBound != nil {
+		in.observeMemoryBound(bound)
+	}
 	var runErr error
 	if in.observePhase != nil {
 		var traceErr error
@@ -427,12 +430,10 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		return BuildOutput{}, fmt.Errorf("read codegraph base %s manifest report: %w", verb, err)
 	}
 	out := BuildOutput{
-		Generation:          in.Generation,
-		ManifestPath:        filepath.Join(generationDir, "manifest.json"),
-		DatabasePath:        filepath.Join(generationDir, "codegraph.db"),
-		LeasePath:           filepath.Join(generationDir, "lease"),
-		NodeHeapLimitBytes:  heapLimit,
-		NodeHeapLimitSource: heapSource,
+		Generation:   in.Generation,
+		ManifestPath: filepath.Join(generationDir, "manifest.json"),
+		DatabasePath: filepath.Join(generationDir, "codegraph.db"),
+		LeasePath:    filepath.Join(generationDir, "lease"),
 	}
 	for _, file := range []string{out.ManifestPath, out.DatabasePath, out.LeasePath} {
 		info, err := os.Lstat(file)
