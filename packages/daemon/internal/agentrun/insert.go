@@ -123,6 +123,9 @@ func (r *runner) hold(jobs ...journal.Held) {
 
 // add keeps the end of a job until it is in the conversation. The runner holds r.mu.
 func (r *runner) add(job Job) {
+	if !job.Quiet {
+		r.came()
+	}
 	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.personStopped() ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
 		return
@@ -135,9 +138,6 @@ func (r *runner) add(job Job) {
 		it = quietItem(kept)
 	case job.Untold != nil:
 		kept.State = journal.HeldUntold
-	}
-	if !job.Quiet {
-		r.came()
 	}
 	it.jobs = []journal.Held{kept}
 	r.hold(kept)
