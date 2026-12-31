@@ -3357,7 +3357,8 @@ def test_the_name_of_another_process_fails_no_stage(name: bytes, root: pathlib.P
             assert pathlib.Path(f"/proc/{other.pid}/comm").read_bytes()[:-1] == name[:15]
             assert held in pathlib.Path(f"/proc/{other.pid}/maps").read_bytes()
             began = _stage._state(other.pid)
-            assert began[:2] == ("S", str(os.getpid()))
+            # It can still be on its way to sleep
+            assert began[0] in ("R", "S", "D") and began[1] == str(os.getpid())
             stage(lambda: started.append(subprocess.Popen(["cat"], stdin=subprocess.PIPE)))
             assert _stage._GOES_ON.format("cat") in stage(lambda: None)["unheard"]
             assert _stage._can_be_of_a_stage(str(other.pid))
