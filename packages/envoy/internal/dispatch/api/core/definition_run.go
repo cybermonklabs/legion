@@ -104,7 +104,7 @@ func (s *Server) RunDefinition(run DefinitionRun, record *reviewer.Record, calle
 
 	var defined reviewer.Defined
 	if failure == "" {
-		if err := s.ResumeSideQuestion(ctx, run.Id); err != nil {
+		if err := s.ResumeSideQuestion(ctx, ctx, run.Id); err != nil {
 			s.Log().Warn("dispatch: send a definition's side question", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 		}
 		drafts := modelrun.NewDrafts(RewriteDraftPeriod, s.Clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
@@ -234,9 +234,22 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 	}
 	claiming, cancel := s.Clock().WithTimeout(s.PostContext(), definitionClaimWait)
 	defer cancel()
+	waiting, stopWaiting := context.WithCancel(claiming)
+	defer stopWaiting()
+	defer context.AfterFunc(ctx, stopWaiting)()
+	conn, err := s.Deps.Store.Pool.Acquire(waiting)
+	if err == nil {
+		defer conn.Release()
+		if SweepStopped(ctx) {
+			err = ErrSweepCutoff
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("claim a stopped Define: %w", cmp.Or(ctx.Err(), err))
+	}
 	run := DefinitionRun{Id: id, Person: person, Model: s.Deps.RewriteDefine.Config.Model}
 	var ended bool
-	err := s.Deps.Store.Pool.QueryRow(claiming, `
+	err = conn.QueryRow(claiming, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
 			failure = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then $5 end,
@@ -250,7 +263,7 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("claim a stopped Define: %w", err)
+		return ownTimeError{fmt.Errorf("claim a stopped Define: %w", err)}
 	}
 	if !ended {
 		s.Detached.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })

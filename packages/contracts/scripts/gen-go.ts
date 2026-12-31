@@ -84,6 +84,7 @@ import {
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -622,6 +623,11 @@ const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 // KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
+
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = ${JSON.stringify(HIDDEN_DELIVERY_CAUSE)}
 
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
@@ -1210,11 +1216,12 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, every document socket of a room whose store failed, or did not hold within the
-// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
-// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
-// reconnect is admitted again and reads the document the store holds.
+// on it is out, one that they alone held read-only once they admit its page, an open document
+// socket whose upgrade's Identity-Aware Proxy assertion has expired, every document socket of a
+// room whose store failed, or did not hold within the delivery limit, an edit the socket was to
+// receive, and an earlier page's socket whose document was deleted since its admission. The
+// Hocuspocus provider reconnects on the code, and the reconnect is admitted again and reads the
+// document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.

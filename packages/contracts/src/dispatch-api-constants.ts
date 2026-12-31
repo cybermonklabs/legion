@@ -824,9 +824,14 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -1011,12 +1016,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code of a document socket whose page the live processes no longer admit. The close
- * waits at most a second for the frame in flight, so a slow peer can read an abnormal close (1006)
- * instead. Hocuspocus reconnects on this code to have the page's admission judged again. Use it,
- * after document deletion, on the open socket of a page without the `document-delete` capability,
- * because that page destroys its editor on DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved
- * typing. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * The close code of a document socket whose page the live processes no longer admit, or that they
+ * alone held read-only and now admit. The close waits at most a second for the frame in flight, so
+ * a slow peer can read an abnormal close (1006) instead. Hocuspocus reconnects on this code to have
+ * the page's admission judged again. Use it, after document deletion, on the open socket of a page
+ * without the `document-delete` capability, because that page destroys its editor on
+ * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing. Generated into Go as
+ * `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 
