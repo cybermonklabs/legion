@@ -240,26 +240,19 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
 
     await page.clock.fastForward(IDEMPOTENCY_KEY_TTL_MS + 1_000);
     const spent = attempts.length;
-    await runClockUntil(
-      page,
-      expect(indicator).toContainText(
-        `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`
-      )
-    );
+    const expiredStatus = `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`;
+    await runClockUntil(page, expect(indicator).toContainText(expiredStatus));
 
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
     await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
-    await page.keyboard.press("Tab");
-    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-    await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-    expect(attempts).toHaveLength(spent);
     const readClock = await page.evaluateHandle(() => {
       type Timer = { type: string; func: string | ((...args: unknown[]) => unknown) };
       type Clock = {
         _embedder: { performanceNow(): number };
+        _timers: Map<number, Timer>;
         runFor(ticks: number): Promise<void>;
         _takeFirstTimer(tick: number): Timer | null;
         _callFirstTimer(tick: number): Promise<{ timerFound: boolean }>;
@@ -274,6 +267,9 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
       ) {
         throw new Error("the pinned Playwright clock exposes no timer diagnostics");
       }
+      const pendingAnimationFrames = [...clock._timers.values()]
+        .filter(({ type }) => type === "AnimationFrame")
+        .map(({ func }) => String(func).slice(0, 240));
       const { runFor, _takeFirstTimer: takeFirst, _callFirstTimer: callFirst } = clock;
       const counts = new Map<
         string,
@@ -335,17 +331,21 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
         clock._takeFirstTimer = takeFirst;
         clock._callFirstTimer = callFirst;
         if (examined === 0) throw new Error("the changed clock did not examine timers");
-        return [...counts];
+        return { callbacks: [...counts], pendingAnimationFrames };
       };
     });
+    await indicator.getByText(expiredStatus, { exact: true }).click();
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    expect(attempts).toHaveLength(spent);
     const clockStarted = performance.now();
     await page.clock.runFor(60_000);
     const clockMs = performance.now() - clockStarted;
-    const callbacks = await readClock.evaluate((take) => take());
+    const callbackProfile = await readClock.evaluate((take) => take());
     await readClock.dispose();
     test.info().annotations.push({
       type: "post-expiry clock callbacks",
-      description: JSON.stringify({ clockMs, callbacks }),
+      description: JSON.stringify({ clockMs, ...callbackProfile }),
     });
     expect(attempts).toHaveLength(spent);
     expect((await getIssue(issue.key)).status).toBe(before);
