@@ -26,7 +26,6 @@ import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
-  answeredAtEarlierAddress,
   endedWithoutVerdict,
   notConfirmedRowNote,
   notSentRowNote,
@@ -44,7 +43,7 @@ import {
   type Write,
   writeDraft,
 } from "./write-store";
-import { DISCARD_LABEL, LOOK_FIRST_NOTE, notConfirmedRowText } from "./write-words";
+import { DISCARD_LABEL } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
   const detail = ofKind(row, composerSend)?.detail;
@@ -59,9 +58,6 @@ function checkFailure(refusal: Error): string {
 
 function refusedLine(row: Write, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
-  if (answeredAtEarlierAddress(refusal)) {
-    return `${notConfirmedRowText(row.label, row.made)} ${LOOK_FIRST_NOTE}`;
-  }
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   if (endedWithoutVerdict(refusal)) {
     const words = retryWords(row);
@@ -284,9 +280,7 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined &&
-                      !notHeld &&
-                      !answeredAtEarlierAddress(row.refusal) ? (
+                      {conflict === undefined && !notHeld ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>
