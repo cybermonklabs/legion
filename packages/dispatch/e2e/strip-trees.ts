@@ -9,6 +9,10 @@ export async function serveWithoutDisplayTrees(
     async (route) => {
       const { pathname } = new URL(route.request().url());
       const response = await route.fetch();
+      if (/\/(decisions|versions\/[12])$/.test(pathname)) {
+        await route.fulfill({ response });
+        return;
+      }
       const body = (await response.text()).replaceAll(
         /"([a-z_]+_tree)":/g,
         (_field, name: string) => {
