@@ -205,6 +205,7 @@ core.CheckResultInput screenshots[] issue
 core.CheckResultInput skipped none
 core.CheckResultInput surface none
 core.CheckResultInput verdict none
+api.checkInClockInput offset_seconds none
 api.checkInInput interval_hours none
 api.checkInInput prompt none
 api.checkInInput session_id none
