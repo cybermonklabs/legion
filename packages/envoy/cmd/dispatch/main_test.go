@@ -33,11 +33,12 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -733,12 +735,12 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		Active:       true,
 		Session:      "ses_proof_origins",
 		Person:       "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
 	accountToken := writeFile(t, "account-token", "dispatchs-own-account-token")
@@ -785,8 +787,8 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		const deploys = "a-deploys-token-the-broker-issued"
 		broker.Says(deploys, ciphertoken.Introspection{
 			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
-			ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
-			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ProjectScope: cipheroauth.ProjectScopeDeploys, Scope: cipheroauth.ScopeDeploys,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 			ValidFor: new(int64(8)),
 		})
 		decided, err := verifier.Verify(t.Context(), caller.Signed(t, http.MethodGet, public+route, deploys))
@@ -1274,7 +1276,7 @@ func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (
 func requireGitHubReads(t *testing.T, when string, github json.RawMessage, want map[string]map[string]any) {
 	t.Helper()
 	var order []string
-	for _, read := range githubreads.Reads() {
+	for _, read := range githubreadstest.Reads() {
 		order = append(order, string(read))
 	}
 	if keys := jsonObjectKeys(t, github); !slices.Equal(keys, order) {
@@ -2739,6 +2741,21 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	}
 }
 
+func TestExplainMigrateErrorNamesTheOwnersRightsOnADatabaseOwnerDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "must be owner of database dispatch"}
+	original := fmt.Errorf("apply migration 20261230125920: execute migration: migration 20261230125920_one_process_maintenance.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"ALTER DATABASE", "owner's role with INHERIT", "not something retrying the migration fixes"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
+	}
+}
+
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
@@ -2749,6 +2766,10 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 		"insufficient privilege but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
 			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied for table widgets`},
+		),
+		"must be owner of another kind of object": fmt.Errorf(
+			"apply migration 46: execute migration: migration 0046_other.up.sql: %w",
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `must be owner of table widgets`},
 		),
 		pgerrcode.FeatureNotSupported + " about another extension": fmt.Errorf(
 			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
@@ -2960,15 +2981,13 @@ func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []
 	t.Helper()
 	broker := events.NewBroker()
 	issue := textversionstest.Issue
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	ids := make([]int64, 0, count)
 	for written := 0; written < count; {
 		inThisOne := min(count-written, 500)
 		comments := make([]model.Event, 0, inThisOne)
 		for n := range inThisOne {
 			body := fmt.Sprintf("The signing keys of region %d rotate on Monday.", written+n)
-			comments = append(comments, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,
-				Payload: map[string]any{"id": uuid.NewString(), "issue_key": issue, "body": body}})
+			comments = append(comments, textversionstest.PostEvent(issue, "comment.created", uuid.NewString(), body, false))
 		}
 		ids = append(ids, textversionstest.CommitEvents(t, database, broker, comments...)...)
 		written += inThisOne
@@ -2999,6 +3018,7 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 			"line that a later action could read. A fill that starts anyway tries for the hold "+
 			"immediately and retries within one standby interval.")
 		requireNoKeywordFillWrite(t, database, "at the end of the watch")
+		process.awaitLinesQueuedSoFar(t)
 		if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 {
 			t.Fatalf("the process logged the deferral %d times; want once:\n%s", len(lines), process.Output.String())
 		}
@@ -3024,6 +3044,7 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
 			t.Fatalf("the fill wrote every event's row, and the read counts %d holds, %d rows and %d cursor rows; want each above 0", writes.holds, writes.rows, writes.cursors)
 		}
+		process.awaitLinesQueuedSoFar(t)
 		if process.loggedLine(keywordFillDeferredLine) {
 			t.Fatalf("the process logged the deferral with DISPATCH_SEARCH_FILL=on:\n%s", process.Output.String())
 		}
@@ -3080,6 +3101,7 @@ func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) 
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "unknown",
 		"search_text_versions_rows_error", `ERROR: relation "public.search_text_versions" does not exist (SQLSTATE `+pgerrcode.UndefinedTable+`)`,
 		"search_text_versions_fill_rows", "some")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3112,6 +3134,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
 		"search_text_versions_fill_rows_error", "ERROR: canceling statement due to lock timeout (SQLSTATE "+pgerrcode.LockNotAvailable+")")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3133,6 +3156,7 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
 		"search_text_versions_fill_rows_error", "ERROR: canceling statement due to statement timeout (SQLSTATE "+pgerrcode.QueryCanceled+")")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}

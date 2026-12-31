@@ -101,9 +101,11 @@ def cut(path, lines):
 
 
 def unwritten_files_left_empty(before=""):
+    """A write to a link to /dev/full leaves an empty file, as on a full disk. A link into an absent directory stays,
+    as a file that could not be made."""
     return ('bazel() { ci_bazel_run "$@"; }',
             'bazel() { ' + before + 'ci_bazel_run "$@"; local status=$?; for path in "$state"/*; do '
-            'if [[ -L $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
+            'if [[ -L $path && -e $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
 
 
 def budget(ran):
@@ -248,6 +250,21 @@ class PackagePartsStepTest(BuildAndTestStep):
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, "cleanup\n" if changed else "")
 
+    def test_the_build_service_keeps_the_disk_and_still_reserves_room_for_reports(self):
+        setup = 'PATH=/dev/null; df() { :; }; sudo() { echo "sudo $1"; }; fallocate() { echo "reserve $2"; }\n'
+        oidc = dict(ACTIONS_ID_TOKEN_REQUEST_URL="https://token.invalid")
+        deletes = "sudo rm\nsudo docker\n"
+        keeps = "Build service: Build and test sends its actions to the build service, so this step deletes nothing.\n"
+        # build-service.sh signs in only with both the secret and an OIDC token; with either missing,
+        # Build and test runs its actions on this runner, which needs the room.
+        for given, deleted in [({}, deletes), (oidc, deletes), (dict(LEGION_BUILD_SERVICE="false", **oidc), deletes),
+                               (dict(LEGION_BUILD_SERVICE="true"), deletes),
+                               (dict(LEGION_BUILD_SERVICE="true", **oidc), keeps)]:
+            with self.subTest(given=given):
+                ran = self.bash(setup + STEPS["Free disk space"], self.temp, **given)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, deleted + "reserve 256M\n")
+
     @classmethod
     def metadata(cls, part):
         receipt = f"{cls.environment['GITHUB_RUN_ID']}:{cls.environment['GITHUB_RUN_ATTEMPT']}:{part}"
@@ -292,7 +309,7 @@ class PackagePartsStepTest(BuildAndTestStep):
         first = steps[0]
         self.assertEqual("Check package job results", first["name"])
         self.assertEqual(".", first["working-directory"])
-        self.assertEqual("always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
+        self.assertEqual("always() && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
         for step in steps[1:]:
             if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
                 self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
@@ -305,6 +322,15 @@ class PackagePartsStepTest(BuildAndTestStep):
                                         LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
                         expected = plan == "success" and workers == ("success" if parts else "skipped")
                         self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+
+    def test_workers_require_a_plan_from_the_same_attempt_before_checkout(self):
+        for attempt in ("2", "1", ""):
+            with self.subTest(plan_attempt=attempt):
+                ran = self.step("Check package job results", self.temp, GITHUB_JOB="package-part",
+                                GITHUB_RUN_ATTEMPT="2", LEGION_PLAN_ATTEMPT=attempt)
+                self.assertEqual(attempt == "2", ran.returncode == 0, ran.stdout + ran.stderr)
+                if attempt != "2":
+                    self.assertIn("re-run all jobs", ran.stdout)
 
     def test_workers_run_only_their_tests_and_ci_accepts_their_evidence_without_running_bazel(self):
         for part, labels in self.parts.items():
@@ -469,7 +495,10 @@ class PackageResultsTest(LocalBuildStep):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         refusing = self.temp / "tested checker refuses"
         shutil.copytree(ROOT / ".github/scripts", refusing / ".github/scripts")
-        (refusing / ".github/scripts/ci-package-results.py").write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
+        tested_copy = refusing / ".github/scripts/ci-package-results.py"
+        # A remote executor's runfiles are read-only, and copytree keeps their mode.
+        tested_copy.chmod(0o644)
+        tested_copy.write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
         _, ran = self.build_and_test(refusing.name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required", BAZEL_TEST_STREAM=stream)
         self.assertEqual(ran.returncode, 1, ran.stderr)
         self.assertIn("::error::the tested copy ran", ran.stderr)
@@ -778,7 +807,7 @@ class RecorderTest(LocalBuildStep):
         for name, given, step_exit, want, message in (
             ("the tests", dict(BAZEL_EXIT_test="124", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 124,
              {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None), "ci-failed-targets-build": not_started}, None),
-            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 3,
+            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 124,
              {"ci-failed-targets": ("test", "interrupted", None, "incomplete", [TESTED], None),
               "ci-failed-targets-build": ("build", "timed_out", None, "incomplete", [], None)}, "after the tests had ended"),
         ):
@@ -790,7 +819,8 @@ class RecorderTest(LocalBuildStep):
 
     def test_a_full_disk_at_a_real_deadline_keeps_the_timeout_whether_bazel_stops_on_term_or_is_killed(self):
         not_started = (None, "not_started", None, "missing", [], None)
-        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 137, ["TERM", "KILL"])):
+        # ci_bazel_exit ends the step with 124 after either, where timeout itself returned 137 after its KILL.
+        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 124, ["TERM", "KILL"])):
             with self.subTest(client):
                 runner, ran = self.real_deadlines[client].result()
                 self.assertEqual(ran.returncode, step_exit, ran.stderr)
@@ -799,6 +829,19 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_full_disk_with_a_marker_that_cannot_be_made_still_ends_with_124(self):
+        # The marker cannot be made and the status write fails, so the record says interrupted. The step still exits
+        # 124, and no later command starts.
+        dangling = 'mkdir -p "$state" && ln -sfn "$RUNNER_TEMP/absent/test.expired" "$state/test.expired"; '
+        runner, ran = self.build_and_test("full disk, unmade marker", before=dangling, BAZEL_EXIT_test="124",
+                                          BAZEL_FULL_DISK="test")
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+        self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+        self.assertEqual((runner / "ci-build-and-test/test.exit").read_text(), "")
+        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+        self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "interrupted", None))
 
     def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
         for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
@@ -815,6 +858,28 @@ class RecorderTest(LocalBuildStep):
                 records = self.record(runner)
                 self.assertEqual(records["ci-failed-targets-test-build"][:2], ("build", "interrupted"))
                 self.assertEqual(records["ci-failed-targets"][1], "not_started")
+
+    def test_a_step_stopped_at_the_disk_floor_does_not_end_before_it_says_why(self):
+        """The watcher writes its reason after it signals Bazel: here a second later, as on a busy runner, and after the
+        SIGTERM that the time limit or a cancel sends to its whole process group."""
+        late = self.temp / "late-reason"
+        late.mkdir()
+        python = shlex.quote(shutil.which("python3"))
+        (late / "python3").write_text(f"""#!/usr/bin/env bash
+if [[ ${{2-}} != */ci-disk-floor.py ]]; then exec {python} "$@"; fi
+exec {python} -I -c '
+import os, runpy, signal, sys, time
+write = os.write
+os.write = lambda *args: os.kill(0, signal.SIGTERM) or time.sleep(1) or write(*args)
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
+""")
+        (late / "python3").chmod(0o755)
+        _, ran = self.build_and_test("late reason", 'trap "echo the step ended >&2" EXIT; ', BAZEL_EXIT_test_build="bazelisk",
+                                     CI_DISK_FLOOR_BYTES=str(1 << 62), PATH=f"{late}:{self.environment['PATH']}")
+        self.assertEqual(ran.returncode, 8, ran.stderr)
+        self.assertEqual(re.findall(r"(?m)^(::error title=Runner disk below its floor|the step ended)", ran.stderr),
+                         ["::error title=Runner disk below its floor", "the step ended"])
 
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (
@@ -908,6 +973,62 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), want)
                 self.assertEqual(sorted(path.name for path in (runner / "bazel-bep").glob("*.json") if "failed" not in path.name),
                                  event_files)
+
+
+class ExitTest(LocalBuildStep):
+    """The exit code of ci.yaml's own "Build and test", with a stand-in Bazel.
+
+    A short deadline runs out for real, and timeout prints its own lines. A stand-in exit of 124 is what
+    ci-build-and-test.sh reads as an expiry without the wait. The TERM-ignoring client gets 6 s, so that a
+    loaded machine still sets its trap before timeout sends TERM.
+    """
+
+    def builds(self, cases):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            done = {name: pool.submit(self.build_and_test, name, deadline=deadline, **given)
+                    for name, deadline, given in cases}
+            return {name: future.result()[1] for name, future in done.items()}
+
+    def test_every_expiry_ends_the_step_with_124(self):
+        no_time = '[[ ${ci_bazel_phase:-$1} != build ]] || ci_bazel_deadline=$SECONDS; '
+        ran = self.builds((
+            ("the first build ignores TERM", 6, dict(BAZEL_EXIT_test_build="ignores-term")),
+            ("the build after failed tests", 3, dict(BAZEL_EXIT_test="3", BAZEL_EXIT_build="stops-on-term")),
+            ("no time left for the build after failed tests", 3590, dict(before=no_time, BAZEL_EXIT_test="3")),
+        ))
+        # Before this change: 137, 3 and 3.
+        for name, step in ran.items():
+            with self.subTest(name):
+                self.assertEqual(step.returncode, 124, step.stderr)
+        self.assertNotIn("timeout: sending signal", ran["no time left for the build after failed tests"].stderr)
+
+    def test_an_earlier_failure_outside_the_build_keeps_its_exit(self):
+        # Bazel's codes for a failure outside the build, and three that are not. The tests then end on the stand-in's
+        # 124, so no case waits for the budget.
+        codes = {32: True, 33: True, 34: True, 36: True, 37: True, 38: True, 39: True, 45: True,
+                 1: False, 35: False, 44: False}
+        ran = self.builds((f"the first build exits {code}", 3590, dict(BAZEL_EXIT_test_build=str(code), BAZEL_EXIT_test="124"))
+                          for code in codes)
+        for code, outside in codes.items():
+            with self.subTest(code=code):
+                step = ran[f"the first build exits {code}"]
+                self.assertEqual(step.returncode, code if outside else 124, step.stderr)
+
+    def test_a_kill_or_a_test_failure_inside_the_budget_keeps_its_exit(self):
+        ran = self.builds((("a killed client", 3590, dict(BAZEL_EXIT_test_build="137")),
+                           ("failed tests", 3590, dict(BAZEL_EXIT_test="3"))))
+        for name, code in (("a killed client", 137), ("failed tests", 3)):
+            with self.subTest(name):
+                self.assertEqual(ran[name].returncode, code, ran[name].stderr)
+                self.assertNotIn("budget expired", ran[name].stderr)
+
+    def test_a_base_without_ci_bazel_exit_keeps_the_step_s_old_exit(self):
+        # A pull request's own run sources the script from its comparison base, which has no ci_bazel_exit until this
+        # change is on main. The step then exits with its first failure, as before.
+        _, ran = self.build_and_test("an old base", before="unset -f ci_bazel_exit; ", BAZEL_EXIT_test="3",
+                                     BAZEL_EXIT_build="124")
+        self.assertEqual(ran.returncode, 3, ran.stderr)
+        self.assertIn("ci_bazel_exit: command not found", ran.stderr)
 
 
 class CancelledStepTest(LocalBuildStep):

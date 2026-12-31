@@ -350,7 +350,7 @@ func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 		}
 		answer := make(chan answered, 1)
 		go func() {
-			sel, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
+			sel, err := names.SelectCreating(ctx, "ses-1", h.server.create("ses-1"))
 			answer <- answered{sel, err}
 		}()
 		synctest.Wait()
@@ -405,7 +405,7 @@ func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T)
 				case "after the publish":
 					names.cfg.Server = deleteFails{h.server, killed}
 				}
-				sel, err = names.Select(context.Background(), "ses-1", nil)
+				sel, err = names.Select(context.Background(), "ses-1")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -415,7 +415,7 @@ func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T)
 				h.store.beforeWrite = nil
 				synctest.Sleep(3 * time.Second)
 
-				recovered, err := h.names("p2").Select(context.Background(), "ses-1", h.server.create("ses-1"))
+				recovered, err := h.names("p2").SelectCreating(context.Background(), "ses-1", h.server.create("ses-1"))
 				if err != nil {
 					t.Fatalf("recovery: %v", err)
 				}
@@ -499,7 +499,7 @@ func TestAPausedCreatorThatFinishesAfterRetirementIsNotSelected(t *testing.T) {
 		}()
 		pausedName := <-reached
 		synctest.Sleep(3 * time.Second)
-		recovered, err := h.names("p2").Select(context.Background(), "ses-1", h.server.create("ses-1"))
+		recovered, err := h.names("p2").SelectCreating(context.Background(), "ses-1", h.server.create("ses-1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -539,7 +539,7 @@ func TestASavedLowerStartWinsOverAPredecessorThatStillExists(t *testing.T) {
 		}
 		h.server.setFloor(old, 100)
 		synctest.Sleep(3 * time.Second)
-		recovered, err := h.names("p2").Select(context.Background(), "ses-1", h.server.create("ses-1"))
+		recovered, err := h.names("p2").SelectCreating(context.Background(), "ses-1", h.server.create("ses-1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -553,7 +553,7 @@ func TestACurrentThatDisappearsRightAfterItsPublishRestartsAtTheSavedStart(t *te
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
 		h.store.put("ses-1", Record{Current: "session~N", Start: 21, LastFloor: &Floor{Floor: 100, Name: "session~O", StreamID: "stream-1"}})
-		sel, err := h.names("p1").Select(context.Background(), "ses-1", h.server.create("ses-1"))
+		sel, err := h.names("p1").SelectCreating(context.Background(), "ses-1", h.server.create("ses-1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -580,7 +580,7 @@ func TestAMissingCurrentStartsAtItsOwnLastFloorOnThisStream(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newHarness()
 				h.store.put("ses-1", tc.record)
-				sel, err := h.names("p1").Select(context.Background(), "ses-1", h.server.create("ses-1"))
+				sel, err := h.names("p1").SelectCreating(context.Background(), "ses-1", h.server.create("ses-1"))
 				if tc.err != nil {
 					if !errors.Is(err, tc.err) || !strings.Contains(err.Error(), "selection of ses-1 names a missing consumer and no safe start is known") {
 						t.Fatalf("Select = %v, want %v", err, tc.err)
@@ -607,85 +607,13 @@ func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 		h.store.put("ses-1", Record{Current: "session~N", Start: 3, LastFloor: &Floor{Floor: 40, Name: "session~N", StreamID: ""}})
 		names := h.names("p1")
 		names.cfg.StreamID = func(context.Context) (string, error) { return "", nil }
-		sel, err := names.Select(context.Background(), "ses-1", h.server.create("ses-1"))
+		sel, err := names.SelectCreating(context.Background(), "ses-1", h.server.create("ses-1"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if start := h.server.startOf(sel.Record.Current); start.Seq != 3 {
 			t.Fatalf("created at %d, want the saved 3 over a last floor with no stream identity", start.Seq)
 		}
-	})
-}
-
-func TestAMissingCurrentIsCreatedByANativeFirstCreateRuleWithTheOption(t *testing.T) {
-	const key = "ses-1"
-	record := Record{Current: "session~N", Start: 3, LastFloor: &Floor{Floor: 40, Name: "session~N", StreamID: "stream-1"}}
-	native := func(context.Context) (Start, error) { return Start{Seq: 101, Native: NativeNew}, nil }
-	setup := func(option bool) (*harness, *Names, *[]string) {
-		h := newHarness()
-		h.server.lastSeq = 100
-		h.store.put(key, record)
-		names := h.names("p1")
-		names.cfg.NativeMissingCurrent = option
-		var observed []string
-		names.cfg.Observe = func(op Operation, outcome Outcome) { observed = append(observed, string(op)+"/"+string(outcome)) }
-		return h, names, &observed
-	}
-	check := func(t *testing.T, h *harness, sel Selection, created bool, err error, want Start, wantStart uint64) {
-		t.Helper()
-		if err != nil || !created || sel.Record.Current == "session~N" {
-			t.Fatalf("Ensure = %v, created %t, current %q; want a fresh current created", err, created, sel.Record.Current)
-		}
-		if start := h.server.startOf(sel.Record.Current); start != want {
-			t.Fatalf("the missing current was created again at %+v, want %+v", start, want)
-		}
-		if rec := h.store.record(t, key); rec.Start != wantStart || sel.Record.Start != wantStart || rec.Op != nil {
-			t.Fatalf("the published record is %+v (selection start %d), want start %d and no op", rec, sel.Record.Start, wantStart)
-		}
-		h.server.createdTwice(t)
-	}
-	t.Run("with the option", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			h, names, observed := setup(true)
-			sel, created, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native})
-			check(t, h, sel, created, err, Start{Seq: 101, Native: NativeNew}, 101)
-			if !contains(*observed, "missing_current/ok") {
-				t.Fatalf("observed %v, want the create counted as missing_current/ok", *observed)
-			}
-		})
-	})
-	t.Run("with the option, its create lost before its publish", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			h, names, _ := setup(true)
-			killed := errors.New("killed after the reservation")
-			names.cfg.Reserved = func(context.Context, string, Op) error { return killed }
-			if _, _, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native}); !errors.Is(err, killed) {
-				t.Fatalf("Ensure = %v, want the kill", err)
-			}
-			rec := h.store.record(t, key)
-			if rec.Op == nil || rec.Op.Kind != OpCreate || rec.Op.Native != NativeNew || rec.Start != 101 {
-				t.Fatalf("the record after the kill is %+v, want a native create open with start 101 saved", rec)
-			}
-			lost := rec.Op.Candidate
-			synctest.Sleep(3 * time.Second)
-			recovery := h.names("p2")
-			recovery.cfg.NativeMissingCurrent = true
-			sel, created, err := recovery.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native})
-			check(t, h, sel, created, err, Start{Seq: 101}, 101)
-			if sel.Record.Current == lost || !contains(h.store.record(t, key).Retired, lost) {
-				t.Fatalf("Step 0 published %q with retired %v, want a fresh candidate and %s retired", sel.Record.Current, h.store.record(t, key).Retired, lost)
-			}
-		})
-	})
-	t.Run("control: without the option", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			h, names, observed := setup(false)
-			sel, created, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native})
-			check(t, h, sel, created, err, Start{Seq: 41}, 41)
-			if !contains(*observed, "missing_current/ok") {
-				t.Fatalf("observed %v, want the create counted as missing_current/ok", *observed)
-			}
-		})
 	})
 }
 
@@ -913,7 +841,7 @@ func TestADeleteKilledBeforeItRecordedTheFloorIsFinishedFromTheConsumersInfo(t *
 		}
 		other := h.names("p2")
 		other.cfg.RecordFloor = func(_ context.Context, _ string, floor uint64) (uint64, error) { return floor, nil }
-		if _, err := other.Select(context.Background(), "ses-1", nil); err != nil {
+		if _, err := other.Select(context.Background(), "ses-1"); err != nil {
 			t.Fatal(err)
 		}
 		rec := h.store.record(t, "ses-1")
@@ -960,7 +888,7 @@ func TestAFullCapDeletesRetiredNamesThenThePredecessorWithNoCapUpdate(t *testing
 		old := sel.Record.Current
 		h.server.setFloor(old, 7)
 		h.server.capacity = 1
-		sel, err = names.Select(context.Background(), "ses-1", nil)
+		sel, err = names.Select(context.Background(), "ses-1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1055,9 +983,6 @@ func TestADurableKeyIsADotKeyNoSessionHoldsAndTwoNamesNeverShare(t *testing.T) {
 		if got := DurableKey(durable); got != key {
 			t.Errorf("DurableKey(%q) = %q, want %q", durable, got, key)
 		}
-		if err := CheckDurableKey(key); err != nil {
-			t.Errorf("CheckDurableKey(%q) = %v, want it accepted", key, err)
-		}
 		if err := CheckKey(key); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("CheckKey(%q) = %v, want ErrInvalidKey", key, err)
 		}
@@ -1065,30 +990,6 @@ func TestADurableKeyIsADotKeyNoSessionHoldsAndTwoNamesNeverShare(t *testing.T) {
 	if DurableKey("listener-a=2Eb") == DurableKey("listener-a.b") {
 		t.Fatal("two durable names share a key")
 	}
-	for _, key := range []string{"listener-host-a", "durable.", "durable.a.b", "durable.a b", "envoy.bucket"} {
-		if err := CheckDurableKey(key); !errors.Is(err, ErrInvalidKey) {
-			t.Errorf("CheckDurableKey(%q) = %v, want ErrInvalidKey", key, err)
-		}
-	}
-}
-
-func TestAFamilysOwnKeyCheckReplacesTheSessionCheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness()
-		names := h.names("p1")
-		names.cfg.CheckKey = CheckDurableKey
-		key := DurableKey("listener-host-a")
-		sel, _, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: first(1)})
-		if err != nil {
-			t.Fatalf("Ensure of a durable key with the durable check = %v", err)
-		}
-		if !strings.HasPrefix(sel.Record.Current, "session~") {
-			t.Fatalf("current %q", sel.Record.Current)
-		}
-		if _, _, err := h.names("p1").Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: first(1)}); !errors.Is(err, ErrInvalidKey) {
-			t.Fatalf("Ensure of a durable key with the session check = %v, want ErrInvalidKey", err)
-		}
-	})
 }
 
 func TestANativeAllFirstCreateIsKeptUnderTheBoundary(t *testing.T) {
@@ -1200,7 +1101,7 @@ func TestAnAdoptedNativeFirstCreateSavesItsOwnStart(t *testing.T) {
 			h.store.put(key, Record{Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~N", Native: NativeNew, ReservedAt: time.Now()}})
 			names := h.names("p2")
 			names.cfg.NativeFirstCreate = true
-			sel, err := names.Select(context.Background(), key, h.server.create(key))
+			sel, err := names.SelectCreating(context.Background(), key, h.server.create(key))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1233,7 +1134,7 @@ func TestANativeFirstCreateThatNeverLandedIsCreatedNativelyAgain(t *testing.T) {
 			synctest.Sleep(3 * time.Second)
 			names := h.names("p2")
 			names.cfg.NativeFirstCreate = true
-			sel, err := names.Select(context.Background(), key, h.server.create(key))
+			sel, err := names.SelectCreating(context.Background(), key, h.server.create(key))
 			if err != nil {
 				t.Fatal(err)
 			}

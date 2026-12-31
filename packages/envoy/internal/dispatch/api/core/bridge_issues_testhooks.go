@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 
 	"sync/atomic"
 	"time"
@@ -47,7 +46,7 @@ var CloneActorForTest = cloneActor
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
 	Held, Implicit bool
-	Deploys        []displaymodel.Deploy
+	Deploys        []model.Deploy
 }
 
 func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
@@ -90,8 +89,6 @@ type CreateAgentTokenResponseForTest = CreateAgentTokenResponse
 type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
-
-var DecodeIssueWaitsForTest = DecodeIssueWaits
 
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
@@ -150,11 +147,6 @@ type IssueCommentFieldsForTest struct {
 var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
 
 var IssueCrossParentSQLForTest = issueCrossParentSQL
-
-type IssueDependencyMembersFieldsForTest struct {
-	BlockedBy json.RawMessage
-	Owner     string
-}
 
 type IssueDetailForTest = IssueDetail
 
@@ -257,18 +249,12 @@ type LogPageForTest[T any] = LogPage[T]
 
 var NameTreeKindsForTest = nameTreeKinds
 
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
-
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
 }
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
-}
-
-func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
-	return &IssueDependencyMembers{BlockedBy: f.BlockedBy, Owner: f.Owner}
 }
 
 type NewIssueSettingsForTest = NewIssueSettings
@@ -467,15 +453,11 @@ var SettingsScopeForTest = SettingsScope
 
 type StatusChangeMoveForTest = StatusChangeMove
 
-type StatusChangeRecoveryForTest = StatusChangeRecovery
-
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
 var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
-
-type StopNoticeForTest = stopNotice
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 

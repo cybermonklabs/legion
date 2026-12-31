@@ -36,7 +36,7 @@ func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 
 func repairTestHooks(*core.Deps) {}
 
-func logDeferredIndexBuildDone() {}
+func logOutsideTurns() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
 

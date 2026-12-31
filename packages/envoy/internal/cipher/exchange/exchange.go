@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -205,7 +206,7 @@ func NewSet(listings []Listing) (*Set, error) {
 		}
 		for _, session := range listing.Session.Names() {
 			if other, fixed := fixedBy[session]; fixed {
-				return nil, fmt.Errorf("exchange: %s: %s fixes the same session name, and one name belongs to one identity", listing.Where, other)
+				return nil, fmt.Errorf("exchange: %s: %s fixes the session %q too, and one name belongs to one identity", listing.Where, other, session)
 			}
 			fixedBy[session] = listing.Where
 			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
@@ -312,14 +313,14 @@ func CheckGrant(where, person, project string, job JobProjects, session FixedSes
 		}
 	}
 	names := session.Names()
-	if !account || !job.Listed() {
+	if len(names) > 1 && !(account && job.Listed()) {
 		names = []string{string(session)}
 	}
 	for i, name := range names {
 		switch {
 		case PersonPodNamed(name):
 			return fmt.Errorf("exchange: %s names a session %s", where, PersonPodSessionRule)
-		case session != "" && !ValidSession(name):
+		case !ValidSession(name):
 			return fmt.Errorf("exchange: %s: %s", where, SessionRule)
 		case slices.Contains(names[:i], name):
 			return fmt.Errorf("exchange: %s: the entry fixes the session %q twice; list each session once", where, name)
@@ -426,6 +427,20 @@ func ValidPersonPodSession(name string) bool {
 // writer refuses any other, so a stored name it refuses was written before those refusals.
 func ValidStoredSession(name string) bool {
 	return ValidSession(name) || ValidPersonPodSession(name)
+}
+
+// ReceiptSessionRule is the part of ReceiptSession's rule that ValidStoredSession does not hold, in
+// words, for a refusal.
+const ReceiptSessionRule = "it holds no '.', is not takeover and does not open " + contracts.TaskSubagentPrefix + ", since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"
+
+// ReceiptSession is the rule for storing a session name: every writer of the broker stores, for an
+// enrollment or a request, only a name it takes. It takes a name some writer of the broker may
+// store (ValidStoredSession) that Envoy's listener takes as the target of the broker's receipt
+// (contracts.ServiceSendTarget). A broker with BROKER_ENVOY_WAKE_LANE set sends its receipts on a
+// lane that takes fewer names (package wake), so on that broker a name this rule takes can still
+// get no receipt.
+func ReceiptSession(name string) bool {
+	return ValidStoredSession(name) && contracts.ServiceSendTarget(name)
 }
 
 func validSessionSyntax(name string) bool {

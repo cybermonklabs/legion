@@ -19,6 +19,7 @@ NATIVE_VETS = {
     'tools': 'go1.27.3',
     'scripts/nats-census': 'go1.27.3',
     'scripts/red-at-base': 'go1.27.3',
+    'packages/atefake': 'go1.27.3',
     'packages/envoy/alerts/check': 'go1.27.3',
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
@@ -35,6 +36,7 @@ CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
+GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
     'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
@@ -42,10 +44,21 @@ GUIDES = {
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
+DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
+DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
+
+BROKER_DECLARATION_PACKAGES = {
+    '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
+    'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
+    'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
+}
+
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
-        '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
+        '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'rules_go*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
         '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
     )),
 )
@@ -64,11 +77,6 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/dispatch:e2e_cross_build_previous_store',
-    '//packages/envoy-client:bun_test_dispatch',
-    '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
-    '//scripts:parent_waits_held_boot_test',
-    '//scripts:parent_waits_released_and_closed_test',
 }
 
 
@@ -94,6 +102,28 @@ def is_guide(path, package):
                                        (package == 'scripts' and path.startswith('scripts/e2e/docs/')))))
 
 
+def is_broker_input(path):
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+        '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
+        'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
+        'bazel/postgres/pg_server_in_memory.sh',
+        'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
+        'packages/daemon/internal/daemon/daemon_credentials.go',
+        'packages/daemon/internal/fixturegit/jj_rows.yaml',
+        'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
+        'packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json',
+        'packages/envoy/internal/cipher/ciphertest/rig.go',
+        'packages/envoy/internal/contracts/generated.go',
+        'packages/envoy/scripts/lib/exec-env.sh', 'packages/envoy/scripts/lib/nats-host.sh',
+        'packages/envoy/scripts/lib/pg-url.sh', 'packages/envoy/scripts/lib/rig-banner.sh',
+        'packages/envoy/testcheckout/testcheckout.go', 'packages/pi-envoy/src/dispatch-session.ts',
+        'scripts/e2e/dispatch-broker.sh', 'scripts/e2e/dispatch-broker-clients.ts',
+        'scripts/e2e/lib/go-tests-passed.sh', 'scripts/e2e/lib/live-daemon-proof.sh',
+        'scripts/e2e/lib/loopback-dsn.py', 'scripts/e2e/lib/loopback-dsn.sh', 'scripts/e2e/lib/nats-server.sh',
+        'scripts/e2e/lib/run-verdict.sh', 'scripts/e2e/lib/transcript.sh',
+    }
+
+
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -102,6 +132,9 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
+    for package in after:
+        if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
+            sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
     entries = False
@@ -115,7 +148,17 @@ def changed_inputs(base, head):
             continue
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
+        if is_broker_input(path):
+            script_tests.add('dispatch_broker_role_test')
+        if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
+            script_tests.add('check_biome_design')
+            if PurePosixPath(path).name in DESIGN_CONFIGS:
+                script_tests.add('check_biome_design_test')
+        if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
+                (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
+            script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -123,6 +166,8 @@ def changed_inputs(base, head):
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
+            if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
+                script_tests.add('broker_role_inputs_test')
             if is_guide(path, package):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
         if module := next((parent for parent in parents if parent in VETS), None):
@@ -154,6 +199,11 @@ def related_targets(changed, definitions, script_tests):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
+    if changed & {'', 'bazel/tools'}:
+        targets['packages/daemon'] = {'worker_omp_pin_test'}
+    if 'packages/envoy/natsgrant' in changed:
+        targets['packages/envoy/infra/core'] = {'core_test'}
+        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     for package in targets.keys() & definitions.keys():
@@ -226,18 +276,14 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_test=None, gazelle=False):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
-    if extra_test is not None:
-        patterns.append(extra_test)
-    if not patterns and not gazelle:
+    patterns.extend(sorted(extra_tests))
+    if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    gazelle_rule = 'workspace_gazelle_test'
-    if gazelle:
-        pool += f' union kind("^{gazelle_rule} rule$", //:*)'
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
@@ -256,9 +302,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_test=None, gazel
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        extra = label == extra_test or (
-            gazelle and package == '' and rule is not None and rule['ruleClass'] == gazelle_rule
-        )
+        extra = label in extra_tests
         if (not label.startswith('//') or (package not in packages and not extra)
                 or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
@@ -279,11 +323,12 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_test=None, gazel
     return labels
 
 
-def base_tests(base, packages, related, gazelle):
+def base_tests(base, packages, related, extra_tests):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, related=related, gazelle=gazelle) - KNOWN_FAILURES
+    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
+    return labels.difference(KNOWN_FAILURES)
 
 
 def check_demotions(missing, packages):
@@ -300,6 +345,9 @@ def check_demotions(missing, packages):
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
                  'approved and merged separately on main. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
+
+
+WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
 
 
 def workspace_changed(base, head):
@@ -341,22 +389,22 @@ def select(base, head, mode='required'):
      script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
+    extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), gazelle)
-    guard = None
+        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), extra_tests)
     if workspace_changed(base, head):
-        guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
-    labels = query_labels(packages, mode, related=related, extra_test=guard, gazelle=gazelle)
+        extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
+    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
         vet_native_modules(native, paths, status_pipe)
-        for label in sorted(labels & KNOWN_FAILURES):
+        for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-        labels -= KNOWN_FAILURES
+        labels.difference_update(KNOWN_FAILURES)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])
