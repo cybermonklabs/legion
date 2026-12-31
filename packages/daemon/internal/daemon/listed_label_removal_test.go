@@ -195,7 +195,8 @@ func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T)
 		Run          treeRun
 		Ends, Writes int
 	}
-	leaves := func(listed bool) release {
+	leaves := func(t *testing.T, status string, listed bool) release {
+		t.Helper()
 		h := newHistoryRig(t, renameOfAFreeRoot)
 		recordOutboxWrites(t, h.pool)
 		parent := xpRoot
@@ -215,7 +216,7 @@ func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T)
 			func() intake.IssueHint {
 				return move("in_progress", map[string]any{"changed": []string{"labels"}, "legion_label_change": "removed"})
 			},
-			func() intake.IssueHint { return move("backlog", map[string]any{"changed": []string{"status"}}) },
+			func() intake.IssueHint { return move(status, map[string]any{"changed": []string{"status"}}) },
 		} {
 			if hint := step(); !listed {
 				h.deliver(hint)
@@ -231,11 +232,16 @@ func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T)
 		return release{Run: treeRun{Phase: string(got.Phase), Status: got.DispatchStatus, StoppedBy: got.StoppedBy, Runs: tree.openFlowRuns(member), Ended: tree.sessionEnds(member, 0) > 0},
 			Ends: tree.sessionEnds(member, 0), Writes: outboxWrites(t, h.pool, member, record.OutboxKindSupervise)}
 	}
-	want := leaves(false)
-	if want.Run.Phase != string(phase.Done) || want.Run.StoppedBy != member || want.Ends != 1 {
-		t.Fatalf("control: the delivered events leave %+v, want the member stopped and its session ended once", want)
-	}
-	if got := leaves(true); got != want {
-		t.Errorf("a listing that shows both changes leaves\n%+v\nwant, as the delivered events leave it,\n%+v", got, want)
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			want := leaves(t, status, false)
+			if want.Run.Phase != string(phase.Done) || want.Run.StoppedBy != member || want.Ends != 1 {
+				t.Fatalf("control: the delivered events leave %+v, want the member stopped and its session ended once", want)
+			}
+			if got := leaves(t, status, true); got != want {
+				t.Errorf("a listing that shows both changes leaves\n%+v\nwant, as the delivered events leave it,\n%+v", got, want)
+			}
+		})
 	}
 }
