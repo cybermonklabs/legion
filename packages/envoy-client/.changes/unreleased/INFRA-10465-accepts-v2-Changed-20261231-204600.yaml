@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `acceptMessageDelivery` sends `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` with the
+  state `accepted`, in place of `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`. The answer
+  can carry `already_accepted: true`: an earlier request of the session accepted the attempt.
+time: 2026-12-31T20:46:00Z
+custom:
+  Issue: INFRA-10465

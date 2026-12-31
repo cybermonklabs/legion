@@ -1,6 +1,5 @@
 import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
   ActorInput,
@@ -153,6 +152,7 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
+  type AcceptedMessageDeliveryV2,
   type AnswerAskStateInput,
   type ArchitectureSource,
   type ArtifactUploadV2,
@@ -261,6 +261,7 @@ export interface AcceptedCommentDelivery {
   readonly session_id: string | null;
   readonly accepted_as?: string;
   readonly accepted_at?: string;
+  readonly already_accepted?: boolean;
 }
 
 export interface DirectReplyInput {
@@ -2681,14 +2682,18 @@ export class DispatchClient {
       readonly plugin_receipt_to_accept_ms: number;
     },
     retainedKey?: string
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedMessageDeliveryV2> {
     const proof = input.firstHandling;
-    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
     return this.#write(
-      "POST",
-      ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
+      "PUT",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "state"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? body : { ...body, ...timing },
+      {
+        state: "accepted",
+        actor: input.actor,
+        ...timing,
+        ...(proof === undefined ? {} : { first_handling: proof.token }),
+      },
       { beforeSend, key: proof?.key ?? retainedKey }
     );
   }

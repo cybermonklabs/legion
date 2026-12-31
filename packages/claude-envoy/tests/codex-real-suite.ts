@@ -926,7 +926,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await fileContaining(record.transcript_path as string, role.body)
         expect(
           setup.routes.requests.filter((request) =>
-            request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+            request.path.startsWith(`/api/v2/messages/${role.id}/deliveries/`),
           ),
           "an accept of the role's Send as the user's own turn",
         ).toEqual([])
@@ -1385,7 +1385,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await relay.hold(serverMessage).release()
         await until("the MCP server's accept, after it recorded the attempt", () =>
           setup.routes.requests.find((request) =>
-            request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/accept`),
+            request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/state`),
           ),
         )
         const kept = async (kind: string, id: string): Promise<number> =>

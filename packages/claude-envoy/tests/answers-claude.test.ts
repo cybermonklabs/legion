@@ -956,7 +956,7 @@ describe("over NATS", () => {
       await relay.hold(send).release()
       await until("the actual Dispatch accept waiting before host handoff", () =>
         setup.routes.requests.find((request) =>
-          request.path.includes(`/messages/${send.id}/deliveries/1/accept`),
+          request.path.includes(`/messages/${send.id}/deliveries/1/state`),
         ),
       )
       const before = await startSubagent(setup, host, "BEFORE-PARENT-TAKE")
@@ -1057,7 +1057,7 @@ describe("over NATS", () => {
       )
       expect(
         setup.routes.requests.filter((request) =>
-          request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+          request.path.startsWith(`/api/v2/messages/${role.id}/deliveries/`),
         ),
         "an accept of the role's Send as the user's own turn",
       ).toEqual([])
