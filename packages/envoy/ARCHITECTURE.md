@@ -881,10 +881,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
-  The launch of a generated merger or retro right after an ended one takes a new place when the task has an assigned pull request.
-  For a merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
-  For a retro, it checks the repository name, the number and the head.
+  The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger, a merger that the import converted from the older workflow, or a generated retro.
+  For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
+  For a converted merger or a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
+  A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report, and only while that producer's pass stands: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
+  A merger that a plan names, and not the import, keeps the rules of an ordinary task, also when its name starts with `converted-`: Dispatch knows a converted merger by the id that the import gives it, `converted-` and a UUID.
+  At that launch a converted merger keeps the ended launch's workspace and place key, and takes only the pull request's present head.
+  At an unchanged head the daemon opens the imported worktree again.
+  At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
