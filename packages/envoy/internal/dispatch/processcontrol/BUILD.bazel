@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "processcontrol",
+    srcs = [
+        "client.go",
+        "control.go",
+        "observer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/processcontrol",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "processcontrol_test",
+    srcs = [
+        "control_test.go",
+        "observer_test.go",
+    ],
+    embed = [":processcontrol"],
+    deps = ["//packages/envoy/internal/dispatch/api/core"],
+)
