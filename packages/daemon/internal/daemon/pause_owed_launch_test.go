@@ -171,6 +171,41 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 	}
 }
 
+// A worker whose launch the pause ends while it boots has a running process that the pause stops. Its stop ends in the
+// claim's end transaction, which records the launch the pause owes it (store.OwePauseLaunchTx), and the stop line comes
+// once that transaction commits: the line is the operator's record of the stop (docs/kubernetes/pausing-a-project.md).
+func TestAPauseStopThatEndsABootingProcessLogsItsStopLine(t *testing.T) {
+	t.Parallel()
+	r := newPauseScopeRig(t)
+	issue := r.issue(1)
+	worker := r.unfinished(issue, claim.RoleImplementer)
+	r.seed(r.root(issue, phase.Implementing), worker)
+	r.boot()
+	r.eventually(fmt.Sprintf("%s to record a process", worker.Token), func() bool { return r.claim(worker.Token).Locator != nil })
+	if c := r.claim(worker.Token); c.State != supervise.StateLaunching && c.State != supervise.StateShimConnected || !c.ProcessEndedAt().IsZero() {
+		t.Fatalf("before the pause %s is %s with its process ended at %v, want its launch booting: the case's own premise",
+			worker.Token, c.State, c.ProcessEndedAt())
+	}
+	pause := r.pauseProject().ID
+	r.awaitState(worker.Token, supervise.StateQueued, "the pause ends the worker's booting process")
+	if !r.stoppedByThePause(pause, worker.Token) {
+		t.Fatalf("pause %d's stop of %s owes no launch, want the launch it ended owed: the case's own premise", pause, worker.Token)
+	}
+	r.requireOneStopLine(worker.Token, issue, pause)
+}
+
+// requireOneStopLine waits for the stop line of the claim, lets two outbox sweeps pass, and requires exactly one line,
+// naming the issue, the pause and the end stopped.
+func (r *pauseDaemonRig) requireOneStopLine(token claim.Token, issue string, pause int64) {
+	r.t.Helper()
+	r.eventually(fmt.Sprintf("the stop line of %s", token), func() bool { return len(r.linesOf(pauseStoppedLine, token)) != 0 })
+	r.twoSweeps()
+	lines := r.linesOf(pauseStoppedLine, token)
+	if len(lines) != 1 || lines[0]["issue"] != issue || lines[0]["pause"] != float64(pause) || lines[0]["end"] != "stopped" {
+		r.t.Fatalf("the stop lines of %s = %v, want one line that names issue %s, pause %d and the end stopped", token, lines, issue, pause)
+	}
+}
+
 type recordAfterTheResume struct {
 	*projectPause
 	appear func()
@@ -290,6 +325,9 @@ func TestAPauseStopWhoseEndCannotWriteTheClaimLeavesNoStopOwingALaunchOverALiveC
 		return r.count(`select count(*) from project_pause_stops s join claims c on c.token = s.claim
 			where s.pause_id = $1 and s.claim = $2 and s.ended_as = 'stopped' and s.launch_owed and c.state = 'queued'`, pause, string(worker.Token)) == 1
 	})
+	// The end that commits on the machine's retry stopped the worker's booting process, so its stop logs the line,
+	// once, although the stop's outbox row ran while the end could not commit.
+	r.requireOneStopLine(worker.Token, issue, pause)
 }
 
 func (r *pauseDaemonRig) storedState(token claim.Token) string {
