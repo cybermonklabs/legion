@@ -411,6 +411,7 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				}
 				requireStatus(t, answer, want, "cleanup with unread registration authority")
 				if asked.entryUnread {
+					requirePrivateListOutage(t, answer, "cleanup with neither the list nor the entry read")
 					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
 					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
 						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
