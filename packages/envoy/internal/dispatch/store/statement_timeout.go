@@ -176,15 +176,18 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
 }
 
-// QueueKeys queues on b the lock registry's statement s over keys of takes of one row
-// (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it takes, which its callback
-// fills as SendBatch reads it, before the callback of the statement b queues after it: a read
-// that the keys guard reads the answer in its own callback. A callback queued before s that fails
-// does not keep s from being read, as it does not keep the registry's own takes
-// (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
-// first; the answer's Err is s's own. A wait runs under the statement_timeout in force, which the
-// caller sets around it (QueueStatementTimeout, or a lift and its restore). Where SendBatch's
-// context ends before s answers, in s's part or an earlier one, the registry counts s as cancelled.
+// QueueKeys queues on b the lock registry's statement s over keys of takes of one row, or of the
+// three owner rows together (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it
+// takes, which its callback fills as SendBatch reads it, before the callback of the statement b
+// queues after it: a read that the keys guard reads the answer in its own callback. A callback
+// queued before s that fails on the client, such as one that answers pgx.ErrNoRows, does not keep
+// s from being read, as it does not keep the registry's own takes (advisorystore.Batch.Send), and
+// SendBatch answers the first failure, s's own where s failed first; the answer's Err is then s's
+// own. Behind a failure of the server's in its part, and where SendBatch does not read it, s did
+// not run, and the answer's Err is advisorystore.ErrNotRun. A wait runs under the
+// statement_timeout in force, which the caller sets around it (QueueStatementTimeout, or a lift and
+// its restore). Where SendBatch's context ends before s answers, in s's part or an earlier one, the
+// registry counts s as cancelled.
 func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
 	return b.locks.QueueKeys(&b.batch, s)
 }

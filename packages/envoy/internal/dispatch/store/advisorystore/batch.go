@@ -159,6 +159,8 @@ type sentPart struct {
 	arm      clockArm
 	clockArg [1]any
 	failed   error
+	seen     []error
+	rows     []pgx.Rows
 	open     bool
 }
 
@@ -218,18 +220,74 @@ func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResul
 			_, err := results.Exec()
 			return err
 		}
-		p.fail(fn(results))
+		p.fail(fn(watchedResults{results, p}))
 		return nil
 	}
 }
 
 func (p *sentPart) fail(err error) {
+	p.saw(err)
 	if p.failed == nil {
 		p.failed = err
 	}
 }
 
+func (p *sentPart) saw(err error) {
+	if err != nil {
+		p.seen = append(p.seen, err)
+	}
+}
+
+func (p *sentPart) failedBefore(err error) bool {
+	if p == nil {
+		return false
+	}
+	for _, rows := range p.rows {
+		p.saw(rows.Err())
+	}
+	p.rows = nil
+	for _, seen := range p.seen {
+		var server *pgconn.PgError
+		if errors.As(seen, &server) || errors.Is(err, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *sentPart) failing() bool { return p != nil && p.failed != nil }
+
+type watchedResults struct {
+	pgx.BatchResults
+	part *sentPart
+}
+
+func (r watchedResults) Exec() (pgconn.CommandTag, error) {
+	tag, err := r.BatchResults.Exec()
+	r.part.saw(err)
+	return tag, err
+}
+
+func (r watchedResults) Query() (pgx.Rows, error) {
+	rows, err := r.BatchResults.Query()
+	r.part.rows = append(r.part.rows, rows)
+	return rows, err
+}
+
+func (r watchedResults) QueryRow() pgx.Row {
+	return watchedRow{r.BatchResults.QueryRow(), r.part}
+}
+
+type watchedRow struct {
+	pgx.Row
+	part *sentPart
+}
+
+func (r watchedRow) Scan(dest ...any) error {
+	err := r.Row.Scan(dest...)
+	r.part.saw(err)
+	return err
+}
 
 func (p *sentPart) read(a *attempt, err error) error {
 	if p == nil {
@@ -288,9 +346,12 @@ func (p *sentPart) readS(final net.Conn) {
 			return
 		}
 	}
-	locks := make([]string, len(p.attempts))
-	for i, a := range p.attempts {
-		locks[i] = a.take.row.Name
+	locks := make([]string, 0, len(p.attempts)+len(p.answers))
+	for _, a := range p.attempts {
+		locks = append(locks, a.take.row.Name)
+	}
+	for _, k := range p.answers {
+		locks = append(locks, k.statement.row.Name)
 	}
 	noWriteClock(locks)
 }

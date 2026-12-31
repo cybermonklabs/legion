@@ -188,7 +188,7 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
   That is the order in which each of the row's own statements over several keys takes them (`owner_lock`, the link reads, repository-default-branch's shared take), so a wait and such a statement over the same keys take them in one order.
   A row whose own statement takes several keys in the order of their text, session-owner by login, has no wait over keys: `WaitKeys` panics for it.
   The caller queues the statement as an item of a registry `Batch` on its own batch (`Batch.QueueKeys`, store's `LockBatch.QueueKeys`) and sends that batch through `Batch.Send`, part by part as store's `SendBatch` does, under the statement_timeout in force, which it sets around the statement itself.
-  The statement's callback fills its answer (`KeyAnswer`) before the callback of the statement queued after it, so the read that the keys guard, queued right behind it, reads which keys it took; `Batch.Send` wraps the callbacks queued before it, as it does those before a take, so one that fails does not keep it from being read.
+  The statement's callback fills its answer (`KeyAnswer`) before the callback of the statement queued after it, so the read that the keys guard, queued right behind it, reads which keys it took; `Batch.Send` wraps the callbacks queued before it, as it does those before a take, so one that fails on the client does not keep it from being read, while behind a failure of the server's it did not run and answers `ErrNotRun`.
   The registry times, holds and records the keys as one take of its own in a batch, as it does a take of several owners: one wait for each row of the keys, and, on a connection with the registry's tracer, one hold for each row's keys granted, which the transaction's end or the rollback of a savepoint begun before it ends, and one line on the lock-order record that takes each such row, tried or not.
 
 ## Timing a take in a batch
@@ -219,11 +219,14 @@ A batched owner try that took no key answers no clock, and observes no wait.
 
 A statement over keys (`Batch.QueueKeys`) adds no statement of the registry's to its part, so its own rows carry the server's clock.
 Its start is its statement's start (`statement_timestamp()`), which each of its rows answers, and the clock of each row that answers a grant is that grant's.
+That start is the statement's own in pgx's extended protocol, which binds and executes each statement of a batch on its own; the simple protocol joins the batch into one query, whose start every statement of it answers.
 In a part with no take, it reads them against the S of the write that carries it, which its own `pgx.QueryRewriter` arms, or shares with a statement over keys queued before it in the same write, and takes its start for that S: so the time the statements queued before it in that write ran is missing from the client's clock of its grants, and its hold starts that much early.
 In a part with takes, it reads them against the part's T0 and S.
-Its wait runs from its start to its last grant, as a batched take's from the clock read just before it to its grant, or from S to its failure's arrival, also where the failure comes before its first row.
+Its wait runs from its start to its last grant, as a batched take's from the clock read just before it to its grant, or from S to the arrival of its own failure, also where that failure comes before its first row.
 A try of keys that took none answers no row, and observes no wait, as a batched owner try that took none.
+Postgres skips every statement of a pgx batch after a failure of the server's, and pgx hands that failure on to the reads after it, so a statement over keys behind such a failure in its part, whether a statement over keys, a take or a caller's callback read it, did not run: it answers `ErrNotRun`, which wraps no other error, observes no wait, starts no hold and adds no take to the recorder, as a take of the registry's in its place.
 The context of each part that `Batch.Send` sends carries every statement over keys of its batch, so the part whose context ends counts each one that has not answered as cancelled, those of a later part that never goes out included; otherwise a statement over keys that has not answered when its part's results close observes no wait, starts no hold and adds no take to the recorder.
+A statement over keys that its batch did not read answers `ErrNotRun` too.
 
 On a TLS connection the clock's carrier sits beneath TLS, so the final connection remains a `*tls.Conn` for pgx's SCRAM channel binding.
 Only direct `ExecBatch` captures use the carrier's writes, and beneath TLS only a record that can carry T0, as Go's TLS client writes records in go1.27.3.

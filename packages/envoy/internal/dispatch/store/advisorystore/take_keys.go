@@ -291,7 +291,9 @@ var keyStatements = func() map[keyForm]string {
 			case Tried:
 				statements[keyForm{row, exclusiveTry}] = tryKeysSQL("pg_try_advisory_xact_lock", first, second)
 			case Exclusive, Shared:
-				statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
+				if !row.takesKeysByText {
+					statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
+				}
 			}
 		}
 		if row.triesShared {
@@ -326,10 +328,17 @@ select i, clock_timestamp(), statement_timestamp() from sorted
 where case when shared then pg_advisory_xact_lock_shared(` + key + `) else pg_advisory_xact_lock(` + key + `) end is not null`
 }
 
+// ErrNotRun is the error that KeyAnswer.Err answers for a statement over keys that did not run, so
+// took and waited for nothing: Postgres skipped it behind an earlier failure of the server's in its
+// batch, or its batch ended, failed or was left unsent before the statement was read. It wraps no
+// other error, so a caller that reads a SQLSTATE from Err finds none.
+var ErrNotRun = errors.New("advisorystore: the statement over keys did not run")
+
 // KeyAnswer is what a KeyStatement answered, which its own callback fills as its batch's results
 // are read (Batch.QueueKeys).
 type KeyAnswer struct {
 	statement KeyStatement
+	ran       bool
 	listed    []int
 	granted   []int
 	err       error
@@ -337,6 +346,7 @@ type KeyAnswer struct {
 	rewriter  keyRewriter
 	part      *sentPart
 	ctx       context.Context
+	conn      *pgx.Conn
 	clock     *writeClock
 	clockPart uint64
 	begun     time.Time
@@ -353,8 +363,15 @@ func (a *KeyAnswer) Granted() []int { return a.granted }
 
 // Err returns the statement's own error as pgx answered it, unchanged, such as SQLSTATE 57014 at the
 // statement_timeout in force or 40P01; Listed and Granted then hold the rows Postgres sent before
-// it. A key that a try found busy is no error.
-func (a *KeyAnswer) Err() error { return a.err }
+// it. A key that a try found busy is no error. A statement that did not run answers ErrNotRun, and
+// lists and was granted nothing: one behind an earlier failure of the server's in its batch, whose
+// error pgx hands on to its read, or one that its batch did not read.
+func (a *KeyAnswer) Err() error {
+	if !a.ran {
+		return ErrNotRun
+	}
+	return a.err
+}
 
 func (a *KeyAnswer) grants(member string) bool {
 	for _, i := range a.granted {
@@ -369,11 +386,13 @@ func (a *KeyAnswer) grants(member string) bool {
 // b.Send, on a transaction or a savepoint of one, and close its results, which reads the
 // statement. The statement's callback fills the answer, and pgx runs the callbacks in their order as
 // the results close, so a read that the keys guard, queued right behind s, reads the answer in its
-// own callback. Send wraps the callbacks queued before s, so one that fails does not keep s from
-// being read: the answer holds what Postgres took, and the results answer the first failure. The
-// context of each part of b that Send sends carries s, so the part whose context ends before s
-// answers counts s as cancelled, in envoy_dispatch_advisory_lock_cancelled_total, also where s is
-// in a later part that never goes out.
+// own callback. Send wraps the callbacks queued before s, so one that fails on the client, such as
+// one that answers pgx.ErrNoRows, does not keep s from being read: the answer holds what Postgres
+// took, and the results answer the first failure. Behind a failure of the server's in its part,
+// whether a statement over keys, a take or a callback read it, Postgres skips s, and the answer is
+// ErrNotRun (KeyAnswer.Err). The context of each part of b that Send sends carries s, so the part
+// whose context ends before s answers counts s as cancelled, in
+// envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later part that never goes out.
 //
 // The registry times, holds and records the keys as one take of its own sent in a batch: its start
 // is its statement's start (statement_timestamp) and each grant's clock is the grant, both the
@@ -382,13 +401,15 @@ func (a *KeyAnswer) grants(member string) bool {
 // statements queued before it in that write ran is missing from the client's clock of each grant.
 // In a part that also holds takes, it reads them against the part's own T0 and S instead (Send).
 // Each row of the keys, as for the registry's take of several owners (OwnerLocks), observes one
-// wait, from that start to its last grant, or from S to the arrival of the statement's failure,
+// wait, from that start to its last grant, or from S to the arrival of the statement's own failure,
 // also a failure before its first row, unless the transaction held each of its keys already; a try
 // that took no key answers no row and observes no wait, as a batched owner try that took none. On a
 // connection with the registry's tracer each row's keys granted, and not held already, share one
 // hold from the last grant, which the transaction's end, or the rollback of a savepoint begun
 // before it, ends, and the recorder writes one line that takes each such row, tried or not, beside
-// what the transaction held. A statement that fails starts no hold and records nothing.
+// what the transaction held. A statement that fails starts no hold and records nothing. One that
+// did not run observes no wait either, as a take of the registry's in its place, and counts as
+// cancelled only where its part's context ended.
 func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 	a := &KeyAnswer{statement: s}
 	mode := Exclusive
@@ -421,7 +442,7 @@ type keyRewriter struct{ answer *KeyAnswer }
 // the pgx batch that carries it, or shares the arm of a statement queued before it in that batch.
 func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
 	a := r.answer
-	a.ctx = ctx
+	a.ctx, a.conn = ctx, conn
 	if a.part == nil || !a.part.timed {
 		if clock := writeClockOf(conn.PgConn().Conn()); clock != nil {
 			a.clock, a.clockPart = clock, clock.armShared(conn)
@@ -432,11 +453,6 @@ func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql stri
 
 func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	rows, _ := results.Query()
-	var state *connection
-	conn := rows.Conn()
-	if conn != nil {
-		state, _ = conn.PgConn().CustomData()[stateKey].(*connection)
-	}
 	keys := len(a.statement.members)
 	var index int
 	var at time.Time
@@ -452,12 +468,26 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 		a.grant = at
 	}
 	rows.Close()
-	a.err = rows.Err()
-	a.finish(conn, state)
-	return a.part.read(&a.attempt, a.err)
+	err := rows.Err()
+	var state *connection
+	if a.conn != nil {
+		state, _ = a.conn.PgConn().CustomData()[stateKey].(*connection)
+	}
+	if a.part.failedBefore(err) {
+		a.listed, a.granted = nil, nil
+		if a.part.ended(err) {
+			a.attempt.cancel(state)
+		} else {
+			a.attempt.abandon()
+		}
+		return a.part.read(&a.attempt, err)
+	}
+	a.ran, a.err = true, err
+	a.finish(state)
+	return a.part.read(&a.attempt, err)
 }
 
-func (a *KeyAnswer) finish(conn *pgx.Conn, state *connection) {
+func (a *KeyAnswer) finish(state *connection) {
 	t := &a.attempt
 	if ended := a.ctx.Err(); ended != nil && errors.Is(a.err, ended) {
 		t.cancel(state)
@@ -470,7 +500,9 @@ func (a *KeyAnswer) finish(conn *pgx.Conn, state *connection) {
 	end := time.Now()
 	base, anchor := a.clocks()
 	if base.IsZero() {
-		noWriteClock([]string{a.statement.row.Name})
+		if p := a.part; p == nil || !p.timed {
+			noWriteClock([]string{a.statement.row.Name})
+		}
 		t.metrics = nil
 	} else {
 		t.started = base
@@ -481,7 +513,7 @@ func (a *KeyAnswer) finish(conn *pgx.Conn, state *connection) {
 			end = base.Add(a.grant.Sub(anchor))
 		}
 	}
-	t.finish(a.ctx, conn, state, end, a.err, true)
+	t.finish(a.ctx, a.conn, state, end, a.err, true)
 }
 
 func (a *KeyAnswer) clocks() (base, anchor time.Time) {
