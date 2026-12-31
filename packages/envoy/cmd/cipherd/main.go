@@ -262,6 +262,17 @@ func main() {
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
+	pathPool, holdPool := login.Pool, login.Pool
+	if cfg.NATS.Enabled() {
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
+		fatal(err)
+		defer pathPool.Close()
+	}
+	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
+		fatal(err)
+		defer holdPool.Close()
+	}
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -440,12 +451,6 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool := login.Pool
-	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
-		fatal(err)
-		defer pathPool.Close()
-	}
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
@@ -614,9 +619,6 @@ func main() {
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
-			fatal(err)
-			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
@@ -1345,8 +1347,9 @@ func personContainers(cfg config.Config, writer secretstore.BrokerWriter) api.Pe
 }
 
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on
-// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file declares no kind and
-// holds no dpop block, proxied naming those it does (config.AirlockSubjects). Nil rather than a
+// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file holds no kind, declared
+// or derived from a legacy proxy block, and no dpop block, proxied naming those it does
+// (config.AirlockSubjects). Nil rather than a
 // bind of the default address, because a broker with no airlock holds back no name, so a proxy
 // port there would be a port that authenticates nobody and carries nothing.
 func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, error) {

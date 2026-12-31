@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -234,7 +236,7 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
 	var met atomic.Bool
-	w.MetHeldOwner(func() { met.Store(true) })
+	w.MetHeldPage(func() { met.Store(true) })
 	activated := make(chan error, 1)
 	go func() { activated <- w.Activate(ctx) }()
 	testwait.Until(t, "the reconcile to reach "+held+"'s held owner lock (the owner-lock waiters counted last)", func() (int, bool) {
@@ -259,5 +261,78 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 	must(t, testwait.Receive(t, "the activation to finish once "+held+"'s owner lock was let go", activated))
 	for _, key := range []string{held, other} {
 		requireQueue(t, f, key, currentText(t, f, key))
+	}
+}
+
+// A write that changes two issues takes a slot for each, one after the other. Each step of the
+// worker here has an issue in both slots and could take the second one first. It leaves the issue
+// whose slot the write holds, so the write never waits for a worker that waits for it. A title write
+// takes its slot only while the upkeep marks, so the reconcile starts where an activation was cut.
+func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"reconcile", "batch"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := openFixture(t, false)
+			f.api(t)
+			w, _ := f.worker(t)
+			var older uuid.UUID
+			if step == "reconcile" {
+				older = registerOlder(t, f)
+			} else {
+				must(t, w.Activate(ctx))
+			}
+			besideSecond := f.create(t, "An issue in the slot the write takes second", "").Key
+			besideFirst := f.create(t, "An issue in the slot the write takes first", "").Key
+			first := f.create(t, "An issue the write changes first", "").Key
+			second := f.create(t, "An issue the write changes second", "").Key
+			exec(t, f.Pool, fmt.Sprintf(`create or replace function public.search_upkeep_slot(p_kind text, p_owner text) returns int
+				language sql immutable strict parallel safe
+				return case when p_owner in ('%s', '%s') then 1 when p_owner in ('%s', '%s') then 2
+					else pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535 end`, second, besideSecond, first, besideFirst))
+			if step == "reconcile" {
+				olderGone(t, f, older)
+				exec(t, f.Pool, `update search_upkeep_state set marking = true where id`)
+				w.ReconcileBatchSize(2)
+			} else {
+				drain(t, w, f)
+				for _, key := range []string{besideSecond, besideFirst} {
+					exec(t, f.Pool, `update issues set title = title || ', changed' where key = $1`, key)
+				}
+			}
+
+			write := begin(t, f, pgx.ReadCommitted)
+			must(t, store.LockOwners(ctx, write, store.IssueOwner(first), store.IssueOwner(second)))
+			change := func(key string) {
+				t.Helper()
+				exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
+			}
+			change(first)
+			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, write)))
+			var left atomic.Bool
+			w.MetHeldPage(func() { left.Store(true) })
+			ran := async(func() error {
+				defer left.Store(true)
+				if step == "reconcile" {
+					return w.Activate(ctx)
+				}
+				_, err := w.Batch(ctx)
+				return err
+			})
+			testwait.Until(t, "the worker to leave the held issue (the sessions that wait for the write counted last)", func() (int, bool) {
+				waiting, err := storetest.LockWaiters(ctx, write)
+				must(t, err)
+				return waiting, waiting > 0 || left.Load()
+			})
+			change(second)
+			must(t, write.Commit(ctx))
+			must(t, testwait.Receive(t, "the worker's step to end", ran))
+			drain(t, w, f)
+			for _, key := range []string{besideSecond, besideFirst, first, second} {
+				requireQueue(t, f, key, currentText(t, f, key))
+			}
+		})
 	}
 }

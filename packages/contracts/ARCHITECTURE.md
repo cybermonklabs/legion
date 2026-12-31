@@ -37,6 +37,9 @@ The side that defines a shape holds its source; the other side is generated from
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
+- `fixtures/envoy-native/session-mail-runs.json` is the same for a session's own mail, with what each step and each fault means, and in `statements` both halves of what a runner judges.
+  Go's runner is `packages/envoy/internal/sessionmailruns`.
+
 - The listener's `frameDeliveryMode` and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
@@ -104,6 +107,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A state frame that only restates the sources keeps its `seq`, so a viewer that draws drops it as applied, and a reader of the sources must not.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
+
+- Private routing (`splitPrivate`, `publicForm`, `dispatchRecordSubjectParts` and their hand-written Go twins in `packages/envoy/internal/contracts/subject_project.go`, with the two builders that Go alone has, `PrivateSubject` and `PrivateRecordFilter`) is held to `fixtures/subject-project.json` and never makes public and private subjects `TopicForms` synonyms.
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.

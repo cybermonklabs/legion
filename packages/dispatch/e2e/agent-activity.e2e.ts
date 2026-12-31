@@ -102,14 +102,18 @@ async function publishLongTurn(sessionId: string): Promise<void> {
   );
 }
 
-async function publishPlan(sessionId: string, current = "Write the parser"): Promise<void> {
+async function publishPlan(
+  sessionId: string,
+  current = "Write the parser",
+  seq = 2
+): Promise<void> {
   await publishAgentStreamFrame(sessionId, {
     entries: [
       { content: "Read the notes", status: "completed" },
       { content: current, status: "in_progress" },
     ],
     kind: "plan",
-    seq: 2,
+    seq,
     v: 1,
   });
 }
@@ -1076,6 +1080,48 @@ test("a subagent's transcript opened in one of two views leaves the other view a
     await expect(child).toHaveCount(0);
     await expectInPlace(first.getByTestId("agent-thread"), firstReading);
     await expectInPlace(second.getByTestId("agent-thread"), secondReading);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two live views opened side by side, each on a long turn, and four frames waited on
+test("with two views side by side, a new current to-do and a finished subagent are each said once in the live region of their own view, with the session's name first", async ({
+  browser,
+}) => {
+  const [left, right] = await seedWorkspaceAgents(2);
+  if (left === undefined || right === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [left, right]) await publishLongTurn(id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 2_600 });
+    await page.goto(liveAddress(left, right));
+    const [first, second] = (["left", "right"] as const).map((side) => sidePane(page, side));
+    if (first === undefined || second === undefined) throw new Error("two views are not drawn");
+    for (const view of [first, second]) await expectLongTurn(view);
+    const name = await first.getByRole("heading", { level: 1 }).innerText();
+    const region = first.getByRole("status").and(first.getByTestId("agent-live-announcer"));
+    const other = second.getByTestId("agent-live-announcer");
+
+    await publishPlan(left.id);
+    await publishScout(left.id);
+    const pane = first.getByRole("complementary", { name: "Activity" });
+    await expect(pane.getByTestId("agent-todo")).toHaveCount(2);
+    await expect(pane.getByRole("button", { name: "Map the relay" })).toBeVisible();
+    await expect(region, "the session's first lists are not said").toHaveText("");
+
+    await publishPlan(left.id, "Write the importer", 4);
+    await expect(region).toHaveText(`${name}: Current to-do: Write the importer.`);
+    await publishAgentStreamFrame(left.id, {
+      kind: "subagents",
+      seq: 5,
+      subagents: [{ id: "Scout", state: "completed", title: "Map the relay" }],
+      v: 1,
+    });
+    await expect(region).toHaveText(`${name}: Subagent Map the relay: done.`);
+    await expect(region).toHaveAttribute("aria-live", "polite");
+    await expect(other, "the other view says nothing").toHaveText("");
   } finally {
     await context.close();
   }

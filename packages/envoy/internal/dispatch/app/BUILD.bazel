@@ -6,6 +6,7 @@ go_library(
     name = "app",
     srcs = [
         "all_routes.go",
+        "bridge_testhooks.go",
         "compose.go",
         "modules.go",
     ],

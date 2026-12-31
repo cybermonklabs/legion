@@ -298,6 +298,25 @@ An empty input array returns an empty results array.
 A renewer clamps each position's `valid_for` to six seconds and counts it from its own send of the call, as a scalar holder does, so the call's duration is spent from every answer.
 It drops a token whose position answers not live, and keeps a token whose position answers an `error` only until that token's earlier answer ends.
 
+The configured `listener` account can request current project access with the scalar form field `envoy_projects=current`.
+On `POST /v1/oauth/introspect/batch`, put `envoy_projects=current` in the URL query and keep the JSON body as `{"tokens":[...]}`.
+Both the account and that exact value are required; other readers and older listeners receive the issued-project answer.
+The opted-in answer adds `issued_projects` for verified token identity and `projects_checked_at` for private mail.
+Its `projects` is the effective subset, including an explicit `[]` when Dispatch has refused the last project.
+`issued_projects` grants no access; the listener uses it to keep an agent hidden with the projects its token names.
+`projects_checked_at` is the oldest original Dispatch asking time among all issued projects, including refused ones, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
+A live Dispatch answer takes priority.
+A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal leaves the project in the list without a usable check time.
+Other saved verdicts retain their original time, and an unanswered project with no verdict has no usable check time.
+Stored reads share 250 milliseconds inside the one-second projection budget before live Dispatch reads, with at most four readers in each phase.
+Duplicate batch positions share those lookups.
+A listener stores that time only with projects from a token check, on registration or a landed broker role claim.
+Its private mail waits without acknowledgement when the check is missing or no longer counts (`packages/envoy/ARCHITECTURE.md`, "Invariants"); its public mail, role claims and topics remain.
+After 1,024 waiting frames fill the acknowledgement window, later public mail waits too until registration recovers or the entry expires.
+Deploy Cipher and all listeners with this contract before enabling private-project switching.
+Rolling Cipher back makes new listeners wait on private mail because the old answer supplies no check time.
+
 One primary statement reads ordinary and narrowed access-token state using an array parameter with ordinality.
 The existing gate then decides once per distinct canonical person, including each machine operator.
 Four concurrent workers bound the gate calls, which inherit the request deadline and the gate's read reserve.

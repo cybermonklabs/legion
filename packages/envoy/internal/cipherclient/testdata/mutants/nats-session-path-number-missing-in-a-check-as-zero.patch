@@ -10,6 +10,6 @@
 +	if caller.StoredPathPlace == nil {
 +		caller.StoredPathPlace = new(int64)
 +	}
+ 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
  	if answer.PersonPod {
  		caller.SandboxUID = answer.SandboxUID
- 	} else if answer.Person != "" {

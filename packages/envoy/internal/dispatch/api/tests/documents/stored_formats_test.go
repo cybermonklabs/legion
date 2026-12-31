@@ -393,6 +393,48 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	return encoded.Bytes()
 }
 
+func nameStoredFormatAskDocuments(t *testing.T, path string, recorded any) {
+	t.Helper()
+	answer, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions answer is not an object", path)
+	}
+	body, ok := answer["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions body is not an object", path)
+	}
+	entries, ok := body["entries"].([]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions entries are not an array", path)
+	}
+	for index, value := range entries {
+		entry, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d is not an object", path, index)
+		}
+		node, ok := entry["node"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node object", path, index)
+		}
+		kind, ok := node["kind"].(string)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node kind string", path, index)
+		}
+		if kind != "ask" {
+			continue
+		}
+		document, ok := entry["document"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded ask entry %d has no document object", path, index)
+		}
+		artifactID, ok := document["artifact_id"].(string)
+		if !ok || strings.TrimSpace(artifactID) == "" {
+			t.Fatalf("%s: recorded ask entry %d has no nonempty document artifact_id string", path, index)
+		}
+		entry["question_document"] = artifactID
+	}
+}
+
 func storedFormatCallerCache(t *testing.T, recorded any, current storedFormatAnswer) any {
 	t.Helper()
 	object, ok := recorded.(map[string]any)
@@ -479,6 +521,9 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			if name == "GET /api/v1/issues/{key}/decisions" {
+				nameStoredFormatAskDocuments(t, path, recorded)
+			}
 			recorded = storedFormatCallerCache(t, recorded, answers[name])
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {

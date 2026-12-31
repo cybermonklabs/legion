@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -33,10 +34,10 @@ const (
 	issueStateSettleRetryPause = 20 * time.Millisecond
 )
 
-func issueStateArms() map[string]any {
-	arms := make(map[string]any, len(model.IssueStatuses))
+func issueStateArms() map[string]reflect.Type {
+	arms := make(map[string]reflect.Type, len(model.IssueStatuses))
 	for _, status := range model.IssueStatuses {
-		arms[status] = issues.StateInput{}
+		arms[status] = reflect.TypeFor[issues.StateInput]()
 	}
 	return arms
 }

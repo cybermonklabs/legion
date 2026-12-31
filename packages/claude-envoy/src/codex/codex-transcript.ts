@@ -1,27 +1,33 @@
 import { createHash } from "node:crypto"
 import { type FSWatcher, type Stats, watch } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
-import { join } from "node:path"
+import { basename } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamEventKind,
   type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { shellQuote } from "@legion/envoy-client/shell-quote"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import { rememberBounded } from "../bounded-set"
-import type { TakenMessage } from "../taken-messages"
-import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
+import {
+  readSpilledEnding,
+  readSpilledText,
+  type SpilledEndingAt,
+  spilledEnding,
+} from "./codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
 } from "./codex-inbox"
-import { threadIdShape } from "./codex-thread-id"
+import { lastInRollout, threadRollouts } from "./codex-rollouts"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
@@ -45,7 +51,6 @@ export type CodexTranscriptEvent =
       readonly at: number
       readonly dispatchMessageId?: string
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
-      readonly take?: TakenMessage
       readonly texts?: readonly string[]
       readonly attachments?: readonly CodexLocalAttachment[]
     }
@@ -59,10 +64,10 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly origin: string
       readonly content?: string
+      readonly eventKind?: AgentStreamEventKind
       readonly notice?: string
       readonly card?: true
       readonly paths?: readonly string[]
-      readonly take?: TakenMessage
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -259,6 +264,18 @@ function contextOrigin(kind: string): string {
   }
 }
 
+function contextKind(origin: string): AgentStreamEventKind | undefined {
+  switch (origin) {
+    case "Codex compaction":
+      return "compaction"
+    case "Codex shell command":
+    case "Codex agent message":
+      return undefined
+    default:
+      return "notice"
+  }
+}
+
 const HOOK_PROMPT_OPEN = "<hook_prompt"
 const HOOK_PROMPT_RUN_ID = 'hook_run_id="'
 const HOOK_PROMPT_CLOSE = "</hook_prompt>"
@@ -373,7 +390,7 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
   return {
     at,
     card: true,
-    content: `${card?.words ?? words}${ending}`,
+    content: `${card?.words ?? withoutCardMark(words)}${ending}`,
     id,
     kind: "event",
     origin: agentStreamCardOrigin(card?.from),
@@ -423,6 +440,14 @@ function deliveredRow(
   }
 }
 
+function spilledCard(cut: SpilledEndingAt, start: string): string | undefined {
+  try {
+    return readSpilledText(cut, start)
+  } catch {
+    return undefined
+  }
+}
+
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
@@ -436,7 +461,7 @@ function queuedEvent(
     cut !== undefined &&
     queued.dispatchMessageId === undefined &&
     queued.cardDispatchMessageId !== undefined
-      ? readSpilledText(cut, start)
+      ? spilledCard(cut, start)
       : undefined
   const row =
     whole !== undefined
@@ -448,8 +473,7 @@ function queuedEvent(
           at,
           cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]"),
         )
-  const take = queued.take === undefined ? {} : { take: queued.take }
-  return row.kind === "user" ? { ...row, ...userInput(content), ...take } : { ...row, ...take }
+  return row.kind === "user" ? { ...row, ...userInput(content) } : row
 }
 
 function hookEvents(
@@ -656,7 +680,15 @@ function contextEvents(
     }
     if (words === undefined) return []
     if (holdsPrompt(role, words, kind)) {
-      return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
+      return [
+        {
+          at,
+          eventKind: "notice",
+          id: itemId,
+          kind: "event",
+          origin: "Codex instructions changed",
+        },
+      ]
     }
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
@@ -671,7 +703,7 @@ function contextEvents(
           ? deliveries.context(words)
           : undefined
       return delivered === undefined
-        ? [{ at, content: words, id: itemId, kind: "event", origin }]
+        ? [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
         : hookEvents(delivered, itemId, at)
     }
     const origin =
@@ -679,6 +711,7 @@ function contextEvents(
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)
+    const eventKind = contextKind(origin)
     return [
       {
         at,
@@ -686,6 +719,7 @@ function contextEvents(
         id: itemId,
         kind: "event",
         origin,
+        ...(eventKind !== undefined && { eventKind }),
         ...(notice !== undefined && { notice }),
       },
     ]
@@ -927,8 +961,19 @@ function lineEvents(
       typeof line["ordinal"] === "number"
         ? `codex-line-${line["ordinal"]}`
         : `codex-${text(line["timestamp"]) ?? "undated"}-${createHash("sha256").update(raw).digest("hex").slice(0, 16)}`)
-  const event = (origin: string, content?: string): CodexTranscriptEvent[] => [
-    { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
+  const event = (
+    origin: string,
+    content?: string,
+    eventKind?: AgentStreamEventKind,
+  ): CodexTranscriptEvent[] => [
+    {
+      at,
+      id: id(),
+      kind: "event",
+      origin,
+      ...(content === undefined ? {} : { content }),
+      ...(eventKind === undefined ? {} : { eventKind }),
+    },
   ]
   const kind = text(payload["type"])
   switch (line["type"]) {
@@ -1000,7 +1045,7 @@ function lineEvents(
     case "inter_agent_communication":
       return event(agentOrigin(payload["author"]), text(payload["content"]))
     case "compacted":
-      return event("Codex compaction", text(payload["message"]))
+      return event("Codex compaction", text(payload["message"]), "compaction")
     case "response_item": {
       if (kind === "message") {
         const kinds = contentKinds(payload)
@@ -1032,13 +1077,14 @@ function lineEvents(
         ]
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
-        return event("Codex compaction")
+        return event("Codex compaction", undefined, "compaction")
       }
       if (kind === "configuration_update") {
         const effort = text(record(payload["reasoning"])?.["effort"])
         return event(
           "Codex configuration update",
           effort === undefined ? undefined : `Reasoning effort: ${effort}`,
+          "notice",
         )
       }
       if (kind === "reasoning") {
@@ -1353,47 +1399,9 @@ async function afterLine(handle: FileHandle, size: number, line: Uint8Array): Pr
   return 0
 }
 
-const TURN_CWD_CHUNK_BYTES = 256 * 1024
-const TURN_CWD_LINE_MAX_BYTES = 1024 * 1024
-
 export async function latestTurnCwd(transcriptPath: string | null): Promise<string | undefined> {
   if (transcriptPath === null) return undefined
-  let handle: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    handle = await open(transcriptPath, "r")
-    let end = (await handle.stat()).size
-    let carry = Buffer.alloc(0)
-    let dropping = false
-    while (end > 0) {
-      const length = Math.min(end, TURN_CWD_CHUNK_BYTES)
-      const chunk = Buffer.alloc(length)
-      await handle.read(chunk, 0, length, end - length)
-      end -= length
-      const joined = dropping ? chunk : Buffer.concat([chunk, carry])
-      const firstNewline = end === 0 ? -1 : joined.indexOf(10)
-      if (firstNewline < 0 && end > 0) {
-        if (!dropping && joined.length > TURN_CWD_LINE_MAX_BYTES) dropping = true
-        carry = dropping ? Buffer.alloc(0) : joined
-        continue
-      }
-      const stop = dropping ? Math.max(joined.lastIndexOf(10), 0) : joined.length
-      dropping = false
-      const whole = joined
-        .subarray(firstNewline + 1, Math.max(stop, firstNewline + 1))
-        .toString("utf8")
-        .split("\n")
-      carry = firstNewline < 0 ? Buffer.alloc(0) : joined.subarray(0, firstNewline)
-      for (let index = whole.length - 1; index >= 0; index--) {
-        const cwd = turnContextCwd(whole[index] ?? "")
-        if (cwd !== undefined) return cwd
-      }
-    }
-    return undefined
-  } catch {
-    return undefined
-  } finally {
-    await handle?.close().catch(() => undefined)
-  }
+  return await lastInRollout(transcriptPath, turnContextCwd).catch(() => undefined)
 }
 
 function turnContextCwd(line: string): string | undefined {
@@ -1408,28 +1416,14 @@ function turnContextCwd(line: string): string | undefined {
   }
 }
 
-const foundTranscripts = new Map<string, string>()
-const missedTranscripts = new Map<string, number>()
-const TRANSCRIPT_MISS_MS = 30_000
+export const findTranscripts = threadRollouts
 
-export async function findTranscript(home: string, threadId: string): Promise<string | null> {
-  if (!threadIdShape(threadId)) return null
-  const key = `${home}\0${threadId}`
-  const known = foundTranscripts.get(key)
-  if (known !== undefined) return known
-  const missed = missedTranscripts.get(key)
-  if (missed !== undefined && Date.now() - missed < TRANSCRIPT_MISS_MS) return null
-  const glob = new Bun.Glob(`**/rollout-*-${threadId}.jsonl`)
-  const found: string[] = []
-  try {
-    for await (const file of glob.scan({ absolute: true, cwd: join(home, "sessions") })) {
-      found.push(file)
-    }
-  } catch {
-    return null
-  }
-  const newest = found.sort().at(-1)
-  if (newest !== undefined) foundTranscripts.set(key, newest)
-  else missedTranscripts.set(key, Date.now())
-  return newest ?? null
+export async function findTranscript(
+  home: string,
+  threadId: string,
+  named: string | null = null,
+): Promise<string | null> {
+  const written = await findTranscripts(home, threadId)
+  const unwritten = named !== null && !written.some((path) => basename(path) === basename(named))
+  return unwritten ? named : (written.at(-1) ?? null)
 }

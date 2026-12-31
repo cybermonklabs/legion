@@ -358,7 +358,7 @@ func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationH
 	} else if !found || held.Issue != b.issue {
 		return graphstore.ConversationHeld{}, missing
 	}
-	if _, err := b.tx.Exec(ctx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
+	if err := store.ExecLockWait(ctx, b.tx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
 		return graphstore.ConversationHeld{}, fmt.Errorf("lock the %s %s: %w", key.kind, key.id, err)
 	}
 	held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id)

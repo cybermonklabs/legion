@@ -69,7 +69,7 @@ var callerValueChecks = []callerValueCheck{
 			defer v.Exec(t, `delete from session_owners where session_id = $1 and first_at = $2`, session, tied)
 			return v.Send(t, v.built.send, v.built.target)
 		}},
-	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
+	{code: apicode.ActorSessionMismatch, check: "core.Server.BearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
 		layer: func(mount callerMount, credential callerCredential) bool {
@@ -502,16 +502,9 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 }
 
 func declaresActor(body core.RequestBodyForTest) bool {
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value != nil && core.DeclaresMemberForTest(core.MembersDeclaredByForTest(reflect.TypeOf(value)), "actor") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(core.BodyTypesForTest(body), func(typ reflect.Type) bool {
+		return core.DeclaresMemberForTest(core.MembersDeclaredByForTest(typ), "actor")
+	})
 }
 
 func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {

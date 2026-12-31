@@ -123,6 +123,20 @@ If the shared database statement fails, the whole call returns `503 DATABASE_UNA
 The broker never echoes the tokens or tries refresh-token storage.
 This endpoint adds no NATS credential source and changes no consumer renewal path.
 
+The Envoy listener asks for effective project access with `envoy_projects=current` in the scalar form or the batch URL query.
+Cipher supplies that form only to the configured `listener` account that asks for it.
+Its `issued_projects` preserve the token's verified identity, while `projects` grants access and is an explicit `[]` after the last project is removed.
+An answer Dispatch gives now decides access.
+Where Dispatch gives no answer, a stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal leaves the project uncertain, with no usable check time.
+A project Dispatch cannot answer otherwise keeps its last verdict and original time.
+`projects_checked_at` is the oldest original Dispatch check among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
+Cached answers and session or role renewal never restart that age.
+Shared listeners give private mail back without acknowledgement when its check is missing or no longer counts (`packages/envoy/ARCHITECTURE.md`, "Invariants"), so a member's waiting messages arrive after a fresh registration.
+An agent whose projects Dispatch has all refused gets no private mail and continues to receive public mail, and it stays hidden with the projects its token names.
+Deploy Cipher and every listener with this contract before enabling private-project switching; a new listener waits on private mail from an older Cipher that supplies no check time.
+Older listeners and other resource servers keep their issued-project answer because they do not opt in.
+
 The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
 Its distinct-live-token peak counts tokens even when the retained cache is full.
 Dispatch and the listener export that peak and capacity without token labels.
@@ -2540,22 +2554,23 @@ it stands in for is in place. A profile may name a kind as the string value of i
 `"proxy": "github"`, and is then served behind that kind as if its source carried the tag; a
 string that names another kind than the source's tag is refused (`proxy-kind-conflict`), and one
 that names the same kind is served with one warning line at each full load. The string goes once
-every source it is written for carries its `proxy` tag. And a `proxy` object of kind `dpop` alone
+every source it is written for carries its `proxy` tag. And a `proxy` object of kind `dpop`
 (below) is kept until a `dispatch` kind with the `dpop` way serves the broker's minted Dispatch
-tokens. In a file that declares a kind, every other `proxy` object is refused, naming `kinds`.
+tokens.
 
-A profiles file that declares no kind, as every deployment's file did before the kinds, is read as
-the broker before the kinds read it, so a broker of this release starts against it. Each `proxy`
-object of no kind, of kind `aws` or of kind `azure` serves its profile's name behind the object's
-`hosts`, `headers` and `allow`, in the way its kind took: no kind swaps a stored value or a minted
-token in, `aws` signs with a stored key pair, and `azure` exchanges an `azure-login` token. The
-name is behind a kind of its own, named for the profile (`DEEL_API_KEY`'s is `deelxapixkey`). No
-`proxy` tag can name that kind, so a secret tagged `proxy` under such a file is refused as naming no
-kind (`proxy-kind-unknown`). The name's fingerprint is the one the broker before the kinds gave it,
-the whole object with its source's `judge` seconds, so it does not move at the upgrade, and a change
-of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
-`guidance` in such an object is refused, naming the source's tag that holds it now. This reading is
-transitional: it goes once every deployment's file declares kinds.
+A `proxy` object of no kind, of kind `aws` or of kind `azure`, the form a profile took before the
+kinds, is read in every profiles file, whether or not the file declares kinds. Each such object
+serves its profile's name behind the object's `hosts`, `headers` and `allow`, in the way its kind
+took: no kind swaps a stored value or a minted token in, `aws` signs with a stored key pair, and
+`azure` exchanges an `azure-login` token. The name is behind a kind of its own, named for the
+profile (`DEEL_API_KEY`'s is `deelxapixkey`), after the file's declared kinds, and a file that also
+declares a kind of that name is refused. No `proxy` tag and no profile's `proxy` string can name
+that kind: a secret tagged `proxy` with that name is refused as naming no kind
+(`proxy-kind-unknown`), and a profile with such an object whose source carries a `proxy` tag is
+refused (`proxy-kind-conflict`). A `proxy` object of any other kind but `dpop` is refused. The
+name's fingerprint holds the whole object with its source's `judge` seconds, so a change of the
+object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
+`guidance` in such an object is refused, naming the source's tag that holds it now.
 
 Who decides a request for a value is no part of a kind: that is the secret's own `judge` and
 `guidance` tags ([The model judge](#the-model-judge)), and a profiles file that still sets `judge`
