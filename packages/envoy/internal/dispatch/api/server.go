@@ -633,7 +633,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
-	routes := s.routes()
+	routes, brokerRoutes := s.routesWithBrokerReplays()
+	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
 	s.ApproveRefusal = approveOnlyRefusalFor(routes)
@@ -926,14 +927,8 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 	return s.liveSocketViewerOf(r)
 }
 
-// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted: what a request with the same credential is answered where the check
-// judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
-// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
-// same cause to reconnect instead (whileCallerResolves).
-func socketCheckRefusal(ended error) error {
-	if refusal, refused := core.BrokerTokenRefusal(ended); refused {
+func (s *server) socketCheckRefusal(r *http.Request, ended error) error {
+	if refusal, refused := s.BrokerTokenRefusal(r, ended); refused {
 		return refusal
 	}
 	return ended
@@ -944,7 +939,7 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.WriteAuthenticationError(w, r, s.socketCheckRefusal(r, ended))
 	return true
 }
 
