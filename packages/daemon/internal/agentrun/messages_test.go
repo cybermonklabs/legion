@@ -511,8 +511,8 @@ func TestARepeatInTheNextTurnAfterAStopThatWasNotCertainGoesInOnce(t *testing.T)
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
-					if text := <-turn.Steers(); had || turn.Text() == "Go on." {
-						turn.ShowSteered(text)
+					if had == (turn.Text() == "Do it.") {
+						turn.ShowSteered(<-turn.Steers())
 					}
 					return turn.Hold()
 				}
