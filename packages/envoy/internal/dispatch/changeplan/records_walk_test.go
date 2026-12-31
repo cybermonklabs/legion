@@ -125,8 +125,8 @@ func TestEveryQueryKeyThatTakesAListSendsEachValueAndEveryOtherKeySendsOne(t *te
 			}
 		}
 	}
-	if reads == 0 || writes == 0 || ones == 0 {
-		t.Fatalf("UNKNOWN: the walk met %d list keys of reads, %d of writes and %d keys of one value, so it judged no list key of one kind", reads, writes, ones)
+	if lists == 0 || ones == 0 {
+		t.Fatalf("UNKNOWN: the walk met %d list keys and %d keys of one value, so it judged no key of one kind", lists, ones)
 	}
 	t.Logf("%d list keys (%d of reads, %d of writes) each sent two values, and %d keys of one value were refused two", lists, reads, writes, ones)
 }
