@@ -115,6 +115,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 }
 
 type SessionConsumers struct {
+	sessionTestHooks
+	consumersPullObserver
+
 	client                     *Client
 	ackWait                    time.Duration
 	inactiveThreshold          time.Duration
@@ -127,26 +130,11 @@ type SessionConsumers struct {
 	restartRecords             map[string]restartRecord
 	pendingPastEnd             map[string]bool
 	unansweredFilters          map[string]unansweredFilter
-	createFault                func(consumer string) error
-	updateFault                func(consumer string) error
-	deleteAnswerFault          func(consumer string) error
-	deleteSendFault            func(consumer string) error
-	infoFault                  func(consumer string) error
-	recordFault                func(sessionID string) error
-	requeueHooks               requeueHooks
-
-	flushEnded     func(SessionPullFlushEnd)
-	drainBegun     func()
-	readWaiting    func()
-	pullObserver   PullObserver
-	beforeNextPull func(sessionID string)
-	narrowed       func(sessionID string, dropped []string, confirmed bool)
+	narrowed                   func(sessionID string, dropped []string, confirmed bool)
 
 	streamMu      sync.Mutex
 	streamNext    *streamRead
 	streamReading bool
-	trailUntil    time.Time
-	trailBy       uint64
 	pastEndWait   time.Duration
 
 	fresh *freshSessions
@@ -184,77 +172,10 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 
 func (s *SessionConsumers) Close() { s.client.Close() }
 
-func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.createFault = fault
-}
-
-func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.updateFault = fault
-}
-
-func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
-
-func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
-
-func (s *SessionConsumers) SetDeleteAnswerFault(fault func(consumer string) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.deleteAnswerFault = fault
-}
-
-func (s *SessionConsumers) SetDeleteSendFault(fault func(consumer string) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.deleteSendFault = fault
-}
-
-func (s *SessionConsumers) SetInfoFault(fault func(consumer string) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.infoFault = fault
-}
-
-func (s *SessionConsumers) SetFlushObserver(observe func(SessionPullFlushEnd)) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.flushEnded = observe
-}
-
-func (s *SessionConsumers) SetDrainObserver(observe func()) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.drainBegun = observe
-}
-
-// SetReadObserver lets tests release a held reply handler after ReadDelivered queues its barrier.
-func (s *SessionConsumers) SetReadObserver(observe func()) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.readWaiting = observe
-}
-
-// SetPullObserver sets the observer for pulls started after this call. Those pulls report
-// the origin supplied by WithPullOrigin; a pull with no observer does not read the origin.
-func (s *SessionConsumers) SetPullObserver(observer PullObserver) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.pullObserver = observer
-}
-
 // PullExpires is how long the server holds a pull request.
 func (s *SessionConsumers) PullExpires() time.Duration { return s.pullExpires }
 
 func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
-
-func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.beforeNextPull = hold
-}
 
 func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
 
@@ -318,12 +239,7 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	if err := conn.Barrier(func() { close(handled) }); err != nil {
 		return err
 	}
-	s.pendingMu.Lock()
-	waiting := s.readWaiting
-	s.pendingMu.Unlock()
-	if waiting != nil {
-		waiting()
-	}
+	s.afterBarrierQueuedForTest()
 	select {
 	case <-handled:
 		return nil
@@ -1305,13 +1221,8 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	if !changed && !unanswered {
 		return false, nil
 	}
-	s.pendingMu.Lock()
-	fault := s.updateFault
-	s.pendingMu.Unlock()
-	if fault != nil {
-		if err := fault(name); err != nil {
-			return false, err
-		}
+	if err := s.beforeUpdateForTest(name); err != nil {
+		return false, err
 	}
 	if _, err := s.sendUpdate(ctx, name, next); err != nil {
 		return false, err
@@ -1498,10 +1409,9 @@ type consumerStart struct {
 // (asked_start), the record's floor (record_floor) and the stream's identity; and a WARN line for
 // a start it clamped, naming the start before the clamp (asked_start), the last sequence of the
 // read that settled it (stream_last_seq), the stream's identity and the start the consumer was
-// created at, the stream's first sequence (consumer_start). A create that fails - the create fault
-// (SetCreateFault), an error the server answered, a consumer another call created first
-// (jetstream.ErrConsumerExists, which Ensure then updates) - writes neither, so each line is one
-// create the server confirmed.
+// created at, the stream's first sequence (consumer_start). A create that fails - an error the
+// server answered, a consumer another call created first (jetstream.ErrConsumerExists, which Ensure
+// then updates) - writes neither, so each line is one create the server confirmed.
 //
 // Each own subject is one session's alone and no message can be stored there before the session id
 // exists, so that start reaches back no further than the session itself and hands it what was
@@ -1593,14 +1503,9 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	return start, err
 }
 
-func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
-	s.pendingMu.Lock()
-	fault := s.createFault
-	s.pendingMu.Unlock()
-	if fault != nil {
-		if err := fault(name); err != nil {
-			return nil, err
-		}
+func (s *SessionConsumers) sendCreate(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+	if err := s.beforeCreateForTest(name); err != nil {
+		return nil, err
 	}
 	info, err := s.upsert(ctx, name, config, "create")
 	if err == nil {
@@ -1611,7 +1516,7 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
-	info, err := s.createUnlessFaulted(ctx, name, c.config)
+	info, err := s.sendCreate(ctx, name, c.config)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -1698,13 +1603,8 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 }
 
 func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	s.pendingMu.Lock()
-	fault := s.infoFault
-	s.pendingMu.Unlock()
-	if fault != nil {
-		if err := fault(name); err != nil {
-			return nil, err
-		}
+	if err := s.beforeInfoForTest(name); err != nil {
+		return nil, err
 	}
 	info, err := s.client.consumerInfo(ctx, name)
 	var refused *jetstream.APIError
@@ -1813,24 +1713,10 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 	var response struct {
 		Error *jetstream.APIError `json:"error"`
 	}
-	s.pendingMu.Lock()
-	sendFault := s.deleteSendFault
-	s.pendingMu.Unlock()
-	var err error
-	if sendFault != nil {
-		err = sendFault(name)
-	}
-	if err == nil {
-		err = s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
-		if err == nil {
-			s.pendingMu.Lock()
-			fault := s.deleteAnswerFault
-			s.pendingMu.Unlock()
-			if fault != nil {
-				err = fault(name)
-			}
-		}
-	}
+	send := s.aroundDeleteForTest(name, func() error {
+		return s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+	})
+	err := send()
 	if errors.Is(err, ErrConsumerNotGranted) {
 		return false, err
 	}

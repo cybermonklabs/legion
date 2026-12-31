@@ -430,7 +430,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 				}
 			}
 		} else {
-			commitCtx, commitCancel := w.batchAckContext(ctx)
+			commitCtx, commitCancel := w.client.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)
 			var ack *jetstreamext.BatchAck
 			ack, err = publisher.CommitMsg(commitCtx, msg)
 			if err == nil && ack != nil && ack.BatchSize == uint64(len(messages)) {
@@ -546,41 +546,18 @@ func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, 
 	}
 }
 
-// batchAckContext bounds a commit's wait on the client's acknowledgement clock where a test set one,
-// and on the wall clock otherwise. publishBatch sets the publisher's AckTimeout past it, so a lost
-// commit answer ends on this deadline rather than on orbit.go's unexported timeout.
-func (w *window) batchAckContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if w.client.customAcknowledgementClock() {
-		return w.client.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)
-	}
-	return context.WithTimeout(ctx, publishAcknowledgementTimeout)
-}
-
 func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, error) {
 	c := w.client
 	c.batchVersionMu.Lock()
 	if c.batchVersionLife != w.lifeEnded() || c.batchVersion == "" {
 		readCtx, cancel := context.WithTimeout(ctx, ConnLockWait)
-		type answer struct {
-			version string
-			err     error
-		}
-		got, answered := readWithin(readCtx, func() answer {
-			if c.connectedVersion != nil {
-				version, err := c.connectedVersion(readCtx, w.conn)
-				return answer{version, err}
-			}
-			return answer{version: w.conn.ConnectedServerVersion()}
-		})
+		got, answered := readWithin(readCtx, func() string { return c.batchGateVersion(readCtx, w.conn) })
 		cancel()
-		if !answered || got.err != nil || got.version == "" {
+		if !answered || got == "" {
 			c.batchVersionMu.Unlock()
-			if got.err != nil {
-				return 0, got.err
-			}
 			return 0, ErrNoServerVersion
 		}
-		c.batchVersionLife, c.batchVersion, c.batchVersionRead = w.lifeEnded(), got.version, c.batchGateReads.Add(1)
+		c.batchVersionLife, c.batchVersion, c.batchVersionRead = w.lifeEnded(), got, c.batchGateReads.Add(1)
 	}
 	version, versionRead := c.batchVersion, c.batchVersionRead
 	c.batchVersionMu.Unlock()

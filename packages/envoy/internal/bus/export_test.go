@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
@@ -73,10 +71,6 @@ var UnreadableCount = unreadableCount
 const UnreadableSubjectLine = unreadableSubjectLine
 
 const ListedDeletedMax = listedDeletedMax
-
-func BeforeReportEndsLife(conn *nats.Conn, before func()) {
-	lifeOf(conn).reportTaken.Store(&before)
-}
 
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })

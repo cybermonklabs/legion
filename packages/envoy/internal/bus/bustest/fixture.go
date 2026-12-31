@@ -26,7 +26,7 @@ func Connect(t testing.TB, uri string) *natsgo.Conn {
 }
 
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
-	bus.CreateCopiedBucketsOn(conn)
+	markFixture(conn)
 	return conn
 }
 
@@ -94,15 +94,6 @@ func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
-	config, ok := bus.CopiedBucketConfig(bucket, replicas)
-	if !ok {
-		return fmt.Errorf("%s is no bucket a listener copies", bucket)
-	}
-	_, err := bus.EnsureKeyValue(ctx, conn, js, &config)
-	return err
-}
-
 func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
@@ -138,7 +129,7 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
+	if err := provision(testwait.Context(t), client.Connection(), replicas, createCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }

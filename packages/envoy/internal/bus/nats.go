@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -65,7 +66,9 @@ type connectOpts struct {
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	acknowledgementWaits        acknowledgementWaits
 	windowClock                 clock.Clock
+	flushClock                  clock.Clock
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	background                  bool
@@ -82,7 +85,6 @@ type connectOpts struct {
 	inboxPrefix                 string
 	permissionErrOnSubscribe    bool
 	observer                    *connectionObserver
-	replyPathHooks              ReplyPathHooks
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	maxPayloadCap               int64
@@ -106,6 +108,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	batchGateVersion            func(context.Context, *nats.Conn) string
 	unreadable                  unreadableSeries
 }
 
@@ -142,13 +145,14 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, acknowledgementWaits: wallAcknowledgementWaits(), windowClock: clock.Real(), environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
 	for _, o := range options {
 		o.apply(&opts)
 	}
 	opts.logger = cmp.Or(opts.logger, followsDefault)
 	opts.clock = cmp.Or(opts.clock, clock.Real())
 	opts.dialClock = cmp.Or(opts.dialClock, clock.Real())
+	opts.flushClock = cmp.Or(opts.flushClock, opts.clock)
 	return opts
 }
 
@@ -193,8 +197,37 @@ func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (con
 	return context.WithTimeout(parent, timeout)
 }
 
+type acknowledgementWaits struct {
+	natsTimeout time.Duration
+	publish     func() (context.Context, context.CancelFunc)
+	request     func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
+}
+
+func wallAcknowledgementWaits() acknowledgementWaits {
+	return acknowledgementWaits{
+		natsTimeout: publishAcknowledgementTimeout,
+		publish:     func() (context.Context, context.CancelFunc) { return context.Background(), func() {} },
+		request: func(_ time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), deadline)
+		},
+	}
+}
+
+func acknowledgementWaitsOn(clock AcknowledgementClock) acknowledgementWaits {
+	return acknowledgementWaits{
+		publish: func() (context.Context, context.CancelFunc) {
+			return clock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
+		},
+		request: func(timeout time.Duration, _ time.Time) (context.Context, context.CancelFunc) {
+			return clock.WithTimeout(context.Background(), timeout)
+		},
+	}
+}
+
 func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
+	return clientOption(func(o *connectOpts) {
+		o.publishAcknowledgementClock, o.acknowledgementWaits = clock, acknowledgementWaitsOn(clock)
+	})
 }
 
 func WithReconnectErrClock(now func() time.Time) DialOption {
@@ -202,7 +235,7 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 }
 
 func WithWindowClock(c clock.Clock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.windowClock = c })
+	return clientOption(func(o *connectOpts) { o.windowClock, o.flushClock = c, c })
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -382,7 +415,9 @@ type Client struct {
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	acknowledgementWaits        acknowledgementWaits
 	windowClock                 clock.Clock
+	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
@@ -474,6 +509,7 @@ type Client struct {
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	batchGateVersion        func(context.Context, *nats.Conn) string
 	unreadable              unreadableSeries
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
@@ -697,7 +733,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
+		acknowledgementWaits:        opts.acknowledgementWaits,
 		windowClock:                 opts.windowClock,
+		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
 		consumerNames:               opts.consumerNames,
 		sourceCheck:                 opts.sourceCheck,
@@ -721,6 +759,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		batchGateVersion:            opts.batchGateVersion,
 		unreadable:                  opts.unreadable,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
@@ -785,16 +824,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 }
 
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
-	timeout := publishAcknowledgementTimeout
-	if c.customAcknowledgementClock() {
-		timeout = 0
-	}
-	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
-}
-
-func (c *Client) customAcknowledgementClock() bool {
-	_, wall := c.publishAcknowledgementClock.(wallClock)
-	return c.publishAcknowledgementClock != nil && !wall
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(c.acknowledgementWaits.natsTimeout))
 }
 
 func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
@@ -1123,6 +1153,13 @@ func (c *Client) ownClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.clock, clock.Real())
+}
+
+func (c *Client) ownFlushClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return c.flushClock
 }
 
 func (c *Client) ownDialClock() clock.Clock {
