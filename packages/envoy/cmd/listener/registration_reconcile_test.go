@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -319,15 +320,18 @@ func TestARegistrationWhoseReconcileCannotJudgeTheRowAnswersTheRetryable503(t *t
 		name   string
 		fail   error
 		before func(t *testing.T, url, sessionID string)
+		code   string
+		final  bool
 	}{
-		{name: "the leader refuses the read", fail: fmt.Errorf("read the row: %w", natsgo.ErrPermissionViolation)},
-		{name: "the read fails", fail: errors.New("the reconcile's row read failed")},
-		{name: "the row is gone", before: func(t *testing.T, url, sessionID string) {
+		{name: "the leader refuses the read", fail: fmt.Errorf("read the row: %w", natsgo.ErrPermissionViolation), code: listenerwire.CodeBusUnanswered},
+		{name: "the read fails", fail: errors.New("the reconcile's row read failed"), code: listenerwire.CodeBusUnanswered},
+		{name: "the bus refuses the read for good", fail: fmt.Errorf("read the row: %w", bus.ErrRefused), code: listenerwire.CodeStoreConflict, final: true},
+		{name: "the row is gone", code: listenerwire.CodeStoreConflict, before: func(t *testing.T, url, sessionID string) {
 			if err := openInterestBucket(t, url).Delete(sessionID); err != nil {
 				t.Errorf("delete the row: %v", err)
 			}
 		}},
-		{name: "the row cannot be decoded", before: func(t *testing.T, url, sessionID string) {
+		{name: "the row cannot be decoded", code: listenerwire.CodeMalformedRecord, final: true, before: func(t *testing.T, url, sessionID string) {
 			if _, err := openInterestBucket(t, url).Put(sessionID, []byte("not an interest row")); err != nil {
 				t.Errorf("store the undecodable row: %v", err)
 			}
@@ -362,6 +366,14 @@ func TestARegistrationWhoseReconcileCannotJudgeTheRowAnswersTheRetryable503(t *t
 			}
 			if got.Code != http.StatusServiceUnavailable || got.Header().Get("Retry-After") != "1" {
 				t.Errorf("the registration answered %d with Retry-After %q: %s; want the retryable 503 with Retry-After 1, since its reconcile could not judge the row", got.Code, got.Header().Get("Retry-After"), got.Body.String())
+			}
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(got.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the refusal %s: %v", got.Body.String(), err)
+			}
+			if refusal.Code != row.code || strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") == row.final {
+				t.Errorf("the refusal reads %q with code %q; want code %q, and the opening %q unless no retry can cure it (%t): a host without it tells its session at once that it receives nothing",
+					refusal.Error, refusal.Code, row.code, busUnansweredPrefix+": ", row.final)
 			}
 		})
 	}

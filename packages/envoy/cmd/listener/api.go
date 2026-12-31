@@ -3984,9 +3984,13 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	if completionErr != nil && (err == nil || standing) {
 		logger.Warn("listener could not reconcile the known-session record's topics with the session's interest row; the registration is refused with the retryable 503",
 			slog.String("session_id", record.SessionID), slog.String("error", completionErr.Error()))
+		code, message := registrationCompletionCode(r.Context(), completionErr), completionErr.Error()
+		if code != listenerwire.CodeMalformedRecord && !errors.Is(completionErr, bus.ErrRefused) {
+			message = fmt.Sprintf("%s: %s", busUnansweredPrefix, message)
+		}
 		w.Header().Set("Retry-After", "1")
 		d.registrationRefusals.writeJSON(w, r, refusedAnswerStoreError, http.StatusServiceUnavailable,
-			listenerwire.APIError{Code: registrationCompletionCode(r.Context(), completionErr), Error: completionErr.Error()})
+			listenerwire.APIError{Code: code, Error: message})
 		return false, landed
 	}
 	switch {
