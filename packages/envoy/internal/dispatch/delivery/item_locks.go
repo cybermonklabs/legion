@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -152,7 +152,7 @@ var (
 	runsAheadOfDeliveries     = store.RunLocksSQL(movedPullRequests)
 )
 
-func lockRowsAheadOfDeploys(ctx context.Context, tx pgx.Tx, repo string, deploys []displaymodel.Deploy) error {
+func lockRowsAheadOfDeploys(ctx context.Context, tx pgx.Tx, repo string, deploys []model.Deploy) error {
 	commits, runs := make([]string, len(deploys)), make([]*int64, len(deploys))
 	for index, deploy := range deploys {
 		commits[index], runs[index] = deploy.Commit, deploy.RunID

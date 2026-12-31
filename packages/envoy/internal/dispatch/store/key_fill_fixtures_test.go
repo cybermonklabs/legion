@@ -79,6 +79,9 @@ func keyFillSourceRows() []keyFillClone {
 	return sources
 }
 
+var keyFillTuplesGone = fmt.Sprintf(`with tuples as (delete from public.graph_tuples held using generate_series(1, %d) n
+	where held.from_kind = 'comment' and held.from_id = %s::text) `, keyFillDearest, keyFillSource("comments", "n"))
+
 var keyFillNodesGone = fmt.Sprintf(`delete from public.graph_nodes held using generate_series(1, %d) n where held.kind = 'comment' and held.id = %s::text`, keyFillDearest, keyFillSource("comments", "n"))
 
 func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
@@ -220,7 +223,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"from_kind": node["kind"], "from_id": node["id"], "kind": `'mentions'`, "to_kind": `'issue'`, "to_id": `'KEYCASE-1'`}
 		fixture.beside = []keyFillClone{{relation: "graph_nodes", row: node}}
 		fixture.sources = 2
-		fixture.cleanup = keyFillNodesGone
+		fixture.cleanup = keyFillTuplesGone + keyFillNodesGone
 	case "graph_nodes":
 		fixture.row = map[string]string{"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`}
 		fixture.sources = 2

@@ -34,6 +34,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"issue_facts_changed":                    "it returns while everything but the keys stays",
 	"issue_filings_changed":                  "it returns while everything but the keys stays",
 	"issues_item_claims":                     "it settles nothing while the key, the parent, the project and the repository stay",
+	"item_search_hashes":                     "an index calls it, and it computes a value alone",
 	"lock_unfound_item_sources":              "the steps of the claims call it, for the words that name no stored issue",
 	"maintain_pull_request_item_claims":      "the steps of the claims call it, and every other trigger with no row",
 	"meaning_vectors_embedding_clear_stmt":   "it returns while no vector is cleared",

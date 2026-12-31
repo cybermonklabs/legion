@@ -81,8 +81,8 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 			for _, statement := range withoutSourceLockWaits(t, queuedBy(t, writer.write)) {
 				labels = append(labels, boundLabel(statement.SQL))
 			}
-			first := slices.Index(labels, "set")
-			if want := []string{"set", "append", "append", "restore"}; first < 0 || !slices.Equal(labels[first:], want) ||
+			first := slices.Index(labels, "save")
+			if want := []string{"save", "set", "append", "append", "restore"}; first < 0 || !slices.Equal(labels[first:], want) ||
 				slices.ContainsFunc(labels[:first], func(label string) bool { return label != "other" }) {
 				t.Errorf("the write queued %q, want the node write's statements and then %q: the append's two statements between one setting of its bound and one giving back", labels, want)
 			}
@@ -104,7 +104,9 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 
 func boundLabel(sql string) string {
 	switch {
-	case sql == store.KeepAndSetStatementTimeout(appendStatementTimeout):
+	case sql == store.SaveStatementTimeout:
+		return "save"
+	case sql == store.StatementTimeoutConfig(appendStatementTimeout):
 		return "set"
 	case sql == store.RestoreStatementTimeout:
 		return "restore"
@@ -115,23 +117,22 @@ func boundLabel(sql string) string {
 }
 
 func boundsTheAppend(statement explaintest.Statement) bool {
-	return slices.Contains([]string{"set", "restore"}, boundLabel(statement.SQL))
+	return slices.Contains([]string{"save", "set", "restore"}, boundLabel(statement.SQL))
 }
 
 func withoutSourceLockWaits(t *testing.T, statements []explaintest.Statement) []explaintest.Statement {
 	t.Helper()
+	wait := []string{store.SaveStatementTimeout, store.LiftDefaultStatementTimeout, "select public.dispatch_lock_graph_inputs(", store.RestoreStatementTimeout}
 	kept := statements[:0]
 	for index := 0; index < len(statements); index++ {
-		if statements[index].SQL == store.KeepAndLiftDefaultStatementTimeout {
-			if index+2 >= len(statements) ||
-				!strings.Contains(statements[index+1].SQL, "select public.dispatch_lock_graph_inputs(") ||
-				statements[index+2].SQL != store.RestoreStatementTimeout {
-				t.Fatalf("source-lock wait at statement %d did not preserve its complete timeout group", index)
-			}
-			index += 2
+		if index+1 == len(statements) || statements[index].SQL != wait[0] || statements[index+1].SQL != wait[1] {
+			kept = append(kept, statements[index])
 			continue
 		}
-		kept = append(kept, statements[index])
+		if index+len(wait) > len(statements) || !strings.Contains(statements[index+2].SQL, wait[2]) || statements[index+3].SQL != wait[3] {
+			t.Fatalf("source-lock wait at statement %d did not preserve its complete timeout group", index)
+		}
+		index += len(wait) - 1
 	}
 	return kept
 }

@@ -541,19 +541,19 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 		name string
 		drop bool
 	}{
-		{name: "a move without a broker"},
+		{name: "a move"},
 		{name: "a fork's row dropped for its parent's", drop: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			from, to := seedHeadIssue(t, ctx, pool, 67), seedGadgetsIssue(t, ctx, pool, 68)
-			survivor, want := deliveryRepo, to
+			survivor, want, moved := deliveryRepo, to, 1
 			write := func(ctx context.Context, pool *store.Pool) error {
-				return UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, to, formerH0, formerHeadsAt(20)))
+				return UpsertPullRequestHead(ctx, pool, events.NewBroker(), crossingHead(deliveryRepo, number, to, formerH0, formerHeadsAt(20)))
 			}
 			if tc.drop {
-				survivor, want = parentRepo, from
+				survivor, want, moved = parentRepo, from, 0
 				write = func(ctx context.Context, pool *store.Pool) error { return moveForkHead(ctx, pool, number) }
 				storeForkHeadBesideItsParents(t, ctx, pool, number, from, from)
 			} else if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, from, formerH0, formerHeadsAt(0))); err != nil {
@@ -584,8 +584,8 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 				t.Errorf("the head is credited to %q, want %s", got, want)
 			}
 			var appended int
-			if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, model.IssuePullRequestAttributionChanged.Type()).Scan(&appended); err != nil || appended != 0 {
-				t.Errorf("the write appended %d attribution events (%v), want none", appended, err)
+			if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, model.IssuePullRequestAttributionChanged.Type()).Scan(&appended); err != nil || appended != moved {
+				t.Errorf("the write appended %d attribution events (%v), want %d", appended, err, moved)
 			}
 		})
 	}

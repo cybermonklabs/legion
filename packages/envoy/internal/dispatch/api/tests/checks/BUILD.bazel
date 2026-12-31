@@ -83,7 +83,6 @@ go_test(
         "results_each_head_test.go",
         "results_failed_discovery_test.go",
         "results_fixture_times_test.go",
-        "results_head_lock_test.go",
         "results_head_rule_rig_test.go",
         "results_held_commits_test.go",
         "results_latency_test.go",
