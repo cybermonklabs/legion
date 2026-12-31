@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -188,7 +189,7 @@ func (c *Branches) StoreCommitOnBranch(
 
 func storeBranchRead(ctx context.Context, pool *store.Pool, repoFull, sha string, read branchRead, now time.Time) BranchObservation {
 	if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
-		accesslog.Logger(ctx).Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		return read.observed
 	}
 	return BranchObservation{Answer: read.answer, Read: true, Stored: true, Found: true}
@@ -281,7 +282,7 @@ func (c *Branches) readCommitOnBranch(
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
 	var learned bool
 	if err != nil {
-		accesslog.Logger(ctx).Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: read a commit's branch answer", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		observed.Err = err
 	} else {
 		observed.Answer, observed.Read, observed.Found = effectiveStoredBranchAnswer(stored, found, now), true, found
@@ -307,7 +308,7 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		observed.Err = errors.Join(observed.Err, err)
 		if !cannotSeeRepository(err) {
-			accesslog.Logger(ctx).Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 			return branchRead{answer: BranchUnknown, compared: compared, observed: observed}
 		}
 		return branchRead{answer: BranchUnseen, compared: compared, observed: observed}
@@ -340,12 +341,12 @@ func (c *Branches) branchOf(
 			answer, read = named, RepositoryReadable
 			if carry == nil && write != nil && write.Pool != nil && write.Broker != nil {
 				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
-					accesslog.Logger(ctx).Warn("dispatch: save repository default branch", "error", err)
+					accesslog.Logger(ctx).Warn("dispatch: save repository default branch", apirefusal.LogFields(err)...)
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 			}
 		case !cannotSeeRepository(err):
-			accesslog.Logger(ctx).Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 			read = RepositoryReadFailed
 		}
 	}

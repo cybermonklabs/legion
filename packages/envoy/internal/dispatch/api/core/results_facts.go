@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -61,10 +62,25 @@ const (
 	mergedPullFact    = "a merged pull request"
 )
 
-var (
-	errAttributionIncomplete = errors.New("its stored attribution is incomplete")
-	errMergeIncomplete       = errors.New("what Dispatch stores of its merge is incomplete")
-)
+var errMergeIncomplete = storedIncompleteError{stored: "merge"}
+
+type storedIncompleteError struct{ stored, earlierRead string }
+
+func (e storedIncompleteError) Error() string {
+	return "what Dispatch stores of its " + e.stored + " is incomplete"
+}
+
+func (e storedIncompleteError) RefusalLogFields() []any {
+	fields := []any{"stored_incomplete", e.stored}
+	if e.earlierRead != "" {
+		fields = append(fields, "earlier_read", e.earlierRead)
+	}
+	return fields
+}
+
+func init() {
+	apirefusal.Forwards((*liveFacts).unread, (*liveFacts).unreadBranch)
+}
 
 type closeKeySet struct {
 	heads      map[delivery.CloseHeadQuery]bool
@@ -277,13 +293,7 @@ func (f *liveFacts) unread(ctx context.Context, dependency string, err error, ke
 		return
 	}
 	keepAnswer(&request.unread, fact, true)
-	fields := append(append([]any{"dependency", dependency}, key...), "error", err)
-	if earlier, held := errors.AsType[delivery.EarlierReadError](err); held {
-		fields = append(fields, "earlier_read", earlier.LogID)
-		if earlier.Cause != "" {
-			fields = append(fields, "earlier_error", earlier.Cause)
-		}
-	}
+	fields := append(append([]any{"dependency", dependency}, key...), apirefusal.LogFields(err)...)
 	accesslog.Logger(ctx).Warn("dispatch: a results read could not learn a fact its answer rests on", fields...)
 }
 
@@ -534,7 +544,7 @@ func (f *liveFacts) refreshMerge(ctx context.Context, repo string, number int, f
 	if refresh.outcome == mergeUnstored && (f.readOnly && fill || !f.readOnly && asked) {
 		switch stored, err := f.storeFetched(ctx, refresh.pulls); {
 		case err != nil:
-			accesslog.Logger(ctx).Warn("dispatch: store the merged pull request a close request read", "repo", repo, "number", number, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: store the merged pull request a close request read", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(err)...)...)
 		case stored:
 			refresh.outcome = mergeStored
 		}
@@ -574,7 +584,7 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 	var unstored *delivery.UnstoredHead
 	switch {
 	case errors.As(err, &unstored):
-		accesslog.Logger(ctx).Warn("dispatch: store a merged pull request a results read orders", "repo", repo, "number", number, "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: store a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(err)...)...)
 		return mergeRefresh{outcome: mergeUnstored, pulls: unstored.Pulls}
 	case err != nil:
 		f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
@@ -650,8 +660,7 @@ func (f *liveFacts) markRefusedPullsUnread(ctx context.Context, issue string, bl
 				continue
 			}
 			if err := delivery.LeaveRefusedHeadUnread(ctx, f.server.Deps.Store.Pool, issue, head); err != nil {
-				accesslog.Logger(ctx).Warn("dispatch: leave a refused pull request unread", "issue", issue,
-					"repo", head.Repo, "number", head.Number, "error", err)
+				accesslog.Logger(ctx).Warn("dispatch: leave a refused pull request unread", append([]any{"issue", issue, "repo", head.Repo, "number", head.Number}, apirefusal.LogFields(err)...)...)
 			}
 		}
 	}
@@ -680,7 +689,7 @@ func (f *liveFacts) storePullForClose(ctx context.Context, issue string, pulls d
 	keepAnswer(&request.applied, row, accepted)
 	if !accepted {
 		accesslog.Logger(ctx).Warn("dispatch: a close needs a pull request whose fetched answer was not stored",
-			"issue", issue, "repo", head.Repo, "number", head.Number, "error", err)
+			append([]any{"issue", issue, "repo", head.Repo, "number", head.Number}, apirefusal.LogFields(err)...)...)
 		return false, written > 0
 	}
 	return true, true
@@ -706,7 +715,7 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 	}
 	states, err := f.storedHeadStates(ctx, held.pulls.Heads)
 	if err != nil {
-		accesslog.Logger(ctx).Warn("dispatch: read the stored states of the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: read the stored states of the pull requests a close's read-only discovery named", append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 		return false, false
 	}
 	neutral := held.pulls
@@ -732,7 +741,7 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 	stored = true
 	if len(neutral.Heads) > 0 {
 		if stored, err = f.storeFetched(ctx, neutral); err != nil {
-			accesslog.Logger(ctx).Warn("dispatch: store the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: store the pull requests a close's read-only discovery named", append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	for _, head := range eventful {
@@ -827,7 +836,7 @@ func (f *liveFacts) readMissedCI(ctx context.Context, issue string, misses []mis
 		if _, err := answerCI(ctx, f.liveCI(ctx), NoCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
 			return miss.attributed, nil
 		}, issue, miss.proved, nil); err != nil {
-			accesslog.Logger(ctx).Warn("dispatch: read the CI the close's stored view reads", "issue", issue, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: read the CI the close's stored view reads", append([]any{"issue", issue}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	return f.requestOf(ctx).ciAnswers() > before
@@ -991,7 +1000,7 @@ func (f *liveFacts) readAnsweredElsewhere(ctx context.Context, checks []displaym
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, f.server.Deps.Store.Pool, slices.Compact(shas), f.server.ResultsNow())
 	if err != nil {
-		accesslog.Logger(ctx).Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: read which result commits' pull requests a read of any process stored", apirefusal.LogFields(err)...)
 		return
 	}
 	f.answeredElsewhere = answered
@@ -1078,7 +1087,7 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 	switch {
 	case storeErr != nil:
 		accesslog.Logger(ctx).Warn("dispatch: store the pull requests GitHub named for a result's commit",
-			"repo", repo, "commit", sha, "error", storeErr)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(storeErr)...)...)
 		f.answers.Add(pulls)
 		f.unstore(repo, sha, pulls)
 		if failure != nil {
@@ -1116,7 +1125,7 @@ func (f *liveFacts) holdsUntilHeadMoves(ctx context.Context, repo string, pulls 
 	if f.eventsArrive == nil {
 		arrive, err := delivery.PullRequestEventsArrive(ctx, f.server.Deps.Store.Pool)
 		if err != nil {
-			accesslog.Logger(ctx).Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: read whether GitHub's pull request deliveries arrive", apirefusal.LogFields(err)...)
 			if ctx.Err() != nil {
 				return false
 			}
@@ -1138,7 +1147,7 @@ func (f *liveFacts) recordAnswered(ctx, recordOn context.Context, repo, sha stri
 	renamed := s.Branches.RepositoryFacts(f.branchCarry(ctx), repo).Renamed
 	if err := delivery.RecordCommitPullAnswered(recordOn, s.Deps.Store.Pool, repo, sha, notBefore, s.ResultsNow(), renamed); err != nil {
 		accesslog.Logger(ctx).Warn("dispatch: record for every process that a result commit's pull requests are stored",
-			"repo", repo, "commit", sha, "error", err)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 }
 
@@ -1172,7 +1181,7 @@ func (f *liveFacts) unattributed(ctx context.Context, repo, sha string, heads []
 			}
 		}
 		if len(unread) == 0 {
-			unread = append(unread, &delivery.UnreadCommitsError{Repo: head.Repo, Number: head.Number, Err: attributionIncomplete(head.ReadID)})
+			unread = append(unread, &delivery.UnreadCommitsError{Repo: head.Repo, Number: head.Number, Err: storedIncompleteError{stored: "attribution", earlierRead: head.ReadID}})
 		}
 		for _, failure := range unread {
 			f.unread(ctx, "the attribution of a pull request", failure.Err, "repo", strings.ToLower(failure.Repo), "number", failure.Number, "head", head.HeadSHA)
@@ -1180,13 +1189,6 @@ func (f *liveFacts) unattributed(ctx context.Context, repo, sha string, heads []
 		}
 	}
 	return errors.Join(failures...)
-}
-
-func attributionIncomplete(readID string) error {
-	if readID == "" {
-		return errAttributionIncomplete
-	}
-	return fmt.Errorf("%w: %w", errAttributionIncomplete, delivery.EarlierReadError{LogID: readID})
 }
 
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {

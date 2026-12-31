@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -87,27 +86,33 @@ type commitPullEntry struct {
 	failed  EarlierReadError
 }
 
-// EarlierReadError is the failure of a read that an earlier request made and a hold or a stored
-// row keeps. LogID is that request's log_id, empty where no request made the read, and Cause is its
-// error's text, empty where only the row of an incomplete write names the read
-// (UnattributedHead.ReadID).
-type EarlierReadError struct{ LogID, Cause string }
+// EarlierReadError is the failure of a read that an earlier request made and a hold keeps. LogID is
+// that request's log_id, empty where no request made the read, and Cause is its error.
+type EarlierReadError struct {
+	LogID string
+	Cause error
+}
 
 func (e EarlierReadError) Error() string { return "an earlier read of it failed" }
+
+func (e EarlierReadError) Unwrap() error { return e.Cause }
+
+// RefusalLogFields is the log_id of the request that made the read (apirefusal.LogFields).
+func (e EarlierReadError) RefusalLogFields() []any { return []any{"earlier_read", e.LogID} }
 
 func failedRead(ctx context.Context, err error) EarlierReadError {
 	if err == nil {
 		return EarlierReadError{}
 	}
-	return EarlierReadError{LogID: accesslog.LogID(ctx), Cause: err.Error()}
+	return EarlierReadError{LogID: accesslog.LogID(ctx), Cause: err}
 }
 
 func (e EarlierReadError) seenBy(ctx context.Context) error {
 	switch {
-	case e.Cause == "":
+	case e.Cause == nil:
 		return nil
 	case e.LogID != "" && e.LogID == accesslog.LogID(ctx):
-		return errors.New(e.Cause)
+		return e.Cause
 	}
 	return e
 }
@@ -146,7 +151,7 @@ func (c *CommitPullReads) Held(repoFull, sha string, now time.Time) CommitPullHo
 }
 
 // HeldWithFailure answers the hold as Held does, with the failure a failed hold keeps: an
-// EarlierReadError, or a plain error where ctx's own request made the read.
+// EarlierReadError, or its cause alone where ctx's own request made the read.
 func (c *CommitPullReads) HeldWithFailure(ctx context.Context, repoFull, sha string, now time.Time) (CommitPullHold, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

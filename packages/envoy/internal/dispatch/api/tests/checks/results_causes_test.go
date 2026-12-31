@@ -60,13 +60,19 @@ func loggedReadOf(t *testing.T, logged *logtest.Buffer, issue string, nth int) l
 }
 
 type wantedCause struct {
-	fields  map[string]string
-	failure string
+	fields map[string]string
+	reason string
 }
 
-func (r loggedRead) wantCause(t *testing.T, fields map[string]string, failure string) {
+const (
+	reasonServerError = "upstream_status=500"
+	reasonBadGateway  = "upstream_status=502"
+	reasonUnseen      = "github_access=the GitHub App cannot read the repository"
+)
+
+func (r loggedRead) wantCause(t *testing.T, fields map[string]string, reason string) {
 	t.Helper()
-	r.wantCauses(t, wantedCause{fields, failure})
+	r.wantCauses(t, wantedCause{fields, reason})
 }
 
 func (r loggedRead) wantCauses(t *testing.T, want ...wantedCause) {
@@ -76,10 +82,11 @@ func (r loggedRead) wantCauses(t *testing.T, want ...wantedCause) {
 	}
 	for index, cause := range want {
 		got := maps.Clone(r.causes[index])
-		if !strings.Contains(got["error"], cause.failure) {
-			t.Errorf("the cause's error is %q, want one that holds %q", got["error"], cause.failure)
+		field, value, _ := strings.Cut(cause.reason, "=")
+		if got[field] != value || got["site"] == "" {
+			t.Errorf("the cause %v does not give %s and its site", got, cause.reason)
 		}
-		for _, name := range []string{"time", "severity", "message", "log_id", "error"} {
+		for _, name := range []string{"time", "severity", "message", "log_id", "error_types", "site", field} {
 			delete(got, name)
 		}
 		if !maps.Equal(got, cause.fields) {
@@ -122,27 +129,27 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 	// Not parallel: it replaces the default logger.
 	appKey := apitest.FixtureAppPEM(t)
 	for _, row := range []struct {
-		name    string
-		rig     func(t *testing.T) *discoveryRig
-		want    map[string]string
-		failure string
+		name   string
+		rig    func(t *testing.T) *discoveryRig
+		want   map[string]string
+		reason string
 	}{
 		{"GitHub answers a commit's pull requests 502", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 			return rig
-		}, commitPullsCause(unheadedCommit), "502"},
+		}, commitPullsCause(unheadedCommit), reasonBadGateway},
 		{"GitHub does not list a pull request's commits", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			rig.namesUnattributedPull()
 			rig.github.Answer(messagesKey(parityRepo, 62), discoveryServerError)
 			return rig
-		}, attributionCause(parityRepo, unheadedCommit), "500"},
+		}, attributionCause(parityRepo, unheadedCommit), reasonServerError},
 		{"a stored head has incomplete attribution", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			rig.storeHead(t, parityRepo, 62, "", false)
 			return rig
-		}, attributionCause(parityRepo, unheadedCommit), "its stored attribution is incomplete"},
+		}, attributionCause(parityRepo, unheadedCommit), "stored_incomplete=attribution"},
 		{"the database does not answer the heads stored at a commit", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			(*api.ServerStoredHeadsReadContextForTest(rig.served)) = func(ctx context.Context, _, sha string) context.Context {
@@ -154,7 +161,7 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 				return failing
 			}
 			return rig
-		}, map[string]string{"dependency": "the stored pull request heads of a commit", "repo": parityRepo, "commit": unheadedCommit}, "context canceled"},
+		}, map[string]string{"dependency": "the stored pull request heads of a commit", "repo": parityRepo, "commit": unheadedCommit}, "sentinels=[context.Canceled]"},
 		{"the database does not answer which merges contain each other", func(t *testing.T) *discoveryRig {
 			rig := oneResultRig(t, appKey, parityAfterMergeCheck, "m1", apitest.IntegrationCommit)
 			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
@@ -162,7 +169,7 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 			apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 52, apitest.NewHeadCommit, rig.issue, "main", apitest.BaseMergeCommit)
 			alterStored(t, rig, `alter table commit_holds rename to commit_holds_unreadable`)
 			return rig
-		}, map[string]string{"dependency": "which merges of a repository contain each other", "repo": parityRepo}, "commit_holds"},
+		}, map[string]string{"dependency": "which merges of a repository contain each other", "repo": parityRepo}, "pg_code=42P01"},
 		{"GitHub does not answer a merged pull request stored without its merge time", func(t *testing.T) *discoveryRig {
 			rig := newDiscoveryRig(t, appKey, "CSE")
 			rig.Upload(t, parityBeforeMergeCheck)
@@ -172,17 +179,17 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 			alterStored(t, rig, `update pull_request_heads set merged_at = null, attribution_rule = $1 where number = 51`, delivery.AttributionRuleVersion-1)
 			rig.github.Answer(parityPull+" of "+parityRepo, discoveryBadGateway)
 			return rig
-		}, map[string]string{"dependency": "a merged pull request", "repo": parityRepo, "number": "51"}, "502"},
+		}, map[string]string{"dependency": "a merged pull request", "repo": parityRepo, "number": "51"}, reasonBadGateway},
 		{"GitHub does not answer the repository's default branch", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			rig.github.Answer(parityRepository+" of "+parityRepo, discoveryServerError)
 			return rig
-		}, map[string]string{"dependency": "the default branch of a repository", "repo": parityRepo}, "500"},
+		}, map[string]string{"dependency": "the default branch of a repository", "repo": parityRepo}, reasonServerError},
 		{"GitHub does not compare a commit with the branch", func(t *testing.T) *discoveryRig {
 			rig := oneResultRig(t, appKey, apitest.ParityDefaultBranchCheck, "d1", apitest.MergeCommit)
 			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusBadGateway, "" })
 			return rig
-		}, map[string]string{"dependency": "whether a commit is on a branch", "repo": parityRepo, "branch": "main", "commit": apitest.MergeCommit}, "502"},
+		}, map[string]string{"dependency": "whether a commit is on a branch", "repo": parityRepo, "branch": "main", "commit": apitest.MergeCommit}, reasonBadGateway},
 		{"GitHub does not answer whether a commit holds the merge", func(t *testing.T) *discoveryRig {
 			rig := oneResultRig(t, appKey, parityAfterMergeCheck, "m1", apitest.IntegrationCommit)
 			apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)
@@ -193,7 +200,7 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 				return http.StatusBadGateway, ""
 			})
 			return rig
-		}, map[string]string{"dependency": "whether a commit holds a merge", "repo": parityRepo, "commit": apitest.IntegrationCommit, "merge": apitest.MergeCommit}, "502"},
+		}, map[string]string{"dependency": "whether a commit holds a merge", "repo": parityRepo, "commit": apitest.IntegrationCommit, "merge": apitest.MergeCommit}, reasonBadGateway},
 	} {
 		for _, caller := range discoveryCallers {
 			t.Run(row.name+", read by "+caller.who, func(t *testing.T) {
@@ -203,20 +210,20 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 				if summary := rig.summary(read); !strings.Contains(summary, model.PassStandsUnknown) {
 					t.Fatalf("the read answered %s, want an answer that is not known", summary)
 				}
-				loggedReadOf(t, logged, rig.issue, 0).wantCause(t, row.want, row.failure)
+				loggedReadOf(t, logged, rig.issue, 0).wantCause(t, row.want, row.reason)
 			})
 		}
 	}
 
 	for _, row := range []struct {
-		name, dependency, failure string
-		serve                     func(t *testing.T) (http.Handler, *store.Store)
+		name, dependency, reason string
+		serve                    func(t *testing.T) (http.Handler, *store.Store)
 	}{
-		{"GitHub does not list a commit's check runs", "the check runs of a commit", "422", func(t *testing.T) (http.Handler, *store.Store) {
+		{"GitHub does not list a commit's check runs", "the check runs of a commit", "upstream_status=422", func(t *testing.T) (http.Handler, *store.Store) {
 			handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{parityRepo: true}, newLegacyEachHeadGitHub())
 			return handler, database
 		}},
-		{"the database does not answer the CI record", "Dispatch's CI record of a commit", "the database did not answer", func(t *testing.T) (http.Handler, *store.Store) {
+		{"the database does not answer the CI record", "Dispatch's CI record of a commit", "error_types=[*errors.errorString]", func(t *testing.T) (http.Handler, *store.Store) {
 			options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			options.CiEvidence = apitest.FailingCIEvidence{}
@@ -234,7 +241,7 @@ func TestAResultsReadLogsWhatItCouldNotLearn(t *testing.T) {
 				t.Fatalf("c1 reads ci_unread %q, want true", unread)
 			}
 			loggedReadOf(t, logged, issue, 0).wantCause(t,
-				map[string]string{"dependency": row.dependency, "repo": parityRepo, "commit": apitest.HeadCommit}, row.failure)
+				map[string]string{"dependency": row.dependency, "repo": parityRepo, "commit": apitest.HeadCommit}, row.reason)
 		})
 	}
 }
@@ -249,47 +256,46 @@ func TestAForkAndItsParentAtOneNumberAreTwoCauses(t *testing.T) {
 	logged := captureProductionLog(t)
 	rig.Read(t, discoveryWriter, "the read whose commit heads neither pull request")
 	loggedReadOf(t, logged, rig.issue, 0).wantCauses(t,
-		wantedCause{attributionCause(parityRepo, pastHeadCommit), "500"},
-		wantedCause{attributionCause(apitest.ParityParentRepo, pastHeadCommit), "403"})
+		wantedCause{attributionCause(parityRepo, pastHeadCommit), reasonServerError},
+		wantedCause{attributionCause(apitest.ParityParentRepo, pastHeadCommit), reasonUnseen})
 }
 
 func TestAResultsReadNamesTheEarlierFailedReadItAnswersFrom(t *testing.T) {
 	// Not parallel: it replaces the default logger.
 	appKey := apitest.FixtureAppPEM(t)
 	for _, row := range []struct {
-		name string
-		rig  func(t *testing.T) *discoveryRig
-		want map[string]string
-		kept string
+		name   string
+		rig    func(t *testing.T) *discoveryRig
+		want   map[string]string
+		reason string
 	}{
 		{"a commit's pull requests, which GitHub answered 502", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 			return rig
-		}, commitPullsCause(unheadedCommit), ""},
+		}, commitPullsCause(unheadedCommit), reasonBadGateway},
 		{"a commit's pull requests, one of them attributed without its commits", func(t *testing.T) *discoveryRig {
 			rig := unheadedRig(t, appKey)
 			rig.namesPullPast()
 			rig.github.Answer(messagesKey(parityRepo, 62), discoveryServerError)
 			return rig
-		}, commitPullsCause(unheadedCommit), "read the commit messages of " + parityRepo + "#62: "},
+		}, commitPullsCause(unheadedCommit), reasonServerError},
 		{"the default branch of a repository the App cannot see", func(t *testing.T) *discoveryRig {
 			rig := oneResultRig(t, appKey, apitest.ParityDefaultBranchCheck, "d1", apitest.MergeCommit)
 			rig.github.Answer(parityRepository+" of "+parityRepo, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
 			return rig
-		}, map[string]string{"dependency": "the default branch of a repository", "repo": parityRepo}, ""},
+		}, map[string]string{"dependency": "the default branch of a repository", "repo": parityRepo}, reasonUnseen},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := row.rig(t)
 			logged := captureProductionLog(t)
 			rig.Read(t, discoveryWriter, "the read that fails")
-			failed := loggedReadOf(t, logged, rig.issue, 0)
 			want := maps.Clone(row.want)
-			want["earlier_read"], want["earlier_error"] = failed.logID, row.kept+failed.causes[0]["error"]
+			want["earlier_read"] = loggedReadOf(t, logged, rig.issue, 0).logID
 			rig.clock.advance(time.Minute)
 			for index, caller := range discoveryCallers {
 				rig.Read(t, caller, "a read that answers from the failed one")
-				loggedReadOf(t, logged, rig.issue, index+1).wantCause(t, want, "an earlier read of it failed")
+				loggedReadOf(t, logged, rig.issue, index+1).wantCause(t, want, row.reason)
 			}
 		})
 	}
@@ -310,7 +316,7 @@ func TestAResultsReadNamesTheReadThatLeftAStoredHeadIncomplete(t *testing.T) {
 	want := attributionCause(parityRepo, pastHeadCommit)
 	want["earlier_read"] = loggedReadOf(t, logged, rig.issue, 0).logID
 	other.Read(t, discoveryWriter, "the read at the stored head")
-	loggedReadOf(t, logged, other.issue, 0).wantCause(t, want, "its stored attribution is incomplete")
+	loggedReadOf(t, logged, other.issue, 0).wantCause(t, want, "stored_incomplete=attribution")
 }
 
 func TestOverlappingResultsReadsEachLogTheirOwnCause(t *testing.T) {
@@ -321,13 +327,13 @@ func TestOverlappingResultsReadsEachLogTheirOwnCause(t *testing.T) {
 	other.issue = testserver.IssueInRepository(t, rig.stack.rig.Handler, "CSP", parityRepo, "Work at another commit").Key
 	other.Upload(t, parityBeforeMergeCheck)
 	reads := []struct {
-		rig     *discoveryRig
-		commit  string
-		answer  discoveryAnswer
-		failure string
+		rig    *discoveryRig
+		commit string
+		answer discoveryAnswer
+		reason string
 	}{
-		{rig, unheadedCommit, discoveryServerError, "500"},
-		{&other, secondUnheadedCommit, discoveryRefused, "cannot read the repository"},
+		{rig, unheadedCommit, discoveryServerError, reasonServerError},
+		{&other, secondUnheadedCommit, discoveryRefused, reasonUnseen},
 	}
 	for _, read := range reads {
 		read.rig.Record(t, "the pass at "+read.commit, "k1", "pass", read.commit)
@@ -349,9 +355,9 @@ func TestOverlappingResultsReadsEachLogTheirOwnCause(t *testing.T) {
 	for _, read := range reads {
 		failed := loggedReadOf(t, logged, read.rig.issue, 0)
 		want := commitPullsCause(read.commit)
-		failed.wantCause(t, want, read.failure)
+		failed.wantCause(t, want, read.reason)
 		read.rig.Read(t, discoveryWriter, "the issue's next read")
-		want["earlier_read"], want["earlier_error"] = failed.logID, failed.causes[0]["error"]
-		loggedReadOf(t, logged, read.rig.issue, 1).wantCause(t, want, "an earlier read of it failed")
+		want["earlier_read"] = failed.logID
+		loggedReadOf(t, logged, read.rig.issue, 1).wantCause(t, want, read.reason)
 	}
 }

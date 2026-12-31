@@ -56,9 +56,16 @@ To trace a result read that used a secrets broker token, join its access line by
 Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 
 When a results read answers that something is not known because a read it needs failed, it logs one `dispatch: a results read could not learn a fact its answer rests on` line for each fact it could not learn, with the `log_id` of its access line.
-On that line `dependency` and the fields after it, such as `repo`, `commit`, `branch`, `number` or `issue`, name the fact, and `error` says why.
-Where the answer relied on a failure that an earlier read left, `earlier_read` is that request's `log_id`, empty where no request made the read, and `earlier_error` is its error.
-The line has no `earlier_error` where the earlier read stored a pull request without its commit messages and only that row names the read.
+On that line `dependency` and the fields after it, such as `repo`, `commit`, `branch`, `number` or `issue`, name the fact.
+The other fields say why and hold no text of the error, which can carry what GitHub or the database wrote:
+
+- `error_types` lists the types of the errors, `sentinels` names a cancellation or a deadline, and `site` is the place in the source.
+- `upstream_status` is the status GitHub answered, and the `rate_limit_` fields describe a rate limit.
+- `github_access` says in Dispatch's own words why its GitHub App cannot read the repository.
+- `pg_code` is the code of the database's error.
+- `stored_incomplete` names what Dispatch's own stored row of the pull request lacks: its `attribution` or its `merge`.
+
+Where the answer relied on a failure that an earlier read left, `earlier_read` is that request's `log_id`, empty where no request made the read, and the other fields describe that failure.
 To find the earlier request's access line and its own line for the failure, search for the value of `earlier_read` as `log_id`.
 
 ## Access writer

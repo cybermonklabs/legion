@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -486,7 +487,7 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 			flushErr = request.flushWholeReads(ctx, pool)
 		}
 		if flushErr != nil {
-			s.Log().Warn("dispatch: store the whole-read requests of a close whose pre-run failed", "issue", key, "error", flushErr)
+			s.Log().Warn("dispatch: store the whole-read requests of a close whose pre-run failed", append([]any{"issue", key}, apirefusal.LogFields(flushErr)...)...)
 		}
 		return nil, err
 	}
