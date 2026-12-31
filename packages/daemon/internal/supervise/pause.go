@@ -82,12 +82,12 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 			return fmt.Errorf("take back the task of %s before the pause's end of its session: %w", m.claim.Token, err)
 		}
 	}
-	priorPause, priorStopped := m.pauseOwed, m.pauseOwedProcess
+	restorePauseOwed := m.savePauseOwed()
 	owed := m.owePauseLaunch(ctx, pause)
 	if _, holds := m.pauseHolds(); !holds {
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
-		m.pauseOwed, m.pauseOwedProcess = priorPause, priorStopped
+		restorePauseOwed()
 		return m.letOutHeldLaunch(ctx)
 	}
 	if errors.Is(owed, ErrPauseEnded) {
@@ -101,7 +101,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		return owed
 	}
 	m.askEnd(daemonAsked("pause", "the project is paused, and its gate held the claim's launch"))
-	if err := m.endNow(ctx, daemonEnd, false); err != nil {
+	if err := m.endNow(ctx, daemonEnd, false, restorePauseOwed); err != nil {
 		if m.wake == waiting {
 			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 		}
@@ -122,9 +122,18 @@ func (m *Machine) owePauseLaunch(ctx context.Context, pause int64) error {
 		}
 	}
 	live := m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() && !m.processGone
-	m.pauseOwedProcess = live || m.pauseOwedProcess && m.pauseOwed == pause
-	m.pauseOwed = pause
+	m.setPauseOwed(pause, live)
 	return nil
+}
+
+func (m *Machine) setPauseOwed(pause int64, stopped bool) {
+	m.pauseOwedProcess = stopped || m.pauseOwedProcess && m.pauseOwed == pause
+	m.pauseOwed = pause
+}
+
+func (m *Machine) savePauseOwed() func() {
+	pause, stopped := m.pauseOwed, m.pauseOwedProcess
+	return func() { m.pauseOwed, m.pauseOwedProcess = pause, stopped }
 }
 
 func (m *Machine) owesNoPauseLaunch() { m.pauseOwed, m.pauseOwedProcess = 0, false }

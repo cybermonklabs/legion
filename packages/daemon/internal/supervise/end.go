@@ -69,7 +69,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx, kind, release)
+			return m.endNow(ctx, kind, release, nil)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -77,7 +77,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
-		priorPause, priorStopped := m.pauseOwed, m.pauseOwedProcess
+		restorePauseOwed := m.savePauseOwed()
 		if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
 			return err
 		}
@@ -86,7 +86,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		err := m.endOverADeadProcess(ctx, kind)
 		if err != nil && m.claim.State == StateWorking {
-			m.pauseOwed, m.pauseOwedProcess = priorPause, priorStopped
+			restorePauseOwed()
 		}
 		return err
 	}
@@ -95,10 +95,11 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
+	restorePauseOwed := m.savePauseOwed()
 	if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
 		return m.cutShortEndFailed(request, cutShort, err)
 	}
-	if err := m.endNow(ctx, kind, release); err != nil {
+	if err := m.endNow(ctx, kind, release, restorePauseOwed); err != nil {
 		return m.cutShortEndFailed(request, cutShort, err)
 	}
 	return nil
@@ -162,7 +163,7 @@ func (m *Machine) oweLaunchAfterTheResume(pause int64) {
 			"pause", pause)
 		return
 	}
-	m.pauseOwed = pause
+	m.setPauseOwed(pause, false)
 	m.log.Info("supervise: the pause ended while its end cut the claim's start short, so the pause owes that start its launch",
 		"pause", pause)
 }
@@ -207,12 +208,14 @@ func (m *Machine) releaseCutTheStart() bool {
 	return m.cutStartAttempt != "" && m.cutStartAttempt == m.startAttempt
 }
 
-func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
+func (m *Machine) endNow(ctx context.Context, kind endKind, release bool, restorePauseOwed func()) error {
 	if m.claim.Locator == nil {
 		return m.ended(ctx, kind, stopOwed)
 	}
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
-		m.owesNoPauseLaunch()
+		if restorePauseOwed != nil {
+			restorePauseOwed()
+		}
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
 	return m.ended(ctx, kind, stopMade)
@@ -483,7 +486,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case m.claim.State != StateQueued:
 		m.keepWakePlace()
-		if err := m.endNow(ctx, daemonEnd, false); err != nil {
+		if err := m.endNow(ctx, daemonEnd, false, nil); err != nil {
 			return err
 		}
 	}
