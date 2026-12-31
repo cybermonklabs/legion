@@ -29,6 +29,9 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 	summaries := make([]dispatch.IssueSummary, len(keys))
 	for i, key := range keys {
 		seedWaiting(t, pool, key, string(rune('A'+i)))
+		current := issue(t, pool, key)
+		current.LastDispatchSeq = 3
+		putIssue(t, pool, current)
 		summaries[i] = dispatch.IssueSummary{Key: key, Status: "todo", LastSeq: 3, BlockedBy: []string{blocker}}
 	}
 	seedNoRankRoute(t, pool)
@@ -76,8 +79,8 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 			blocked: waitsOnBlocker(named),
 		},
 		{
-			name:    "an older answer arrives late",
-			answers: map[string]answer{named: {revision: 2}, hidden: {revision: 2, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
+			name:    "an older answer that admits arrives after the current refusal",
+			answers: map[string]answer{named: {revision: 2, eligible: true}, hidden: {revision: 2, eligible: true, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
 			slots:   []string{free},
 			waiting: []string{named, hidden},
 			blocked: waitsOnBlocker(named),
