@@ -514,8 +514,7 @@ const ROWS: readonly WriteRow[] = [
         {
           limit: 50,
           offset: 0,
-          person: "alice",
-          rows: [
+          items: [
             {
               created_at: "2026-11-19T00:00:00Z",
               href: `/issues/CORE-1/comments/${POST}`,
@@ -538,7 +537,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0)],
+    copies: (answer) => [marksAt(answer, "pages", 0, "items", 0)],
     family: "people",
     key: ["people", "alice", "nodes"],
     kind: "comment",
@@ -636,7 +635,7 @@ const ROWS: readonly WriteRow[] = [
   },
   {
     answer: {
-      results: [
+      items: [
         {
           href: `/issues/CORE-1/comments/${POST}`,
           id: POST,
@@ -647,7 +646,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "results", 0)],
+    copies: (answer) => [marksAt(answer, "items", 0)],
     family: "search",
     key: ["search", "deploy", {}],
     kind: "comment",

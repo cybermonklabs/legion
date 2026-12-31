@@ -27,7 +27,6 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const dialog of document.querySelectorAll("dialog")) dialog.remove();
-  // A press on a link moves the test window, and a read goes to the origin the window is at.
   testWindow.happyDOM.setURL(pageBefore);
 });
 

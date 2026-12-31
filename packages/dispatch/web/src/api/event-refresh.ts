@@ -49,6 +49,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
+  ShownArtifact,
 } from "./types";
 import { isViewer } from "./write-events";
 
@@ -1964,6 +1965,35 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     default:
       return [];
   }
+}
+
+/** What a new version of `document` refreshes, for a page that learns of it without its event. */
+export function newVersionTargets(
+  document: ShownArtifact,
+  signedInLogin?: string
+): RefreshTarget[] {
+  const version = {
+    authors: [],
+    created_at: document.created_at,
+    named: false,
+    number: 0,
+    summary: null,
+  };
+  return eventRefreshTargets(
+    {
+      actor: document.created_by,
+      artifact_id: document.id,
+      created_at: document.created_at,
+      id: 0,
+      issue_key: document.issue_key,
+      notify: false,
+      payload: { artifact_id: document.id, name: document.name, version },
+      project: document.project,
+      seq: 0,
+      type: "artifact.version",
+    },
+    signedInLogin
+  );
 }
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {

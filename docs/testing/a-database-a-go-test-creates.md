@@ -40,7 +40,8 @@ Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once,
 The store's `migratedStore` takes a clone of that migrated schema.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
 For a historical fixture, `migrateThrough` passes the whole migration prefix to the runner, so it reads recorded versions once and still runs each missing migration in its own transaction.
-`bazel test //packages/daemon/internal/store:all` runs all Store shards and their partition check; `:store_test` runs only the first shard.
+`bazel test //packages/daemon/internal/store:all` runs all Store shards.
+`:store_test` runs the first shard.
 `testdb` imports no package of the module except `internal/testwait`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
@@ -183,6 +184,8 @@ A package whose tests each need the same rows names a `storetest.Filled`, a key 
 Under `storetest.Main`, the first test that asks for a template of the binary's own makes it.
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
+`cmd/dispatch`'s `TestMain` makes only the `Filled` templates whose tests the whole `-test.run` and `-test.skip` patterns select (`selectedTemplates`), so a target that selects its tests by name pays for no corpus that another target's tests open.
+A shard of `dispatch_test` names only the tests that it skips, so each shard makes the template of every other test, whichever shard runs it.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.

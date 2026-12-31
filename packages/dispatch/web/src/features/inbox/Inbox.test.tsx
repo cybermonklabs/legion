@@ -51,6 +51,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -172,6 +173,8 @@ import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -859,7 +862,6 @@ test.each([1024, 1279])(
     const hidden = (control: HTMLElement) =>
       control.querySelector<HTMLElement>("[aria-hidden='true']");
     const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
-    const tick = () => doneItem().querySelector('svg[data-icon="check"]')?.parentElement;
     try {
       const waiting = await screen.findByRole("button", { name: "Blocked on you" });
       expect(waiting.textContent).toBe("You");
@@ -878,11 +880,11 @@ test.each([1024, 1279])(
       if (more === undefined) throw new Error("the bar drew no More");
       await user.click(more);
       expect(doneItem()).toHaveAttribute("aria-checked", "false");
-      expect(tick()).toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeNull();
 
       await user.click(doneItem());
       await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
-      expect(tick()).not.toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeVisible();
     } finally {
       unmount();
       listMyReplies.mockRestore();
@@ -13915,6 +13917,7 @@ describe("the approval mark", () => {
           <MarginProvider>
             <IssueHeader
               documentArtifact={spec}
+              documentPageVersion={undefined}
               isClosed={false}
               issue={issue}
               priorityWrite={idlePriorityWrite}

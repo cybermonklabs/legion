@@ -29,7 +29,8 @@ import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
+import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -400,7 +401,6 @@ function ApprovalBody({
   const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
-  // Starts beside the picked document's own reads, so its version list is whole when it is drawn.
   useQuery({ ...artifactVersionsQuery(pickedId), enabled: settled });
   const versionUnread =
     pickedVersionQuery.isLoadingError ||

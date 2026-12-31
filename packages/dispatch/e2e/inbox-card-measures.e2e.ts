@@ -1845,6 +1845,11 @@ async function expectStill(
 }
 
 const DOCUMENT_TEXT = /^\/api\/v1\/artifacts\/[^/]+\/text$/u;
+const DOCUMENT = /^\/api\/v2\/artifacts\/[^/]+$/u;
+
+function readsWording({ pathname, searchParams }: URL): boolean {
+  return DOCUMENT.test(pathname) && searchParams.getAll("include").join(",") === "text,blocks";
+}
 
 async function holdBlockWording(page: Page): Promise<WordingHold> {
   let gate = Promise.withResolvers<void>();
@@ -1852,19 +1857,13 @@ async function holdBlockWording(page: Page): Promise<WordingHold> {
   let held = 0;
   let textLanded = 0;
   page.on("requestfinished", (request) => {
-    const url = new URL(request.url());
-    if (DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") !== "true") {
-      textLanded += 1;
-    }
+    if (DOCUMENT_TEXT.test(new URL(request.url()).pathname)) textLanded += 1;
   });
-  await page.route(
-    (url) => DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") === "true",
-    async (route) => {
-      held += 1;
-      await gate.promise;
-      await route.continue().catch(() => undefined);
-    }
-  );
+  await page.route(readsWording, async (route) => {
+    held += 1;
+    await gate.promise;
+    await route.continue().catch(() => undefined);
+  });
   return {
     held: () => held,
     hold: () => {

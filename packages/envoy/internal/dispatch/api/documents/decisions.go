@@ -5,10 +5,31 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type keepDecisionInput struct {
 	TextSHA256 string `json:"text_sha256" required:"true"`
+}
+
+func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+		return
+	}
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	s.KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
+		document, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+		if err != nil {
+			return model.Artifact{}, displaymodel.Decision{}, false, err
+		}
+		decision, onNode, err := s.KeptDecision(r.Context(), actor, document, r.PathValue("block_id"))
+		return document, decision, onNode, err
+	})
 }
 
 func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
@@ -26,13 +47,20 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.keepDecisionFrom(w, r, actor, input)
+		})
+		return
+	}
+	s.keepDecisionFrom(w, r, actor, input)
+}
+
+func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
 	document, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if document.IssueKey != nil {
-		core.SuccessorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
 	decision, onNode, err := s.KeptDecision(r.Context(), actor, document, blockID)
@@ -45,7 +73,7 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
+	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

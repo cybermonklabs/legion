@@ -446,6 +446,12 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	}
 }
 
+// A child the daemon recorded closed releases its started parent, and a person's backlog keeps that
+// child closed (workflow keepClosed; the issue worker takes no stop of an issue closed here), so the
+// parent runs on. A mirror row at todo that the record has not applied takes the child back into its
+// work and holds the parent again (record.ClosedMemberTodo). A todo whose move nothing proves
+// restarts nothing. A person's backlog and todo, the todo delivered with the issue worker's custody
+// write ahead of the workflow as the daemon delivers it, reopen the child at its next generation.
 func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -499,40 +505,56 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
 	}
 	parentStarts := startsOf(t, pool, spParent)
-	assertNoStartWhileStopped := func() {
+	assertParentRunsOn := func(why string) {
 		t.Helper()
 		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
-			t.Fatalf("the parent without an authorized child reopen = phase %s, held start %+v; want implementing with no held start",
-				got.Phase, got.ChildrenWait)
+			t.Fatalf("the parent %s = phase %s, held start %+v; want implementing with no held start", why, got.Phase, got.ChildrenWait)
 		}
 		if got := startsOf(t, pool, spParent); !reflect.DeepEqual(got, parentStarts) {
-			t.Fatalf("the parent's starts changed without an authorized child reopen: got %+v, want %+v", got, parentStarts)
+			t.Fatalf("the parent's starts changed %s: got %+v, want %+v", why, got, parentStarts)
+		}
+	}
+	assertChildNotRestarted := func(why string) {
+		t.Helper()
+		if got := issue(t, pool, spChild); got.Phase != phase.Done || got.Generation != closed.Generation || got.StoppedBy != "" {
+			t.Fatalf("the closed child %s = phase %s at generation %d, stopped by %q; want it kept at done at generation %d with no stop",
+				why, got.Phase, got.Generation, got.StoppedBy, closed.Generation)
 		}
 		if got := startsOf(t, pool, spChild); len(got) != 0 {
-			t.Fatalf("the stopped child's starts without its authorized todo = %+v, want none", got)
+			t.Fatalf("the closed child's starts %s = %+v, want none", why, got)
 		}
 	}
 
 	applyMirrored(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person",
 		StatusChanged: true}, admission.engine)
+	assertChildNotRestarted("after a person's backlog")
+	if got := issue(t, pool, spChild); got.Status != record.DoneStatus || got.DispatchStatus != "backlog" {
+		t.Fatalf("the closed child after a person's backlog = status %s, Dispatch's %s; want it kept closed with Dispatch's backlog recorded",
+			got.Status, got.DispatchStatus)
+	}
+	spPass(t, pool, admission)
+	assertParentRunsOn("while Dispatch shows its closed child at backlog")
 
 	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
-
-	assertNoStartWhileStopped()
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing ||
+		got.ChildrenWait.Task != heldTask || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Fatalf("the parent after the mirror showed its closed child at todo = phase %s, held start %+v; want awaiting_children holding implementing's task for %s (todo)",
+			got.Phase, got.ChildrenWait, spChild)
+	}
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
-	if got := issue(t, pool, spChild); got.StoppedBy != spChild || got.Phase != phase.Done || got.Generation != closed.Generation {
-		t.Fatalf("the child after an unattributed todo = phase %s at generation %d, stopped by %q; want the stopped generation kept",
-			got.Phase, got.Generation, got.StoppedBy)
-	}
-	assertNoStartWhileStopped()
+	assertChildNotRestarted("after a todo whose move nothing proves")
 	applyMirrored(t, pool, admission, "child-backlog-again", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 5, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
-	applyMirrored(t, pool, admission, "child-person-todo", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
+	personTodo := intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "child-person-todo", personTodo,
+		issueWorkerCustody{}, blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
+		t.Fatalf("ApplyFact child-person-todo: %v", err)
+	}
 
 	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
 		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {
