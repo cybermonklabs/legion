@@ -112,7 +112,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   What a start says to such a process that its task and its catch-up do not say goes as one message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it names only that start.
   Its text is written once, when that session is ready to take it, in one transaction with the marks of the news in it: the start's own words if they still hold, and the news of the approved design that the agent is owed at that moment.
-  A try that failed sends the stored text again under the same key, and what the agent is owed after the write goes as a message of its own; the next message of an agent is written only after the one before it has ended.
+  A try that failed sends the stored text again under the same key, and what the agent is owed after the write goes as a message of its own; the next such message of an agent is written only after the one before it has ended. A message that a daemon before this rule stored has its text already and goes without that order.
   News alone starts no such agent that a person stopped or whose launches ran out: it waits as a message for the agent's next session.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.

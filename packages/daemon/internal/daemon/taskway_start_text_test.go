@@ -916,8 +916,8 @@ func TestAStartByCommandWritesNoNewsItself(t *testing.T) {
 	r := newArchitectAtRest(t)
 	start := record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect, Generation: r.root.Generation, News: true}
 	news, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, r.architect(), true, r.token)
-	if err != nil || finished || !news.says || news.task != "" || news.news != nil {
-		t.Fatalf("a start of news by command has %+v, finished %t (%v); want that there is news, and no text of it", news, finished, err)
+	if err != nil || finished || news.task != "" || news.news != nil {
+		t.Fatalf("a start of news by command has %+v, finished %t (%v); want it to go on, with no text of the news", news, finished, err)
 	}
 	start.News, start.Entry, start.Task = false, 1, "Start the tree."
 	for _, byCommand := range []bool{false, true} {
@@ -929,32 +929,53 @@ func TestAStartByCommandWritesNoNewsItself(t *testing.T) {
 	}
 }
 
-func TestNewsThatCannotBeToldYetStartsNobody(t *testing.T) {
+func TestAStartOfNewsHearsAnApprovalUntilItsAgentIsReady(t *testing.T) {
 	t.Parallel()
 	r := newArchitectAtRest(t)
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
-			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true})
-	})
+	r.replaceTheDesign(4)
 	id := r.architectStart(record.SuperviseRequest{News: true})
-	r.run(id)
-	wantRowDone(t, r.pool, id)
-	if state := r.architect().Claim().State; !supervise.RunsNothingState(state) {
-		t.Fatalf("a start for a version whose changes nobody has read made the agent %s, want it at rest", state)
+	r.runner.failFinish = func(record.OutboxRow) error {
+		r.runner.failFinish = nil
+		r.replaceTheDesign(6)
+		r.gateMoves()
+		r.runAll(record.OutboxKindDesignChanges)
+		return nil
 	}
-	r.replaceTheDesign(6)
-	r.gateMoves()
-	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	r.run(id)
 	r.answerAs("ses-implementer")
-	r.runAll(record.OutboxKindAgentMessage)
+	for range 2 {
+		r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	}
 	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
+	if left := r.rowsOf(record.OutboxKindAgentMessage); r.toldVersion() != 6 || len(left) != 0 {
+		t.Fatalf("the architect was told of version %d and the messages %v wait, want version 6 and none", r.toldVersion(), left)
+	}
+}
+
+func TestTheNewsOfARunningAgentWaitsInOneMessageAfterItsRoleLeftTheSetting(t *testing.T) {
+	t.Parallel()
+	r, first := newArchitectWithNews(t)
+	r.settingEnds.Store(1)
+	for version := 6; version <= 8; version++ {
+		r.replaceTheDesign(version)
+		r.gateMoves()
+		r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+		if waiting := r.rowsOf(record.OutboxKindAgentMessage); !slices.Equal(waiting, []int64{first}) {
+			t.Fatalf("after version %d was approved the messages %v wait for an agent that still runs by command, want %d alone", version, waiting, first)
+		}
+	}
+	r.run(first)
+	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
+	if told := r.toldVersion(); told != 8 {
+		t.Fatalf("the architect was told of version %d, want 8", told)
+	}
 }
 
 func TestAStartOfNewsWhoseAgentTurnsToTypedWordsRunsAgain(t *testing.T) {
 	t.Parallel()
 	r := newArchitectAtRest(t)
 	id := r.architectStart(record.SuperviseRequest{News: true})
-	r.typedAfter.Store(2)
+	r.settingEnds.Store(2)
 	r.run(id)
 	if _, kept, held := rowUnder(t, r.pool, id); !held || !strings.Contains(kept, "no longer gets its tasks by command") || r.architect().Claim().Pending != nil {
 		t.Fatalf("the start is held=%t (%q) and gave the task %+v, want it kept and nothing given", held, kept, r.architect().Claim().Pending)
@@ -1284,9 +1305,14 @@ func TestTheTextOfAStartIsWrittenWhenItsAgentIsReadyAndNeverAgain(t *testing.T) 
 	w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
 	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token),
 		Task: retroTaskLine(closed) + " The plan's text: first."})
+	reads := 0
 	now := func(text, directory string) {
-		w.planText = func(task string) string { return strings.Replace(task, "text: first.", "text: "+text+".", 1) }
+		w.planText = func(task string) string {
+			reads++
+			return strings.Replace(task, "text: first.", "text: "+text+".", 1)
+		}
 		w.workspace = func(task string) string {
+			reads++
 			return strings.Replace(task, "Working copy: branch ", "Working copy: directory "+directory+", branch ", 1)
 		}
 	}
@@ -1298,6 +1324,9 @@ func TestTheTextOfAStartIsWrittenWhenItsAgentIsReadyAndNeverAgain(t *testing.T) 
 	wantRowDone(t, w.pool, id)
 	if keys := w.told.tries; len(keys) != 2 || keys[0] != keys[1] {
 		t.Fatalf("the two tries of one text have the keys %v, want one", keys)
+	}
+	if reads != 2 {
+		t.Fatalf("the plan's text and the working copy were read %d times for two tries of one text, want each once", reads)
 	}
 }
 

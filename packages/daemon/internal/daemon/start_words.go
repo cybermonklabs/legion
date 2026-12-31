@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -59,10 +60,12 @@ func startTask(row int64, token claim.Token, payload record.SuperviseRequest) su
 }
 
 // startWords is what a start by command says itself, beside the news: nothing where the agent's task or its catch-up
-// says it. It also says why its words no longer hold, or "".
-func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine) (d supervise.Delivery, why string, err error) {
+// says it. It also says why its words no longer hold, or "". Of words that are written already it says only that.
+func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (d supervise.Delivery, why string, err error) {
 	payload, task := of.Request, startTask(row, of.Agent, of.Request)
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if written != "" {
+		task.Task = written
+	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
 		switch {
 		case payload.Awaiting != nil:
 			task.Task, err = workflow.ResumeAwaitedRootTask(ctx, tx, r.records, payload.Tree, *payload.Awaiting, r.gatedSteps)
@@ -81,7 +84,7 @@ func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, m
 	if task.Task == "" {
 		return d, "", nil
 	}
-	if d, why, err = machine.DeliveryHolds(ctx, task); errors.Is(err, supervise.ErrMachineBusy) {
+	if d, why, err = machine.DeliveryHolds(ctx, task, written == ""); errors.Is(err, supervise.ErrMachineBusy) {
 		err = wait.Errorf("the words of a start wait for the machine of %s: %w", of.Agent, err)
 	}
 	return d, why, err
@@ -119,7 +122,15 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 // takesTasksByCommand answers from the record, because the look at the news holds the tree lock and may take no machine's.
 func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
 	held := agent.Run.Claim
-	return held != nil && r.claimByCommand(supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending})
+	if held == nil {
+		return false
+	}
+	c := supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending}
+	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) {
+		// A process that still runs keeps its way when its role leaves the setting.
+		c.Locator = &runtime.Locator{}
+	}
+	return r.claimByCommand(c)
 }
 
 func (r *outbox) claimByCommand(c supervise.Claim) bool {
@@ -142,10 +153,13 @@ func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Tok
 // words while they hold, and the news its agent is owed at that moment, together with the marks that the agent was
 // told of it. Every later try has the same text, unless it holds words of the start alone that hold no more.
 func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (string, error) {
-	if row.FirstPublish != nil && row.FirstPublish.Payload != noNews {
-		return row.FirstPublish.Message, nil
+	said := ""
+	if first := row.FirstPublish; first != nil {
+		if said = first.Message; said == "" || first.Payload != noNews {
+			return said, nil
+		}
 	}
-	d, why, err := r.startWords(ctx, row.ID, of, machine)
+	d, why, err := r.startWords(ctx, row.ID, of, machine, said)
 	if err != nil {
 		return "", err
 	}
@@ -155,11 +169,11 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		r.log.Info("the words of a start no longer hold", "row", row.ID, "claim", of.Agent, "why", why)
 		payload.News, payload.RoundNamed = true, false
 	}
-	if row.FirstPublish != nil {
+	if said != "" {
 		if why != "" {
 			return "", nil
 		}
-		return row.FirstPublish.Message, nil
+		return said, nil
 	}
 	var written record.FirstPublish
 	if err := store.TransactScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -249,7 +263,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	if over[token] || supervise.ClaimOver(&held) {
 		ended := true
 		if of != nil && afterCloseStart(of.Request) {
-			_, why, err := r.startWords(ctx, row.ID, *of, machine)
+			_, why, err := r.startWords(ctx, row.ID, *of, machine, of.Request.Task)
 			if err != nil {
 				return err
 			}

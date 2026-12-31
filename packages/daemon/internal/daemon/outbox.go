@@ -4786,22 +4786,13 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
 		return startNews{}, false, err
 	}
-	if !startCarriesNews(payload) || byCommand && !payload.News {
+	if byCommand || !startCarriesNews(payload) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
-	if byCommand {
-		news.says, err = r.startHasNews(ctx, issue, payload.Role, token)
-	} else {
-		news, err = r.newsForStart(ctx, issue, payload, token)
-	}
-	if err != nil {
+	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {
 		return startNews{}, false, err
 	}
 	if payload.News && !news.says {
-		if byCommand && supervise.SaidReady(machine.Claim().State) {
-			// The look at an approval that comes before this row ends skips its agent, so its message looks once more.
-			return startNews{}, false, r.queueStartWords(row, payload, token)
-		}
 		r.log.Info("outbox news-only start finds nothing owed; finished without acting", "row", row.ID, "issue", issue.Key,
 			"role", payload.Role)
 		return startNews{}, true, nil

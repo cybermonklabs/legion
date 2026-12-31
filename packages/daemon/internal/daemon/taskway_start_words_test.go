@@ -56,8 +56,8 @@ type commandArchitect struct {
 	storedMessages
 	registry *taskway.Registry
 	ahead    time.Duration
-	// typedAfter turns the architect's next process to typed words: 0 leaves it alone, and n does it after n-1 answers.
-	typedAfter atomic.Int32
+	// settingEnds takes the role out of the setting: 0 leaves it there, and n takes it out after n-1 answers.
+	settingEnds atomic.Int32
 }
 
 const aFactOfTheTree = "that is a fact of the same tree"
@@ -74,14 +74,15 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		}
 		p.agentRuns.serve(taskway.NewAgents(), r.registry, rig.sup.post, rig.trees, time.Now, quietLogger())
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
-			switch left := r.typedAfter.Load(); left {
+			configured := p.agentProgramRole(c.Role)
+			switch left := r.settingEnds.Load(); left {
 			case 0:
 			case 1:
-				return false
+				configured = false
 			default:
-				r.typedAfter.Store(left - 1)
+				r.settingEnds.Store(left - 1)
 			}
-			return supervise.TaskByCommand(c, p.agentProgramRole(c.Role), p.agentRuns.ordered(c.Token, c.Generation))
+			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
 		}
 		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject,
 			gatedSteps: rig.engine.GatedSteps()}

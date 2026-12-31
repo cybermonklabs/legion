@@ -835,8 +835,9 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 }
 
 // DeliveryHolds says why the task of request no longer holds, by the rules that drop the claim's pending task before
-// its send, or "" when it holds. A task that holds comes back with the plan's text and the working copy as they are now.
-func (m *Machine) DeliveryHolds(ctx context.Context, request RequestDeliver) (Delivery, string, error) {
+// its send, or "" when it holds. With compose, a task that holds comes back with the plan's text and the working copy as
+// they are now.
+func (m *Machine) DeliveryHolds(ctx context.Context, request RequestDeliver, compose bool) (Delivery, string, error) {
 	if !m.mu.TryLock() {
 		return Delivery{}, "", ErrMachineBusy
 	}
@@ -845,6 +846,9 @@ func (m *Machine) DeliveryHolds(ctx context.Context, request RequestDeliver) (De
 	drop, err := m.pendingDrop(ctx, d)
 	if err != nil || drop != keepsTask {
 		return Delivery{}, dropWhy[drop], err
+	}
+	if !compose {
+		return d, "", nil
 	}
 	if d.Task, d.News, err = m.taskTextNow(ctx, d); err == nil {
 		d.Task, d.News, err = m.workingCopyNow(ctx, d)

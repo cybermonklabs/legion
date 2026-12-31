@@ -472,38 +472,16 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 	return news, nil
 }
 
-// startHasNews says whether the agent of a start is owed news that can be told now. It writes no text.
-func (r *outbox) startHasNews(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) (says bool, err error) {
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		carried, err := r.newsCarried(ctx, tx, issue, role, token)
-		if err != nil || carried.Empty() {
-			return err
-		}
-		sent, err := readNewsAtSend(ctx, tx, r.records, r.gatedSteps, token, carried, r.now)
-		says = sent.says
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether the start of %s's %s has news: %w", issue.Key, role, err)
-	}
-	return says, nil
-}
-
-func (r *outbox) newsCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token) (carried record.DeliveryNews, err error) {
-	facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
-	if err != nil {
-		return carried, err
-	}
-	carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, role, token)
-	return carried, err
-}
-
 func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
+	carried := record.DeliveryNews{Task: payload.Task}
 	roundNamed := payload.RoundNamed
-	carried, err := r.newsCarried(ctx, tx, issue, payload.Role, token)
+	facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
 	if err != nil {
 		return startNews{}, err
 	}
-	carried.Task = payload.Task
+	if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil {
+		return startNews{}, err
+	}
 	if carried.Empty() {
 		return startNews{task: payload.Task, roundNamed: roundNamed}, nil
 	}
