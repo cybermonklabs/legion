@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -156,6 +157,11 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	}
 	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
 	rig.board = &childArchitectBoard{rig: rig, event: 5000, events: map[string][]json.RawMessage{}}
+	if taskNative {
+		// The root's architect authored the child into the root's plan, as a task workflow's
+		// architect makes a child.
+		rig.board.bind(doorRoot, doorChild)
+	}
 	client.issueRow, client.statusWritten = rig.board.IssueRow, rig.board.daemonWrite
 	rig.runner.dispatch = boardOutboxDispatch{outboxDispatch: client, board: rig.board}
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
@@ -243,8 +249,16 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 //   - A move's child.status event takes its event ID before the move's stop notices; Dispatch writes
 //     the notices first.
 //   - ListChildren reads the rig's records, not the board.
-//   - Each child is bound to its parent's one default task. Dispatch binds a child only through the
-//     parent's selected plan.
+//   - On the task-native board a child is bound only by its parent's plan (bind): the parent's plan
+//     carries a task whose child_issue names the child, the child's workflow names that task as its
+//     parent task while the child's issue parent is that parent, and the parent's workflow lists the
+//     child, as Dispatch's readWorkflowChildren does. The board of the earlier wire binds each child
+//     to a task of its parent. Neither board models task slots.
+//   - A close or reopen of a blocker commits issue.eligibility_changed on each open issue that waits
+//     on it, as Dispatch's IssueEligibilityNotices does. The board does not model the eligibility
+//     change of an issue whose own blockers change.
+//   - DeliveryRank answers from the board's ranks and revisions, in priority-first order with no
+//     priority set, which orders the line by rank.
 type childArchitectBoard struct {
 	dispatch.Client
 	dispatch.TaskIssueClient
@@ -258,6 +272,9 @@ type childArchitectBoard struct {
 	// admitted holds the revision each checked admission moved its issue to, by its reservation's
 	// key, which Dispatch answers again for a repeat of the same key (CheckIssueAdmission).
 	admitted map[string]int64
+	// bound names, by child, the parent whose selected plan binds the child on the task-native
+	// board: a task of the parent's plan whose child_issue names the child (bind).
+	bound map[string]string
 }
 
 type childArchitectBoardEvent struct {
@@ -347,6 +364,10 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHi
 	case move.ControllerStatusMove:
 		payload["status_role"] = string(claim.RoleController)
 	}
+	var waiting []boardEligibility
+	if b.rig.taskNative && (before == record.DoneStatus) != (move.Status == record.DoneStatus) {
+		waiting = b.eligibilityAfter(move)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.event++
@@ -368,7 +389,68 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHi
 		b.events[move.Parent] = append(b.events[move.Parent], raw)
 		hints = append(hints, intake.IssueHint{Issue: move.Parent, Kind: "child.status", Event: b.event, Revision: parentSeq})
 	}
+	for _, notice := range waiting {
+		b.event++
+		raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": notice.issue, "seq": notice.seq, "type": boardEligibilityChanged,
+			"notify": true, "created_at": now, "actor": map[string]any{"kind": "system", "id": "issue-eligibility"},
+			"payload": map[string]any{"key": notice.issue, "eligible": notice.eligible, "unmet_blockers": notice.unmet}})
+		if err != nil {
+			b.rig.t.Fatalf("encode the eligibility change of %s after the move of %s: %v", notice.issue, move.Key, err)
+		}
+		b.events[notice.issue] = append(b.events[notice.issue], raw)
+		hints = append(hints, intake.IssueHint{Issue: notice.issue, Kind: boardEligibilityChanged, Event: b.event, Revision: notice.seq})
+	}
 	return hints
+}
+
+// boardEligibilityChanged is the type of the event Dispatch commits on an issue whose admission
+// eligibility a blocker's close or reopen changed (model.IssueEligibilityChangedEventType).
+const boardEligibilityChanged = "issue.eligibility_changed"
+
+// boardEligibility is one issue.eligibility_changed event the board commits.
+type boardEligibility struct {
+	issue    string
+	seq      int64
+	eligible bool
+	unmet    []string
+}
+
+// eligibilityAfter answers the eligibility event Dispatch commits on each open issue that waits on
+// move's issue, when move closes or reopens it (IssueEligibilityNotices in Dispatch's events
+// package): at the waiting issue's next revision, with the issue's eligibility and unmet blockers
+// once move stands (WorkflowAdmissionEligible).
+func (b *childArchitectBoard) eligibilityAfter(move intake.DispatchIssue) []boardEligibility {
+	b.rig.t.Helper()
+	b.mu.Lock()
+	keys := slices.Sorted(maps.Keys(b.events))
+	b.mu.Unlock()
+	statusOf := func(key string) string {
+		if key == move.Key {
+			return move.Status
+		}
+		return b.statusOf(key)
+	}
+	var waiting []boardEligibility
+	for _, key := range keys {
+		latest, _, err := b.latest(key)
+		if err != nil {
+			b.rig.t.Fatal(err)
+		}
+		if key == move.Key || latest == nil || latest.Payload.Status == record.DoneStatus || !slices.Contains(latest.Payload.Blockers, move.Key) {
+			continue
+		}
+		unmet := []string{}
+		for _, blocker := range latest.Payload.Blockers {
+			if statusOf(blocker) != record.DoneStatus {
+				unmet = append(unmet, blocker)
+			}
+		}
+		status := latest.Payload.Status
+		eligible := dispatch.CarriesLegionLabel(latest.Payload.Labels) && len(unmet) == 0 &&
+			(status == "todo" || slices.Contains(dispatchStatusesInFlight, status))
+		waiting = append(waiting, boardEligibility{issue: key, seq: b.revision(key) + 1, eligible: eligible, unmet: unmet})
+	}
+	return waiting
 }
 
 // decoded answers the events the board holds on key's own log.
@@ -617,6 +699,137 @@ func (b *childArchitectBoard) takeNotified() []intake.IssueHint {
 	return hints
 }
 
+// seed stores move as an event Dispatch committed before the test began, whose notification the
+// daemon took then, so the board delivers nothing for it.
+func (b *childArchitectBoard) seed(move intake.DispatchIssue) {
+	b.rig.t.Helper()
+	b.commit(move)
+}
+
+// bind makes parent's selected plan bind child: the plan gets a task whose child_issue names child,
+// in place of any binding of child by another parent's plan.
+func (b *childArchitectBoard) bind(parent, child string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.bound == nil {
+		b.bound = map[string]string{}
+	}
+	b.bound[child] = parent
+}
+
+// unbind removes the task of child from the plan that binds it.
+func (b *childArchitectBoard) unbind(child string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.bound, child)
+}
+
+// boundBy answers the parent whose plan binds child, or "".
+func (b *childArchitectBoard) boundBy(child string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bound[child]
+}
+
+// boundChildren answers the children parent's plan binds, in key order.
+func (b *childArchitectBoard) boundChildren(parent string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var children []string
+	for child, by := range b.bound {
+		if by == parent {
+			children = append(children, child)
+		}
+	}
+	slices.Sort(children)
+	return children
+}
+
+// parentOf answers key's issue parent in Dispatch: that of the newest move the board holds of it, or
+// else that of its record.
+func (b *childArchitectBoard) parentOf(key string) string {
+	b.rig.t.Helper()
+	move, _, err := b.latest(key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	if move != nil {
+		return intake.ParentKey(move.Payload.Parent)
+	}
+	if recorded := readIssue(b.rig.t, b.rig.pool, key); recorded != nil {
+		return intake.ParentKey(recorded.Parent)
+	}
+	return ""
+}
+
+// parentTask answers the parent task Dispatch names in key's workflow: the task of the plan of key's
+// issue parent that binds key, as Dispatch's readWorkflowChildren finds it. The earlier wire binds
+// every child to a task of its parent.
+func (b *childArchitectBoard) parentTask(key, parent string) *dispatch.WorkflowTaskReference {
+	if parent == "" || b.rig.taskNative && b.boundBy(key) != parent {
+		return nil
+	}
+	return &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + key}
+}
+
+// childrenOf answers the children parent's workflow lists: those its plan binds whose issue parent is
+// parent, at their status in Dispatch, with the task that binds each.
+func (b *childArchitectBoard) childrenOf(parent string) []dispatch.WorkflowChild {
+	b.rig.t.Helper()
+	var children []dispatch.WorkflowChild
+	for _, child := range b.boundChildren(parent) {
+		if b.parentOf(child) != parent {
+			continue
+		}
+		labeled := true
+		if move, _, err := b.latest(child); err != nil {
+			b.rig.t.Fatal(err)
+		} else if move != nil {
+			labeled = dispatch.CarriesLegionLabel(move.Payload.Labels)
+		}
+		status := b.statusOf(child)
+		children = append(children, dispatch.WorkflowChild{WorkflowIssueState: dispatch.WorkflowIssueState{Issue: child, Status: status,
+			Open: status != record.DoneStatus}, TaskKey: "default/" + child, Labeled: labeled})
+	}
+	return children
+}
+
+// DeliveryRank answers Dispatch's delivery rank of the asked issues from the board: each issue's rank
+// from its newest move, or its record where the board holds no move of it, and its revision in
+// Dispatch as the revision the decision read. The board sets no priority, so the priority-first order
+// ranks every issue in the band without a priority, by rank.
+func (b *childArchitectBoard) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	b.rig.t.Helper()
+	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
+	decided := testrank.PriorityDecision(ask, func(key string) testrank.Issue {
+		rank := ""
+		if move, _, err := b.latest(key); err != nil {
+			b.rig.t.Fatal(err)
+		} else if move != nil {
+			rank = move.Payload.Rank
+		}
+		if recorded := readIssue(b.rig.t, b.rig.pool, key); rank == "" && recorded != nil {
+			rank = recorded.Rank
+		}
+		return testrank.Issue{Rank: rank, Priority: record.NoPriority, Seq: b.revision(key)}
+	})
+	answer := &dispatch.RankDecision{Project: decided.Project, Setting: string(decided.Setting), First: decided.First,
+		ReadSet: dispatch.RankReadSet(decided.ReadSet), ReadAt: decided.ReadAt}
+	for _, band := range decided.Bands {
+		answer.Bands = append(answer.Bands, dispatch.RankBand(band))
+	}
+	for _, holder := range decided.Holders {
+		answer.Holders = append(answer.Holders, dispatch.RankHolder(holder))
+	}
+	if answer.Bands == nil {
+		answer.Bands = []dispatch.RankBand{}
+	}
+	if answer.Holders == nil {
+		answer.Holders = []dispatch.RankHolder{}
+	}
+	return dispatch.DeliveryRankAnswer{Decision: answer}, nil
+}
+
 // CheckIssueAdmission is Dispatch's checked admission (PATCH with check_admission, which
 // dispatch.HTTPClient.CheckIssueAdmission sends). It answers 0, a refusal, where the issue moved
 // past the reserved revision or Dispatch would not admit it (workflowSnapshot's eligibility). Asked
@@ -816,10 +1029,8 @@ func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dis
 	}
 	view.Revision = r.board.revision(key)
 	if move != nil {
-		view.Status, view.Labeled, view.Parent = move.Payload.Status, dispatch.CarriesLegionLabel(move.Payload.Labels), nil
-		if move.Payload.Parent != nil {
-			view.Parent = &dispatch.WorkflowTaskReference{Issue: *move.Payload.Parent, TaskKey: "default/" + key}
-		}
+		view.Status, view.Labeled = move.Payload.Status, dispatch.CarriesLegionLabel(move.Payload.Labels)
+		view.Parent = r.board.parentTask(key, intake.ParentKey(move.Payload.Parent))
 		if r.taskNative {
 			view.Admission.BlockedBy = nil
 			for _, blocker := range move.Payload.Blockers {
@@ -829,19 +1040,30 @@ func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dis
 			}
 		}
 	}
+	if r.taskNative {
+		view.Children = r.board.childrenOf(key)
+	}
 	view.Open = view.Status != record.DoneStatus
 	view.Admission.Eligible = view.Open && view.Labeled && len(view.Admission.BlockedBy) == 0 &&
 		(view.Status == "todo" || slices.Contains(dispatchStatusesInFlight, view.Status))
 	return view, nil
 }
 
+// boardPlan answers key's selected plan: one default task, with the implementer role on the
+// task-native board, which also gives the plan a task for each child it binds (bind).
 func (r *childArchitectRig) boardPlan(key string, generation uint64) *dispatch.WorkflowPlan {
 	task := dispatch.WorkflowTask{ID: "default"}
 	if r.taskNative {
 		task.Role = string(claim.RoleImplementer)
 	}
+	tasks := []dispatch.WorkflowTask{task}
+	if r.taskNative {
+		for _, child := range r.board.boundChildren(key) {
+			tasks = append(tasks, dispatch.WorkflowTask{ID: child, Role: string(claim.RoleImplementer), ChildIssue: child})
+		}
+	}
 	return &dispatch.WorkflowPlan{ID: workflow.PlanID(key, generation), Generation: int64(generation),
-		Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{task}}
+		Source: record.PlanSourceDefault, Tasks: tasks}
 }
 
 // admissionCtx carries into ctx the Dispatch workflow read that the daemon makes before every
@@ -895,9 +1117,7 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 		view := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Revision: seq, Open: status != record.DoneStatus,
 			Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: len(waits) == 0, BlockedBy: waits},
 			Plan: r.boardPlan(key, generation)}
-		if parent != "" {
-			view.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + key}
-		}
+		view.Parent = r.board.parentTask(key, parent)
 		views[key], keys = view, append(keys, key)
 	}
 	recorded.Close()
@@ -911,7 +1131,8 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 // settle pays the admission's owed passes and answers its rank asks, each under the Dispatch
 // workflow read of its own moment, as the daemon's owed-pass and rank loops do. The task-native rig
 // pays each owed pass as the daemon's owed-pass loop does (applyOwedAdmissionPass), which checks
-// each reserved slot with Dispatch before admission grants it. It then delivers the notifications of
+// each reserved slot with Dispatch before admission grants it, and answers each rank ask as the
+// daemon's rank loop does (answerRanks). It then delivers the notifications of
 // the daemon's own writes through the task issue queue, and settles again until no notification and
 // no owed pass is left: an answered rank ask can owe the pass that checks a reserved slot, and the
 // daemon's owed-pass loop pays it at once.
@@ -924,7 +1145,9 @@ func (r *childArchitectRig) settle() {
 		} else if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
 			r.t.Fatal(err)
 		}
-		if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
+		if r.taskNative {
+			r.answerRanks(ctx)
+		} else if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
 			r.t.Fatal(err)
 		}
 		hints := r.board.takeNotified()
@@ -940,6 +1163,23 @@ func (r *childArchitectRig) settle() {
 		}
 	}
 	r.t.Fatal("the notifications of the daemon's own writes did not settle")
+}
+
+// answerRanks answers each rank ask as the daemon's rank loop does (readDeliveryRank): it reads
+// Dispatch's delivery rank (fetchDeliveryRank, which the board answers) and applies it through
+// admission (applyRankFact), under no workflow read, as that loop applies it.
+func (r *childArchitectRig) answerRanks(ctx context.Context) {
+	r.t.Helper()
+	for {
+		ask, ok := r.admission.TakeRankAsk()
+		if !ok {
+			return
+		}
+		r.work.applyRankFact(ctx, fmt.Sprintf("delivery-rank:%s:test:%d", ask.Project, ask.ID), r.work.fetchDeliveryRank(ctx, ask))
+		if taken, _ := r.admission.RankDecision(); taken != ask.ID {
+			r.t.Fatalf("admission did not take Dispatch's delivery rank for its ask %d, took %d", ask.ID, taken)
+		}
+	}
 }
 
 // payOwedPasses pays the admission's owed passes as the daemon's owed-pass loop does
@@ -1159,7 +1399,9 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 
 	t.Run("a blocker's close", func(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
-		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
+		rig.board.seed(intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo",
+			Title: doorBlocker, Rank: "Z", PersonActor: "a-person"})
+		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress",
 			Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 			Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: "a-person", StatusChanged: true, Blockers: []string{doorBlocker}})
@@ -1173,8 +1415,14 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
 			t.Fatal("the held child has an architect claim while its blocker is open")
 		}
+		waited := rig.board.revision(doorChild)
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorBlocker) + 1,
 			Type: "issue.closed", Status: "done", Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
+		if events := rig.board.decoded(doorChild); !slices.ContainsFunc(events, func(event childArchitectBoardEvent) bool {
+			return event.Type == boardEligibilityChanged && event.Seq == waited+1
+		}) {
+			t.Fatalf("the child's log after %s's close = %+v, want Dispatch's issue.eligibility_changed at revision %d", doorBlocker, events, waited+1)
+		}
 		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
 			t.Fatalf("the child stands at %s in %s once %s is done, want it admitted and in_progress", got.Phase, got.Status, doorBlocker)
 		}
@@ -1199,6 +1447,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskNativeChildArchitectRig(t)
 			rig.put(rig.member(parent, doorRoot, phase.Admitted, "in_progress", "T"))
+			rig.board.bind(parent, doorChild)
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
@@ -1247,6 +1496,47 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The rig's Dispatch binds a child to its parent only through the parent's selected plan, as
+// Dispatch's readWorkflowChildren does: bound, the parent's plan has a task whose child_issue names
+// the child, the child's workflow names that task as its parent task, and the parent's workflow lists
+// the child under it; unbound, none of them does.
+func TestTheChildArchitectRigBindsAChildOnlyThroughItsParentsPlan(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
+	snapshots := func() (child, root dispatch.WorkflowSnapshot) {
+		t.Helper()
+		ctx := rig.admissionCtx(rig.ctx)
+		child, err := rig.workflowSnapshot(ctx, doorChild)
+		if err != nil {
+			t.Fatalf("read the workflow of %s: %v", doorChild, err)
+		}
+		root, err = rig.workflowSnapshot(ctx, doorRoot)
+		if err != nil {
+			t.Fatalf("read the workflow of %s: %v", doorRoot, err)
+		}
+		return child, root
+	}
+	planBinds := func(plan *dispatch.WorkflowPlan) bool {
+		return plan != nil && slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
+			return task.ID == doorChild && task.ChildIssue == doorChild
+		})
+	}
+	child, root := snapshots()
+	task := "default/" + doorChild
+	if child.Parent == nil || *child.Parent != (dispatch.WorkflowTaskReference{Issue: doorRoot, TaskKey: task}) || !planBinds(root.Plan) ||
+		len(root.Children) != 1 || root.Children[0].Issue != doorChild || root.Children[0].TaskKey != task {
+		t.Fatalf("the bound child's parent task = %+v, its parent's plan %+v and children %+v; want the task %s of %s's plan binding %s",
+			child.Parent, root.Plan, root.Children, task, doorRoot, doorChild)
+	}
+	rig.board.unbind(doorChild)
+	child, root = snapshots()
+	if child.Parent != nil || planBinds(root.Plan) || len(root.Children) != 0 {
+		t.Fatalf("the unbound child's parent task = %+v, its parent's plan %+v and children %+v; want none of them to name %s",
+			child.Parent, root.Plan, root.Children, doorChild)
 	}
 }
 
