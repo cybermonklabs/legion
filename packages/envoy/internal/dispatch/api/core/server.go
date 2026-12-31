@@ -1731,10 +1731,6 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	if err := limitToTransactionBound(ctx, tx); err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, fmt.Errorf("set the transaction's bound: %w", err)
-	}
 	return tx, nil
 }
 
