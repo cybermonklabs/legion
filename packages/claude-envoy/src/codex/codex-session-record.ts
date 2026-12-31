@@ -452,7 +452,7 @@ function procComm(pid: number): string | undefined {
   }
 }
 
-export function procParent(pid: number): number | undefined {
+function procParent(pid: number): number | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
     const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])
