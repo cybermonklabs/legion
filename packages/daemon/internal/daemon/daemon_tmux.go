@@ -93,6 +93,12 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			}
 			return checkPaneResumeInCWD(ctx, cfg, image)
 		}
+		if reads.pane == nil {
+			p.gate = rememberGatePass(cfg.StateDir, gateInputs{
+				invocation: invocation, prefix: cfg.OmpLaunchPrefix, env: env, workDir: probesIn,
+				references: p.roleReferences, files: overlayFiles(cfg),
+			}, p.gate, log)
+		}
 		if reads.pane != nil {
 			launches, unproven := &sharedGate{gate: p.gate}, reads.unproven
 			p.launchGate = func(ctx context.Context) error {
