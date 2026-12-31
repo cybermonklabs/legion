@@ -92,6 +92,9 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerAge()
 	case natsgrant.KindConsumerDrill:
 		grant = natsgrant.ConsumerDrill()
+	case natsgrant.KindWakeAdvisories:
+		// The rig's auth service lists the projects of its proof-frontier and edge-listener entries.
+		grant, err = natsgrant.WakeAdvisories([]string{"P1", "PROJ"})
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
 	case natsgrant.KindRoleService:

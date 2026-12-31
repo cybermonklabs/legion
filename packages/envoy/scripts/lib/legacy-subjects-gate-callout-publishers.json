@@ -28,6 +28,7 @@
     "session-move": false,
     "stepdown": false,
     "topology": false,
+    "wake-advisories": false,
     "webhook-listener": true
   },
   "session": false

@@ -917,8 +917,10 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications, and
 // each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them. At
 // each step the account that holds ENVOY_CI_COPIES exports its create and delete advisories to
-// CLIENTS, which the webhook listener host watches, and the account that holds the leases exports the
-// one inbox prefix of their watch to ROLE.
+// CLIENTS, which the webhook listener host watches; the account that holds ENVOY_NOTIFICATIONS
+// exports the MSG_TERMINATED and MAX_DELIVERIES advisories of each of its consumers to CLIENTS,
+// where the wake-advisories subscriber watches the wake readers'; and the account that holds the
+// leases exports the one inbox prefix of their watch to ROLE.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -927,7 +929,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		{"JETSTREAM", "export", "_INBOX_envoy.>", "CLIENTS"},
 		{"CLIENTS", "import", "_INBOX.>", "JETSTREAM"},
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
-	}, append(ciCopyAdvisoryRows("JETSTREAM"), leaseWatchRows("JETSTREAM")...)...), streamRows(first))
+	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"))...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -945,7 +947,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
-	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), leaseWatchRows("ROLELEASES"))
+	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"))
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
 }
 
@@ -958,6 +960,19 @@ func ciCopyAdvisoryRows(holder string) []streamRow {
 	var rows []streamRow
 	for _, subject := range []string{"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"} {
 		rows = append(rows, streamRow{holder, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, holder})
+	}
+	return rows
+}
+
+// wakeAdvisoryRows are the export and import of the two consumer advisories of ENVOY_NOTIFICATIONS
+// that the wake-advisories subscriber reads, from JETSTREAM, which holds the stream at each step.
+func wakeAdvisoryRows() []streamRow {
+	var rows []streamRow
+	for _, subject := range []string{
+		"$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*",
+		"$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*",
+	} {
+		rows = append(rows, streamRow{"JETSTREAM", "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, "JETSTREAM"})
 	}
 	return rows
 }

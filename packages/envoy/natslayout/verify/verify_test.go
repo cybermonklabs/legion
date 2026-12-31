@@ -105,6 +105,10 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.ConsumerAge()
 		case natsgrant.KindConsumerDrill:
 			grant = natsgrant.ConsumerDrill()
+		case natsgrant.KindWakeAdvisories:
+			var err error
+			grant, err = natsgrant.WakeAdvisories([]string{"P1"})
+			require.NoError(t, err)
 		case natsgrant.KindCaptureRead:
 			grant = natsgrant.CaptureRead()
 		case natsgrant.KindRoleService:

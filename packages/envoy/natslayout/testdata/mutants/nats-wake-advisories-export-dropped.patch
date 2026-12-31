@@ -1,0 +1,15 @@
+# nats-wake-advisories-export-dropped: CLIENTS imports neither the MSG_TERMINATED nor the MAX_DELIVERIES advisories of ENVOY_NOTIFICATIONS's consumers, at either step.
+# package: ./natslayout/
+# must fail: TestEachStoreAccountExportsItsListenerRepliesToCLIENTS
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -298,9 +298,6 @@
+ 	for _, advisory := range natsgrant.CICopyAdvisories() {
+ 		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
+ 	}
+-	for _, advisory := range natsgrant.WakeReaderAdvisories() {
+-		b.stream(holder(bus.Stream), ClientsAccount, advisory)
+-	}
+ 	for _, bucket := range clientsKeyWrites() {
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}

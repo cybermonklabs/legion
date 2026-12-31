@@ -1581,7 +1581,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
-		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || slices.Contains(natsgrant.CICopyAdvisories(), local) {
+		advisory := slices.Contains(natsgrant.CICopyAdvisories(), local) || slices.Contains(natsgrant.WakeReaderAdvisories(), local)
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || advisory {
 			return instance(local)
 		}
 		return ""

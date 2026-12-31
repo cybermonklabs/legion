@@ -363,6 +363,29 @@ func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheWakeAdvisoriesKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:wake-advisories"
+	services, err := ParseNATSServices("wake-advisories/-/*="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, NATSWakeAdvisories, services[0].Kind)
+	require.Equal(t, NATSServiceKind("wake-advisories"), services[0].Kind)
+	require.Empty(t, services[0].MachineID)
+	require.True(t, services[0].AllProjects)
+	require.Equal(t, account, services[0].Account.Address)
+	require.Equal(t, "wake-advisories/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	for raw, why := range map[string]string{
+		"wake-advisories/host-a/*=" + account:  "names a machine id, which a wake-advisories's grant does not take",
+		"wake-advisories/-/-=" + account:       "holds the wake-advisories subscriber to its exchange projects",
+		"wake-advisories/-/EXAMPLE=" + account: "must be <kind>/<machine id or ->/<scope>=<account>",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
 func TestParseNATSServicesReadsTheConsumerDrillKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-drill"
 	const raw = "consumer-drill/-/*=" + account
