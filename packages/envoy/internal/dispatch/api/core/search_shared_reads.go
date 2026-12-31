@@ -148,11 +148,11 @@ func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector searchVector
 }
 
 func (r *sharedReads) plan(ctx context.Context, tx pgx.Tx, statement string, arguments []any, late ...int) (*store.PlannedStatement, error) {
-	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, searchTypedParams...)...)
+	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, late...)
 }
 
 func (r *sharedReads) run(ctx context.Context, planned *store.PlannedStatement, late ...any) (pgx.Rows, error) {
-	for _, number := range searchTypedParams {
+	for _, number := range searchTypedParams[:0] {
 		late = append(late, r.arguments[number-1])
 	}
 	return planned.Query(ctx, r.left(), late...)
