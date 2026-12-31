@@ -92,7 +92,6 @@ type bootConfig struct {
 	PprofAddr                string
 	WebDist                  string
 	RUM                      *routes.RUMConfig
-	APIV1End                 time.Time
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string

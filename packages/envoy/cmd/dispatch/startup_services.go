@@ -306,7 +306,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.DevSignIn = boot.DevSignIn
-	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)

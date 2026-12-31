@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -18,11 +19,14 @@ import (
 )
 
 var (
-	eventMarkIntervalBuild string
-	holdLinesBuild         string
-	stopGraceBuild         string
-	serveFailureBuild      string
-	holdStopBuild          string
+	eventMarkIntervalBuild       string
+	headWriteMaxDeliveriesBuild  string
+	headWriteRedeliverAfterBuild string
+	holdLinesBuild               string
+	stopGraceBuild               string
+	serveFailureBuild            string
+	holdStopBuild                string
+	githubRateFirstAfterBuild    string
 )
 
 type testHolds struct {
@@ -40,6 +44,20 @@ func (build *buildOptions) readTestSettings() error {
 		}
 		build.holds.marks = append(build.holds.marks, eventline.MarkEvery(every))
 	}
+	if headWriteMaxDeliveriesBuild != "" {
+		deliveries, err := strconv.ParseUint(headWriteMaxDeliveriesBuild, 10, 64)
+		if err != nil || deliveries == 0 {
+			return fmt.Errorf("main.headWriteMaxDeliveriesBuild=%q is no count above zero", headWriteMaxDeliveriesBuild)
+		}
+		build.limits.HeadWriteMaxDeliveries = deliveries
+	}
+	if headWriteRedeliverAfterBuild != "" {
+		after, err := time.ParseDuration(headWriteRedeliverAfterBuild)
+		if err != nil || after <= 0 {
+			return fmt.Errorf("main.headWriteRedeliverAfterBuild=%q is no duration above zero", headWriteRedeliverAfterBuild)
+		}
+		build.limits.HeadWriteRedeliverAfter = after
+	}
 	var err error
 	if build.holds.lines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
 		return err
@@ -54,8 +72,17 @@ func (build *buildOptions) readTestSettings() error {
 	if build.holds.serveFailure, err = buildSwitch("serveFailureBuild", serveFailureBuild); err != nil {
 		return err
 	}
-	build.holds.stop, err = buildSwitch("holdStopBuild", holdStopBuild)
-	return err
+	if build.holds.stop, err = buildSwitch("holdStopBuild", holdStopBuild); err != nil {
+		return err
+	}
+	if githubRateFirstAfterBuild != "" {
+		after, err := time.ParseDuration(githubRateFirstAfterBuild)
+		if err != nil || after <= 0 {
+			return fmt.Errorf("main.githubRateFirstAfterBuild=%q is no duration above zero", githubRateFirstAfterBuild)
+		}
+		build.githubRateFirstAfter = after
+	}
+	return nil
 }
 
 func buildSwitch(name, value string) (bool, error) {
@@ -65,22 +92,22 @@ func buildSwitch(name, value string) (bool, error) {
 	return value == "on", nil
 }
 
-func (h testHolds) diagnostics(out *os.File) *os.File {
+func (h testHolds) diagnostics(standard *os.File) *os.File {
 	if h.lines {
 		return os.Stdout
 	}
-	return out
+	return standard
 }
 
 func (h testHolds) eventMarks() []eventline.Option { return h.marks }
 
-func (h testHolds) beforeEventLines() {
+func (h testHolds) beforeLines() {
 	if h.lines {
 		holdStandardError()
 	}
 }
 
-func (h testHolds) afterEventLines() {
+func (h testHolds) afterLines() {
 	if h.lines {
 		os.Stderr = os.Stdout
 	}

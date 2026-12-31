@@ -7,11 +7,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type buildOptions struct {
-	grace time.Duration
-	holds testHolds
+	limits               delivery.IntakeLimits
+	grace                time.Duration
+	githubRateFirstAfter time.Duration
+	holds                testHolds
 }
 
 func mustBuildSettings() buildOptions {
@@ -38,9 +41,9 @@ func main() {
 
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
-	startup.holds.beforeEventLines()
+	startup.holds.beforeLines()
 	startLines(startup.holds.eventMarks())
-	startup.holds.afterEventLines()
+	startup.holds.afterLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)
 }
