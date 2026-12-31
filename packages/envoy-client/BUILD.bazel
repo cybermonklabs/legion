@@ -759,3 +759,145 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "bun_test_control_names_not_saved",
+    size = "small",
+    srcs = ["src/__tests__/delivery-ledger.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/names-not-saved/0.laid packages/envoy-client/src/delivery-ledger.ts",
+    bun_args = ["--timeout", "45000", "./src/__tests__/delivery-ledger.test.ts", "-t", "'(the names the agent asked for that the ledger persists)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/names-not-saved/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_name_outlives_its_topic",
+    size = "small",
+    srcs = ["src/host/records-projection.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/name-outlives-its-topic/0.laid packages/envoy-client/src/host/saved-follows.ts",
+    bun_args = ["--timeout", "45000", "./src/host/records-projection.test.ts", "-t", "'(a removal that says nothing about names ends the names of its topics)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/name-outlives-its-topic/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_request_names_followed_topics",
+    size = "small",
+    srcs = ["src/__tests__/transport.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/request-names-followed-topics/0.laid packages/envoy-client/src/transport.ts",
+    bun_args = ["--timeout", "45000", "./src/__tests__/transport.test.ts", "-t", "'(an unsubscribe names no topic that the session still follows)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/request-names-followed-topics/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_empty_request_goes_out",
+    size = "small",
+    srcs = ["src/__tests__/transport.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/empty-request-goes-out/0.laid packages/envoy-client/src/transport.ts",
+    bun_args = ["--timeout", "45000", "./src/__tests__/transport.test.ts", "-t", "'(an unsubscribe names no topic that the session still follows)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/empty-request-goes-out/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_person_ends_more_than_the_agent",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/person-ends-more-than-the-agent/0.laid packages/envoy-client/src/host/removals.ts",
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(of the wide form leaves a topic that the agent asked for by its own name)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/person-ends-more-than-the-agent/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_person_ends_only_the_named",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/person-ends-only-the-named/0.laid packages/envoy-client/src/host/removals.ts",
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(ends the follow, and is reported once the listener confirmed)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/person-ends-only-the-named/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_person_names_one_spelling",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/person-names-one-spelling/0.laid packages/envoy-client/src/host/removals.ts",
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(ends a follow in the .* spelling of its topic)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/person-names-one-spelling/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_replayed_removal_ends_more_than_the_agent",
+    size = "small",
+    srcs = ["src/__tests__/delivery-ledger-policy.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/replayed-removal-ends-more-than-the-agent/0.laid packages/envoy-client/src/delivery-ledger.ts",
+    bun_args = ["--timeout", "45000", "./src/__tests__/delivery-ledger-policy.test.ts", "-t", "'(a stored subscription removal that names)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/replayed-removal-ends-more-than-the-agent/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_replayed_removal_ends_only_the_named",
+    size = "small",
+    srcs = ["src/__tests__/delivery-ledger-policy.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/replayed-removal-ends-only-the-named/0.laid packages/envoy-client/src/delivery-ledger.ts",
+    bun_args = ["--timeout", "45000", "./src/__tests__/delivery-ledger-policy.test.ts", "-t", "'(a stored subscription removal that names)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/replayed-removal-ends-only-the-named/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_unsaved_removal_not_told",
+    size = "small",
+    srcs = ["src/host/follow-answers.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/unsaved-removal-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["--timeout", "45000", "./src/host/follow-answers.test.ts", "-t", "'(the answer to an unsubscribe has warnings only where there are any)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/unsaved-removal-not-told/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/__tests__/delivery-ledger.test.ts", "src/host/records-projection.test.ts", "src/__tests__/transport.test.ts", "src/host/removals.test.ts", "src/__tests__/delivery-ledger-policy.test.ts", "src/host/follow-answers.test.ts"],
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/delivery-ledger.test.ts", "./src/host/records-projection.test.ts", "./src/__tests__/transport.test.ts", "./src/host/removals.test.ts", "./src/__tests__/delivery-ledger-policy.test.ts", "./src/host/follow-answers.test.ts", "-t", "'(a removal that says nothing about names ends the names of its topics|a stored subscription removal that names|an unsubscribe names no topic that the session still follows|ends a follow in the .* spelling of its topic|ends the follow, and is reported once the listener confirmed|of the wide form leaves a topic that the agent asked for by its own name|the answer to an unsubscribe has warnings only where there are any|the names the agent asked for that the ledger persists)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    reads = _RUNTIME_READS,
+    script = None,
+)
