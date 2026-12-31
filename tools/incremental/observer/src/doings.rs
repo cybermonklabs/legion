@@ -13,6 +13,8 @@ use std::sync::{Mutex, MutexGuard};
 thread_local! {
     /// The number of what the call changes that this thread of the recorder has taken.
     static DOES: Cell<Option<u64>> = const { Cell::new(None) };
+    /// That call.
+    static CALL: Cell<Option<Call>> = const { Cell::new(None) };
 }
 
 /// What a call is to change.
@@ -50,6 +52,7 @@ impl Doings {
     /// thread is behind it now.
     pub fn comes(&self, call: &Call) -> Option<Doing> {
         self.takes();
+        CALL.set(Some(*call));
         if self.count.load(SeqCst) == 0 {
             return None;
         }
@@ -81,6 +84,11 @@ impl Doings {
     /// ([`Doings::ends`]).
     pub fn number(&self) -> Option<u64> {
         DOES.get()
+    }
+
+    /// The call that this thread of the recorder has taken.
+    pub fn call() -> Option<Call> {
+        CALL.get()
     }
 
     /// The kernel makes this call, which had this number, or gave it up. Nothing is there any more of one whose thread made another call

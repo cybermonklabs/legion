@@ -677,10 +677,12 @@ fn cases() -> Vec<Case> {
             .during(|d| fs::write(d.join("p"), "x\n").unwrap()),
     );
     let race = odd("a look at the moment that another thread makes the file, 4000 times", &["race", "{d}"], Want::Same);
-    all.push(
-        race.leaves()
-            .change(|d| fs::read_dir(d).unwrap().for_each(|one| fs::remove_file(one.unwrap().path()).unwrap())),
-    );
+    let starved =
+        odd("a look while a thread that hardly gets the processor makes the file", &["starved", "{d}"], Want::Same);
+    for one in [race, starved] {
+        let empty = |d: &Path| fs::read_dir(d).unwrap().for_each(|one| fs::remove_file(one.unwrap().path()).unwrap());
+        all.push(one.leaves().change(empty));
+    }
     let many = |d: &Path| {
         for one in 0..1600 {
             write(d.join(format!("s/f{}-{}-{}", one / 200, one / 50 % 4, one % 50)), "old");

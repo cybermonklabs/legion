@@ -3,6 +3,7 @@
 use crate::answer::{errno, open, path as path_of, read_link};
 use crate::looks::{self, look as look_at};
 use crate::span::Files;
+use crate::world::Call;
 use libc::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -231,11 +232,7 @@ fn is_opening(tid: i32) -> bool {
 /// Whether a thread can be in the middle of one of these calls. The recorder read it, and it has made no other one since.
 pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
     let Ok(stat) = text_of(format!("/proc/{tid}/stat")) else { return !is_gone(tid) };
-    let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
-    // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
-    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|end| end.is_near) {
-        return false;
-    }
+    let Some(state) = goes_on(&stat) else { return false };
     match text_of(format!("/proc/{tid}/syscall")) {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
@@ -243,9 +240,49 @@ pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
             call.is_none_or(|call: c_long| calls.contains(&call))
         }
         // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
-        Err(ENOENT) => state != Some('S'),
+        Err(ENOENT) => state != 'S',
         Err(_) => true,
     }
+}
+
+/// Waits until the kernel is through with a call that the recorder let go on. Before it makes the call, the thread can have to wait long for
+/// a processor. One that runs is through once it has run for a while: no call that makes a file takes a processor for so long.
+pub fn until_made(call: &Call) {
+    const RUNS_FOR: Duration = Duration::from_millis(2);
+    const MADE_WITHIN: Duration = Duration::from_secs(5);
+    let (began, had) = (Instant::now(), has_run(call.tid));
+    let has_run_on = || match (had, has_run(call.tid)) {
+        (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
+        _ => began.elapsed() >= RUNS_FOR,                             // the kernel does not count it
+    };
+    while is_in_call(call).unwrap_or_else(|| !has_run_on()) && began.elapsed() < MADE_WITHIN {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// Whether a thread is in this very call. `None` where it runs or waits for a processor, since then the kernel says nothing about a call.
+fn is_in_call(call: &Call) -> Option<bool> {
+    if text_of(format!("/proc/{}/stat", call.tid)).map_or_else(|_| is_gone(call.tid), |stat| goes_on(&stat).is_none()) {
+        return Some(false);
+    }
+    let text = text_of(format!("/proc/{}/syscall", call.tid)).ok()?;
+    let mut words = text.split_ascii_whitespace();
+    let number: i32 = words.next()?.parse().ok()?;
+    let args = words.take(6).map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok());
+    Some(number == call.nr && args.eq(call.args.map(Some)))
+}
+
+/// How long a thread has had a processor until now.
+fn has_run(tid: i32) -> Option<Duration> {
+    let text = text_of(format!("/proc/{tid}/schedstat")).ok()?;
+    text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)
+}
+
+/// The state of a thread that can be in the middle of a call. `None` where it has ended or is ending, and where it is stopped: then it waits
+/// for the tracer behind its call, or with one that nobody has read yet.
+fn goes_on(stat: &str) -> Option<char> {
+    let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next()?;
+    (!"ZXTt".contains(state) && state_in(stat).is_none_or(|end| !end.is_near)).then_some(state)
 }
 
 /// Adds the regular file at a name in `/proc/<tid>/fd`. `None` where nobody can tell which one it is.
