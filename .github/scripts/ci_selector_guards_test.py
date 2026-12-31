@@ -644,12 +644,28 @@ class DispatchGraphTest(RequiredFixture):
         (self.workspace / 'graph').unlink()
         self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
         graph = json.loads(cache.read_text())
-        pins = 'packages/envoy/scripts/dispatch-build-pins.txt'
         for other, reason in ((dict(graph, key='0' * 64), 'has other inputs than the commit'),
-                              (dict(graph, reads={**graph['reads'], pins: '0' * 40}), f"other content of ['{pins}']")):
+                              (dict(graph, reads={**graph['reads'], 'digest': '0' * 64}),
+                               'a file that a repository rule read had other content')):
             with self.subTest(reason=reason):
                 cache.write_text(json.dumps(other))
                 self.assertIn(reason, self.selected(head, 'packages/contracts', self.WEB, fails=True).stderr)
+
+    def test_the_kept_graph_names_the_files_that_repository_rules_read_without_their_objects(self):
+        # Main keeps a graph for most of its pushes, and the objects of the files that repository rules read would be
+        # most of its size. A commit with the same key has the same paths, so their mask and one digest serve.
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        cache = Path(holder.name) / 'graph.json'
+        self.env['LEGION_DISPATCH_GRAPH'] = str(cache)
+        self.heads(['packages/contracts/src/a.ts'])
+        kept = self.keep()
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        pins = self.git('rev-parse', f'{self.base}:packages/envoy/scripts/dispatch-build-pins.txt')
+        self.assertNotIn(pins, cache.read_text())
+        self.assertEqual('true', self.run_graph('graph-saved').stdout.strip())
+        checked = self.check()
+        self.assertEqual(0, checked.returncode, checked.stderr)
 
     def test_the_graph_that_main_keeps_serves_each_selection_on_its_commit(self):
         head, = self.heads(['packages/contracts/src/a.ts'])

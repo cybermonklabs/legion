@@ -132,7 +132,7 @@ GRAPH_GAPS = {
     # //bazel/go:nogo vets each Go package that a test builds, and only rules_go's toolchain reads it.
     ('bazel/go', None): None,
 }
-DISPATCH_GRAPH_VERSION = 3
+DISPATCH_GRAPH_VERSION = 4
 DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:* + '
                         f'set({" ".join(sorted(GRAPH_TESTS))}))) in '
                         'let inputs = deps($tests) in ($inputs intersect //...:*) + buildfiles($inputs)')
@@ -659,8 +659,8 @@ def graph_inputs(commit):
 
 
 def repository_reads(workspace, entries):
-    """Each file of this repository that a repository rule read while Bazel read the graph, with its object at the
-    base. Bazel records these reads in the marker file of each repository that it fetched."""
+    """Each file of this repository that a repository rule read while Bazel read the graph. Bazel records these reads in
+    the marker file of each repository that it fetched."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
                     'external')
@@ -668,19 +668,39 @@ def repository_reads(workspace, entries):
     if not markers:
         sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
                  'rules read')
-    reads = {}
+    reads = set()
     for marker in markers:
         for line in marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines():
             if line.startswith('FILE:@@//'):
                 path = line.removeprefix('FILE:@@//').rpartition(' ')[0]
                 if path in entries:
-                    reads[path] = entries[path][1]
-    return dict(sorted(reads.items()))
+                    reads.add(path)
+    return reads
+
+
+def read_digest(reads, entries):
+    digest = hashlib.sha256()
+    for path in sorted(reads):
+        digest.update(f'{entries[path][1]} {path}\0'.encode('utf-8', 'surrogateescape'))
+    return digest.hexdigest()
+
+
+def pack_reads(reads, entries):
+    """The files that repository rules read, as a mask over the sorted paths of the tree, and the digest of their
+    objects. Each commit with the same key has the same paths, and the objects of the reads would be most of the
+    graph's size."""
+    mask = ''.join('1' if path in reads else '0' for path in sorted(entries, reverse=True))
+    return {'paths': format(int(mask or '0', 2), 'x'), 'digest': read_digest(reads, entries)}
+
+
+def unpack_reads(packed, entries):
+    bits = bin(int(packed['paths'], 16))[:1:-1]
+    return {path for path, bit in zip(sorted(entries), bits) if bit == '1'}
 
 
 def saved_dispatch_graph(entries, key):
-    """The graph in the file that LEGION_DISPATCH_GRAPH names, when its inputs are those of the commit whose tree
-    entries and key these are."""
+    """The graph in the file that LEGION_DISPATCH_GRAPH names, and the files that repository rules read for it, when
+    its inputs are those of the commit whose tree entries and key these are."""
     cache = os.environ.get('LEGION_DISPATCH_GRAPH')
     if not cache or not os.path.isfile(cache):
         return None
@@ -689,23 +709,25 @@ def saved_dispatch_graph(entries, key):
     if graph.get('version') != DISPATCH_GRAPH_VERSION or graph.get('key') != key:
         print(f'The graph in {cache} has other inputs than the commit', file=sys.stderr)
         return None
-    if changed := sorted(path for path, oid in graph['reads'].items() if entries.get(path, (None, None))[1] != oid):
-        print(f'The graph in {cache} was read where a repository rule read other content of {changed}',
+    reads = unpack_reads(graph['reads'], entries)
+    if read_digest(reads, entries) != graph['reads']['digest']:
+        print(f'The graph in {cache} was read where a file that a repository rule read had other content',
               file=sys.stderr)
         return None
-    return graph
+    return graph, reads
 
 
 def dispatch_graph(base):
     """Bazel's graph of the base's small tests of packages/dispatch and GRAPH_TESTS: for each target of this repository
-    in their inputs, the targets that read it, and the .bzl files that their packages load. LEGION_DISPATCH_GRAPH names
-    a file that keeps it for the next selection on a base with the same inputs (graph_inputs)."""
+    in their inputs, the targets that read it, and the .bzl files that their packages load; and the files that
+    repository rules read for it. LEGION_DISPATCH_GRAPH names a file that keeps the graph for the next selection on a
+    base with the same inputs (graph_inputs)."""
     cache = os.environ.get('LEGION_DISPATCH_GRAPH')
     entries, key = graph_inputs(base)
-    if graph := saved_dispatch_graph(entries, key):
-        print(f'Read the Bazel graph of {graph["base"]} from {cache}: {base} has the same inputs of the graph',
+    if saved := saved_dispatch_graph(entries, key):
+        print(f'Read the Bazel graph of {saved[0]["base"]} from {cache}: {base} has the same inputs of the graph',
               file=sys.stderr)
-        return graph
+        return saved
     started = time.monotonic()
     workspace = comparison_workspace(base)
     tests, targets, loads, readers = set(), set(), set(), {}
@@ -734,7 +756,8 @@ def dispatch_graph(base):
     # With no loaded file, a changed .bzl file would select no test rather than each test of the graph.
     if not loads & targets:
         sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
-    graph = {'version': DISPATCH_GRAPH_VERSION, 'key': key, 'base': base, 'reads': repository_reads(workspace, entries),
+    reads = repository_reads(workspace, entries)
+    graph = {'version': DISPATCH_GRAPH_VERSION, 'key': key, 'base': base, 'reads': pack_reads(reads, entries),
              'tests': sorted(tests), 'targets': sorted(targets), 'loads': sorted(loads & targets),
              'readers': {name: sorted(labels) for name, labels in sorted(readers.items()) if name in targets}}
     print(f'Read the Bazel graph of {len(tests)} tests and {len(targets)} targets in '
@@ -743,7 +766,7 @@ def dispatch_graph(base):
         os.makedirs(os.path.dirname(os.path.abspath(cache)), exist_ok=True)
         with open(cache, 'w') as file:
             json.dump(graph, file)
-    return graph
+    return graph, reads
 
 
 def graph_readers(graph, starts):
@@ -768,9 +791,9 @@ def dispatch_readers(graph, inputs):
     return graph_readers(graph, starts).union(f'//{DISPATCH_WEB}:{name}' for names in gaps for name in names)
 
 
-def broken_dispatch_rows(graph):
-    """Why the graph does not hold each row of DISPATCH_TEST_INPUTS, GRAPH_FILE_READERS and GRAPH_GAPS, or None when it
-    holds them all."""
+def broken_dispatch_rows(graph, reads):
+    """Why the graph, and the files that repository rules read for it, do not hold each row of DISPATCH_TEST_INPUTS,
+    GRAPH_FILE_READERS and GRAPH_GAPS, or None when they hold them all."""
     broken = []
     for tree, names in DISPATCH_TEST_INPUTS.items():
         inputs = {label for label in graph['targets'] if within(label[2:].partition(':')[0], tree)}
@@ -787,7 +810,7 @@ def broken_dispatch_rows(graph):
     # A file that GRAPH_GAPS names reaches its tests through a repository rule, so the graph must record that read: a
     # graph without it would also miss a changed read of another repository rule.
     if unread := sorted(f'{package}/{name}' for package, name in GRAPH_GAPS if name
-                        and f'{package}/{name}' not in graph['reads']):
+                        and f'{package}/{name}' not in reads):
         broken.append(f'Bazel recorded no read of {unread} by a repository rule, which GRAPH_GAPS says reads it')
     return '; '.join(broken) + ': the graph query or the table is wrong.' if broken else None
 
@@ -815,7 +838,7 @@ def saved_graph_serves(commit):
 def check_dispatch_graph(base):
     """Fail where the kept graph does not hold a row. The workflow runs this after it saves the graph, so that each
     selection on base still reads the graph and selects each of its tests."""
-    if broken := broken_dispatch_rows(keep_dispatch_graph(base)):
+    if broken := broken_dispatch_rows(*keep_dispatch_graph(base)):
         sys.exit(broken)
 
 
@@ -908,11 +931,11 @@ def select(base, head, mode='required'):
         compared = related_targets(changed, old_tree, script_tests)
         graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
         if DISPATCH_WEB in old_tree and dispatch_inputs and not graphed <= changed:
-            graph = dispatch_graph(base)
+            graph, reads = dispatch_graph(base)
             # The base's table cannot be fixed by the pull request that runs it, so a row that the graph does not
             # hold selects each test that the graph would serve and fails .github/workflows/dispatch-graph.yaml on
             # main instead. That takes packages/dispatch as a whole, since the graph can have lost one of its tests.
-            if broken := broken_dispatch_rows(graph):
+            if broken := broken_dispatch_rows(graph, reads):
                 print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
                       f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
                 whole, readers = {DISPATCH_WEB}, set(GRAPH_TESTS)
