@@ -203,11 +203,7 @@ async function restorePreviousPostgres(
   );
 }
 
-async function untar(
-  archive: string,
-  data: string,
-  signal?: AbortSignal
-): Promise<void> {
+async function untar(archive: string, data: string, signal?: AbortSignal): Promise<void> {
   const extract = new Supervisor();
   const abort = () => extract.interrupt();
   signal?.addEventListener("abort", abort, { once: true });
