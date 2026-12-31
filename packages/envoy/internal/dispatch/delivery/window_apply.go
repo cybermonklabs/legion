@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -143,8 +144,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": marker.ObjectName,
-				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
+			ref := marker.ObjectName
+			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
+			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
+				p["after"] = payload["after"]
+				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
+					p[contracts.GithubPushForcedField] = forced
+				}
+				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
+					p["pushed_at"] = payload["pushed_at"]
+				}
+			}
+			return windowSource{repo: repo, p: p}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
@@ -197,6 +208,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{}, nil
 	}
 	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
+}
+
+func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
+	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
+	if !ok || fieldsRepo != repo || payload["kind"] != "push" || payload["ref"] != ref || marker.Before == "" || payload["before"] != marker.Before {
+		return false
+	}
+	after := payload["after"]
+	if marker.HeadSha == "" {
+		return commitid.Zero(after) && len(after) == len(marker.Before)
+	}
+	return after == marker.HeadSha
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
