@@ -49,7 +49,7 @@ const ISSUE = {
 };
 
 const NOTES = {
-  id: "artifact-notes",
+  id: "01234567-0000-4000-8000-00000000000b",
   slug: "notes-md",
   name: "notes.md",
   kind: "doc",
@@ -291,8 +291,11 @@ describe("dispatch review", () => {
     ["slug", "notes-md", ["GET /api/v1/projects/CORE/artifacts/notes-md"]],
     [
       "id",
-      "artifact-notes",
-      ["GET /api/v1/projects/CORE/artifacts/artifact-notes", "GET /api/v2/projects/CORE/artifacts"],
+      "01234567-0000-4000-8000-00000000000b",
+      [
+        "GET /api/v1/projects/CORE/artifacts/01234567-0000-4000-8000-00000000000b",
+        "GET /api/v2/projects/CORE/artifacts",
+      ],
     ],
   ])(
     "an approval of a project document named by its %s goes to that document's reviews",
@@ -318,7 +321,7 @@ describe("dispatch review", () => {
       ).toEqual(reads);
       expect(posted()).toEqual([
         {
-          path: "/api/v2/artifacts/artifact-notes/reviews",
+          path: "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/reviews",
           body: {
             state: "approved",
             version: 4,
@@ -327,7 +330,7 @@ describe("dispatch review", () => {
         },
       ]);
       expect(stdout).toBe(
-        `Recorded the review of notes.md (document id artifact-notes): approved at version 4, by user ${PERSON}, acting through session ses-1.\n`
+        `Recorded the review of notes.md (document id 01234567-0000-4000-8000-00000000000b): approved at version 4, by user ${PERSON}, acting through session ses-1.\n`
       );
     }
   );
