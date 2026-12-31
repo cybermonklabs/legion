@@ -177,7 +177,11 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		owners, err := source.InstalledOwners(ctx, appRole)
+		owner := strings.ToLower(defaultOwner)
+		owners, err := installedOwnersHolding(ctx, source, appRole, func(owners []string) bool {
+			layout, err := bundleDirs(owners, served, renames, ghrepo.Repository{})
+			return err != nil || owner == "" || !ghconfig.IsOwner(owner) || layout.owners[owner]
+		})
 		if err != nil {
 			return ghconfig.Bundle{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, claim.RoleController, err)
 		}
@@ -188,7 +192,6 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		owner := strings.ToLower(defaultOwner)
 		if owner != "" && !ghconfig.IsOwner(owner) {
 			return ghconfig.Bundle{}, noDirectoryName(owner)
 		}
@@ -201,6 +204,15 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		}
 		return bundle, err
 	}
+}
+
+func installedOwnersHolding(ctx context.Context, source OwnerInstallations, role AppRole, holds func([]string) bool) ([]string, error) {
+	if holding, ok := source.(interface {
+		installedOwnersHolding(context.Context, AppRole, func([]string) bool) ([]string, error)
+	}); ok {
+		return holding.installedOwnersHolding(ctx, role, holds)
+	}
+	return source.InstalledOwners(ctx, role)
 }
 
 func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,

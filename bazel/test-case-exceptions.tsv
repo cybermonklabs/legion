@@ -1948,7 +1948,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/appauth:appauth_test	go	["TestABundleDefaultsToTheDirectoryItsIssuesRepositoryRoutesTo"]	300	-
 //packages/daemon/internal/appauth:appauth_test	go	["TestABundleFailsWhenTheAppsInstallationsCannotBeRead"]	300	-
 //packages/daemon/internal/appauth:appauth_test	go	["TestABundleIsHeldUnderTheAppItsAskRead"]	300	-
-//packages/daemon/internal/appauth:appauth_test	go	["TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild"]	300	-
 //packages/daemon/internal/appauth:appauth_test	go	["TestABundleRefusesADefaultOwnerGitHubRefusesEveryLeaseOf"]	300	-
 //packages/daemon/internal/appauth:appauth_test	go	["TestABundleTakesItsDefaultFromTheOwnersTheMintAnsweredFor"]	300	-
 //packages/daemon/internal/appauth:appauth_test	go	["TestABundleWhoseDefaultOwnerHoldsAnUnderscoreBuilds"]	300	-
