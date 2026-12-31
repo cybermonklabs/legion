@@ -557,12 +557,6 @@ export const usersQuery = () =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-export const architectureSourcesQuery = () =>
-  queryOptions({
-    queryKey: ["architecture-sources"],
-    queryFn: () => api.listArchitectureSources(),
-  });
-
 export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
