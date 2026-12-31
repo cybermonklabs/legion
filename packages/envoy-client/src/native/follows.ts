@@ -117,6 +117,8 @@ export interface Follows extends NewsQueue {
   readonly open?: ListCall;
   /** The sign-in that the newest try carries: with another one a list takes the place of those that are out. */
   readonly signInOut?: number;
+  /** The sign-in that is owed since a read heard `no_list`, and the one that was owed before: what pays that one pays both. */
+  readonly refusedRead?: { readonly debt: number; readonly before: number };
   readonly trying: ReadonlySet<string>;
   readonly saved: SavedNotices;
   /** By topic: the refusal that the host was told last. It is news again once the host has changed the topic or a list has had it. */
@@ -264,6 +266,19 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
     ...(why === "rights" || firstList === undefined ? {} : { firstList }),
   };
   return owe(next, why === "rights" ? "rights" : "start");
+}
+
+/** After a read's `no_list`. */
+export function signInForRead(state: Follows): Follows {
+  const { start: before } = state.debts;
+  const next = signIn(state, "start");
+  return before === undefined ? next : { ...next, refusedRead: { debt: next.debtCount, before } };
+}
+
+/** Whether no sign-in is owed any more once this list is stored. */
+export function paysSignIn({ debts, refusedRead }: Follows, call: ListCall): boolean {
+  if (debts.start === undefined || debts.start === call.debts.start) return true;
+  return debts.start === refusedRead?.debt && call.debts.start === refusedRead.before;
 }
 
 export function owe(state: Follows, debt: keyof ListDebts): Follows {
