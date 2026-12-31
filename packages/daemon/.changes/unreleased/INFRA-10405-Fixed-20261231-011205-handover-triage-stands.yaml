@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A retry of the daemon's write of a person's handover no longer moves the root to `todo` a second
+  time after a person moved it back. When Dispatch took an earlier attempt's `todo` but the reply was
+  lost, and a person then moved the root back to its earlier status with the `legion` label still on,
+  the retry used to write `todo` again over the person's move. The retry now reads Dispatch's events
+  after the earlier attempt's reading. If they show the root at `todo`, the person's later move stands:
+  the retry writes nothing and keeps the sequence of that `todo` on the earlier attempt's record. If
+  they do not, as when the earlier attempt never reached Dispatch, the retry writes the handover.
+time: 2026-12-31T01:12:05Z
+custom:
+    Issue: INFRA-10405

@@ -1521,21 +1521,48 @@ func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, s
 	if err != nil || issue.Status != status {
 		return issue, err
 	}
-	return issue, r.landEarlierReadings(ctx, row, status, issue)
+	return issue, r.landEarlierReadings(ctx, row, status, issue.LastSeq)
 }
 
-func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) error {
-	if r.pool == nil || read.LastSeq < 1 {
-		return nil
+func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, status string, below int64) ([]record.OwnWriteAsker, error) {
+	if r.pool == nil || below < 1 {
+		return nil, nil
 	}
 	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
 	var earlier []record.OwnWriteAsker
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
+		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, below)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, read.LastSeq, err)
+		return nil, fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, below, err)
+	}
+	return slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool {
+		return asker.Operation != operation || asker.Status != status
+	}), nil
+}
+
+func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
+	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
+	if err != nil || len(earlier) == 0 {
+		return 0, err
+	}
+	from := earlier[0].ReadingSeq
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, from)
+	if err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %w", row.Issue, from, err)
+	}
+	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
+	if err != nil || reached == 0 {
+		return 0, err
+	}
+	return reached, r.landEarlierReadings(ctx, row, status, reached)
+}
+
+func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, shown int64) error {
+	earlier, err := r.earlierReadings(ctx, row, status, shown)
+	if err != nil {
+		return err
 	}
 	type landing struct {
 		asker record.OwnWriteAsker
@@ -1543,10 +1570,10 @@ func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, 
 	}
 	var landings []landing
 	for _, asker := range earlier {
-		if asker.Operation != operation || asker.Status != status || asker.LandedSeq > 0 {
+		if asker.LandedSeq > 0 {
 			continue
 		}
-		at := read.LastSeq
+		at := shown
 		if asker.Requester != "" {
 			var err error
 			if at, err = r.recoverKeyedWrite(ctx, row, asker); err != nil {
@@ -1690,15 +1717,15 @@ func (ordinaryRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 
 type personHandoverRule struct{}
 
-func (personHandoverRule) firstAttempt(_ context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+func (personHandoverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if statusMoved(payload, issue) {
 		return true, nil
 	}
-	return r.personHandoverStands(row, issue), nil
+	return r.personHandoverStands(ctx, row, payload.Status, issue)
 }
 
-func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return r.personHandoverStands(row, read), nil
+func (personHandoverRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	return r.personHandoverStands(ctx, row, payload.Status, read)
 }
 
 func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
@@ -1754,12 +1781,21 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 	return true, nil
 }
 
-func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {
-	if issue.HandedOver {
-		return true
+func (r *outbox) personHandoverStands(ctx context.Context, row record.OutboxRow, status string, issue dispatch.Issue) (bool, error) {
+	if !issue.HandedOver {
+		r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
+		return false, nil
 	}
-	r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
-	return false
+	if issue.Status == status {
+		return true, nil
+	}
+	reached, err := r.earlierAttemptReached(ctx, row, status, issue)
+	if err != nil || reached == 0 {
+		return err == nil, err
+	}
+	r.log.Info("outbox: a person's handover is not written again; Dispatch showed it after an earlier attempt read the issue, and the issue moved since",
+		"row", row.ID, "issue", row.Issue, "status", status, "reached", reached, "dispatch", issue.Status)
+	return false, nil
 }
 
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
