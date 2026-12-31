@@ -236,6 +236,16 @@ const namesTheHolderBefore = (): Change => {
   });
 };
 
+const looksTwice: Change = ({ send }) => ({
+  send: (request, answer) => {
+    if (request.verb !== "read") return send(request, answer);
+    return send(request, (given) => {
+      answer(given);
+      send(request, () => {});
+    });
+  },
+});
+
 export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
   "leaves a lease that a restore has brought back as it is, also once its rights are back": {
     breaks: swallows(
@@ -687,6 +697,24 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     breaks: claimsNoMoreAfterAHandBack,
     order: [...HELD, "want", "time", "other takes", "push", "read served", "other hands back"],
     fault: "the host hears lost, no other session keeps the role, and no claim goes",
+  },
+  "looks once more after each look, also after the one that follows a crossed done": {
+    breaks: looksTwice,
+    order: [
+      ...HELD,
+      "leases are lost",
+      ...HELD,
+      "the lease before comes back",
+      "want",
+      "claim arrives",
+      "release",
+      "time",
+      "release lost",
+      "claim served",
+      "handled",
+      "rights go",
+    ],
+    fault: "the same look goes again at once, and nothing has moved",
   },
   "makes up what its looks say": {
     breaks: ({ send }) => ({
