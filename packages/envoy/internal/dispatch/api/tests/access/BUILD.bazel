@@ -169,6 +169,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",

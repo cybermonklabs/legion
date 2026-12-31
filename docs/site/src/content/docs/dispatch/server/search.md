@@ -322,7 +322,9 @@ Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall f
 The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its text as the item holds it now), so the step reads nothing of its own.
 An issue's text there is its key, its title and its specification, not its indexed text, which can be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
+An uploaded text file's text there is its name, its slug and its file text, as for a document, so the reranker's provider gets an opening and one passage of the file's text.
 In a document's or an issue's text there, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
+The statement reads a document's, a file's or an issue's text up to its first 65,536 characters, as a block's rank does, so a passage past them is never sent, and a long file costs no more to read than that.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.
 It sends the first 600 characters and the later passage that best matches the query's words, or, when the first passage matches best or no passage matches, the longer of the first 600 characters and the first passage.
 The call ends at its timeout or 5 seconds before the search's own deadline, whichever comes first, so a slow search still has time to read its page's marks.
@@ -332,7 +334,7 @@ Nor is a search whose every word is a key written with its hyphen, in any case, 
 Nor is a search of a bare run ID, one number of at least 10 digits with no kind named, since it lists the items that hold that number first; with a kind named, it keeps the fused order and can be reranked.
 A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
 An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
-The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so the test adds no statement.
+The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so the test adds no statement; its time counts in the request's access time.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.

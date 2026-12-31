@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -41,7 +42,7 @@ var whatIsNoGate = map[string][]string{
 		"api.(*server).undoGoingEffects", "api.WaitingPairs", "core.DocumentAtAddress", "core.NodeOf", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
-		"refs.readLinkRows",
+		"refs.readLinkRows", "core.readBM25As", "core.countMatched", "core.querySearchPage", "core.(*Server).openPageItems",
 	},
 	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport", "core.(*PlanBackend).visibleTitles"},
 	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.(*Server).storeArtifact", "core.ReadNewComment", "core.readLegionBoardSetting"},
@@ -131,6 +132,18 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 		t.Errorf("whatIsNoGate excuses %s because %s, and no row sends an untimed access read of it: remove it", sender, reason)
 	}
 }
+
+type keptOrder struct{}
+
+func (keptOrder) Rerank(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+	order := make([]int, len(inputs))
+	for i := range order {
+		order[i] = i
+	}
+	return order, nil
+}
+
+func (keptOrder) Identity() string { return "kept-order" }
 
 func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRow {
 	const (
@@ -248,6 +261,12 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		return rig.Serve(asked)
 	}
 	apitest.WantStatus(t, "admit it", admit(), http.StatusOK)
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: keptOrder{}}
+	rerankedKeySearch := func() *httptest.ResponseRecorder {
+		asked := apitest.SearchAs("/api/v1/search/results?q="+url.QueryEscape(own.Issue), person, "a-reranked-search-of-a-key")
+		asked.Header.Set(core.RerankerHeader, "on")
+		return apitest.ServeSearch(rig.Handler, asked)
+	}
 	return []apitest.GateRow{
 		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
@@ -262,6 +281,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of a comment's followers", Gate: "api.commentProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+own.Comment+"/followers", nil)},
 		{What: "a person's read of their mark on a document", Gate: "api.artifactProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/documents/"+own.Document+"/read", nil)},
 		{What: "a person's read of a deleted document's block", Gate: "core.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
+		{What: "a person's reranked search of a key alone", Gate: "core.(*Server).ReadSearchEngineOf", Status: http.StatusOK, Send: rerankedKeySearch},
 		{What: "a person's read of the search's coverage", Gate: "api.(*server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
 		{What: "a person's read of the roster", Gate: "api.(*server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "api.(*server).addOwnedPodSessions", Status: http.StatusOK,

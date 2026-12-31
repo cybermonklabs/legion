@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A reranked search reads a document's, an uploaded file's or an issue's text up to its first 65,536 characters, as a block's rank does, so a long file costs no more to read and no passage past that bound goes to the reranker.
+  The read that tests whether the caller can read the projects of the keys a reranked search names now counts in the request's access time.
+time: 2026-12-31T01:28:59Z
+custom:
+  Issue: INFRA-5540

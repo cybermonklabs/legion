@@ -934,8 +934,11 @@ func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, 
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
 	var engine searchEngine
-	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, credential).
-		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {
+	stop := AuthTimeOf(ctx).Span()
+	err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, credential).
+		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone)
+	stop()
+	if err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
 	return engine, nil
