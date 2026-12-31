@@ -383,9 +383,6 @@ func checkReplayHold(ctx context.Context, tx pgx.Tx) error {
 	}
 	// Installing an admission hold can race the stored event read. Serialize this check with
 	// that installation until the replay commits.
-	if err := store.LockAdmission(ctx, tx); err != nil {
-		return err
-	}
 	if hasGeneric && replay.held(replay.issue) {
 		return &ReplayHeldError{Issue: replay.issue}
 	}
