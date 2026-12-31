@@ -191,11 +191,30 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	}
 }
 
+func (d *droppingDispatch) stopNotice(t *testing.T, key string, stop intake.DispatchIssue) int64 {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		t.Fatalf("the stand-in Dispatch shows no %s", key)
+	}
+	d.listed[at].LastSeq++
+	seq := d.listed[at].LastSeq
+	if d.logs == nil {
+		d.logs = map[string][]json.RawMessage{}
+	}
+	d.logs[key] = append(d.logs[key], issueEvent(key, seq, intake.StopReachedEventType, aPerson,
+		map[string]any{"by": stop.Key, "by_seq": stop.Seq, "cause": "backlog"}))
+	return seq
+}
+
 type issueReconcileRig struct {
-	w      *workflowRuntime
-	client *droppingDispatch
-	logs   *syncBuffer
-	stream jetstream.JetStream
+	w       *workflowRuntime
+	client  *droppingDispatch
+	logs    *syncBuffer
+	stream  jetstream.JetStream
+	custody bool
 }
 
 func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
@@ -272,8 +291,7 @@ func (c workerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (
 		return intake.Result{}, err
 	}
 	current, err := c.records.Issue(ctx, tx, issue.Key)
-	if err != nil || current == nil || !current.Behind(issue.Seq) || !workflow.StoppedTodoEvent(*current, issue) ||
-		current.StopSeq > 0 && !current.TodoClearsHold(issue.Seq) {
+	if err != nil || current == nil || !current.Behind(issue.Seq) || !workflow.StoppedTodoEvent(*current, issue) || !current.TodoClearsHold(issue.Seq) {
 		return intake.Result{}, err
 	}
 	child := !claim.IsTreeRoot(current.Key, current.Tree)
@@ -285,7 +303,20 @@ func (c workerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (
 }
 
 func (r *issueReconcileRig) withWorkerCustody() {
+	r.custody = true
 	r.w.handlers = append([]intake.Handler{workerCustody{r.w.records}}, admit.Handlers(r.w.records, "CAPTURE", r.w.engine, r.w.admission)...)
+}
+
+func (r *issueReconcileRig) stopReaches(t *testing.T, key string, stop intake.DispatchIssue) {
+	t.Helper()
+	notice := r.client.stopNotice(t, key, stop)
+	seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		held, err := records.HoldStopSeq(ctx, tx, key, stop.Key, notice)
+		if err == nil && !held {
+			err = fmt.Errorf("%s holds no stop of %s below its notice at %d", key, stop.Key, notice)
+		}
+		return err
+	})
 }
 
 // deliver applies event as the issue worker applies it: for a root that has run, with the read of
@@ -297,7 +328,7 @@ func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.Dispat
 		if recorded.TaskRootNeedsHistory(event.Seq) {
 			event.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: event.Seq}
 		}
-		if recorded.StoppedBy != "" && recorded.Behind(event.Seq) && workflow.TodoMoveClearsStop(*recorded, event) &&
+		if !r.custody && recorded.StoppedBy != "" && recorded.Behind(event.Seq) && workflow.TodoMoveClearsStop(*recorded, event) &&
 			(recorded.StopSeq == 0 || recorded.TodoClearsHold(event.Seq)) {
 			resumeAsTheIssueWorker(t, r.w.pool, event.Key)
 		}
@@ -735,7 +766,9 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 			rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
 				Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), LastSeq: 1})
 			rig.client.mu.Unlock()
-			rig.deliver(t, "root-backlog", rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
+			backlog := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+			rig.deliver(t, "root-backlog", backlog)
+			rig.stopReaches(t, child, backlog)
 			if key == child {
 				rig.deliver(t, "root-todo", rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
 			}
