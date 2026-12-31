@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,6 +63,146 @@ func TestAPullAsksForTwiceAsManyAfterAFilledRequestAndForAsManyAfterOneThatRanOu
 	if got := testwait.Receive(t, "the message stored after a request that ran out", later); got.err != nil || got.msg.StreamSeq != seq {
 		t.Fatalf("the pull handed on sequence %d, %v; want %d", got.msg.StreamSeq, got.err, seq)
 	}
+}
+
+func (tap *requestTap) requireQuiet(t *testing.T, what string) {
+	t.Helper()
+	if msg, err := tap.sub.NextMsg(300 * time.Millisecond); err == nil {
+		t.Fatalf("%s the pull sent a request answered on %s asking %+v, want none", what, msg.Reply, pullRequestOf(t, msg))
+	}
+}
+
+func TestAPullAsksAgainForAsManyAfterAMessageExceedsTheBytesItsRequestHasLeft(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	const session = "ses_pull_bytes"
+	agent := ensuredSession(t, consumers, session)
+	tap := tapRequests(t, consumerAPI("MSG.NEXT", fixedName(t, session)))
+	consumers.pullExpires, consumers.pullHeartbeat, consumers.pullMaxBytes = 20*time.Second, time.Second, 2000
+	consumers.pullClock = clocktest.New(time.Now())
+	stored := []uint64{publishStored(t, owner, agent, "small")}
+	for index := range 2 {
+		stored = append(stored, publishStored(t, owner, agent, fmt.Sprintf("large %d %s", index, strings.Repeat("x", 1200))))
+	}
+	pull := pullSession(t, consumers, session)
+	for _, seq := range stored {
+		if msg := next(t, pull); msg.StreamSeq != seq {
+			t.Fatalf("the pull handed on sequence %d, want %d", msg.StreamSeq, seq)
+		}
+	}
+	tap.requireBatches(t, 1, 2, 2)
+	tap.requireQuiet(t, "while its third request waits")
+	if waiting := consumerInfo(t, consumers, session).NumWaiting; waiting != 1 {
+		t.Fatalf("%d requests wait, want the pull's third one alone", waiting)
+	}
+}
+
+func TestAPullRenewsOnceForEachEndOfItsOwnRequestAndForNoEndOfAnother(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	const session = "ses_pull_ends"
+	ensuredSession(t, consumers, session)
+	name := fixedName(t, session)
+	tap := tapRequests(t, consumerAPI("MSG.NEXT", name))
+	consumers.pullClock = clocktest.New(time.Now())
+	lineage := consumers.NewInbox() + "." + name
+	pull := pullSessionNamed(t, consumers, session, name, PullInbox(lineage))
+	nextCtx, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = pull.Next(nextCtx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	sender := testnats.Connect(t, testnats.URL(t))
+	end := func(reply, status, description string) {
+		t.Helper()
+		read := pull.handled.Load()
+		if err := sender.PublishMsg(&nats.Msg{Subject: reply, Header: nats.Header{"Status": {status}, "Description": {description}}}); err != nil {
+			t.Fatalf("send %s %s on %s: %v", status, description, reply, err)
+		}
+		testwait.Until(t, fmt.Sprintf("the pull to read %s %s on %s", status, description, reply), func() (string, bool) {
+			return fmt.Sprintf("the pull read %d messages", pull.handled.Load()), pull.handled.Load() > read
+		})
+	}
+	reply := tap.next(t, "the pull's first request").Reply
+	for _, ending := range []struct {
+		status, description string
+		batch               int
+	}{
+		{pullStatusExpired, "Request Timeout", 1},
+		{pullStatusConflict, pullLeadershipChange, 1},
+		{pullStatusConflict, pullBytesExceeded, 1},
+		{pullStatusConflict, pullBatchCompleted, 2},
+	} {
+		end(lineage+".another", ending.status, ending.description)
+		tap.requireQuiet(t, fmt.Sprintf("after %s %s of another request", ending.status, ending.description))
+		end(reply, ending.status, ending.description)
+		request := tap.next(t, fmt.Sprintf("the request after %s %s", ending.status, ending.description))
+		if got := pullRequestOf(t, request).Batch; got != ending.batch {
+			t.Fatalf("after %s %s the pull asked for %d messages, want %d", ending.status, ending.description, got, ending.batch)
+		}
+		ended := reply
+		reply = request.Reply
+		end(ended, ending.status, ending.description)
+		tap.requireQuiet(t, fmt.Sprintf("after %s %s again of the request that ended", ending.status, ending.description))
+	}
+}
+
+func TestAPullWhoseRequestEndsUnansweredCallsItselfStalledAndAsksNoMore(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	const session = "ses_pull_unanswered"
+	agent := ensuredSession(t, consumers, session)
+	tap := tapRequests(t, consumerAPI("MSG.NEXT", fixedName(t, session)))
+	consumers.pullExpires, consumers.pullHeartbeat = 30*time.Second, 500*time.Millisecond
+	pull := pullSession(t, consumers, session)
+	tap.next(t, "the pull's request")
+	conn := pull.watch.conn
+	if err := pull.sub.Unsubscribe(); err != nil {
+		t.Fatalf("end the pull's inbox subscription: %v", err)
+	}
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
+		t.Fatalf("flush the end of the subscription: %v", err)
+	}
+	seq := publishStored(t, owner, agent, "kept while no request waits")
+	testwait.Until(t, "the server to drop the request no subscription answers", func() (string, bool) {
+		waiting := consumerInfo(t, consumers, session).NumWaiting
+		return fmt.Sprintf("%d requests wait", waiting), waiting == 0
+	})
+	sub, err := conn.Subscribe(pull.inbox, pull.receive)
+	if err != nil {
+		t.Fatalf("subscribe the pull's inbox again: %v", err)
+	}
+	pull.sub = sub
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		_, err := pull.Next(testwait.Context(t))
+		answered <- err
+	}()
+	bound := 4*consumers.pullHeartbeat + 2*time.Second
+	select {
+	case err := <-answered:
+		if !errors.Is(err, ErrSessionPullStalled) {
+			t.Fatalf("the pull whose request ended unanswered answered %v, want ErrSessionPullStalled", err)
+		}
+	case <-time.After(bound):
+		t.Fatalf("the pull whose request ended unanswered answered nothing within %v, want ErrSessionPullStalled after two heartbeats", bound)
+	}
+	tap.requireQuiet(t, "once it called itself stalled")
+	pull.Stop()
+	again := pullSession(t, consumers, session)
+	tap.next(t, "the next pull's request")
+	if msg := next(t, again); msg.StreamSeq != seq {
+		t.Fatalf("the next pull handed on sequence %d, want %d", msg.StreamSeq, seq)
+	}
+	tap.requireQuiet(t, "after the message the server kept")
 }
 
 func TestAPullHoldsItsRequestWhileAFrameWaitsForItsAnswer(t *testing.T) {

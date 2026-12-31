@@ -1598,7 +1598,12 @@ func waitForQueued(t *testing.T, pull *SessionPull, want int) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the pull of consumer %s to hold %d messages unread", pull.name, want), func() (bool, string) {
 		pull.mu.Lock()
-		held := len(pull.queue)
+		held := 0
+		for _, msg := range pull.queue {
+			if status, _ := pullStatus(msg); status == "" {
+				held++
+			}
+		}
 		pull.mu.Unlock()
 		return held == want, fmt.Sprintf("it holds %d", held)
 	})

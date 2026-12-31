@@ -173,7 +173,7 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 // request takes them at once. In one row that request asks for more than they are and expires at
 // the server after a second (pullExpires), and the row waits until the pull holds them and then the
 // server's 408; in the other the messages fill its whole batch, and the request, which expires only
-// after an hour, ends with its last delivery.
+// after an hour, ends with the server's 409 Batch Completed after its last delivery.
 // A renewal's publish tells the observer before the Next that sends it returns, so an observer that
 // heard nothing after each Next that handed on a queued message proves no renewal went out while
 // those were queued. The Next after them sends the renewal, which the observer is told of and the
@@ -190,7 +190,7 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 		ended   []string
 	}{
 		{name: "the request expired", stored: 2, asks: 3, renews: 3, expires: time.Second, ended: []string{pullStatusExpired}},
-		{name: "the request's batch was delivered", stored: 2, asks: 2, renews: 4, expires: time.Hour},
+		{name: "the request's batch was delivered", stored: 2, asks: 2, renews: 4, expires: time.Hour, ended: []string{pullStatusConflict}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
