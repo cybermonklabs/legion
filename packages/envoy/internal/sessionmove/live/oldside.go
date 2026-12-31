@@ -315,11 +315,13 @@ func topicsOf(sessionID string, info *jetstream.ConsumerInfo, stored []string) (
 	if len(topics) == 0 {
 		return nil, errors.New("the session's consumer names no topic")
 	}
+	var follows []string
 	for _, topic := range stored {
 		if native.FollowRefusal(sessionID, topic).Kind == native.Taken && !bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
-			topics = append(topics, contracts.GithubSessionTopics(topic)...)
+			follows = append(follows, contracts.GithubSessionTopics(topic)...)
 		}
 	}
+	topics = append(topics, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), follows)...)
 	slices.Sort(topics)
 	return slices.Compact(topics), nil
 }

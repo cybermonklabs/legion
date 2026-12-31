@@ -120,7 +120,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The command reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
   The place is the last message that the server has confirmed for the session.
   With three copies of the log, a server also counts messages that it passed over without a delivery, so a message on the session's topics that is newer than the last delivery and not after that place puts the place right before itself.
-  The session's topics are here those of the consumer and the stored ones that the new path takes: a listener stores a topic also while the create of the consumer still runs without it.
+  The session's topics are here those of the consumer and the filters that a listener would make from the stored ones that the new path takes: a listener stores a topic also while the create of the consumer still runs without it.
   A place past the end of the log is none: a log with one copy that is lost starts again at 1, under the same consumer.
   Where the consumer owes nothing, it is the log's last number, since the confirmed one can lie below the log's first message.
   That holds only while the listener saw the session within 69 hours: the log drops a message after 72, a dropped one no longer counts as owed, and the stored time can be 2 hours late.
