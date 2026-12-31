@@ -158,7 +158,7 @@ func (m copyVersionMaps) value(blockType string, value pmdoc.VersionValueSpan, a
 func (m copyVersionMaps) collect(markdown string) error {
 	spans, err := pmdoc.VersionSourceSpans(markdown)
 	if err != nil {
-		return errPrivateDocumentUnread
+		return errDocumentUnread
 	}
 	for _, typed := range spans.Typed {
 		attributes, _ := pmdoc.BlockTypeAttributes(typed.Block.Type)
@@ -179,9 +179,9 @@ func (m copyVersionMaps) collect(markdown string) error {
 	return nil
 }
 
-// errPrivateDocumentUnread leaves out the parser's reason: it can quote the private document, and a
-// Job's log keeps the error.
-var errPrivateDocumentUnread = errors.New("its blocks do not read; the parser's reason can quote the document, so it is left out")
+// errDocumentUnread leaves out the parser's reason: it can quote the document, and a Job's log keeps
+// the error.
+var errDocumentUnread = errors.New("its blocks do not read; the parser's reason can quote the document, so it is left out")
 
 var (
 	copyMarkIdentities = map[string]bool{"data-id": true, "data-by": true}
@@ -441,7 +441,7 @@ func (d *copyDocumentText) version(markdown string) (string, error) {
 	}
 	spans, err := pmdoc.VersionSourceSpans(markdown)
 	if err != nil {
-		return "", errPrivateDocumentUnread
+		return "", errDocumentUnread
 	}
 	var edits []copyEdit
 	for _, span := range spans.Text {
@@ -720,7 +720,7 @@ func (h *copyHistory) blockTexts(number int, copied bool) (map[string]string, er
 				return nil, readErr
 			}
 			if original != nil {
-				return nil, fmt.Errorf("version %d of document %s reads no blocks once copied, as it did before: %w", number, h.document, err)
+				return nil, fmt.Errorf("version %d of document %s reads no blocks once copied, as it did before: %w", number, h.document, errDocumentUnread)
 			}
 		}
 	}

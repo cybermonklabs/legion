@@ -410,7 +410,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 			index++
 			var held map[string]any
 			if err := json.Unmarshal(raw, &held); err != nil {
-				return fmt.Errorf("decode the attributes of %s %s: %w", kind, id, err)
+				return fmt.Errorf("decode the attributes of the %s %s of %s: %w", kind, rowTextHash(id), nodes, err)
 			}
 			changed := false
 			for _, name := range slices.Sorted(maps.Keys(held)) {
@@ -632,7 +632,7 @@ func nameCopyRepositories(seed uint64, private, public []string, documented map[
 		attempt := 0
 		for held[copyRepositoryImage(seed, repo, attempt)] {
 			if attempt++; attempt == copyRepositoryImageDraws {
-				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", repo, copyRepositoryImageDraws)
+				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", rowTextHash(repo), copyRepositoryImageDraws)
 			}
 		}
 		name := copyRepositoryImage(seed, repo, attempt)
