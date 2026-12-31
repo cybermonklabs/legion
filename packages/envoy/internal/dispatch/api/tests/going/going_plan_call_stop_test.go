@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -20,7 +20,7 @@ func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 			t.Parallel()
 			const words = "The ferry waits for the storm to pass."
 			c := startCommandCall(t, words)
-			canonical, stops := *api.ServerGoingWritesForTest(c.W.Server), new(atomic.Int32)
+			canonical, stops := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32)
 			stopping := http.NewServeMux()
 			stopping.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 				first := stops.Add(1) == 1
@@ -32,7 +32,7 @@ func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 					c.W.Stop(t, c.Path)
 				}
 			})
-			*api.ServerGoingWritesForTest(c.W.Server) = stopping
+			testserver.GoingWritesOf(c.W.Server).Put(stopping)
 			row := c.Run.Rows[0]
 			answer, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
 				Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})

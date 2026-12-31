@@ -382,14 +382,14 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	path := w.ApproveClose(t, issue)
 	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	routes, losing, writes := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux(), new(atomic.Int32)
+	routes, losing, writes := testserver.GoingWritesOf(w.Server).Handler(), http.NewServeMux(), new(atomic.Int32)
 	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writes.Add(1) > 1 {
 			routes.ServeHTTP(httptest.NewRecorder(), r)
 		}
 		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
-	*api.ServerGoingWritesForTest(w.Server) = losing
+	testserver.GoingWritesOf(w.Server).Put(losing)
 	w.PlannerCarriesOut(t, lastTryAtOnce)
 	w.RequireClosedOnce(t, path, issue)
 	if writes.Load() != 2 {
