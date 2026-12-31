@@ -550,6 +550,32 @@ func TestCodepathsCommandTakesACutHeapTxt(t *testing.T) {
 	}
 }
 
+func TestCodepathsSayThatOnePodOfSeveralWasProfiled(t *testing.T) {
+	step, out := t.TempDir(), t.TempDir()
+	p, _ := cpuFixture()
+	cpWriteProfile(t, filepath.Join(step, "cpu.pprof"), p)
+	cf := outageCgroup()
+	d := cf.Roles["dispatch"]
+	d.ByPod = map[string]cgroupPod{"dispatch-a": {CoresMean: new(5.0)}, "dispatch-b": {CoresMean: new(7.0)}}
+	cf.Roles["dispatch"] = d
+	cg, err := json.Marshal(cf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(step, "cgroup.json"), cg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCodepaths([]string{"-step", step, "-out", out}); err != nil {
+		t.Fatal(err)
+	}
+	md := readCodepathReport(t, filepath.Join(out, "CODEPATHS.md"))
+	for _, want := range []string{"cores_mean of Dispatch's 2 pods together over the window, 12.00", "the mean of its 2 pods, while each heap file is of one"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("CODEPATHS.md has no %q:\n%s", want, md)
+		}
+	}
+}
+
 func TestCodepathsCommand(t *testing.T) {
 	step, out := filepath.Join(t.TempDir(), "r16"), t.TempDir()
 	if err := os.MkdirAll(step, 0o755); err != nil {

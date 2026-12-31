@@ -52,7 +52,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
+  The daemon refuses such a file.
+  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
+  Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
   When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
@@ -87,8 +90,25 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
-  Task reconciliation uses no shared project lock and holds no database lock across a network call or process start.
+  Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
+  The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
+  A write of single columns raises that count only where a whole write stores those columns too; a stop is stored outside the whole write, so a pass of admission reads it again under the row's lock.
+  `store.TransactScoped` runs a refused transaction once more, under the project barrier and the admission lock, so that no fact and no admission pass runs beside it.
+  A confirmed priority (`ConfirmPriority`) takes neither lock and raises the count too, so it can refuse the second run as well, and the transaction then ends with that refusal.
+  A decision that rests on an issue and writes no row of it holds the row with `KeepIssue`, which refuses an older copy too.
+  A fact holds the project barrier from before it reads the issue until it commits.
+  A changed priority that an event or a listing shows is recorded under the same barrier, with the admission lock taken after it (`store.TransactKept`): a transaction that asked for the barrier while it held the admission lock could deadlock with a fact.
+  An admission pass holds no barrier, so before it writes an issue it locks the row, and only where its copy is still current (`LockCurrentIssue`).
+  It waits for no row that a fact holds, because that fact can wait for the admission lock in turn.
+  It leaves an issue that is held or has changed as it is and owes the next pass, which reads that issue again (`lockOrOwePass`).
+  A queued root joins the tree of its parent only where a transaction settles the retained trees.
+  So a pass that settles none opens no tree for a root that the last settlement left, and it leaves the next pass owed (`leftUnadopted`).
+  The row holds the revision of Dispatch that its priority comes from (`issues.priority_seq`), because events and listings arrive in any order.
+  A writer records no priority from an older revision.
+  A listing that shows the recorded priority again raises that revision in a transaction of its own that locks the one row, so an unchanged listing takes no project lock.
 
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
@@ -142,12 +162,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
   These locks keep such a write apart from both.
+  A claim's task request chooses its locks from a read before its transaction, so a request that read its issue as a child starts no root's architect, even when the issue has become a root meanwhile; the architect's next request does.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
-  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  `asksAdmission` names these facts.
+  A fact that only writes an issue is not one of them: the count of the row's writes keeps it and a pass from undoing each other.
+  A project-wide pass takes the same lock before its first row.
   Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
   Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
@@ -278,6 +301,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon takes the closed state from Dispatch.
 
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
+  It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
   An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
   Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
@@ -450,7 +474,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reviewer posts its own GitHub review; the daemon posts none.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  The task brief names the working copy and the exact checkout it should use.
+  Dispatch confirms the placement of a task before its worker starts.
+  On tmux a separate placement opens the task's working copy at the confirmed revision on its first launch.
+  Later launches in that copy preserve its revision, files and unpushed work.
+  The worker starts in the selected copy and `LEGION_WORKSPACE` continues to name the issue's working copy for commands that act on it.
+  If tmux cannot open the selected copy it returns the checkout mismatch to Dispatch without starting a pane.
   In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
@@ -483,6 +511,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
   A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
   A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
+  A launcher whose plugin keeps no host records leaves no `keepsRecords` in that record, and the next opening reports it as an unfenced write of no bytes, which leaves the source list complete: the plugin then takes the session's follows from the listener again.
   In the same transaction the opening reconciles source evidence against the original saved transcript and list before adding whole local transcript lines.
   Missing, shortened or divergent source evidence beside retained unsaved transcript bytes becomes durably incomplete before those bytes enter the table.
   An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.
@@ -494,7 +523,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
   The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
-  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
+  Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
 
@@ -538,6 +567,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
   An input whose step ended with none of these stays open.
   Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  A connection whose client is gone keeps its socket and two goroutines while such an input of its own is open: until the input is answered, a later copy of the message takes its place, or Claude Code ends.
   Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
   A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
   A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
@@ -579,7 +609,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.

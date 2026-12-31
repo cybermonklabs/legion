@@ -172,7 +172,18 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
-	doc, stands, err := parseForWrite(markdown, live, NewWriteBudget())
+	return parseWritten(markdown, live, live)
+}
+
+// ParseWrittenOver reads markdown as ParseWritten does, for a document that is written anew over
+// held: its blocks take no id from held, and what held holds, this write does not create.
+func ParseWrittenOver(markdown string, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	return parseWritten(markdown, nil, held)
+}
+
+func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	budget := NewWriteBudget()
+	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, budget)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -180,6 +191,7 @@ func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBac
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
+	read.DroppedImageLinks = budget.droppedImageLinks
 	return doc, stands, read, nil
 }
 
@@ -208,6 +220,7 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
+	dropNewImageLinks([]*Node{doc}, nil, nil)
 	EnsureBlockIDs(doc)
 	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
 }
@@ -241,11 +254,6 @@ func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node)
 	return doc, err
 }
 
-func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, *StandIns, error) {
-	doc, stands, _, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
-	return doc, stands, err
-}
-
 func parseWrite(markdown string, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget) (doc *Node, definitions linkDefinitions, err error) {
 	reader := writtenReader
 	reader.definitions = &definitions
@@ -277,6 +285,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, nil, found, err
 	}
+	dropNewImageLinks([]*Node{doc}, held, budget)
 	doc, stands, err = identifiedForWrite(doc, live, held, found)
 	return doc, stands, found, err
 }
@@ -664,10 +673,15 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
+	return ParseInlineHolding(markdown, budget, nil)
+}
+
+func ParseInlineHolding(markdown string, budget *WriteBudget, live *Node) (nodes []*Node, err error) {
 	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
 		return nil, err
 	}
-	if err := refuseUncreatableFragment(nodes, nil); err != nil {
+	dropNewImageLinks(nodes, live, budget)
+	if err := refuseUncreatableFragment(nodes, func() *Node { return live }); err != nil {
 		return nil, err
 	}
 	return nodes, nil
