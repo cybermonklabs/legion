@@ -518,6 +518,19 @@ func (s *Service) countTakenBytes(load *residentLoad, n int64) {
 	s.closeOverLimitLocked()
 }
 
+func (s *Service) raiseCharge(load *residentLoad, by int64) {
+	if load == nil {
+		return
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	if load.ended {
+		return
+	}
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+by)
+	s.closeOverLimitLocked()
+}
+
 func (slots *roomSlots) setLocked(room string, slot roomSlot) {
 	if len(slot.loads) == 0 && slot.sockets <= 0 {
 		delete(slots.rooms, room)
@@ -561,7 +574,7 @@ func (s *Service) roomLoaded(room string, stored storedLog) *residentLoad {
 	load := &residentLoad{oldest: stored.oldest}
 	slot := s.roomSlots.rooms[room]
 	s.roomSlots.chargeLocked(&slot.reserved, 0)
-	s.roomSlots.chargeLoadLocked(load, roomCharge(stored.bytes))
+	s.roomSlots.chargeLoadLocked(load, stored.charge())
 	slot.loads = append(slot.loads, load)
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(1)

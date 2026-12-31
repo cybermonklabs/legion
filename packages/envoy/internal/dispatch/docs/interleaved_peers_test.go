@@ -292,7 +292,7 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	}
 
 	now := crdt.New(crdt.WithClientID(7))
-	nowText := now.GetText("a")
+	nowText := now.GetText(marksMapName)
 	now.Transact(func(txn *crdt.Transaction) { nowText.Insert(txn, 0, "now", nil) })
 	integrates := crdt.EncodeStateAsUpdateV1(now, nil)
 	other := crdt.New(crdt.WithClientID(8))
@@ -338,7 +338,7 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := crdt.ApplyUpdateV1(restarted, predecessor, nil); err != nil {
 		t.Fatalf("send the predecessor after the restart: %v", err)
 	}
-	if got := restarted.GetText("a").ToString(); got != "now" {
+	if got := restarted.GetText(marksMapName).ToString(); got != "now" {
 		t.Fatalf("the restarted room's integrated edit = %q, want %q", got, "now")
 	}
 	if got := restarted.GetText("b").ToString(); got != "base later" {

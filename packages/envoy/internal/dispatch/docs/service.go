@@ -270,6 +270,7 @@ type Service struct {
 	commitHooks                 commitHooks
 	forkTrees                   forkTreeCounts
 	instances                   sync.Map
+	clients                     sync.Map
 	roomLoads                   sync.Map
 	reads                       *documentReads
 	connectionCap               int

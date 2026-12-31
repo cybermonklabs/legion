@@ -37,7 +37,7 @@ It includes updates parked while they wait for missing edits, both those in the 
 ygo bounds parked updates per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
 
 `charged_bytes` is the heap the process counts its open documents to take, with those that pages it is admitting are about to load, and `limit_bytes` is the limit on it: a quarter of the process's memory limit, or 1 GiB where it has none.
-No setting changes that limit.
+No Dispatch setting changes that limit.
 `refused_pages` counts the document sockets closed with 4503 `DOC_BUSY`, for that limit or for the cap on connections, and `limit_closes` the unused documents closed to stay within the limit.
 
 ## Tests
