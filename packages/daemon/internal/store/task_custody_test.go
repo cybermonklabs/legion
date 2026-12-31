@@ -838,7 +838,7 @@ func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t
 						'failure_cause', 'launch_refused', 'ended_generation', 0))),
 					jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object(
 						'id', $2::text, 'team_run', $6::text, 'current', true, 'launches', jsonb_build_array(jsonb_build_object(
-							'number', 1, 'session', $3::text, 'binding_id', $7::text, 'agent', $4::text, 'retired', false))))),
+							'number', 1, 'session', $3::text, 'binding_id', $7::text, 'agent_key', $4::text, 'retired', false))))),
 					'{}', now())`, uuid.NewString(), attempt, worker.Session, worker.Token, worker.Generation, saved.TeamRun, saved.BindingID)
 			if tc.change != "" {
 				args := []any{string(worker.Token)}

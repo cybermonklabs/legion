@@ -797,7 +797,7 @@ func (s *Store) ImportedLaunchOfAFailedClaim(ctx context.Context, saved SavedTas
 			  and m.imported_at is not null and (c.failed_at is null or c.failed_at < m.imported_at)
 			  and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text, 'team_run', l.team_run::text,
 			    'current', true, 'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'session', l.session,
-			      'binding_id', l.binding_id::text, 'agent', l.claim_token, 'retired', false)))))`,
+			      'binding_id', l.binding_id::text, 'agent_key', l.claim_token, 'retired', false)))))`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim,
 			supervise.ImportedFailedLaunchCauses()).Scan(&imported)
 		return imported, err
