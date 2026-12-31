@@ -206,8 +206,8 @@ function ReplyThread({
             onClose={(byReader) => {
               if (byReader) focus?.finish();
             }}
-            onSent={(_answer, readerStayed) => {
-              if (readerStayed) focus?.finish();
+            onSent={(_answer, byReader) => {
+              if (byReader) focus?.finish();
               return Promise.all([
                 queryClient.invalidateQueries({ queryKey: readQuery.queryKey }),
                 queryClient.invalidateQueries({ queryKey: myRepliesKey }),

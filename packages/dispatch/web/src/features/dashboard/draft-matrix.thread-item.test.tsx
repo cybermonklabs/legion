@@ -19,6 +19,8 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
@@ -29,6 +31,8 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
+import { writesOf } from "../writes/write-store";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
@@ -139,7 +143,10 @@ function drawList(items: readonly WaitingItem[], client = signedInAsReader(newQu
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <AppProviders client={shownClient}>
         <NoTooltips>
-          <PagedList items={shown} />
+          <main tabIndex={-1}>
+            <PagedList items={shown} />
+          </main>
+          <SelectedWordsBar />
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
@@ -335,6 +342,233 @@ test(`${HOST} · a resumed reply leaves the current editor focused`, async () =>
     page.unmount();
   }
 });
+
+const waitingHeading = () => screen.getByRole("heading", { name: "Waiting on you" });
+const rowWords = (item: Thread) =>
+  itemView(item).findByText(
+    { ask: ask(item.id).question, comment: commentA.body, message: "Thread root" }[
+      item.row.kind as ThreadKind
+    ]
+  );
+
+async function keepReadThread(page: ReturnType<typeof drawList>, item: Thread, rest: Thread[]) {
+  await writeDraft(page.user, await replyBox(item));
+  page.move(rest);
+  expect(screen.getByTestId(itemId(item))).toBeTruthy();
+}
+
+test(`${HOST} · one press on the next thread's Send sends it, and the kept thread goes after the press`, async () => {
+  serveThreads();
+  const item = threadItem("comment");
+  const next = threadItem("comment", "comment-next");
+  const create = spyOn(api, "createComment").mockImplementation(async (_key, input) => ({
+    ...comment("saved-reply"),
+    body: input.body ?? "",
+  }));
+  spies.push(create);
+  const page = drawList([item, next]);
+  try {
+    await writeDraft(page.user, await replyBox(next));
+    await keepReadThread(page, item, [next]);
+    const send = itemView(next).getByRole("button", { name: "Send" });
+    await page.user.pointer({ keys: "[MouseLeft>]", target: send });
+    expect(document.activeElement).toBe(send);
+    expect(screen.getByTestId(itemId(item))).toBeTruthy();
+    await page.user.pointer({ keys: "[/MouseLeft]", target: send });
+    await waitFor(() => expect(screen.queryByTestId(itemId(item))).toBeNull());
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ body: BODY, reply_to: next.id });
+  } finally {
+    page.unmount();
+  }
+});
+
+for (const [end, finish] of [
+  [
+    "the button comes up elsewhere",
+    (user: UserEvent) => user.pointer({ keys: "[/MouseLeft]", target: document.body }),
+  ],
+  [
+    "the browser cancels the pointer",
+    async () => {
+      await act(async () => {
+        document.body.dispatchEvent(
+          new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 })
+        );
+      });
+    },
+  ],
+] as const) {
+  test(`${HOST} · a kept thread goes when a press outside it ends without a click, as ${end}`, async () => {
+    serveThreads();
+    const item = threadItem("comment");
+    const page = drawList([item]);
+    try {
+      await keepReadThread(page, item, []);
+      await page.user.pointer({ keys: "[MouseLeft>]", target: waitingHeading() });
+      expect(screen.getByTestId(itemId(item))).toBeTruthy();
+      await finish(page.user);
+      await waitFor(() => expect(screen.queryByTestId(itemId(item))).toBeNull());
+    } finally {
+      page.unmount();
+    }
+  });
+}
+
+test(`${HOST} · a kept thread goes at once when a key moves the focus out of it`, async () => {
+  serveThreads();
+  const item = threadItem("comment");
+  const next = threadItem("comment", "comment-next");
+  const page = drawList([item, next]);
+  try {
+    const box = await replyBox(next);
+    await keepReadThread(page, item, [next]);
+    act(() => box.focus());
+    expect(screen.queryByTestId(itemId(item))).toBeNull();
+    expect(document.activeElement).toBe(box);
+  } finally {
+    page.unmount();
+  }
+});
+
+for (const kind of KINDS) {
+  test(`${HOST} · the words of a kept thread can be pressed, selected and quoted · ${kind}`, async () => {
+    serveThreads();
+    const item = threadItem(kind);
+    const page = drawList([item]);
+    try {
+      await keepReadThread(page, item, []);
+      const words = await rowWords(item);
+      await page.user.pointer({ keys: "[MouseLeft]", target: words });
+      expect(document.activeElement).toBe(screen.getByRole("main"));
+      expect(screen.getByTestId(itemId(item))).toBeTruthy();
+      act(() => window.getSelection()?.selectAllChildren(words));
+      const quote = await screen.findByRole("button", { name: /^Quote reply/ });
+      act(() => quote.focus());
+      expect(screen.getByTestId(itemId(item))).toBeTruthy();
+      await page.user.click(quote);
+      const box = await replyBox(item);
+      await waitFor(() => expect(box.value).toContain(`> ${words.textContent}`));
+      expect(document.activeElement).toBe(box);
+    } finally {
+      page.unmount();
+    }
+  });
+
+  test(`${HOST} · a sent thread goes though its words were pressed before the answer · ${kind}`, async () => {
+    serveThreads();
+    const item = threadItem(kind);
+    const saved = Promise.withResolvers<ReturnType<typeof comment>>();
+    const sent = answerThreadSends(() => saved.promise);
+    const page = drawList([item]);
+    try {
+      await keepReadThread(page, item, []);
+      await page.user.click(
+        itemView(item).getByRole("button", { name: kind === "ask" ? "Reply" : "Send" })
+      );
+      await waitFor(() => expect(sent()).toBe(1));
+      await page.user.pointer({ keys: "[MouseLeft]", target: await rowWords(item) });
+      expect(screen.getByTestId(itemId(item))).toBeTruthy();
+      await act(async () => saved.resolve({ ...comment("saved-reply"), body: BODY }));
+      await waitFor(() => expect(screen.queryByTestId(itemId(item))).toBeNull());
+      expect(document.activeElement).toBe(waitingHeading());
+    } finally {
+      page.unmount();
+    }
+  });
+
+  test(`${HOST} · words typed after a send keep the thread · ${kind}`, async () => {
+    serveThreads();
+    const item = threadItem(kind);
+    answerThreadSends(async () => ({ ...comment("saved-reply"), body: BODY }));
+    const page = drawList([item]);
+    try {
+      const box = await replyBox(item);
+      await writeDraft(page.user, box);
+      await page.user.keyboard("{Control>}{Enter}{/Control}");
+      await waitFor(() => expect(box.value).toBe(""));
+      await waitFor(() => expect(box).not.toHaveAttribute("aria-disabled"));
+      expect(document.activeElement).toBe(box);
+      await page.user.keyboard("One more thing");
+      page.move([]);
+      expect(await replyBox(item)).toBe(box);
+      expect(box.value).toBe("One more thing");
+      expect(document.activeElement).toBe(box);
+    } finally {
+      page.unmount();
+    }
+  });
+
+  test(`${HOST} · a thread goes when Retry sends its refused reply · ${kind}`, async () => {
+    serveThreads();
+    const item = threadItem(kind);
+    let refuse = true;
+    const sent = answerThreadSends(async () => {
+      if (refuse) throw REFUSAL;
+      return { ...comment("saved-reply"), body: BODY };
+    });
+    const page = drawList([item]);
+    try {
+      await keepReadThread(page, item, []);
+      await page.user.click(
+        itemView(item).getByRole("button", { name: kind === "ask" ? "Reply" : "Send" })
+      );
+      const retry = await itemView(item).findByRole("button", { name: "Retry" });
+      expect(sent()).toBe(1);
+      refuse = false;
+      await page.user.click(retry);
+      await waitFor(() => expect(screen.queryByTestId(itemId(item))).toBeNull());
+      expect(sent()).toBe(2);
+      expect(document.activeElement).toBe(waitingHeading());
+    } finally {
+      page.unmount();
+    }
+  });
+}
+
+test(`${HOST} · a thread goes when Retry sends the ask reply that a reload interrupted`, async () => {
+  serveThreads();
+  const item = threadItem("ask");
+  const sends = answerIssueComments().mockImplementation(() => new Promise(() => {}));
+  spies.push(sends);
+  const before = signedInAsReader(newQueryClient());
+  const interrupted = drawList([item], before);
+  await writeDraft(interrupted.user, await replyBox(item));
+  await interrupted.user.click(itemView(item).getByRole("button", { name: "Reply" }));
+  await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+  const key = sends.mock.calls[0]?.[2].key ?? "";
+  const kept = keptWriteOf(key);
+  interrupted.unmount();
+  writesOf(before).clear();
+
+  const { client, writes } = reloadWith(key, kept);
+  const page = drawList([item], client);
+  try {
+    const retry = await itemView(item).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    page.move([]);
+    expect(screen.getByTestId(itemId(item))).toBeTruthy();
+    sends.mockResolvedValue({ ...comment("saved-reply"), body: BODY });
+    await page.user.click(retry);
+    await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByTestId(itemId(item))).toBeNull());
+    expect(document.activeElement).toBe(waitingHeading());
+  } finally {
+    page.unmount();
+    writes.clear();
+  }
+});
+
+function answerThreadSends(answer: () => Promise<ReturnType<typeof comment>>): () => number {
+  const asks = answerIssueComments().mockImplementation(answer);
+  const comments = spyOn(api, "createComment").mockImplementation(answer);
+  const messages = spyOn(api, "createMessage").mockImplementation(async () => {
+    await answer();
+    return message("saved-reply");
+  });
+  spies.push(asks, comments, messages);
+  return () => asks.mock.calls.length + comments.mock.calls.length + messages.mock.calls.length;
+}
 
 for (const kind of ["comment", "message"] as const) {
   test(`${HOST} · the root is deleted · ${kind} · typed`, async () => {

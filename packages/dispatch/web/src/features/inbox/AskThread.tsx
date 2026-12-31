@@ -5,12 +5,7 @@ import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
-import {
-  ARM_ON_PRESS,
-  pressLive,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -75,6 +70,7 @@ import {
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
+  replyDraft,
   setReplyDraft,
   useReplyDraft,
   useReplyDraftSelected,
@@ -277,21 +273,22 @@ export function AskReplyComposer({
   );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => placeQuote(blocks, setDraft));
-  const landReply = (press: ReplyPress, focus: WritePress) => {
+  const landReply = (press: ReplyPress) => {
     if (clearReplyDraft(press.ask.id, press.text)) {
       resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
-      if (pressLive(focus)) onSent?.();
     }
+    if (replyDraft(press.ask.id) === "") onSent?.();
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
     made: REPLY_WORDS.made,
-    onKeptSuccess: (comment) => {
+    onKeptSuccess: (comment, _write, retriedHere) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
       }
+      if (retriedHere !== undefined && replyDraft(ask.id) === "") onSent?.();
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
@@ -306,7 +303,7 @@ export function AskReplyComposer({
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
     onSuccess: (_comment, press, focus) => {
-      landReply(press, focus);
+      landReply(press);
       if (!press.inboxSend) return;
       const readBack = holdReadThrough(
         queryClient,
@@ -325,8 +322,7 @@ export function AskReplyComposer({
     made: options.made,
     mutationKey,
     onKeptSuccess: options.onKeptSuccess,
-    onMutate: () => pressOfWrite(),
-    onSuccess: (_comment, press, focus) => landReply(press, focus),
+    onSuccess: (_comment, press) => landReply(press),
     request: options.request,
     subject: options.subject,
     target: () => undefined,

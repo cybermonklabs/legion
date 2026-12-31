@@ -6,7 +6,7 @@ import { authorText } from "../issue-page/page-structure";
 interface ReplyFocus {
   readonly enter: () => void;
   readonly finish: () => void;
-  readonly leave: (control: Element | null) => void;
+  readonly leave: (focused: boolean) => void;
 }
 
 export const DashboardReplyFocus = createContext<ReplyFocus | null>(null);
@@ -17,9 +17,7 @@ function useReplyRemoval(focus: ReplyFocus | null) {
   latest.current = focus;
   useLayoutEffect(
     () => () => {
-      const view = box.current;
-      const control = view?.ownerDocument.activeElement ?? null;
-      latest.current?.leave(view?.contains(control) ? control : null);
+      latest.current?.leave(box.current?.contains(document.activeElement) === true);
     },
     []
   );
@@ -31,7 +29,7 @@ export function ReplyBox({ children }: { children: ReactNode }): ReactNode {
   const box = useReplyRemoval(focus);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the reply's own controls take focus.
-    <div onFocus={focus?.enter} ref={box}>
+    <div onFocus={focus?.enter} onInput={focus?.enter} ref={box}>
       {children}
     </div>
   );

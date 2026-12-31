@@ -354,6 +354,115 @@ for (const { after, before, crossTab, outcome, state } of cases) {
   });
 }
 
+// SLOW(>=2s): signed-in Chromium loads Dashboard and Inbox and verifies both threads on the server.
+test("One press sends the reply below a Dashboard thread that Inbox marked read", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const lower = await seedReply(issue.key, "The canary is green.", "alice");
+  const upper = await seedCommentThread(
+    issue.key,
+    "Is the rollback ready?",
+    "The rollback is ready."
+  );
+  const replies = async (thread: string) =>
+    (await getComment(thread)).replies?.map((reply) => reply.body);
+  const alice = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
+  try {
+    await withIssuePage(alice, "alice");
+    const inbox = await alice.newPage();
+    const dashboard = await alice.newPage();
+    await gotoIssue(dashboard, `/issues/${issue.key}/dashboard`);
+    await dashboard.bringToFront();
+    const row = (thread: string) => dashboard.getByTestId(`dashboard-item-thread-${thread}`);
+    const editor = (thread: string) =>
+      row(thread).getByRole("textbox", { exact: true, name: "Reply" });
+    await expect(
+      dashboard.locator('[data-testid^="dashboard-item-thread-"]').first()
+    ).toHaveAttribute("data-testid", `dashboard-item-thread-${upper}`);
+    await editor(lower).fill("Ship the canary.");
+    await editor(upper).fill("Keep the rollback ready.");
+
+    const marked = inbox.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/me/threads/${upper}/read` &&
+        response.request().method() === "PUT"
+    );
+    await inbox.bringToFront();
+    await inbox.goto(`/?item=${encodeURIComponent(replyRowId(upper))}`);
+    expect((await marked).ok(), "Inbox committed the read mark for the upper thread").toBe(true);
+    await expect(dashboard.getByTestId("dashboard-waiting-count")).toHaveText("1");
+    await dashboard.bringToFront();
+    await expect(editor(upper)).toBeFocused();
+
+    const send = row(lower).getByRole("button", { exact: true, name: "Send" });
+    await send.scrollIntoViewIfNeeded();
+    const at = await send.boundingBox();
+    if (at === null) throw new Error("UNKNOWN: the lower thread draws no Send button");
+    await dashboard.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await dashboard.mouse.down();
+    await expect(row(upper), "the kept thread stays under the press").toHaveCount(1);
+    expect(await send.boundingBox(), "Send stays under the pointer").toEqual(at);
+    await dashboard.mouse.up();
+    await expect
+      .poll(() => replies(lower), "one press sent the lower reply")
+      .toEqual(["The canary is green.", "Ship the canary."]);
+    await expect(row(upper), "the kept thread goes once the press ends").toHaveCount(0);
+    expect(await replies(upper)).toEqual(["The rollback is ready."]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): signed-in Chromium loads Dashboard and verifies the issue and thread on the server.
+test("A sent Dashboard reply leaves the focus on the list's heading", async ({ browser }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const fields = { labels: ["dashboard"], priority: 1, title: "Canary rollout" };
+  const issue = await createIssue({ ...fields, project: "CORE" });
+  const thread = await seedReply(issue.key, "The canary is green.", "alice");
+  const alice = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
+  try {
+    await withIssuePage(alice, "alice");
+    const dashboard = await alice.newPage();
+    const traffic = watchApiRequests(dashboard);
+    const issueEdits: string[] = [];
+    dashboard.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (/^\/api\/v\d+\/issues(?:\/|$)/.test(pathname) && request.method() !== "GET") {
+        issueEdits.push(`${request.method()} ${pathname}`);
+      }
+    });
+    await gotoIssue(dashboard, `/issues/${issue.key}/dashboard`);
+    const row = dashboard.getByTestId(`dashboard-item-thread-${thread}`);
+    await row.getByRole("textbox", { exact: true, name: "Reply" }).fill("Ship the canary.");
+    await dashboard.keyboard.press("ControlOrMeta+Enter");
+    await expect
+      .poll(async () => (await getComment(thread)).replies?.map((reply) => reply.body))
+      .toEqual(["The canary is green.", "Ship the canary."]);
+    await expect(row).toHaveCount(0);
+    const waiting = dashboard.getByRole("heading", { exact: true, name: "Waiting on you" });
+    await expect(waiting).toBeFocused();
+
+    issueEdits.length = 0;
+    await dashboard.keyboard.type("2e-23 so please ship it");
+    await expectLoadSettled(traffic);
+    await expect(waiting, "the keys leave the focus on the heading").toBeFocused();
+    await expect(issueHeader(dashboard).getByRole("textbox", { name: "Issue title" })).toHaveCount(
+      0
+    );
+    expect(issueEdits, "keys after the sent reply closes do not edit the issue").toEqual([]);
+    expect(await getIssue(issue.key, { login: "alice" })).toMatchObject({
+      ...fields,
+      status: "triage",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
 async function seedReply(issueKey: string, answer: string, login: string): Promise<string> {
   const root = await createComment(issueKey, { body: "How is the canary?" }, { login });
   await createComment(issueKey, { body: answer, reply_to: root.id }, asSession());

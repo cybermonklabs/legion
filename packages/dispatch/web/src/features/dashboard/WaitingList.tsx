@@ -1,8 +1,16 @@
-import { type FocusEvent, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
-import { pressLive, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -35,6 +43,7 @@ import {
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { DashboardReplyFocus } from "./reply-focus";
 import { textMarks } from "./row-text";
@@ -259,19 +268,18 @@ export function WaitingList({
   viewer: string | undefined;
 }): ReactNode {
   const [editing, setEditing] = useState<EditedReply>();
+  const { drawn: kept, holdThroughPress } = useHeldThroughPress(editing);
   const committed = useRef<readonly WaitingItem[]>([]);
   const focusedRow = useRef<HTMLLIElement>(null);
-  const sentFrom = useRef<{ control: Element; press: WritePress } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const canKeepReply =
-    editing !== undefined &&
+  const canKeep = (reply: EditedReply) =>
     active &&
     items !== undefined &&
-    editing.issue === issue?.key &&
-    editing.viewer === viewer &&
-    !items.some((item) => item.id === editing.item.id && item.kind !== "thread");
-  const held = canKeepReply ? editing : undefined;
-  if (editing !== undefined && held === undefined) setEditing(undefined);
+    reply.issue === issue?.key &&
+    reply.viewer === viewer &&
+    !items.some((item) => item.id === reply.item.id && item.kind !== "thread");
+  const held = kept !== undefined && canKeep(kept) ? kept : undefined;
+  if (editing !== undefined && !canKeep(editing)) setEditing(undefined);
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
   const heldKey = held === undefined ? undefined : itemKey(held.item);
@@ -291,20 +299,27 @@ export function WaitingList({
   useLayoutEffect(() => {
     committed.current = shown;
   });
+  const holdRowsThrough = useEffectEvent(holdThroughPress);
   useLayoutEffect(() => {
     const row = focusedRow.current;
     if (held === undefined || row === null) return;
-    const owner = row.ownerDocument;
-    const leaveRow = (event: Event) => {
-      if (event.target instanceof Node && !row.contains(event.target)) {
-        setEditing((current) => (current === held ? undefined : current));
-      }
-    };
-    owner.addEventListener("focusin", leaveRow, true);
-    owner.addEventListener("pointerdown", leaveRow, true);
+    const stays = (into: Node) =>
+      row.contains(into) ||
+      (into instanceof Element && into.closest("[data-selection-bar]") !== null);
+    const presses = new AbortController();
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.target instanceof Node && !stays(event.target)) holdRowsThrough(event);
+      },
+      { capture: true, signal: presses.signal }
+    );
+    const stopWatching = watchFocusLeaving(stays, () =>
+      setEditing((current) => (current === held ? undefined : current))
+    );
     return () => {
-      owner.removeEventListener("focusin", leaveRow, true);
-      owner.removeEventListener("pointerdown", leaveRow, true);
+      presses.abort();
+      stopWatching();
     };
   }, [held]);
   const focusWaiting = () => heading.current?.focus({ preventScroll: true });
@@ -318,12 +333,7 @@ export function WaitingList({
   const finishReply = (item: WaitingItem) => {
     const row = focusedRow.current;
     if (heldKey !== itemKey(item) || row === null) return;
-    const { activeElement, body } = row.ownerDocument;
-    if (activeElement === body || (ordinaryIndex === -1 && row.contains(activeElement))) {
-      focusWaiting();
-    } else if (activeElement !== null && row.contains(activeElement)) {
-      sentFrom.current = { control: activeElement, press: pressOfWrite() };
-    }
+    if (focusIsLoose(row)) focusWaiting();
     releaseReply(item);
   };
   return (
@@ -372,8 +382,7 @@ export function WaitingList({
                   item.kind !== "thread" || viewer === undefined || !active
                     ? null
                     : {
-                        enter: () => {
-                          sentFrom.current = null;
+                        enter: () =>
                           setEditing((current) =>
                             current?.item.id === item.id
                               ? current
@@ -382,13 +391,10 @@ export function WaitingList({
                                   item,
                                   viewer,
                                 }
-                          );
-                        },
+                          ),
                         finish: () => finishReply(item),
-                        leave: (control) => {
-                          const sent = sentFrom.current;
-                          const sentHere = sent?.control === control && pressLive(sent.press);
-                          if (control !== null && !sentHere) focusWaiting();
+                        leave: (focused) => {
+                          if (focused) focusWaiting();
                           releaseReply(item);
                         },
                       }

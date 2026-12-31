@@ -544,7 +544,7 @@ interface MentionComposerProps {
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
-  readonly onSent: (answer: unknown, readerStayed: boolean) => unknown;
+  readonly onSent: (answer: unknown, byReader: boolean) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
