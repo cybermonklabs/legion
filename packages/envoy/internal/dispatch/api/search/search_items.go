@@ -16,17 +16,14 @@ import (
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on events.EventsChannel, at most once each core.SearchItemsWorkerGap,
-// until ctx ends. A statement that queued a row notifies that channel at its commit (migration
-// 20261222175301_search_items_queue_notify), as every commit that appends an event does, and
-// events.LogWaker signals it with no notification where it finds other rows in the queue than before.
-// So the worker also wakes on events that queued nothing: before each batch a pass reads the queue
-// (store.SearchItemsQueued), which takes no lock, and ends where it holds no row that the pass may
-// take. Between passes it sends no statement. The boot registers
-// wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
-// hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. Every process whose roles include
-// worker starts it (cmd/dispatch/roles.go).
+// then on each signal of wake, a wake on events.SearchQueueChannel, at most once each
+// core.SearchItemsWorkerGap, until ctx ends. events.LogWaker signals that channel after every commit
+// that appends an event, and for as long as the queue holds a row. So the worker also wakes on
+// events that queued nothing: before each batch a pass reads the queue (store.SearchItemsQueued),
+// which takes no lock, and ends where it holds no row that the pass may take. Between passes it sends
+// no statement. The boot registers wake on the process's listener hub before the hub runs
+// (cmd/dispatch's configureWakes), and the hub signals it after each LISTEN too (pglisten.Hub.Wake).
+// Every process whose roles include worker starts it (cmd/dispatch/roles.go).
 //
 // A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
 // took every row it asked for, which the time of the one before decides
@@ -67,13 +64,11 @@ import (
 //
 // After any other failure of a read or a batch, which is logged, the queue rows stay, since they go
 // only with a batch's commit, and the worker tries again after a wait of its own that grows the same
-// way until a pass succeeds. Every commit to the event log wakes the worker, so a wake inside that wait
+// way until a pass succeeds. The rows that stay keep waking the worker, so a wake inside that wait
 // starts a pass only where the queue is not as the worker read it before the batch that failed
-// (store.SearchItemsQueue): a row joined it, or another process wrote one. Where a read of the queue
-// fails, in that wait or before a batch, the worker reads it again after core.SearchItemsWorkerRetry,
-// since the wake may not come again. After one that failed before a batch, any row counts as new.
-// A pass that another process's batch refused leaves both waits as they were. ctx ending is how the
-// loop stops and is no failure.
+// (store.SearchItemsQueue): a row joined it, or another process wrote one. After a read that failed
+// before a batch, any row counts as new. A pass that another process's batch refused leaves both waits
+// as they were. ctx ending is how the loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
@@ -84,7 +79,6 @@ const (
 	searchItemsDrained searchItemsDrain = iota
 	searchItemsHeldElsewhere
 	searchItemsDrainFailed
-	searchItemsUnread
 )
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
@@ -116,11 +110,7 @@ func newSearchItemsPasses(database *store.Store, c clock.Clock) *searchItemsPass
 
 func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
 	if p.clock.Now().Before(p.pause.until) {
-		queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...)
-		if err != nil {
-			return p.nextRead()
-		}
-		if queue == p.pause.queue {
+		if queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...); err != nil || queue == p.pause.queue {
 			return p.pause.until
 		}
 	}
@@ -129,27 +119,17 @@ func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
 		return p.clock.Now().Add(core.SearchItemsWorkerRetry)
 	case searchItemsDrainFailed:
 		return p.pause.until
-	case searchItemsUnread:
-		return p.nextRead()
 	}
 	p.pause = searchItemsPause{}
 	p.pauseRetry.Reset()
 	return p.listedUntil
 }
 
-func (p *searchItemsPasses) nextRead() time.Time {
-	if next := p.clock.Now().Add(core.SearchItemsWorkerRetry); next.Before(p.pause.until) {
-		return next
-	}
-	return p.pause.until
-}
-
 func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 	for retry, followedUp := false, false; ctx.Err() == nil; {
 		queue, err := p.database.SearchItemsQueued(ctx, p.listed...)
 		if err != nil {
-			p.failed(ctx, err, queue)
-			return searchItemsUnread
+			return p.failed(ctx, err, queue)
 		}
 		var taken int
 		var more bool

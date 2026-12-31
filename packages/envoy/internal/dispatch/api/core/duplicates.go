@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -51,24 +51,26 @@ const (
 	duplicateMinTerms    = 3
 )
 
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(text.IssueKeyShape) + `$`)
+var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(keyshape.IssueKeyShape) + `$`)
 
-const duplicateTitleKeyPattern = `\m` + text.IssueKeyShape + `\M`
+const duplicateTitleKeyPattern = `\m` + keyshape.IssueKeyShape + `\M`
+
+func duplicateTitleKeys(title string) string {
+	return `regexp_matches((` + title + `) collate "C", '` + duplicateTitleKeyPattern + `', 'g')`
+}
 
 func duplicateNamesAnotherIssue(newTitle string) string {
-	return `exists (select 1 from regexp_matches(` + newTitle + `, '` + duplicateTitleKeyPattern + `', 'g'))
-     and exists (select 1 from regexp_matches(i.title, '` + duplicateTitleKeyPattern + `', 'g'))
+	return `exists (select 1 from ` + duplicateTitleKeys(newTitle) + `)
+     and exists (select 1 from ` + duplicateTitleKeys("i.title") + `)
      and not exists (
        select 1
-         from regexp_matches(` + newTitle + `, '` + duplicateTitleKeyPattern + `', 'g') named(key)
+         from ` + duplicateTitleKeys(newTitle) + ` named(key)
         where named.key[1] = i.key
            or exists (
                 select 1
-                  from regexp_matches(i.title, '` + duplicateTitleKeyPattern + `', 'g') candidate(key)
+                  from ` + duplicateTitleKeys("i.title") + ` candidate(key)
                  where candidate.key = named.key))`
 }
-
-const readRollbackBound = 2 * time.Second
 
 const duplicateCutScoreBound = 500 * time.Millisecond
 
@@ -315,8 +317,10 @@ func (s *Server) duplicateGate(
 	case "":
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
 	case NearCopyNotMadeBound:
-		s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
-			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
+		if !store.EndedByClient(ctx, err) {
+			s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
+				"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
+		}
 	default:
 		s.Log().Error("dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
@@ -365,15 +369,11 @@ func (s *Server) readDuplicateCandidates(
 	if err != nil {
 		return nil, err
 	}
-	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
 		return nil, err
 	}

@@ -119,13 +119,13 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 
 // A write of a searched item reaches search_items through the dispatch_events notification its
 // queue row's statement sends (events.EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on a wake on events.EventsChannel of a listener hub of the
-// test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
-// retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
-// (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
-// written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a rest, and
-// the comment's row is in search_items as the live tables give it, which only that pass can have
-// written.
+// loop runs as RunSearchItemsWorker runs it, with its gap and its retries on the real clock, but on a
+// wake on events.EventsChannel of a listener hub of the test's own (hubtest.Wakes). A server wakes it
+// on events.SearchQueueChannel instead, with no notification (cmd/dispatch's configureWakes). Its boot
+// pass, and the one pass the hub's LISTEN gives its wake (pglisten.Hub.Wake), each end, the second in
+// a rest, a wait that holds no timer. A comment written on SRCH-1, which appends no event, then wakes
+// it: the pass after it ends in a rest, and the comment's row is in search_items as the live tables
+// give it, which only that pass can have written.
 //
 // Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
 // with the worker woken on another channel than the one the trigger notifies, no pass comes after
@@ -482,16 +482,16 @@ func (w *steppedSearchWorker) wakesFor(t *testing.T, span time.Duration) {
 	}
 }
 
-// A drain that fails is tried again after 1, 2, 4 and 8 s, though a wake comes every 500 ms meanwhile,
-// as each commit to the event log brings one. A row that joins the queue starts a drain with no wait
-// for the retry. With no further wake, the worker drains at its retry's time and then rests. After a
-// read of the queue that fails it reads the queue again a second later, and writes a row that stands
-// there with no wake and no wait for the retry.
+// A drain that fails is tried again after 1, 2, 4 and 8 s, though the queue rows it left wake the
+// worker every 500 ms meanwhile, as events.LogWaker does while a row stands. A row that joins the
+// queue starts a drain with no wait for the retry. With no further wake, the worker drains at its
+// retry's time and then rests. A read of the queue that fails keeps its wait the same way, and the next
+// wake after it writes a row that stands there.
 //
 // Negative controls: a pause that every wake ends drains at each second; one that no new row ends
 // leaves the new row for the retry; a wake in the pause that answers a rest loses the retry; and a
-// worker that waits for the retry after a read that failed leaves the row for it.
-func TestAFailingDrainKeepsItsPauseWhileOtherWritesWakeTheWorker(t *testing.T) {
+// read that fails in the pause and starts a pass moves the retry on.
+func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
@@ -544,10 +544,19 @@ func TestAFailingDrainKeepsItsPauseWhileOtherWritesWakeTheWorker(t *testing.T) {
 	rename("search_items_queue", "search_items_queue_away")
 	worker.wakeAfter(t, time.Minute)
 	worker.passesThrough(t, worker.wait.At)
+	worker.passesThrough(t, worker.wait.At)
+	retryAt := worker.wait.At
+	if pause := retryAt.Sub(worker.fake.Now()); pause != 4*time.Second {
+		t.Fatalf("after a third read that failed the worker waits %v, want 4s", pause)
+	}
+	worker.wakeAfter(t, time.Second)
+	if !worker.wait.OK || !worker.wait.At.Equal(retryAt) {
+		t.Errorf("a wake in the pause of a failed read left the worker waiting %+v, want the retry at %v that it had", worker.wait, retryAt)
+	}
 	rename("search_items_queue_away", "search_items_queue")
-	worker.passesThrough(t, worker.fake.Now().Add(time.Second))
+	worker.wakeAfter(t, time.Second)
 	if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
-		t.Errorf("a second after two reads of the queue that failed, with no wake, it holds %d rows and the worker waits %+v, want none and a rest", queued, worker.wait)
+		t.Errorf("the wake after four reads of the queue that failed left %d rows there and the worker waits %+v, want none and a rest", queued, worker.wait)
 	}
 }
 
@@ -555,12 +564,12 @@ const batchesTheLimitEnded = `select case when is_called then last_value else 0 
 
 // A row takes its id before its write commits, so one can join the queue below the newest row that a
 // failed batch saw, in the pause or while that batch runs. It ends the pause as any new row does, also
-// where another process took a row meanwhile, and a second later where the first look at the queue fails.
+// where another process took a row meanwhile, and at the next wake where the first look at the queue
+// fails.
 //
 // Negative controls: a pause that looks for an id above the newest one leaves the rows for the
 // retry, and so does one that reads the queue after the batch failed, for the row that committed
-// while the batch ran, one that compares the newest id and the number of rows, and one that waits
-// for the retry after a look that failed.
+// while the batch ran, and one that compares the newest id and the number of rows.
 func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 	t.Parallel()
 	const inTheBatch, afterATake, beforeALookThatFails = "the batch that fails", "the pause, after another process took a row", "the pause, before a look that fails"
@@ -620,12 +629,10 @@ func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 
 			if during == beforeALookThatFails {
 				rename("search_items_queue", "search_items_queue_away")
+				worker.wakeAfter(t, time.Second)
+				rename("search_items_queue_away", "search_items_queue")
 			}
 			worker.wakeAfter(t, time.Second)
-			if during == beforeALookThatFails {
-				rename("search_items_queue_away", "search_items_queue")
-				worker.passesThrough(t, worker.fake.Now().Add(time.Second))
-			}
 			if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
 				t.Errorf("a wake after the late commit left %d rows in the queue and the worker waits %+v, want none and a rest", queued, worker.wait)
 			}

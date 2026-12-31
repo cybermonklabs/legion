@@ -1,11 +1,11 @@
 import type { SessionLiveCopy } from "@legion/contracts/envoy-native";
 import { shownIn, UNNAMED, without } from "./dropped";
-import type { Facts } from "./facts";
+import type { Facts, NumberedCopy } from "./facts";
 import type { Seen } from "./judge";
 import { doubtedBy, knownDone, movesTo, takenAgain } from "./mailbox";
 import { spotOf } from "./page-place";
 import { readingOf } from "./reading";
-import { isPageWaiting } from "./waits";
+import { isPageOpen, isPageWaiting } from "./waits";
 
 const signsInAnew = ({ link, open }: Facts): boolean =>
   [...open.values()].some(
@@ -40,6 +40,17 @@ export function namesLog(facts: Facts, log: string, by: "heartbeat" | "live copy
   };
 }
 
+function shownAway(
+  { shownAway: before }: Facts,
+  id: string | undefined,
+  { seq, store }: NumberedCopy
+): Facts["shownAway"] {
+  const last = id === undefined ? undefined : before.get(id);
+  return id === undefined || (last?.store === store && last.seq >= seq)
+    ? before
+    : new Map(before).set(id, { store, seq });
+}
+
 export function liveHeard(
   facts: Facts,
   {
@@ -55,6 +66,7 @@ export function liveHeard(
     return {
       ...doubtedBy(facts, store),
       dropped: shows(facts),
+      shownAway: shownAway(facts, id, { store, seq }),
     };
   const next = movesTo(facts, store);
   const isFirstAfterMove = next !== facts && next.left.size > 0;
@@ -136,7 +148,7 @@ export function liveFacts(
     copy.before !== reading.seq ||
     host.open.length >= hostCalls ||
     waiting ||
-    current.page?.page.more ||
+    isPageOpen(current) ||
     isPageWaiting(current, now)
   )
     return observed;
@@ -157,6 +169,7 @@ export function liveFacts(
         signIn: current.signIn,
         isPutOff: false,
         isPast: false,
+        isBefore: false,
       },
     ],
   };

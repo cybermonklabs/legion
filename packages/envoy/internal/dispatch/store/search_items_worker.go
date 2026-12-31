@@ -29,11 +29,8 @@ const searchItemsQueueRowIsNotBeside = `not exists (
 	    select from unnest($1::text[], $2::text[]) as beside (kind, id)
 	     where beside.kind = q.kind and beside.id = q.item_id)`
 
-// SearchItemsQueueColumns reads a SearchItemsQueue, Rows first, from the rows that a query names q.
-const SearchItemsQueueColumns = `count(*), coalesce(bit_xor(hashint8extended(q.id, 0)), 0)`
-
 const searchItemsQueuedQuery = `
-	select ` + SearchItemsQueueColumns + ` from search_items_queue q
+	select count(*), coalesce(bit_xor(hashint8extended(q.id, 0)), 0) from search_items_queue q
 	 where ` + searchItemsQueueRowIsNotBeside
 
 // SearchItemsQueue is what one read of the search items queue found: how many rows it holds and a
