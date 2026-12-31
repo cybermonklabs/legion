@@ -1369,6 +1369,7 @@ type logCapture struct {
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
 	outOfRoom                  error
+	also                       io.Writer
 }
 
 const (
@@ -1383,6 +1384,9 @@ func (c *logCapture) write(level, format string, args ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	if c.also != nil {
+		fmt.Fprintf(c.also, "%s [%s] %s\n", time.Now().UTC().Format("15:04:05.000"), level, line)
+	}
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
 		c.jetStreamFrom = observeBegin()

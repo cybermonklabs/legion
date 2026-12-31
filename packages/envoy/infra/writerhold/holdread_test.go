@@ -413,11 +413,11 @@ func TestHoldReadTheRestartsWaitEndsWhenAnUnawareReplicaDecidesTheReconnect(t *t
 }
 
 // TestHoldReadUnknownAdmitsOnlyTheOperator shows that every reading the auth service cannot trust
-// is unknown, and that unknown admits at most the operator. While the row is held, a read that
+// is unknown, and that of the clients it signs in unknown admits at most the operator. While the row is held, a read that
 // fails refuses the operator hold_unknown as it does a listener, and the operator is given held's
 // grant once the read answers: Postgres stopped (the replica's path to it cut), and a read held past
 // natshold.ReadDeadline (the table locked by another transaction). A row that only the operator can
-// restore admits it with released's grant and refuses a listener: the row deleted by the instance
+// restore admits it with released's reads and refuses a listener: the row deleted by the instance
 // admin, a row with a bad sig (a database writer's forged release) and a row below the replica's
 // floor (the bootstrap's own signed released replayed). The hub closes the operator admitted over a
 // missing row, authentication expired, when its user ends, while a listener admitted earlier stays;

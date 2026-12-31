@@ -6,9 +6,7 @@ module=$1
 import_prefix=$2
 binaries=$root/$3
 test2json=$root/$4
-matrix=$5
-[[ $matrix != - ]] || matrix=
-shift 5
+shift 4
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
 mkdir -p "$events_dir"
@@ -58,7 +56,7 @@ run_case() {
 }
 
 pids=()
-seen=0 ran=0 failed=0 matrix_found=0
+seen=0 ran=0 failed=0
 for package; do
   path=${package#./}
   binary=$binaries/${path##*/}.test
@@ -68,27 +66,18 @@ for package; do
     exit 1
   fi
   while IFS= read -r name; do
-    if [[ -n $matrix ]]; then
-      if [[ $name == "$matrix" ]]; then
-        matrix_found=1
-      elif (( shard != 0 )) || [[ -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
-        continue
-      fi
-      run_case "$path" "$binary" "$name" || failed=1
-    else
-      index=$seen
-      seen=$((seen + 1))
-      (( index % shards == shard )) || continue
-      run_case "$path" "$binary" "$name" &
-      pids+=("$!")
-    fi
+    index=$seen
+    seen=$((seen + 1))
+    (( index % shards == shard )) || continue
+    run_case "$path" "$binary" "$name" &
+    pids+=("$!")
     ran=$((ran + 1))
   done <<<"$listing"
 done
 for index in "${!pids[@]}"; do
   wait "${pids[$index]}" || failed=1
 done
-if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
+if (( ran == 0 )); then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
   exit 1
 fi

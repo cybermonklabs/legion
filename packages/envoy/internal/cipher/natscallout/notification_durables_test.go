@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -22,7 +23,7 @@ import (
 // merge adds whose grant reads another durable fails here, before a hold deletes that durable.
 func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	t.Parallel()
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	phases := operatorPhases
 	grants := map[string][]natsgrant.Permissions{}
 	for _, kind := range kinds {

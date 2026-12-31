@@ -11,6 +11,8 @@ import {
   type WithWriteRecipients,
   writeUnder,
 } from "@legion/contracts";
+import { actorText } from "../actor-text";
+import { textHead } from "../ask-answer";
 import { commandLine, commandName } from "../dispatch-command";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import {
@@ -23,6 +25,7 @@ import {
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
+import { replyOwnerProblem } from "./check";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -41,11 +44,13 @@ import {
 } from "./failures";
 import { refuseUnplacedComment } from "./older-server";
 import {
+  commentRefOf,
   itemReplyTo,
   messageArgumentId,
   messageArgumentProblem,
   messageInReplyTo,
   normalizeUUID,
+  type ReplyTarget,
   refOwnerName,
   refuseItemOffRef,
   resolveIdPrefix,
@@ -560,6 +565,47 @@ async function directReplyCommand(
   );
 }
 
+async function refuseReplyOffOwner(
+  { args, client, input }: CommandContext,
+  owner: Owner,
+  resolved: ResolvedArtifact | undefined
+): Promise<void> {
+  const document = commentRefOf(optionalString(args, "reply_to") ?? "")?.artifact;
+  const sameDocument =
+    owner.kind !== "project" ||
+    document === undefined ||
+    document === optionalString(args, "artifact") ||
+    (await resolveArtifact(client, owner, document, { canonical: true })).artifact.id ===
+      resolved?.artifact.id;
+  const problem = replyOwnerProblem(input.args, owner, sameDocument);
+  if (problem !== undefined) throw new ToolInputError(input.tool, [problem]);
+}
+
+async function replyToComment(
+  { args, client, input }: CommandContext,
+  issue: () => string,
+  resolved: ResolvedArtifact | undefined
+): Promise<ReplyTarget | undefined> {
+  const target = itemReplyTo(args, "reply_to");
+  if (target === undefined) return undefined;
+  const { id } = target;
+  const [name, list] =
+    resolved?.owner.kind === "project"
+      ? [resolvedTopic(resolved).label, () => client.getArtifactComments(resolved.artifact.id)]
+      : [issue(), () => client.getComments(issue())];
+  const whole = await resolveIdPrefix(input.tool, "comment", id, name, list, {
+    refusal: (matched) =>
+      matched.length === 0
+        ? `reply_to ${id} names no comment on ${name}. The start of an id is looked up there alone: name the comment's own issue or document, or give its whole id.`
+        : `reply_to ${id} names ${matched.length} comments on ${name}: ${matched.map(commentChoice).join(", ")}. Write more of the id.`,
+  });
+  return { ...target, id: whole };
+}
+
+function commentChoice({ id, author, body, deleted_at: deletedAt }: Comment): string {
+  return `${id} (${actorText(author)}: ${deletedAt == null ? textHead(body) : "deleted"})`;
+}
+
 async function ownedComment(
   context: CommandContext,
   owner: Owner,
@@ -571,7 +617,8 @@ async function ownedComment(
     return owner.issue;
   };
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
-  const replyTo = itemReplyTo(args, "reply_to");
+  await refuseReplyOffOwner(context, owner, resolved);
+  const replyTo = await replyToComment(context, issue, resolved);
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
   const replyToAsk =
     replyToAskTarget === undefined

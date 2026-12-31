@@ -132,7 +132,7 @@ func (s *Service) report(final bool) {
 		s.answer.logAt(level, message, countFields(counts, first)...)
 	}
 	if counts, first, ok := s.answer.unknownHolds.take(final); ok {
-		s.answer.logAt(slog.LevelWarn, "natscallout: admitted the operator on released's grant, since the writer hold's row is unknown", countFields(counts, first)...)
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted the operator on released's grant without the deletes of the role service's stores, since the writer hold's row is unknown", countFields(counts, first)...)
 	}
 	for _, refused := range s.answer.sessions.take() {
 		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path", "session", refused.id, "reason", refused.label)

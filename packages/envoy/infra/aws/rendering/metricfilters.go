@@ -151,7 +151,7 @@ var ListenerLogSignals = []LogSignal{
 			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
 			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
 			"the alarm clears after one five-minute period even if it is still missing. " +
-			"Run `envoy-infra buckets create --nats <hub> --bucket <bucket>` as a listener's NATS user " +
+			"Run `envoy-infra buckets create --nats <hub> --inbox-prefix _INBOX. --bucket <bucket>` as a listener's NATS user " +
 			"(NATS_NKEY_SEED_FILE) or a user granted the bucket's create. Read %s for the bucket.",
 	},
 	{

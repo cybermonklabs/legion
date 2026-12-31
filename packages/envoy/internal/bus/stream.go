@@ -118,6 +118,8 @@ const (
 	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
 	// session to the projects its token names. A key leaves only when a person makes its project
 	// public or cancels its switch, never because the database does not call the project private.
+	// An entry that Dispatch did not write (ForeignEntry) counts as private at a listener until
+	// Dispatch's next pass, which puts what the database says in its place.
 	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
 	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
 	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
@@ -412,14 +414,12 @@ func IsLegionReportSubject(topic string) bool {
 }
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
-// every GitHub notification (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+// every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
 // DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
 // deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
-// no process holds it. It is the family table's (consumernames.DispatchJobDurable), the other key
-// of Dispatch's selection store.
+// no process holds it.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchDeliveryFilters are the subjects Dispatch's delivery intake consumes: every kind of
@@ -488,7 +488,8 @@ func DispatchLegionStateConsumer() nats.ConsumerConfig {
 	}
 }
 
-// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+// DispatchMergeBotRunnerDurable is the stream's durable consumer of a merge bot runner's run events.
+// This build binds it nowhere; Dispatch's grant and its reserved durables name it (package natsgrant).
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda

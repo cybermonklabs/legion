@@ -79,7 +79,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 // test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
 // event of a request in that account, and each audit drill's delete is answered; a session receives a
 // delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
-// refused released, so its grant never sits in the configured account.
+// refused released, so its grant never sits in the configured account. The connection-cut login is
+// placed in $SYS too, its CONNZ answered.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -94,7 +95,11 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
-			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			account := natslayout.SourceGlobal
+			if entry.kind == natsgrant.KindConnectionCut {
+				account = natslayout.SystemAccount
+			}
+			require.Equal(t, account, s.account(t, c.Conn))
 			switch entry.kind {
 			case natsgrant.KindCatchupStore:
 				storesAPresence(t, store, c.Conn)
@@ -111,6 +116,8 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				hearsAnAuditEvent(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+			case natsgrant.KindConnectionCut:
+				answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
 			case natsgrant.KindRoleService:
 				handsASendToAListener(t, s.url, c)
 			case natsgrant.KindBrokerWake:

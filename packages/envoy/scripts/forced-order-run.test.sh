@@ -19,7 +19,7 @@ ln -s "$test2json" "$work/runfiles/_main/test2json"
 ln -s "$script_dir/go-test-report.sh" "$work/runfiles/_main/packages/envoy/scripts/go-test-report.sh"
 
 run() {
-  local name=$1 stage=$2 timeout=$3 matrix=$4
+  local name=$1 stage=$2 timeout=$3
   local out=$work/$name
   mkdir -p "$out/events" "$out/tmp"
   (
@@ -28,7 +28,7 @@ run() {
     export TEST_TOTAL_SHARDS=1 TEST_SHARD_INDEX=0
     export GO_TEST_WRAP=0
     export FORCED_ORDER_FIXTURE_STAGE=$stage GO_TEST_TIMEOUT=$timeout
-    bash "$deadline" 9 bash "$runner" fixture example/fixture binaries test2json "$matrix" ./package
+    bash "$deadline" 9 bash "$runner" fixture example/fixture binaries test2json ./package
   ) >"$out/log" 2>&1 &
   pid=$!
 }
@@ -53,7 +53,7 @@ expect_status() {
 }
 
 for stage in setup test teardown list; do
-  run "$stage" "$stage" 10m -
+  run "$stage" "$stage" 10m
   status=0
   wait "$pid" || status=$?
   if (( status == 0 )); then
@@ -84,7 +84,7 @@ for stage in setup test teardown list; do
   printf 'PASS: %s diagnostics survived a hanging process\n' "$stage"
 done
 
-run shorter test 50ms -
+run shorter test 50ms
 expect_status 1 shorter
 require_output "$work/shorter/log" 'panic: test timed out after 50ms'
 require_output "$work/shorter/log" 'fixture: passing sibling'
@@ -92,28 +92,25 @@ require_output "$work/shorter/log" 'fixture: passing sibling'
 for name in zero default; do
   timeout=
   [[ $name != zero ]] || timeout=0
-  run "$name" test "$timeout" -
+  run "$name" test "$timeout"
   expect_status 1 "$name"
   require_output "$work/$name/log" 'panic: test timed out after'
 done
 
-run passing pass '' -
+run passing pass ''
 expect_status 0 passing
 require_output "$work/passing/log" 'fixture: passing sibling'
 
-run failed failed 1s -
+run failed failed 1s
 expect_status 1 failed
 require_output "$work/failed/log" 'fixture: selected case failed'
 require_output "$work/failed/log" 'fixture: passing sibling'
 
-run skipped skipped 1s -
+run skipped skipped 1s
 expect_status 1 skipped
 require_output "$work/skipped/log" 'TestForcedOrderAHangs did not pass'
 
-FORCED_ORDER_MAY_SKIP=TestForcedOrderAHangs run allowed-skip skipped 1s -
+FORCED_ORDER_MAY_SKIP=TestForcedOrderAHangs run allowed-skip skipped 1s
 expect_status 0 allowed-skip
 
-run missing-matrix pass 1s TestForcedOrderMissing
-expect_status 1 missing-matrix
-require_output "$work/missing-matrix/log" 'did not schedule its cases'
-printf 'PASS: shorter, zero and default alarms, failures, skips and required matrix selection\n'
+printf 'PASS: shorter, zero and default alarms, failures and skips\n'

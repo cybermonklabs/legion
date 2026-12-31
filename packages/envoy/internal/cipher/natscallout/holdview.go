@@ -58,6 +58,15 @@ func (v *HoldView) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
 	return phase, nil
 }
 
+func (v *HoldView) latestPhase(ctx context.Context) (natsgrant.OperatorPhase, error) {
+	phase, err := v.phase(ctx)
+	if errors.Is(err, signedrecord.ErrReplay) {
+		// A newer read can overtake this one, and then the row that it brings is old though the stored one is sound.
+		return v.phase(ctx)
+	}
+	return phase, err
+}
+
 func (v *HoldView) verified(row natshold.Reading, found bool) (natsgrant.OperatorPhase, ReadResult, error) {
 	if !found {
 		return "", NoRow, errNoHoldRow

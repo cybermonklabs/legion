@@ -869,3 +869,64 @@ func TestHoldReportStopsOnANoHoldReadReplica(t *testing.T) {
 	}.Run(ctx, nc)
 	require.NoError(t, err, "control: once the NoHoldRead replica closes, the hold-reading replica alone passes the report")
 }
+
+// TestHoldReportStopsOnAConnectionCutLogin shows that the auth service's own login that ends
+// connections, let in while the hold row could not be read, stops the report, which names it by its
+// server, cid, name and user, and that the report passes once that connection is gone. Control: the
+// same login is refused while the row reads held. It fails when the report resolves that login.
+func TestHoldReportStopsOnAConnectionCutLogin(t *testing.T) {
+	h := newHeldStack(t)
+	ctx := rowContext(t)
+	render, err := Precondition(ctx, h.op.Hub.Host)
+	require.NoError(t, err)
+	declared, err := Discover(ctx, h.op.Hub)
+	require.NoError(t, err)
+	moveRow(t, h.s, natsgrant.OperatorPhasePrepare, "h-cut")
+	moveRow(t, h.s, natsgrant.OperatorPhaseHeld, "h-cut")
+	for i := range h.s.Cluster.Servers {
+		h.s.Cluster.Servers[i].Stop(t)
+		h.s.Cluster.Servers[i].Start(t)
+	}
+	h.s.Cluster.AwaitReady(t)
+
+	replica := h.s.StartReplica(t, holdtest.ReplicaConfig{})
+	h.s.Auth.Close()
+	nc, err := h.s.ConnectOperator(ctx)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	const name = "envoy-broker-connection-cut"
+	signIn := func() (*natsgo.Conn, error) {
+		return h.s.Connect(h.s.Cluster.Servers[2].URL(), append(h.s.ConnectionCutCredential(), natsgo.Name(name), natsgo.NoReconnect())...)
+	}
+	_, err = signIn()
+	requireRefusedAt(t, err, "control: the connection-cut login while the row reads held")
+	requireDecisions(t, replica, "connection_cut_held", 1, "control: the connection-cut login while the row reads held")
+
+	replica.Postgres.Cut()
+	cut, err := signIn()
+	require.NoError(t, err, "the connection-cut login while the row cannot be read")
+	replica.Postgres.Restore()
+	cid, err := cut.GetClientID()
+	require.NoError(t, err)
+
+	report := Report{
+		Hub:      h.op.Hub,
+		Declared: declared,
+		AuthUser: render.AuthUser,
+		Wait: func(ctx context.Context, _ time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+				return nil
+			}
+		},
+	}
+	_, err = report.Run(ctx, nc)
+	requireRefusal(t, err, StepReport, "stayed listed across two readings", "server n3",
+		fmt.Sprintf("cid %d name %q user %q account \"$SYS\"", cid, name, "connection-cut/"+holdtest.ConnectionCutAccount))
+
+	cut.Close()
+	_, err = report.Run(ctx, nc)
+	require.NoError(t, err, "the report once the connection-cut login's connection is gone")
+}

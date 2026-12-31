@@ -206,7 +206,11 @@ again, verify-only, and run the restore again.
    server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. The prepare
    grant holds no `STREAM.NAMES`, so a stream that answers `stream not found` here, where the
    workflow expects it absent, is only taken as absent until step 3. The render may
-   hold one static user, the auth service's. On a hub with a `loginLevel`, `auth_users` holds the
+   hold one static user, the auth service's.
+   The bucket operator that `bucketProvisioning` runs as is another: take `bucketProvisioning` and that operator's entry in the hub's `users` out, deploy, and only then set the hold.
+   Put both back only after the release, since a hub that loads that user during the hold stops it.
+   A user that you take out of the hub by hand is back after the next deploy.
+   On a hub with a `loginLevel`, `auth_users` holds the
    level's name after that user's key, which admits no client. The preflight takes it only where
    `core.LoginLevelOf` finds the level's name, queue and number equal in the configuration that the
    servers read, with `nats.conf` around `auth.conf`, and this release has a record of the level.
@@ -238,7 +242,12 @@ again, verify-only, and run the restore again.
    login.
 5. The meta barrier through `HoldBarrierStream`.
 6. The report: every connection left is the caller's or the auth service's, read through `/connz`
-   paged past 1,024.
+   paged past 1,024. It refuses each other connection that two readings list, by its server, cid,
+   name and user. The user `connection-cut/<account>` in `$SYS` is the broker's own login that ends
+   connections: the auth service refuses it while the row reads `held`, and lets it in while the row
+   is missing, does not verify or cannot be read. Such a connection can stand for up to 15 minutes
+   after that, and can write nothing. Wait for its end, or restart that server, and then run the
+   command again.
 
 `hold set` writes its intent before the row moves, and a step that refuses after it writes a stop.
 Its rerun, `hold set --hold ID`, goes through the hold's admission like every command: it takes
@@ -311,7 +320,9 @@ The residuals of this check:
 
 - It proves the same probe identity signed by its issuer, not that the hub would admit it now. A
   probe entry dropped from the services the auth service lists between the admission and a later
-  dial keeps the identity, so its refusal reads as the hold's.
+  dial keeps the identity, so its refusal reads as the hold's. So does the refusal of a probe whose
+  pod the operator has ended (`service_ended`), or whose end the auth service cannot read
+  (`login_database_unread`), since both are judged before the hold row.
 - The issuer's discovery document and key set must be readable at every `hold set`'s first run,
   which verifies the probe's token against them before it dials, and at each later command that
   dials with a rewritten token. With either unreachable (or silent past its 10 s bound), the first
@@ -365,6 +376,8 @@ stores' stream-id writer) are `envoy-infra consumer-names`', which this build do
 every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or takes a
 hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort"). Both stay
 UNKNOWN until a build sets those readers.
+In a build that sets them, the census deletes every stream that the build does not keep.
+It keeps those of `streamset.Declared`, `KV_envoy_session_consumers` and `KV_legion_tasks`: compare the hub's list of streams with those before `hold set`.
 
 ## Abort
 

@@ -947,12 +947,12 @@ listing that project, which reads F's check as the stack's row does. It takes no
 Dispatch URL, since nothing of the session half reads one.
 
 Dispatch's access writes cannot make this run's rows: `PUT /api/v1/projects/{key}/access`
-refuses a switch to private in this release (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
+refuses a switch to private here, where `DISPATCH_PRIVATE_SWITCH` names no project (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
 owner and list writes need the project's owner or an administrator (`DISPATCH_ADMINS`)
 signed in, which this run is not. So the run writes Dispatch's rows directly, reads them
 back, and says so on its output. The writes are two functions:
 `standin_put_access_private` makes PRIV private with carol its owner and bob on its
-list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this release
+list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this Dispatch
 refuses, and `PUT /api/v1/projects/PRIV/access/persons/bob@example.com` would write; and,
 in the airlock row, `standin_put_access_owner` gives PRIV to bob, what `PUT
 /api/v1/projects/PRIV/access {"owner":"bob@example.com"}` writes. The rows need the access
@@ -1151,7 +1151,7 @@ duplicate-window hooks, which read that version's own fields, and the last-seque
 block helpers that `internal/lastseqfault` calls), and writes `server/zz_measure_digest.go`, the
 sha256 of the hooked source tree, which a run reads as `MeasureSourceDigest`, a restart keeping it.
 A hooked build links that copy and takes no stamp (`nats-server-stamp.sh`). It then runs
-`go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in the daemon module) with
+`go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in any other module) with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`);
@@ -1323,9 +1323,8 @@ Their binaries link `testwait.Run`, which limits Go's alarm to `LEGION_DEADLINE_
 The shared `testwait` watchdog prints stacks for a TestMain that hangs during listing, setup or teardown, before the outer TERM.
 `forced-order-run.sh` streams each case's output as it arrives and keeps its JSONL in `TEST_UNDECLARED_OUTPUTS_DIR`, including partial output from a terminated case.
 Sibling cases keep running when another fails, and a failed process or a missing required passing case still fails the shard.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 `forced_order_writer_hold_linked_test` and `forced_order_writer_hold_v2_10_29_test` run the script with `-C packages/envoy/infra -noskip` over `./writerhold/ ./streams/`, on the linked server and on v2.10.29: every row of the writer hold and the census barrier must run on both.
-When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's, the infra module's and the daemon's, fail until the hooks are ported.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the infra module's, fail until the hooks are ported.
 The writer hold's two take a 15-minute Go timeout and a 1,200-second Bazel deadline.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Each Bazel test that runs `forced-order.sh -binaries` or `forced-order-run.sh` writes its own `test.xml` from those events (`go-test-report.sh`), a case for each test and subtest that ran.
@@ -1423,7 +1422,7 @@ proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-o
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
 or the test binary itself, with its exit status. A `requests-*.patch`, and a
-`nats-session-path-*.patch`, `nats-session-list-*.patch` or `nats-daemon-projects-*.patch`, need the
+`nats-session-path-*.patch`, `nats-session-list-*.patch`, `nats-cut-*.patch` or `nats-daemon-projects-*.patch`, need the
 Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
@@ -1457,8 +1456,8 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
-`internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
-`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`,
 `scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
 
@@ -2173,9 +2172,9 @@ What it reads, all of it read-only:
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
-  `UNKNOWN` by its name, since no listener takes such a consumer. A Legion daemon's
-  `legion-go-<project>-dispatch` is read the same way under a fresh name. A listener container on
-  another bus that serves as the machine of a listener the reading read prints `UNKNOWN`, naming
+  `UNKNOWN` by its name, since no listener takes such a consumer.
+  A Legion daemon uses the fixed name `legion-go-<project>-dispatch`.
+  A listener container on another bus that serves as the machine of a listener the reading read prints `UNKNOWN`, naming
   both: that machine's durable can be either's, so the one read does not show what the other
   counted. So does one whose `ENVOY_MACHINE_ID` is no
   literal value (set through `valueFrom` or `envFrom`, holding a `$(VAR)` reference Kubernetes
@@ -3261,13 +3260,17 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 
 The file is production data: it is written with mode 600 and never committed.
 
-Both exports, this one and `near-copy-replay.sh`, read each spec version through
-`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
-attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
-stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
-version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
-fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run it as
-`dispatch_export_test`, and `cd packages/envoy && bash scripts/dispatch-export.test.sh` runs it locally.
+Both exports, this one and `near-copy-replay.sh`, read `/api/v2` through
+`lib/dispatch-export.sh`. An export stops, naming the read, and writes no file when an answer breaks
+off, is no whole JSON or is an attachment (`Content-Disposition: attachment`, a stored file's
+bytes), and when a version has no `markdown` string. A version whose markdown is `""` is exported as
+`""`.
+
+`list_rows` reads a list whole, 200 rows a page, and each page begins with the last row of the page
+before it. The export also stops when the list changed between two pages: the two are not the same
+row, the `total` differs, or a row comes twice. The issue list is sorted by status and rank, so a new
+issue, a changed status or a changed rank can stop the export at its start: run it again. An issue's
+events are read up to the `last_seq` that the issue's own read gave.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 

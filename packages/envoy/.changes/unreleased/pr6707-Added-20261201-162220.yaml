@@ -22,7 +22,8 @@ body: |-
   (`recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census` change the
   hub's protected streams only inside a hold of their workflow. `buckets create`, which makes only
   an absent copied bucket and leaves each bucket that is there as it is, runs with no hold, as the
-  NATS user its environment names (a listener's, on a hub). It refuses, before it connects, an
+  NATS user its environment names (on a hub, the bucket operator's, or a listener's with
+  `--inbox-prefix _INBOX.`). It refuses, before it connects, an
   environment that names a platform token (`NATS_SERVICE_TOKEN_FILE` or
   `NATS_SERVICE_GOOGLE_AUDIENCE`), and a `--nats` URL whose user info names a service's user
   (`service` or `stepdown`) beside a password, either of which the auth service would answer

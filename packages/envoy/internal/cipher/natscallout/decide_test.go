@@ -370,18 +370,18 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-github/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
-	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
-	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
-	request.ClientName = "legion-go-PEER-github/" + generation
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = "legion-go-ACME-github/*"
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = ""
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake")
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.notifications.legion.wake")
+	for _, subject := range []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+	} {
+		require.True(t, natsgrant.PassesFamily(got.Grant, subject), "the grant permits %s", subject)
+	}
 	for _, test := range []struct {
 		name    string
 		resolve func(account, issuer string) ([]string, bool)
@@ -677,7 +677,8 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 // create and update among them, while a listener listed beside it is refused (the writer hold's held
 // refusal, outsideTheHold) and, under prepare, answered without any stream call
 // (TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream). Outside a hold the operator's grant
-// holds no stream create or update at all.
+// holds no stream create or update at all, and of the deletes only those of the role service's
+// stores (natsgrant.RoleServiceStores).
 func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -703,7 +704,11 @@ func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	listener, err := Decide(t.Context(), deps, services, serviceRequest("listener-token"))
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.ForCallout(listenerAnswer("example-hub")), listener.Grant)
-	require.Empty(t, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds a stream create or update")
+	var deletes []string
+	for _, store := range natsgrant.RoleServiceStores() {
+		deletes = append(deletes, "$JS.API.STREAM.DELETE."+store)
+	}
+	require.Equal(t, deletes, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds another stream call than the deletes of the role service's stores")
 }
 
 // With BROKER_NATS_STREAMS_OPERATOR_MADE on, the user the hub is answered (admit) is held to both
@@ -983,6 +988,21 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("drill-token"))
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires, Drawn: true}, decision)
+}
+
+func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	services, err := config.ParseNATSServices("session-move/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"move-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("move-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Expires: expires, Drawn: true}, decision)
 }
 
 func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
@@ -1567,11 +1587,11 @@ func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
 	}{
 		{name: "a failed read", answers: []holdAnswer{failed}, refused: true, cause: context.DeadlineExceeded, reads: 1},
 		{name: "an older row, then the current one", answers: []holdAnswer{older, held}, phase: natsgrant.OperatorPhaseHeld, reads: 2},
-		{name: "an older row twice", answers: []holdAnswer{older}, phase: natsgrant.OperatorPhaseReleased, cause: signedrecord.ErrReplay, reads: 2},
+		{name: "an older row twice", answers: []holdAnswer{older}, cause: signedrecord.ErrReplay, reads: 2},
 		{name: "an older row, then a failed read", answers: []holdAnswer{older, failed}, refused: true, cause: context.DeadlineExceeded, reads: 2},
-		{name: "no row", answers: []holdAnswer{{}}, phase: natsgrant.OperatorPhaseReleased, cause: errNoHoldRow, reads: 1},
+		{name: "no row", answers: []holdAnswer{{}}, cause: errNoHoldRow, reads: 1},
 		{name: "a row another key signed", answers: []holdAnswer{rowOf(stranger.reading(t, 4, natsgrant.OperatorPhaseHeld, "h-1"))},
-			phase: natsgrant.OperatorPhaseReleased, cause: signedrecord.ErrBadSignature, reads: 1},
+			cause: signedrecord.ErrBadSignature, reads: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
@@ -1637,7 +1657,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		{"released", rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")), natsgrant.OperatorPhaseReleased, ""},
 		{"prepare", rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1")), natsgrant.OperatorPhasePrepare, ""},
 		{"held", rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1")), natsgrant.OperatorPhaseHeld, labelHeld},
-		{"unknown: no row", holdAnswer{}, natsgrant.OperatorPhaseReleased, labelHoldUnknown},
+		{"unknown: no row", holdAnswer{}, "", labelHoldUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stub.set(row.answer)

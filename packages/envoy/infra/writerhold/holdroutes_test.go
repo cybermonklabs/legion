@@ -288,7 +288,7 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 // good, reaches the store and is refused 409 row_exists). A row, a record and a cutover row
 // written into the test Postgres directly with a signature that does not verify each read as
 // holdrecord.ErrUnknown to the operator's client, and the row is unknown to the auth service,
-// which refuses a listener hold_unknown and admits the operator with released's grant; an answer
+// which refuses a listener hold_unknown and admits the operator with released's reads; an answer
 // without its sig is ErrUnknown; and the bootstrap's own signed released, replayed below a
 // running replica's floor, reads unknown. Control, run first: a replica whose HoldKeys accept the
 // forger's key admits a listener under the forged released, during the hold; and a replica with

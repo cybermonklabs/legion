@@ -24,20 +24,21 @@
 // run on every apply.
 //
 // create connects as the user the environment names (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, such
-// as a listener's NATS user on a hub), as the user the --nats URL's user info names, or with no
-// credential, and takes its replies under --inbox-prefix: nats.go's own _INBOX. by default, which a
-// listener's user subscribes (_INBOX.>), as a Job running as the clustered hub's gke user does. A
-// request of create that the server refuses under the run's grant is sent again for up to
-// refusalWait, since a grant just applied reaches a hub at its next reload (untilGranted). It
-// refuses, before it connects, a platform token in the environment or a service user in the URL's
-// user info (createCommand): under a hold the auth service answers the operator's token with the
-// held grant, which holds the copied buckets' create, so such a run would make a bucket outside the
-// hold's journal and postcheck. So outside a hold create makes a missing copied bucket only as a
-// static user or a --nats URL user the hub admits: it cannot run on a hub whose only static user
-// is the auth service's own, as `hold set` requires, nor once the hub's streamsOperatorMade input
-// and the broker's BROKER_NATS_STREAMS_OPERATOR_MADE are both on, which leave no static user and
-// no token a copied bucket's create. There, only `restore`, inside its hold, makes such a bucket
-// again, and only from a backup.
+// as the bucket operator, whose grant is Grant, or a listener's NATS user on a hub), as the user
+// the --nats URL's user info names, or with no credential, and takes its replies under
+// --inbox-prefix: InboxPrefix by default, which the bucket operator subscribes. A listener's user
+// subscribes _INBOX.> and not that prefix, so a run as it, or a Job as the clustered hub's gke
+// user, passes --inbox-prefix _INBOX. A request of create that the server refuses under the run's
+// grant is sent again for up to refusalWait, since a grant just applied reaches a hub at its next
+// reload (untilGranted). It refuses, before it connects, a platform token in the environment or a
+// service user in the URL's user info (createCommand): under a hold the auth service answers the
+// operator's token with the held grant, which holds the copied buckets' create, so such a run
+// would make a bucket outside the hold's journal and postcheck. So outside a hold create makes a
+// missing copied bucket only as a static user or a --nats URL user the hub admits: it cannot run
+// on a hub whose only static user is the auth service's own, as `hold set` requires, nor once the
+// hub's streamsOperatorMade input and the broker's BROKER_NATS_STREAMS_OPERATOR_MADE are both on,
+// which leave no static user and no token a copied bucket's create. There, only `restore`, inside
+// its hold, makes such a bucket again, and only from a backup.
 //
 // `recreate`, `restore` and `backup` are the hold's commands. `recreate` and `restore` each run as
 // their workflow's final command (buckets-recreate, buckets-restore), and `backup` as the first
@@ -113,7 +114,24 @@ func operatorEnvironment(env func(string) (string, bool)) func(string) (string, 
 	}
 }
 
+// InboxPrefix is create's default reply prefix. The components that run create name no prefix, and
+// they and the Envoy image are pinned apart, so another default would leave every such run without
+// its replies.
+const InboxPrefix = "_INBOX_envoy_buckets"
+
 const connectionName = "envoy-infra-buckets"
+
+// Grant is the bucket operator's: what create sends, and no reply inbox but its own, since a user
+// that subscribes _INBOX.> receives every other client's replies.
+func Grant() (publish, subscribe []string) {
+	publish = []string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream}
+	for _, bucket := range bus.CopiedBuckets() {
+		for _, verb := range []string{"INFO", "CREATE"} {
+			publish = append(publish, "$JS.API.STREAM."+verb+".KV_"+bucket)
+		}
+	}
+	return publish, []string{InboxPrefix + ".>"}
+}
 
 const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold.
 No reading of pods, processes or connections proves that no writer runs, and a bucket deleted
@@ -147,7 +165,8 @@ create's flags:
                        user info); a platform token in the environment or a service user in the
                        URL's user info is refused
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
-                       (default _INBOX., which a listener's user subscribes)
+                       (default _INBOX_envoy_buckets, the bucket operator's; _INBOX. for a
+                       listener's user, which subscribes _INBOX.>)
   --bucket NAME        a copied bucket to make, repeatable (default: every one)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
@@ -231,7 +250,7 @@ func parse(args []string, env func(string) (string, bool), stderr io.Writer) (op
 	flags := flag.NewFlagSet("envoy-infra buckets "+o.action, flag.ContinueOnError)
 	if o.action == "create" {
 		flags.Var((*flagerr.StringList)(&o.NATS), "nats", "the NATS server")
-		flags.StringVar(&o.inboxPrefix, "inbox-prefix", nats.InboxPrefix, "the prefix of the run's reply inboxes")
+		flags.StringVar(&o.inboxPrefix, "inbox-prefix", InboxPrefix, "the prefix of the run's reply inboxes")
 	} else {
 		o.HubFlags.Register(flags)
 		flags.StringVar(&o.holdID, "hold", "", "the hold to run in")
@@ -299,7 +318,7 @@ func (o options) usageProblem(given []string) string {
 			add("create needs one --nats, the server")
 		}
 		if _, ok := inboxOption(o.inboxPrefix); !ok {
-			add("--inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s, with no wildcard and no white space", nats.InboxPrefix)
+			add("--inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space", InboxPrefix, nats.InboxPrefix)
 		}
 		return strings.Join(problems, "; ")
 	}

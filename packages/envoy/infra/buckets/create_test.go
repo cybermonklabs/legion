@@ -516,7 +516,7 @@ func startCreateWith(t *testing.T, ctx context.Context, clk clock.Clock, env fun
 	return done
 }
 
-func runCreateWithRefusedInbox(t *testing.T, env func(string) (string, bool), refused string, args ...string) (int, string, string) {
+func runCreateWithRefusedInbox(t *testing.T, env func(string) (string, bool), args ...string) (int, string, string) {
 	t.Helper()
 	logs := &logtest.Buffer{}
 	logged := []bus.ConnectOption{bus.WithLogger(slog.New(slog.NewTextHandler(logs, nil)))}
@@ -524,7 +524,7 @@ func runCreateWithRefusedInbox(t *testing.T, env func(string) (string, bool), re
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
 	done := startCreateWith(t, t.Context(), fake, env, logged, stdout, stderr, args...)
 	testwait.Next(t, "the broker to refuse the command's reply subscription", logs.Stream(), func(line string) bool {
-		return strings.Contains(line, `Permissions Violation for Subscription to \"`+refused)
+		return strings.Contains(line, `Permissions Violation for Subscription to \"`+InboxPrefix+`.`)
 	})
 	fake.AwaitArmedAt(t, "the read that cannot receive its reply", fake.Now().Add(bus.RequestTimeout))
 	fake.Advance(bus.RequestTimeout)
@@ -636,54 +636,29 @@ func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 	})
 }
 
-// ownInbox is the reply prefix of a user that subscribes its own inboxes alone (ownInbox.>), and
-// not nats.go's _INBOX.>: a run as that user has its answers only with an --inbox-prefix naming it.
-const ownInbox = "_INBOX_buckets_test"
-
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Parallel()
 	_, uri, seed := listenerUserServer(t)
+	_, js := jetStream(t, uri)
 	env := testnats.SeedOnly(seed)
-	code, stdout, stderr := runCreateWithEnv(t, env, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
-	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
-		t.Fatalf("create as gke with no --inbox-prefix = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
-	}
-	for _, prefix := range []string{"_INBOX.", "_INBOX"} {
-		code, stdout, stderr := runCreateWithEnv(t, env, "create", "--inbox-prefix", prefix, "--bucket", bus.KnownSessionBucket, "--nats", uri)
-		if want := bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
-			t.Fatalf("create again as gke with --inbox-prefix %s = %d, want 0 and %q\nstdout: %s\nstderr: %s", prefix, code, want, stdout, stderr)
-		}
-	}
+	stream := "KV_" + bus.KnownSessionBucket
 
-	ownSeed, ownPublic := testnats.User(t)
-	_, ownURI := testnats.StartConfig(t, testnats.SubscribeGrantConfig(ownPublic, ownInbox+".>"), []string{"-js"}, false)
-	ownEnv := testnats.SeedOnly(ownSeed)
-	own, err := testnats.ConnectSeed(t, ownURI, ownSeed, natsgo.CustomInboxPrefix(ownInbox))
-	if err != nil {
-		t.Fatalf("connect as the user of %s.> on its own prefix: %v", ownInbox, err)
+	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	if code != 1 || !strings.Contains(stderr, "read "+bus.KnownSessionBucket+": ") || stdout != "" {
+		t.Fatalf("control: create as gke on the default prefix = %d, want 1 failing its read\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	t.Cleanup(own.Close)
-	ownJS, err := own.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream as the user of %s.>: %v", ownInbox, err)
-	}
-	stream := "KV_" + bus.RoleClaimBucket
-	code, stdout, stderr = runCreateWithRefusedInbox(t, ownEnv, natsgo.InboxPrefix, "create", "--bucket", bus.RoleClaimBucket, "--nats", ownURI)
-	if code != 1 || !strings.Contains(stderr, "read "+bus.RoleClaimBucket+": ") || stdout != "" {
-		t.Fatalf("control: create as the user of %s.> with no --inbox-prefix = %d, want 1 failing its read\nstdout: %s\nstderr: %s", ownInbox, code, stdout, stderr)
-	}
-	if _, err := ownJS.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+	if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("control: the failed run made %s: %v", stream, err)
 	}
-	t.Logf("control: create as the user of %s.> with no --inbox-prefix = %d: %s", ownInbox, code, strings.TrimSpace(stderr))
-	for _, c := range []struct{ prefix, want string }{
-		{ownInbox + ".", "created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix},
-		{ownInbox, bus.RoleClaimBucket + " present at 1 copies with its own configuration: left as it is\n"},
-	} {
-		code, stdout, stderr := runCreateWithEnv(t, ownEnv, "create", "--inbox-prefix", c.prefix, "--bucket", bus.RoleClaimBucket, "--nats", ownURI)
-		if code != 0 || stdout != c.want {
-			t.Fatalf("create as the user of %s.> with --inbox-prefix %s = %d, want 0 and %q\nstdout: %s\nstderr: %s", ownInbox, c.prefix, code, c.want, stdout, stderr)
-		}
+	t.Logf("control: create as gke on the default prefix = %d: %s", code, strings.TrimSpace(stderr))
+
+	code, stdout, stderr = runCreateWithEnv(t, env, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
+		t.Fatalf("create as gke with --inbox-prefix _INBOX. = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+	code, stdout, stderr = runCreateWithEnv(t, env, "create", "--inbox-prefix", "_INBOX", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	if want := bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
+		t.Fatalf("create again as gke with --inbox-prefix _INBOX = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
 
 	for _, prefix := range []string{"", "_INBOX.*", "_INBOX.>", "_INBOX..x", "_INBOX x"} {
@@ -706,7 +681,7 @@ func TestTheInboxPrefixReachesNatsGo(t *testing.T) {
 	}{
 		{"_INBOX.", natsgo.InboxPrefix, 0},
 		{"_INBOX", natsgo.InboxPrefix, 0},
-		{ownInbox, ownInbox + ".", 1},
+		{InboxPrefix, InboxPrefix + ".", 1},
 	} {
 		options, ok := inboxOption(c.flag)
 		if !ok || len(options) != c.options {
@@ -743,10 +718,8 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	env := testnats.SeedOnly(seed)
 	job := []string{"create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--replicas", "3", "--nats", uri}
 
-	control := slices.Clone(job)
-	control[2] = ownInbox + "."
-	if code, stdout, stderr := runCreateWithRefusedInbox(t, env, control[2], control...); code != 1 || stdout != "" {
-		t.Fatalf("control: the command with --inbox-prefix %s. = %d, want 1 with nothing made\nstdout: %s\nstderr: %s", ownInbox, code, stdout, stderr)
+	if code, stdout, stderr := runCreateWithRefusedInbox(t, env, slices.Delete(slices.Clone(job), 1, 3)...); code != 1 || stdout != "" {
+		t.Fatalf("control: the command without --inbox-prefix = %d, want 1 with nothing made\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 	code, stdout, stderr := runCreateWithEnv(t, env, job...)
 	if want := "created " + bus.KnownSessionBucket + " (3 copies)\n"; code != 0 || stdout != want {
@@ -755,14 +728,9 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	if info := streamOf(t, js, bus.KnownSessionBucket); info.Config.Replicas != 3 || info.Config.MaxAge != bus.KnownSessionBucketMaxAge {
 		t.Fatalf("KV_%s after the Job's command: %+v; want three copies and max age %s", bus.KnownSessionBucket, info.Config, bus.KnownSessionBucketMaxAge)
 	}
-	present := bus.KnownSessionBucket + " present at 3 copies with its own configuration: left as it is\n"
 	code, stdout, stderr = runCreateWithEnv(t, env, job...)
-	if code != 0 || stdout != present {
-		t.Fatalf("the Job's command again = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, present, stdout, stderr)
-	}
-	code, stdout, stderr = runCreateWithEnv(t, env, slices.Delete(slices.Clone(job), 1, 3)...)
-	if code != 0 || stdout != present {
-		t.Fatalf("the command with no --inbox-prefix = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, present, stdout, stderr)
+	if want := bus.KnownSessionBucket + " present at 3 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
+		t.Fatalf("the Job's command again = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
 }
 
@@ -1410,8 +1378,8 @@ type racer struct {
 
 // race starts a racer on the hub at uri: once relay holds the run, it waits for the hub's answer to
 // the held request, makes the bucket whose stream is stream with makeBucket, waits until the hub
-// answers for that stream, and ends the hold. The run's replies arrive under nats.go's _INBOX.,
-// create's default prefix, whichever user it runs as.
+// answers for that stream, and ends the hold. It hears the run's replies under create's default
+// prefix and under _INBOX., the two that the tests' runs take.
 func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBucket func(natsgo.JetStreamContext) error) *racer {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, "", natsgo.CustomInboxPrefix(racerInbox))
@@ -1423,9 +1391,11 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	if err != nil {
 		t.Fatalf("the racer's jetstream: %v", err)
 	}
-	replies, err := conn.SubscribeSync(natsgo.InboxPrefix + ">")
-	if err != nil {
-		t.Fatalf("the racer's watch of the run's answers: %v", err)
+	replies := make(chan *natsgo.Msg, 1024)
+	for _, prefix := range []string{natsgo.InboxPrefix, InboxPrefix + "."} {
+		if _, err := conn.ChanSubscribe(prefix+">", replies); err != nil {
+			t.Fatalf("the racer's watch of the run's answers under %s: %v", prefix, err)
+		}
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the racer's watch: %v", err)
@@ -1453,14 +1423,15 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 }
 
 // answerTo is the payload of the first message on replies whose subject is reply.
-func answerTo(ctx context.Context, replies *natsgo.Subscription, reply string) (string, error) {
+func answerTo(ctx context.Context, replies <-chan *natsgo.Msg, reply string) (string, error) {
 	for {
-		msg, err := replies.NextMsgWithContext(ctx)
-		if err != nil {
-			return "", fmt.Errorf("no answer to %s before the test gave up: %w", reply, err)
-		}
-		if msg.Subject == reply {
-			return string(msg.Data), nil
+		select {
+		case msg := <-replies:
+			if msg.Subject == reply {
+				return string(msg.Data), nil
+			}
+		case <-ctx.Done():
+			return "", fmt.Errorf("no answer to %s before the test gave up: %w", reply, ctx.Err())
 		}
 	}
 }
@@ -1554,7 +1525,7 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 
 // create runs as a listener's NATS user: here one holding exactly the grant the hub renders for the
 // in-cluster gke listener (core.ListenerHostPermissions), which receives its replies on nats.go's
-// default _INBOX. prefix, create's default. It makes the missing session bucket with the stream
+// _INBOX. prefix, named with --inbox-prefix. It makes the missing session bucket with the stream
 // configuration a create as the hub's credential-less user makes on a server of its own, sends the
 // bucket's stream its reads and one create and no update or delete, opens no hold (noHold), and
 // writes nothing on standard error: no line naming an operator, a user or break-glass, which an
@@ -1573,7 +1544,7 @@ func TestCreateMakesAMissingBucketAsAListenersUser(t *testing.T) {
 	hub, uri, seed := listenerUserServer(t)
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, hub, watcher)
-	code, stdout, stderr, resends := runCommandRecordingResends(t, testnats.SeedOnly(seed), nil, "create", "--bucket", bus.SessionBucket, "--nats", uri)
+	code, stdout, stderr, resends := runCommandRecordingResends(t, testnats.SeedOnly(seed), nil, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.SessionBucket, "--nats", uri)
 	if want := "created " + bus.SessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("create as a listener's user = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -1598,7 +1569,7 @@ func TestCreateMakesAMissingBucketAsAListenersUser(t *testing.T) {
 			}
 			return "", false
 		}
-		code, stdout, stderr := runCreateWithEnv(t, seedFileOnly, "create", "--bucket", bus.InterestBucket, "--nats", uri)
+		code, stdout, stderr := runCreateWithEnv(t, seedFileOnly, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.InterestBucket, "--nats", uri)
 		if want := "created " + bus.InterestBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
 			t.Fatalf("create with NATS_NKEY_SEED_FILE = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 		}
@@ -1619,7 +1590,7 @@ func TestCreateMakesAMissingBucketWithAnotherClientConnected(t *testing.T) {
 	makeBuckets(t, js, bus.InterestBucket)
 	t.Setenv("NATS_NKEY_SEED", seed)
 
-	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.InterestBucket, "--bucket", bus.SessionBucket, "--nats", uri)
+	code, stdout, stderr := runCreate(t, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.InterestBucket, "--bucket", bus.SessionBucket, "--nats", uri)
 	want := bus.InterestBucket + " present at 1 copies with its own configuration: left as it is\n" +
 		"created " + bus.SessionBucket + " (1 copies)" + uncertainCreateSuffix
 	if code != 0 || stdout != want || stderr != "" {
@@ -1670,7 +1641,7 @@ func TestCreateLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			requests.take(t) // the test's own reads of the streams, after the run before
-			code, stdout, stderr, resends := runCommandRecordingResends(t, os.LookupEnv, nil, append(c.args, "--nats", uri)...)
+			code, stdout, stderr, resends := runCommandRecordingResends(t, os.LookupEnv, nil, append(c.args, "--inbox-prefix", "_INBOX.", "--nats", uri)...)
 			if code != c.code || !strings.Contains(stdout+stderr, c.says) || strings.Contains(stdout, "created") != c.created {
 				t.Fatalf("%v = %d, want %d saying %q (created=%t)\n%s%s", c.args, code, c.code, c.says, c.created, stdout, stderr)
 			}
@@ -1825,7 +1796,7 @@ func TestCreateRefusesAPlatformToken(t *testing.T) {
 //     asks for, with its own configuration. The create's own lookup finds it, the run reads it again
 //     and says it is present, exit 0.
 //
-// Each case runs as two users, each on create's default _INBOX. prefix: the gke listener's user,
+// Each case runs as two users, each with its replies on _INBOX.: the gke listener's user,
 // by its seed, and the hub's unrestricted watcher user, with no credential. Neither sends a
 // STREAM.UPDATE or anything else but reads and the one create.
 //
@@ -1919,7 +1890,7 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				requests.take(t)
 				relay := startHoldingRelay(t, uri, c.trigger)
 				r := race(t, uri, relay, stream, c.makeBucket)
-				code, stdout, stderr, resends := runCommandRecordingResends(t, env, bustest.Answered(t), "create", "--bucket", c.bucket, "--nats", relay.url)
+				code, stdout, stderr, resends := runCommandRecordingResends(t, env, bustest.Answered(t), "create", "--inbox-prefix", "_INBOX.", "--bucket", c.bucket, "--nats", relay.url)
 				relay.requireHeld(t)
 				<-r.done
 				if r.err != nil || !strings.Contains(r.answer, c.answered) {

@@ -1,0 +1,15 @@
+# nats-people-role-stores-unread-as-released: a hold row that is missing or does not verify counts as released for the operator, so it may delete the role service's nine stores while a hold may stand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAMissingHoldRowFailsClosed
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -415,6 +415,9 @@
+ 	if errors.Is(unknown, errHoldUnread) {
+ 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(unknown)
+ 	}
++	if unknown != nil {
++		phase = natsgrant.OperatorPhaseReleased
++	}
+ 	decision, admitted, err := operatorDecision(entry, user, layout, phase)
+ 	if err != nil {
+ 		return Decision{}, err

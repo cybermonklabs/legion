@@ -258,6 +258,9 @@ PARTS = [
         "TestHoldSetEndsBeforeTheFirstRestartWhenTheHubListsAStreamStep1ReadAbsent",
         "TestHoldAHeldCommandDoesNotRunOverAListedStreamReadAbsent",
     ],
+    [
+        "TestHoldReportStopsOnAConnectionCutLogin",
+    ],
 ]
 
 SUBTESTS = [

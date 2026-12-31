@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -271,7 +272,7 @@ func TestACreateWhoseStdoutRefusesALine(t *testing.T) {
 }
 
 // The single-node compose file's first `up`: the server holds no bucket, and `create`, as the
-// listener's user on nats.go's default _INBOX. prefix, makes each of the four buckets a listener
+// listener's user with its replies on _INBOX., makes each of the four buckets a listener
 // with no GitHub route copies at the deployment's copies, opens no hold and writes nothing on
 // standard error. Its next `up`, an upgrade beside the running listener, finds every bucket there,
 // says each is present, changes nothing and exits 0, which the compose file's every later `up`
@@ -281,7 +282,7 @@ func TestCreateMakesTheMissingBucketsAtTheFirstUp(t *testing.T) {
 	_, uri, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
-	args := append([]string{"create", "--nats", uri}, bucketFlags(single...)...)
+	args := append([]string{"create", "--inbox-prefix", "_INBOX.", "--nats", uri}, bucketFlags(single...)...)
 	code, stdout, stderr := runCreate(t, args...)
 	// One line a bucket, each starting "created ": a standalone server's line goes on "unless another
 	// client created it at the same moment", so the words are counted at a line's start alone.
@@ -336,13 +337,106 @@ func TestCommandReadsTheOperatorsReplicaCount(t *testing.T) {
 
 func TestCommandConnectsWithTheOperatorsSeed(t *testing.T) {
 	seed, public := testnats.User(t)
-	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, natsgo.InboxPrefix+">"), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, InboxPrefix+".>"), []string{"-js"}, false)
 	t.Setenv(bus.ReplicasEnvVar, "")
 	t.Setenv(bus.NkeySeedEnvVar, seed)
 	var stdout, stderr bytes.Buffer
 	code := Command(t.Context(), []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, noHold(t))
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout.String() != want {
 		t.Fatalf("Command as the one user of the server = %d, want 0 and %q\n%s%s", code, want, &stdout, &stderr)
+	}
+}
+
+func grantConfig(t *testing.T, public string, publish, subscribe []string, unrestricted ...string) string {
+	t.Helper()
+	users := []core.User{{Name: "granted", NKey: public, Publish: &core.Rules{Allow: publish}, Subscribe: &core.Rules{Allow: subscribe}}}
+	everything := core.Rules{Allow: []string{">"}}
+	for i, key := range unrestricted {
+		users = append(users, core.User{Name: fmt.Sprintf("unrestricted-%d", i), NKey: key, Publish: &everything, Subscribe: &everything})
+	}
+	config, err := core.Authorization{Users: users}.Render(nil)
+	if err != nil {
+		t.Fatalf("render the server's users: %v", err)
+	}
+	return config
+}
+
+func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
+	t.Parallel()
+	const refusal = "refused under this user's grant"
+	publish, subscribe := Grant()
+
+	t.Run("with the whole grant", func(t *testing.T) {
+		seed, public := testnats.User(t)
+		watcherSeed, watcherKey := testnats.User(t)
+		server, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe, watcherKey), []string{"-js"}, false)
+		watcher, err := testnats.ConnectSeed(t, uri, watcherSeed)
+		if err != nil {
+			t.Fatalf("connect as the watcher: %v", err)
+		}
+		t.Cleanup(watcher.Close)
+		watch, err := watcher.SubscribeSync("$JS.API.>")
+		if err != nil {
+			t.Fatalf("watch the JetStream requests: %v", err)
+		}
+		if err := watcher.Flush(); err != nil {
+			t.Fatalf("flush the watch: %v", err)
+		}
+		for _, hub := range []string{"with no bucket", "with every bucket"} {
+			stdout, stderr := &syncBuffer{}, &syncBuffer{}
+			done := startCreate(t, t.Context(), clock.Real(), testnats.SeedOnly(seed), stdout, stderr, "create", "--nats", uri)
+			code := testwait.Until(t, "the create to end, or the server to refuse a request of it", func() (int, bool) {
+				select {
+				case code := <-done:
+					return code, true
+				default:
+					return 1, strings.Contains(stderr.String(), refusal)
+				}
+			})
+			if code != 0 {
+				t.Fatalf("create on a hub %s as a user granted exactly Grant() = %d\nstdout: %s\nstderr: %s", hub, code, stdout, stderr)
+			}
+		}
+		awaitCommandConnectionsClosed(t, server)
+		if err := watcher.Flush(); err != nil {
+			t.Fatalf("flush the watch: %v", err)
+		}
+		count, _, err := watch.Pending()
+		if err != nil || count == 0 {
+			t.Fatalf("the watch holds %d requests of the runs (%v), so Grant() can be compared with none", count, err)
+		}
+		var sent []string
+		for range count {
+			msg, err := watch.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("read a queued JetStream request: %v", err)
+			}
+			sent = append(sent, msg.Subject)
+		}
+		for _, granted := range publish {
+			if !slices.ContainsFunc(sent, func(subject string) bool { return bus.SubjectContains(granted, subject) }) {
+				t.Errorf("Grant() holds %s, which no step sends", granted)
+			}
+		}
+	})
+
+	for _, request := range []string{"CREATE", "INFO"} {
+		subject := "$JS.API.STREAM." + request + ".KV_" + bus.SessionBucket
+		t.Run("control without "+subject, func(t *testing.T) {
+			without := slices.DeleteFunc(slices.Clone(publish), func(granted string) bool { return granted == subject })
+			if len(without) != len(publish)-1 {
+				t.Fatalf("%s is not in Grant()", subject)
+			}
+			seed, public := testnats.User(t)
+			_, uri := testnats.StartConfig(t, grantConfig(t, public, without, subscribe), []string{"-js"}, false)
+			fake := clocktest.New(time.Time{})
+			stdout, stderr := &syncBuffer{}, &syncBuffer{}
+			done := startCreate(t, t.Context(), fake, testnats.SeedOnly(seed), stdout, stderr, "create", "--bucket", bus.SessionBucket, "--nats", uri)
+			advanceRefusalWait(t, fake)
+			if code := testwait.Receive(t, "the create with an incomplete grant to fail", done); code != 1 || !strings.Contains(stderr.String(), refusal) {
+				t.Fatalf("create as a user granted Grant() without %s = %d, want 1 and %q\nstdout: %s\nstderr: %s", subject, code, refusal, stdout, stderr)
+			}
+		})
 	}
 }
 
@@ -548,7 +642,7 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	watcher, _ := jetStream(t, uri)
 	requests := watchStreamRequests(t, hub, watcher)
 	stream := "KV_" + bus.SessionBucket
-	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket, "--nats", uri)
+	code, stdout, stderr := runCreate(t, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix || stderr != "" {
 		t.Fatalf("create with %s named twice = %d, want it created once\n%s%s", bus.SessionBucket, code, stdout, stderr)
 	}

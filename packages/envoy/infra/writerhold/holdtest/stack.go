@@ -36,6 +36,8 @@ const (
 	ProbeAudience = "envoy-nats"
 	// MeasureAccount is the measurement job's, which runs `envoy-infra streams check`.
 	MeasureAccount = "system:serviceaccount:envoy:envoy-measure"
+	// ConnectionCutAccount is the account by which the broker's own login that ends connections signs in.
+	ConnectionCutAccount = "system:serviceaccount:envoy:envoy-connection-cut"
 	// listenerAccountPrefix, followed by a machine id of ListenerMachines, is that listener entry's
 	// account.
 	listenerAccountPrefix = "system:serviceaccount:holdtest:listener-"
@@ -129,6 +131,8 @@ func (tt *tokenTable) verify(_ context.Context, raw string) (identity.Caller, er
 // as user `service`.
 const MeasureToken = "holdtest-measure-token"
 
+const connectionCutToken = "holdtest-connection-cut-token"
+
 // ProbeToken is the stack's probe's platform token, which the stack's auth service admits as the
 // probe account.
 func (s *Stack[B, I]) ProbeToken() string { return s.probeToken }
@@ -205,8 +209,9 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 		deps.OperatorToken: deps.OperatorAccount,
 		probe:              ProbeAccount,
 		MeasureToken:       MeasureAccount,
+		connectionCutToken: ConnectionCutAccount,
 	}, life: 50 * time.Minute}
-	entries := []string{"operator/-/*=" + deps.OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount}
+	entries := []string{"operator/-/*=" + deps.OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount, "connection-cut/-/*=" + ConnectionCutAccount}
 	for _, machine := range ListenerMachines {
 		account := listenerAccountPrefix + machine
 		tokens.accounts[listenerToken(machine)] = account
@@ -310,6 +315,12 @@ func (s *Stack[B, I]) OperatorCredential() []nats.Option {
 
 // ProbeCredential is the hold probe's CONNECT.
 func (s *Stack[B, I]) ProbeCredential() nats.Option { return nats.UserInfo("service", s.probeToken) }
+
+// ConnectionCutCredential is the CONNECT of the broker's own login that ends connections, as
+// natscred.ConnectionCut sends it, and its inbox prefix.
+func (s *Stack[B, I]) ConnectionCutCredential() []nats.Option {
+	return []nats.Option{nats.UserInfo("connection-cut", connectionCutToken), nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox)}
+}
 
 // ListenerCredential is the CONNECT of the listener entry of machine, one of ListenerMachines.
 func (s *Stack[B, I]) ListenerCredential(machine string) nats.Option {
