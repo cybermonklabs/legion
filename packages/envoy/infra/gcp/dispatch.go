@@ -1622,14 +1622,19 @@ func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	return nil
 }
 
+const gkeClusterNameRule = "must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters"
+
+func gkeClusterName(name string) bool {
+	return len(name) <= 40 && dns1035LabelRule.MatchString(name)
+}
+
 func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, error) {
 	cluster := args.ExistingCluster
 	if cluster == nil {
 		return nil, nil
 	}
-	if len(cluster.Name) > 40 || !dns1035LabelRule.MatchString(cluster.Name) {
-		return nil, core.InputErrorf("existingCluster.name",
-			"existingCluster.name %q must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters", cluster.Name)
+	if !gkeClusterName(cluster.Name) {
+		return nil, core.InputErrorf("existingCluster.name", "existingCluster.name %q %s", cluster.Name, gkeClusterNameRule)
 	}
 	if !clusterLocationRule.MatchString(cluster.Location) {
 		return nil, core.InputErrorf("existingCluster.location",
