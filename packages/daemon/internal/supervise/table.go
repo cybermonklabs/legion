@@ -2368,6 +2368,9 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk now rather than at its next sweep.
+	m.wantPodRound()
 	return m.sendPending(ctx)
 }
 
@@ -2439,6 +2442,9 @@ func (m *Machine) startAfterPodRound(ctx context.Context) error {
 	}
 	m.awaitsPod = nil
 	if due := m.deps.TaskStartDue; due != nil && m.claim.State == StateQueued {
+		// The roster's read of the task runs on its own goroutine and holds back a start that still waits for
+		// the pod (View), so the view drops the wait before the roster is asked.
+		m.publish()
 		due(m.current())
 	}
 	return nil
