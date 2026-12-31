@@ -1240,7 +1240,7 @@ Each meaning arm tests a graph hit against its live rows inside the walk, before
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number, and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
 Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
@@ -1456,9 +1456,8 @@ The header is no part of the HTTP API's contract, and is removed with the switch
 
 After a restart of the database every graph is cold until a pass has read it again: the tables that record warm graphs are unlogged, so crash recovery empties them as it empties shared buffers, and after a clean restart their epoch no longer matches.
 Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots that a process has by default would fill within about 2 s at 2 searches a second.
-That second starts when the search starts to read vectors, and again whenever a read that is no walk ends (a list of a filter's items, a count, an exact read), because the second limits cold walks alone.
-So the walks of cold graphs end at most one second after the last such read.
-The exact read that a walk sends, after a short answer or for a graph that it could not walk, does not start it again: otherwise each cold graph could take a second of its own.
+That second runs only while such a walk does (`coldTimeSpent`): a list of a filter's items, a count or an exact read takes none of it, and walks side by side use it once.
+So all walks of cold graphs of one search take at most one second together.
 A list may take half of its share of the search's time (`filteredTimeout`), and the search by meaning ends at the search's limit (`SearchStatementBound`).
 After that limit, the search by words may still take one second of its own (`SearchTimeoutFallbackBudget`).
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.

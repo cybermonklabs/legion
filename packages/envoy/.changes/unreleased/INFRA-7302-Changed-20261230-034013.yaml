@@ -8,10 +8,10 @@ body: |-
   one more `filtered_pass` step, for the list that ended worst or took the longest. The count of
   the documents and comments that a filter keeps now reads the searched projects alone, where it
   could read rows of every project before; no answer showed those rows.
-  The second that a search gives the walks of graphs not recorded warm now starts again whenever a
-  read that is no walk ends (a list, a count or an exact read), in every search that reads through
-  the vector arms, also one without a filter and one at a past time. The exact read that a walk
-  sends does not start it again.
+  The second that a search gives the walks of graphs not recorded warm now runs only while one of
+  them does. Before, it ran from the start of the vector reads, so a slow list, count or exact read
+  used it up. This holds in every search that reads through the vector arms, also one without a
+  filter and one at a past time.
 time: 2026-12-30T03:40:13Z
 custom:
   Issue: INFRA-7302
