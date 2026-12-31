@@ -1,7 +1,9 @@
 package rolestore_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -13,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -37,11 +39,80 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("groups", func(t *testing.T) { groupRecords(t, r, client) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
 	t.Run("a list without its mark", func(t *testing.T) { projectsWithoutTheirMark(t, r) })
+	t.Run("a list that counts less than its stream", func(t *testing.T) { listOfAPart(t, r) })
+	t.Run("a private project behind an empty answer", func(t *testing.T) { privateBehindAnEmptyAnswer(t, r) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
+}
+
+func (r *rig) listsAnswered(t *testing.T, bucket string, swap func(request []byte) []byte) (roleservice.Stores, *atomic.Int64) {
+	t.Helper()
+	var left atomic.Int64
+	relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO.KV_"+bucket, func(request []byte) ([]byte, error) {
+		if other := swap(request); !bytes.Equal(other, request) && left.Add(-1) >= 0 {
+			return other, nil
+		}
+		return request, nil
+	})
+	return r.open(t, r.client(t, relay.URL())), &left
+}
+
+func listOfAPart(t *testing.T, r *rig) {
+	r.put(t, bus.RoleLeasesBucket, "PART.one", []byte(`{"v":1}`))
+	r.put(t, bus.RoleLeasesBucket, "PART.two", []byte(`{"v":1}`))
+	r.seen(t, "ses_part_one", "p")
+	r.seen(t, "ses_part_two", "p")
+	for name, row := range map[string]struct {
+		bucket, one string
+		read        func(stores roleservice.Stores) (int, error)
+	}{
+		"each key": {bus.RoleLeasesBucket, "PART.one", func(s roleservice.Stores) (int, error) {
+			got, err := s.Leases.Keys(testwait.Context(t), ">")
+			return len(got), err
+		}},
+		"each lease": {bus.RoleLeasesBucket, "PART.one", func(s roleservice.Stores) (int, error) {
+			got, err := s.Held.All(testwait.Context(t))
+			return len(got), err
+		}},
+		"each process": {native.PresenceBucket, presenceKey(t, "ses_part_one", "p"), func(s roleservice.Stores) (int, error) {
+			got, err := s.Presence.Known(testwait.Context(t))
+			return len(got), err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores, left := r.listsAnswered(t, row.bucket, func(request []byte) []byte {
+				return bytes.Replace(request, []byte(row.bucket+`.\u003e`), []byte(row.bucket+"."+row.one), 1)
+			})
+			var whole int
+			testwait.Until(t, "the list to have both entries", func() (error, bool) {
+				entries, err := row.read(stores)
+				whole = entries
+				return err, err == nil && entries >= 2
+			})
+			for others, fails := range map[int64]error{1: nil, 2: bus.ErrCrossed} {
+				left.Store(others)
+				got, err := row.read(stores)
+				if !errors.Is(err, fails) || err == nil && got != whole || left.Load() > 0 {
+					t.Errorf("after %d answers for one key the list has %d entries, %v; want %d, or %v", others, got, err, whole, fails)
+				}
+			}
+		})
+	}
+}
+
+func privateBehindAnEmptyAnswer(t *testing.T, r *rig) {
+	r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("1"))
+	r.put(t, bus.PrivateProjectsBucket, "HIDDEN", []byte("1"))
+	stores, left := r.listsAnswered(t, bus.PrivateProjectsBucket, func(request []byte) []byte {
+		return bytes.Replace(request, []byte(`.HIDDEN"`), []byte(`.NOBODY"`), 1)
+	})
+	left.Store(1)
+	if got := stores.Projects.Public(testwait.Context(t), "HIDDEN"); got != rolelease.No || left.Load() > 0 {
+		t.Errorf("a private project whose first answer is empty is public: %v, want %v", got, rolelease.No)
+	}
 }
 
 func refusalWritesItsLine(t *testing.T, r *rig) {

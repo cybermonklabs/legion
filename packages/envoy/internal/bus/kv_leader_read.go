@@ -43,6 +43,15 @@ func RefuseCrossed(asked string, answered ...string) error {
 	return nil
 }
 
+// RefusePartOf compares how many subjects a list of a whole stream counts with how many the stream has by the same
+// answer.
+func RefusePartOf(counted, held uint64) error {
+	if counted < held {
+		return fmt.Errorf("%w: asked for each subject of a stream, and %d of %d are counted", ErrCrossed, counted, held)
+	}
+	return nil
+}
+
 func refuseOlder(from, answered uint64) error {
 	if answered < from {
 		return fmt.Errorf("%w: asked from sequence %d on, answered at %d", ErrCrossed, from, answered)

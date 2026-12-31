@@ -126,10 +126,12 @@ func TestPage(t *testing.T) {
 		put   string
 		see   map[rolemailbox.ID]rolemailbox.Answer
 		bytes int
+		after uint64
 		ids   string
 		next  uint64
 		more  bool
 	}{
+		{name: "an empty mailbox gives back the place that was asked for", after: 7, next: 7},
 		{name: "exactly a hundred is the end", put: numbered(1, 100), ids: numbered(1, 100), next: 100},
 		{name: "a hidden copy is passed over and takes no bytes", put: "aa bb cc dd", bytes: 4,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.No, "dd": rolemailbox.No}, ids: "aa cc", next: 4},
@@ -146,7 +148,7 @@ func TestPage(t *testing.T) {
 			if row.bytes > 0 {
 				f.PageBytes = row.bytes
 			}
-			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, 0)
+			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, row.after)
 			var ids []string
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
