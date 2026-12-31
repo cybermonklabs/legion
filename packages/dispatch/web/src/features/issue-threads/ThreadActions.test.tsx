@@ -158,6 +158,41 @@ test("an open suggestion offers Accept and Reject in place of Resolve, and each 
   expect([accept.mock.calls[0]?.[0], reject.mock.calls[0]?.[0]]).toEqual([ROOT.id, ROOT.id]);
 });
 
+test("Discard puts a failed Resolve's words away, and the next failure shows its own", async () => {
+  const user = userEvent.setup();
+  spyOn(api, "resolveComment")
+    .mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }))
+    .mockRejectedValueOnce(new ApiError(409, { error: "The comment changed again." }));
+  drawActions(seeded(ROOT));
+  await user.click(screen.getByRole("button", { name: "Resolve" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Resolve" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed again.");
+});
+
+test.each([
+  ["Resolve", ROOT, "resolveComment"],
+  ["Accept suggestion", ANCHORED, "acceptComment"],
+  ["Reject suggestion", ANCHORED, "rejectComment"],
+] as const)(
+  "Discard by keyboard on a refused %s gives the focus back to it",
+  async (name, root, write) => {
+    const user = userEvent.setup();
+    spyOn(api, write).mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }));
+    drawActions(seeded(root), turnOf(root));
+    await user.click(screen.getByRole("button", { name }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+    const discard = screen.getByRole("button", { name: "Discard" });
+    for (let tab = 0; tab < 4 && document.activeElement !== discard; tab += 1) await user.tab();
+    expect(discard).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name })).toHaveFocus();
+  }
+);
+
 test("a failed Resolve says why beside the button and Retry sends it again", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT);
@@ -237,6 +272,30 @@ test("Pin on a handoff or an ask pins that item on the issue", async () => {
     ["pinned_items:handoff:handoff-1"],
     ["pinned_items:ask:ask-1"],
   ]);
+});
+
+test("Pin in the head's More menu pins the question, shuts the menu and then reads Unpin", async () => {
+  const user = userEvent.setup();
+  spyOn(api, "getMyState").mockResolvedValue({});
+  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
+    dismissed: state.dismissed ?? null,
+    last_read_seq: 0,
+    pinned: false,
+    seq: state.seq ?? 0,
+  }));
+  const shut = jest.fn();
+  render(
+    <QueryClientProvider client={seeded(ROOT)}>
+      <div role="menu">
+        <ConversationPin id="ask-1" issueKey={ISSUE} kind="ask" onMenuPress={shut} />
+      </div>
+    </QueryClientProvider>
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Pin" }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put.mock.calls[0]?.[1].dismissed).toEqual(["pinned_items:ask:ask-1"]);
+  expect(shut).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeInTheDocument();
 });
 
 function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): ReactNode {

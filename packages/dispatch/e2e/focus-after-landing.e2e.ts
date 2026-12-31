@@ -33,6 +33,7 @@ import {
 import {
   askCard,
   askControls,
+  assignInMore,
   DONE,
   headControls,
   inboxList,
@@ -138,10 +139,13 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
     new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
   );
 
-  await expect(listTrigger(head, /^Snooze /)).toBeVisible();
+  const snooze = head.getByRole("button", {
+    exact: true,
+    name: `Snooze ${issue.key}: Ship the lease handover?`,
+  });
+  await expect(snooze).toBeVisible();
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  const copy = `Copy reference dispatch://${issue.key}/ask/${ask.id}`;
-  await expectHandoff(head.getByRole("button", { exact: true, name: copy }), copy);
+  await expectHandoff(snooze, `Snooze ${issue.key}`);
 });
 
 test("Assign to me in the Unassigned view hands the focus on once its write lands", async ({
@@ -157,8 +161,7 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   await page.goto("/?assignee=unassigned");
   const otherRow = inboxRow(page, other.ask.id);
   await expect(otherRow).toBeVisible();
-  const head = await askControls(page, ask.id);
-  const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+  const assign = await assignInMore(await askControls(page, ask.id), issue.key);
   const pressed = await pressAndRelease(
     assign,
     "PATCH",
@@ -408,18 +411,20 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await page.goto("/");
       const head = await askControls(page, ask.id);
       await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Request changes" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("textbox").fill("Name the rollback step.");
-      const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
+      const reason = head.getByRole("textbox", { exact: true, name: "Reason (required)" });
+      await expect(reason).toBeVisible();
+      await reason.fill("Name the rollback step.");
+      const submit = head.getByRole("button", { exact: true, name: "Send request for changes" });
       const read = width === PHONE_LAYOUT_WIDTH && !another ? await holdInboxRead(page) : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
         if (read === undefined) {
-          await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+          await expectInboxLanding(page, ask.id, next?.ask.id, width);
         } else {
           await expect.poll(read.count).toBeGreaterThan(0);
-          await expect(dialog).toHaveCount(0);
+          await expect(
+            page.getByRole("textbox", { exact: true, name: "Reason (required)" })
+          ).toHaveCount(0);
           await expect(readingView(page)).toHaveCount(0);
           await expect(
             inboxRow(page, ask.id),
@@ -488,7 +493,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       );
       await page.goto("/?assignee=unassigned");
       const head = await askControls(page, ask.id);
-      const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+      const assign = await assignInMore(head, issue.key);
       await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {
         beforeRelease: () =>
           sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
@@ -542,6 +547,8 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const approve = head
         .getByRole("button", { exact: true, name: "Approve" })
         .and(head.locator("[data-approval-request-approve]"));
+      await expect(approve).toBeVisible();
+      await expect(approve).not.toHaveAttribute("aria-disabled", "true");
       await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);

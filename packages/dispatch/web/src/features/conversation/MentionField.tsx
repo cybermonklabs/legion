@@ -322,7 +322,13 @@ export function MentionField({
     const last = inlineFit.current;
     const width = node.offsetWidth;
     const grown = width === last.width && onlyAdded(last.text, node.value);
-    last.minimum = fitToText(node, last.minimum, Number.POSITIVE_INFINITY, grown);
+    const cap = Number.parseFloat(getComputedStyle(node).maxHeight);
+    last.minimum = fitToText(
+      node,
+      last.minimum,
+      Number.isNaN(cap) ? Number.POSITIVE_INFINITY : cap,
+      grown
+    );
     last.text = node.value;
     last.width = width;
     setInlineHeight(Number.parseFloat(node.style.height));

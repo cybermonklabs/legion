@@ -128,6 +128,60 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
   return held;
 }
 
+async function cardFacts(card: Locator): Promise<Record<string, string | undefined>> {
+  await expect(card.locator("[data-ask-card-head]").first()).toBeAttached();
+  await expect(card.locator("[data-ask-byline]").first()).toBeAttached();
+  await expect(
+    card.locator('[data-ask-byline] [data-agent-state="unknown"]'),
+    "a session the byline names is unknown until the page takes the agent registry's answer"
+  ).toHaveCount(0);
+  const { held, now, times } = await card.evaluate((node) => {
+    const own = (selector: string) =>
+      [...node.querySelectorAll<HTMLElement>(selector)].filter(
+        (found) => found.closest("[data-ask-card]") === node
+      );
+    const shown = (element: Element) =>
+      element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const joined = (values: readonly (string | undefined)[]) => {
+      const distinct = [...new Set(values.filter((value) => value !== undefined))];
+      return distinct.length === 0 ? undefined : distinct.join(" ≠ ");
+    };
+    const heads = own("[data-ask-card-head]");
+    const bylines = own("[data-ask-byline]");
+    const within = (parts: readonly HTMLElement[], selector: string) =>
+      parts.flatMap((part) => [...part.querySelectorAll<HTMLElement>(selector)]).filter(shown);
+    const states = within(heads, "[data-ask-state]");
+    const held: Record<string, string | undefined> = {
+      asker: joined(within(bylines, "[data-byline-name]").map((name) => name.innerText.trim())),
+      copy: joined(heads.map((head) => head.dataset.askCopy)),
+      label: joined(states.map((state) => state.innerText.trim())),
+      state: joined(states.map((state) => state.dataset.askState)),
+      urgency: joined(
+        within(heads, "[data-ask-head-urgency]").map((word) => word.dataset.askUrgency)
+      ),
+    };
+    const times = bylines.flatMap((byline) => {
+      const time = byline.querySelector<HTMLTimeElement>("[data-byline-time] time");
+      if (time === null) return [];
+      const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
+      return [
+        { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
+      ];
+    });
+    held.at = joined(times.map((time) => time.at));
+    held.time = held.at;
+    held.anchor = node.querySelector("blockquote")?.textContent ?? undefined;
+    return { held, now: Date.now(), times };
+  });
+  for (const { at, short, text } of times) {
+    const form: RelativeTimeForm = short ? "short" : "long";
+    expect
+      .soft(text.trim(), `the time of ${at} says its ${form} form`)
+      .toBe(relativeTimeLabel(new Date(at), now, form));
+  }
+  return held;
+}
+
 test("one ask header says the same of an open, an answered and a resolved ask wherever it is drawn @phone", async ({
   browser,
 }) => {
@@ -165,16 +219,19 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, open.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const inboxFacts = await cardFacts(await askCard(page, open.id));
+    const shared = {
       anchor: quote,
       asker: "Planner",
       at: open.created_at,
       copy: `dispatch://${issue.key}/ask/${open.id}`,
-      label: "Open",
-      state: "open",
       time: open.created_at,
       urgency: "med",
+    };
+    expect(inboxFacts, "the Inbox card's head and byline").toEqual({
+      ...shared,
+      label: undefined,
+      state: undefined,
     });
 
     await page.goto(`/issues/${issue.key}`);
@@ -185,9 +242,9 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     const inbox = drawer(page);
     await expect(inbox.getByTestId(`ask-${open.id}`)).toBeVisible();
     expect(
-      await headerFacts(inbox.getByTestId(`ask-${open.id}`)),
-      "the Inbox drawer card's header"
-    ).toMatchObject(inboxFacts);
+      await cardFacts(inbox.getByTestId(`ask-${open.id}`)),
+      "the Inbox drawer card's head and byline"
+    ).toEqual(inboxFacts);
     await page.keyboard.press("Escape");
 
     await page.goto(`/issues/${issue.key}/conversation`);
@@ -195,7 +252,7 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     expect(
       await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
       "the Conversation tab's open card's header"
-    ).toMatchObject(inboxFacts);
+    ).toMatchObject({ ...shared, label: "Open", state: "open" });
     const answeredFacts = await headerFacts(conversation.getByTestId(`ask-${answeredAsk.id}`));
     expect(answeredFacts, "the Conversation tab's answered record's header").toMatchObject({
       anchor: quote,
@@ -240,23 +297,29 @@ test("a decision block draws the same header fields as the ask's other places, w
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, blockAsk.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const inboxFacts = await cardFacts(await askCard(page, blockAsk.id));
+    const shared = {
       asker: "alice",
       at: blockAsk.created_at,
       copy: `dispatch://${issue.key}/ask/${blockAsk.id}`,
-      label: "Open",
-      state: "open",
       time: blockAsk.created_at,
       urgency: "high",
+    };
+    expect(inboxFacts, "the Inbox card's head and byline").toEqual({
+      ...shared,
+      anchor: undefined,
+      label: undefined,
+      state: undefined,
     });
 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     await expectHosted(block);
     expect.soft(await headerFacts(block), "the open decision block's headers").toEqual({
-      ...inboxFacts,
+      ...shared,
       anchor: undefined,
+      label: "Open",
+      state: "open",
     });
     const settledBlock = documentEditor(page).locator('[data-dispatch-ask-block="settle"]');
     await expectHosted(settledBlock);

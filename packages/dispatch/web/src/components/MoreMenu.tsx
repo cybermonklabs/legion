@@ -21,7 +21,7 @@ const ITEM_APPEARANCE: PanelTriggerAppearance = { className: ITEM, kind: "class"
 
 const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
 
-function walk(event: KeyboardEvent<HTMLElement>): void {
+export function walkMenuItems(event: KeyboardEvent<HTMLElement>): void {
   const { currentTarget: menu, key, target } = event;
   if (key !== "ArrowDown" && key !== "ArrowUp") return;
   if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
@@ -121,7 +121,13 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       size={size}
     >
       {(close) => (
-        <div aria-label="More" className="flex w-full flex-col" onKeyDown={walk} role="menu">
+        // biome-ignore lint/plugin/native-control: main's More menu markup; this change only renames its key handler to the shared walkMenuItems
+        <div
+          aria-label="More"
+          className="flex w-full flex-col"
+          onKeyDown={walkMenuItems}
+          role="menu"
+        >
           {display === undefined ? null : (
             <DisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
           )}

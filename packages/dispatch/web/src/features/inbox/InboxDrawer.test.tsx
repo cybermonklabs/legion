@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,23 +6,35 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
-import type { InboxRow } from "../../api/types";
+import type { Artifact, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { mockIssueReads } from "./inbox-page-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installInboxApiMocks();
+
+let getIssue: Mock<typeof api.getIssue>;
+
+beforeEach(() => {
+  getIssue = mockIssueReads();
+});
+
+afterEach(() => {
+  getIssue.mockRestore();
+});
 
 function Harness() {
   const [open, setOpen] = useState(false);
@@ -40,10 +52,13 @@ function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function renderDrawer() {
-  const queryClient = new QueryClient({
+function drawerClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+}
+
+function renderDrawer(queryClient = drawerClient()) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -125,6 +140,52 @@ test("picking an assignee inside the drawer lists that person there, writes noth
   }
 });
 
+for (const [item, opens, ask, name, to, reference] of [
+  [
+    "a question",
+    "the question on its issue's page",
+    issueAsk(),
+    "CORE-1 Fix the thing",
+    "/issues/CORE-1/asks/ask-a",
+    "dispatch://CORE-1",
+  ],
+  [
+    "a question on a project document",
+    "the question in its document",
+    issueAsk({
+      artifact_id: "artifact-1",
+      asked_of: "alice",
+      document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+      issue: undefined,
+      issue_key: null,
+      waiting_on_person: "alice",
+    }),
+    "CORE Design notes · Project document",
+    "/projects/CORE/documents/design-notes?ask=ask-a",
+    "dispatch://CORE/artifact/design-notes",
+  ],
+] as const) {
+  test(`in the drawer the link in the head of ${item} opens ${opens} and has a preview`, async () => {
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+    const getAsk = mockAskReads([ask]);
+    const view = renderDrawer();
+    try {
+      await user.click(screen.getByRole("button", { name: "Open inbox" }));
+      const card = await screen.findByTestId("ask-ask-a");
+      const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the card draws no head");
+      const link = await within(head).findByRole("link", { name });
+      expect(link).toHaveAttribute("href", to);
+      expect(link).toHaveAttribute("data-dispatch-ref", reference);
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  });
+}
+
 test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox page", async () => {
   const user = userEvent.setup();
   let served: InboxRow[] = [issueAsk()];
@@ -187,6 +248,132 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+function approvalRow(): InboxRow {
+  return issueAsk({
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve spec.md at version 4?",
+  });
+}
+
+function specAt(state: "approved" | "awaiting"): Artifact {
+  return {
+    approval:
+      state === "approved"
+        ? { carries_version: null, latest_version: 4, state, version: 4 }
+        : { carries_version: null, latest_version: 4, state },
+    created_at: "2026-09-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec",
+    session_id: null,
+    slug: "spec",
+    versions: [],
+  };
+}
+
+test("an approval card in the drawer offers Approve and Request changes while its document awaits approval", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("awaiting"));
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    expect(await within(card).findByRole("radio", { name: "Request changes" })).toBeDefined();
+    expect(within(card).getByRole("radio", { name: "Approve" })).toBeDefined();
+  } finally {
+    view.unmount();
+    screenIs.restore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("an approval card in the drawer offers neither Approve nor Request changes once every document of its request is approved, as the reading column does", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("approved"));
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(within(card).queryAllByRole("radio")).toHaveLength(0));
+    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    expect(within(card).queryByRole("button", { name: "Request changes" })).toBeNull();
+  } finally {
+    view.unmount();
+    screenIs.restore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a drawer card whose request waits for its second document reads Awaiting approval on its line, and Approved once that document is approved", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const lead = { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 };
+  const second = { ...lead, artifact_id: "artifact-v", name: "verification.md" };
+  const row: InboxRow = {
+    ...approvalRow(),
+    approval: { ...lead, documents: [lead, second] },
+    approval_gate: [{ approval: specAt("approved").approval ?? null, artifact_id: "artifact-1" }],
+  };
+  let secondState: "approved" | "awaiting" = "awaiting";
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => ({
+    ...specAt(id === "artifact-1" ? "approved" : secondState),
+    id,
+  }));
+  const client = drawerClient();
+  const view = renderDrawer(client);
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    await within(card).findByRole("radio", { name: "Approve" });
+    const state = () => card.querySelector("[data-inbox-approval-state]");
+    expect(state()).toHaveTextContent("Awaiting approval");
+
+    secondState = "approved";
+    await act(() => client.invalidateQueries({ queryKey: ["artifact", "artifact-v"] }));
+
+    await waitFor(() => expect(state()).toHaveTextContent("Approved v4"));
+  } finally {
+    view.unmount();
+    screenIs.restore();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
