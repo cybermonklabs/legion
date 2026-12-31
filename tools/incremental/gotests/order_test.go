@@ -392,11 +392,13 @@ func TestC(t *testing.T) { t.Parallel() }
 
 // go test runs as many packages beside each other as -p says. Here each test waits until those of all five are there.
 func TestAsManyPackagesRunBesideEachOtherAsTheUserSays(t *testing.T) {
-	if runtime.GOMAXPROCS(0) < 5 {
-		lacks(t, "the engine opens no more requests at once than there are processors")
+	// The engine opens no more requests at once than there are processors.
+	many := min(5, runtime.GOMAXPROCS(0))
+	if many < 2 {
+		lacks(t, "one processor runs nothing beside anything")
 	}
 	files, there := map[string]string{}, t.TempDir()
-	for _, name := range []string{"a", "b", "c", "d", "e"} {
+	for _, name := range []string{"a", "b", "c", "d", "e"}[:many] {
 		files[name+"/p_test.go"] = `package p
 
 import (
@@ -412,7 +414,7 @@ func TestMeets(t *testing.T) {
 	}
 	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
 		all, err := os.ReadDir(there)
-		if len(all) == 5 {
+		if len(all) == ` + strconv.Itoa(many) + ` {
 			return
 		}
 		if err != nil || time.Now().After(end) {
@@ -423,10 +425,10 @@ func TestMeets(t *testing.T) {
 `
 	}
 	h := only(t, files)
-	h.args = append(h.args, "-p", "5", "./...")
+	h.args = append(h.args, "-p", strconv.Itoa(many), "./...")
 	lines, said, err := h.try("run", program(t), t.TempDir())
-	if passed := strings.Count(strings.Join(lines, "\n"), " TestMeets (pass)"); err != nil || passed != 5 {
-		t.Errorf("%d of the five tests passed: %v\n%s\n%s", passed, err, strings.Join(lines, "\n"), said)
+	if passed := strings.Count(strings.Join(lines, "\n"), " TestMeets (pass)"); err != nil || passed != many {
+		t.Errorf("%d of the %d tests passed: %v\n%s\n%s", passed, many, err, strings.Join(lines, "\n"), said)
 	}
 }
 
