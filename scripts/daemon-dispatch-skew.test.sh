@@ -55,9 +55,34 @@ case $name in
       echo "psql: error: connection to postgres://$login@192.0.2.2:5432/postgres failed: fixture refusal" >&2
       exit 2
     fi
-    echo 1039 ;;
+    [ "$FIXTURE_MODE" != psql-hang ] || exec sleep 30
+    sql=''
+    while [ "$#" -gt 0 ]; do
+      [ "$1" != -c ] || sql=$2
+      shift
+    done
+    case $sql in
+      'show max_connections') echo 1039 ;;
+      'select pg_current_wal_lsn()')
+        case $FIXTURE_MODE in
+          wal-unreadable) echo 'ERROR:  fixture: permission denied for function pg_current_wal_lsn' >&2; exit 1 ;;
+          wal-garbage) echo 'not an lsn' ;;
+          *) echo 0/16B3D28 ;;
+        esac ;;
+      "select l, pg_wal_lsn_diff(l, '0/16B3D28') from (select pg_current_wal_lsn() as l) s")
+        case $FIXTURE_MODE in
+          wal-flat) echo '0/16B3D28 0' ;;
+          wal-after-unreadable) echo 'psql: error: fixture: server closed the connection' >&2; exit 2 ;;
+          *) echo '0/1A0F000 3456216' ;;
+        esac ;;
+      *) echo "unexpected psql query: $sql" >&2; exit 1 ;;
+    esac ;;
   docker)
     case $1 in
+      context)
+        [ "$2 $3" = 'inspect --format' ]
+        [ "$FIXTURE_MODE" != context-hang ] || exec sleep 30
+        echo unix:///fixture/docker.sock ;;
       run)
         [ "$2" = --detach ]
         printf '%s\n' "$@" >"$FIXTURE_CASE/docker-run.args"
@@ -87,13 +112,21 @@ case $name in
         done
         for flag in "${!last[@]}"; do settings+=("$flag=${last[$flag]}"); done
         printf '%s\n' "${settings[@]}" | LC_ALL=C sort >"$FIXTURE_CASE/docker-run.effective"
+        [ "$FIXTURE_MODE" != docker-run-hang ] || exec sleep 30
         echo fixture-container ;;
-      exec) [ "$2" = "$(<"$container")" ] ;;
+      exec)
+        [ "$2" = "$(<"$container")" ]
+        if [ "$FIXTURE_MODE" = docker-exec-hang ] && [ ! -e "$FIXTURE_CASE/exec-hung" ]; then
+          : >"$FIXTURE_CASE/exec-hung"
+          exec sleep 30
+        fi ;;
       inspect)
         [ "$2 $4" = "-f $(<"$container")" ]
+        [ "$FIXTURE_MODE" != docker-inspect-hang ] || exec sleep 30
         echo 192.0.2.2 ;;
       rm)
         [ "$2 $3 $4" = "--force --volumes $(<"$container")" ]
+        [ "$FIXTURE_MODE" != docker-rm-hang ] || exec sleep 30
         rm "$container" ;;
       *) echo "unexpected Docker invocation: $*" >&2; exit 1 ;;
     esac ;;
@@ -151,22 +184,75 @@ BASH
 chmod +x "$tools/zig-cc.sh" "$tools/zig"
 for name in go docker psql omp curl; do ln -s boundary "$bin/$name"; done
 ln -s "$bin/boundary" "$repo/scripts/e2e/daemon-go-job.sh"
+real_timeout=$(command -v timeout)
+real_git=$(command -v git)
+cat >"$bin/timeout" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$FIXTURE_CASE/timeout.args"
+[ "$1 $2" = '--foreground -k' ] || { echo "fixture timeout: want --foreground -k first, got $*" >&2; exit 125; }
+case $FIXTURE_MODE in
+  *-hang) shift 4; exec "$FIXTURE_TIMEOUT" --foreground -k 1 1 "$@" ;;
+esac
+exec "$FIXTURE_TIMEOUT" "$@"
+BASH
+chmod +x "$bin/timeout"
+mkdir -p "$work/find-fails" "$work/registry-fails" "$work/scratch-dangles"
+cat >"$work/find-fails/find" <<'BASH'
+#!/usr/bin/env bash
+echo "find: '$1': fixture: Permission denied" >&2
+exit 1
+BASH
+cat >"$work/registry-fails/git" <<'BASH'
+#!/usr/bin/env bash
+if [[ " $* " == *" worktree list "* ]]; then
+  echo 'fatal: fixture: cannot read the worktree registry' >&2
+  exit 128
+fi
+exec "$FIXTURE_GIT" "$@"
+BASH
+cat >"$work/scratch-dangles/mktemp" <<'BASH'
+#!/usr/bin/env bash
+link="${TMPDIR:?}/daemon-dispatch-skew.dangling"
+ln -s "$TMPDIR/no-such-directory" "$link"
+echo "$link"
+BASH
+chmod +x "$work/find-fails/find" "$work/registry-fails/git" "$work/scratch-dangles/mktemp"
+argv=$work/argv
+mkdir -p "$argv"
+for name in awk cat chmod cut date dirname find git grep head mkdir mktemp od paste python3 realpath rm sed seq sha256sum sleep sort stat tail tar tee tr wc; do
+  real=$(command -v "$name") || continue
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"${FIXTURE_CASE:?}/argv/%s.args"\nexec %q "$@"\n' "$name" "$real" >"$argv/$name"
+  chmod +x "$argv/$name"
+done
 
 number=0
 mode=pass
 docker_host=''
+tmp_leaf='' out_setup='' extra_path='' registry_check=true container_left=false bash_flags=()
 run() {
   number=$((number + 1))
   case_dir=$work/case-$number
-  mkdir -p "$case_dir/tmp"
+  local tmpdir=$case_dir/tmp${tmp_leaf:+/$tmp_leaf} host=${docker_host:-unix:///fixture/docker.sock}
+  [ "$host" != none ] || host=''
+  mkdir -p "$tmpdir" "$case_dir/argv"
+  case $out_setup in
+    existing) mkdir -p "$case_dir/out" ;;
+    nonempty) mkdir -p "$case_dir/out" && : >"$case_dir/out/kept" ;;
+  esac
   : >"$case_dir/calls"
   status=0
-  output=$(PATH="$bin:$PATH" TMPDIR="$case_dir/tmp" LEGION_TEST_OMP="$bin/omp" DOCKER_HOST="${docker_host:-unix:///fixture/docker.sock}" \
-    FIXTURE_CASE="$case_dir" FIXTURE_MODE="$mode" \
-    bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" --out "$case_dir/out" "$@" 2>&1) || status=$?
-  check "$case_name: removes temporary worktrees and scratch files" "$(is "$(find "$case_dir/tmp" -mindepth 1 -print -quit)" '')"
-  check "$case_name: keeps only its main worktree registered" "$(is "$(git -C "$repo" worktree list --porcelain | grep '^worktree ')" "worktree $(git -C "$repo" rev-parse --show-toplevel)")"
-  check "$case_name: removes its container" "$(is "$(test ! -e "$case_dir/container" && echo true || echo false)" true)"
+  output=$(PATH="${extra_path:+$extra_path:}$bin:$argv:$PATH" TMPDIR="$tmpdir" LEGION_TEST_OMP="$bin/omp" DOCKER_HOST="$host" \
+    FIXTURE_CASE="$case_dir" FIXTURE_MODE="$mode" FIXTURE_TIMEOUT="$real_timeout" FIXTURE_GIT="$real_git" \
+    bash "${bash_flags[@]}" "$repo/scripts/e2e/daemon-dispatch-skew.sh" --out "$case_dir/out" "$@" 2>&1) || status=$?
+  check "$case_name: removes temporary worktrees and scratch files" "$(is "$(find "$tmpdir" -mindepth 1 -print -quit)" '')"
+  if [ "$registry_check" = true ]; then
+    check "$case_name: keeps only its main worktree registered" "$(is "$(git -C "$repo" worktree list --porcelain | grep '^worktree ')" "worktree $(git -C "$repo" rev-parse --show-toplevel)")"
+  fi
+  if [ "$container_left" = false ]; then
+    check "$case_name: removes its container" "$(is "$(test ! -e "$case_dir/container" && echo true || echo false)" true)"
+  fi
 }
 expect_status() {
   check "$case_name: exits $1" "$(is "$status" "$1")"
@@ -181,6 +267,24 @@ has_args() {
 effective() { grep "^$1=" "$case_dir/docker-run.effective" || true; }
 case_password() { cat "$case_dir/password" 2>/dev/null || true; }
 holds() { grep -rlF -e "$1" -- "${@:2}" 2>/dev/null | wc -l; }
+recorded() { if [[ -s $case_dir/argv/$1.args ]] && has_args "$case_dir/argv/$1.args" "${@:2}" | grep -qx true; then echo true; else echo false; fi; }
+argv_clean() {
+  check "$case_name: records sed's arguments on the redaction path" "$(recorded sed -u -f)"
+  check "$case_name: records grep's arguments on the exit scan of --out" "$(recorded grep -rlF -f)"
+  check "$case_name: puts the password in no argument of any command, sed and grep included" "$(is "$(holds "${password:-no password}" "$case_dir"/*.args "$case_dir"/argv/*.args)" 0)"
+}
+bounded() {
+  [ -e "$case_dir/timeout.args" ] || { echo 0; return; }
+  awk -v prefix="$1" 'index($0, prefix) == 1 { n++ } END { print n + 0 }' "$case_dir/timeout.args"
+}
+unbounded() {
+  local calls timed
+  calls=$(grep -cxE 'docker|psql' "$case_dir/calls" || true)
+  timed=$(grep -cE '^--foreground -k [0-9]+ [0-9]+ (docker|psql) ' "$case_dir/timeout.args" 2>/dev/null || true)
+  echo "${calls:-0} docker and psql calls, ${timed:-0} under timeout"
+}
+said() { grep -Fxc -- "$1" <<<"$output" || true; }
+wal_lines() { grep -E '^wal_(lsn_before|lsn_after|bytes_during)_go_test=' <<<"$output" || true; }
 
 case_name='current ref has no numeric declaration'
 run --daemon-ref current --dispatch-ref historical --group 1
@@ -205,9 +309,19 @@ check "$case_name: gives the Postgres password in a file only its user reads" "$
 password=$(case_password)
 first_password=$password
 check "$case_name: generates a password of 32 hexadecimal digits" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
-check "$case_name: puts the password in no argument of any command" "$(is "$(holds "$password" "$case_dir"/*.args)" 0)"
+argv_clean
 check "$case_name: gives psql the password through PGPASSWORD" "$(is "$(cat "$case_dir/psql.password" 2>/dev/null || true)" "${password:-no password}")"
 check "$case_name: gives the password in each of the four test database URLs" "$(is "$(grep -cF "postgres:${password:-no password}@192.0.2.2:5432/postgres?" "$case_dir/go.dsns")" 4)"
+check "$case_name: bounds docker run by 900 s" "$(is "$(bounded '--foreground -k 10 900 docker run --detach ')" 1)"
+check "$case_name: bounds its readiness probe by 10 s" "$(is "$(bounded '--foreground -k 2 10 docker exec ')" 1)"
+check "$case_name: bounds docker inspect by 30 s" "$(is "$(bounded '--foreground -k 2 30 docker inspect ')" 1)"
+check "$case_name: bounds each of its three psql queries by 30 s" "$(is "$(bounded '--foreground -k 2 30 psql ')" 3)"
+check "$case_name: bounds docker rm by 90 s" "$(is "$(bounded '--foreground -k 5 90 docker rm ')" 1)"
+check "$case_name: runs every docker and psql call under timeout" "$(is "$(unbounded)" '7 docker and psql calls, 7 under timeout')"
+check "$case_name: prints the test DSN without the password" "$(is "$(said 'test DSN postgres://postgres@192.0.2.2:5432/postgres?sslmode=disable')" 1)"
+check "$case_name: records both WAL readings and the bytes between them" "$(is "$(wal_lines)" $'wal_lsn_before_go_test=0/16B3D28\nwal_lsn_after_go_test=0/1A0F000\nwal_bytes_during_go_test=3456216')"
+check "$case_name: reads the WAL just before and just after go test" "$(is "$(grep -xE 'psql|go' "$case_dir/calls" | paste -sd ' ')" 'psql psql go psql')"
+check "$case_name: measures the WAL from the reading before go test" "$(has_args "$case_dir/psql.args" -c "select l, pg_wal_lsn_diff(l, '0/16B3D28') from (select pg_current_wal_lsn() as l) s")"
 
 case_name='a remote DOCKER_HOST beside a local DOCKER_CONTEXT'
 docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref historical --dispatch-ref current --group 2
@@ -252,6 +366,7 @@ check "$case_name: keeps go test's standard error with its password redacted" "$
 check "$case_name: prints no copy of the password" "$(is "$(grep -cF -e "${password:-no password}" <<<"$output" || true)" 0)"
 check "$case_name: writes no copy of the password under --out" "$(is "$(holds "${password:-no password}" "$case_dir/out")" 0)"
 check "$case_name: generated a password to look for" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
+argv_clean
 
 mode=leak-file
 case_name='a file under --out that holds the password'
@@ -259,6 +374,8 @@ run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 3
 check "$case_name: names the file" "$(contains "$output" "generated database password is in $case_dir/out/planted.log")"
 check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')"
+password=$(case_password)
+argv_clean
 
 mode=psql-leak
 case_name='a psql diagnostic that holds the password'
@@ -268,6 +385,7 @@ password=$(case_password)
 check "$case_name: keeps the reason psql gave" "$(contains "$output" 'postgres:\[redacted\]@192\.0\.2\.2:5432/postgres failed: fixture refusal')"
 check "$case_name: prints no copy of the password" "$(is "$(grep -cF -e "${password:-no password}" <<<"$output" || true)" 0)"
 check "$case_name: generated a password to look for" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
+argv_clean
 mode=pass
 
 mode=cc
@@ -284,6 +402,115 @@ expect_status 3
 check "$case_name: names LEGION_ZIG" "$(contains "$output" 'LEGION_ZIG names, and LEGION_ZIG is empty')"
 check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
 mode=pass
+
+mode=cc tmp_leaf='a b'
+case_name='a Zig cc tool with a space in the scratch path'
+CC=$tools/zig-cc.sh LEGION_ZIG=$tools/zig run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: names the space, quote or backslash in the scratch path" "$(contains "$output" 'tmp/a b/daemon-dispatch-skew\.[A-Za-z0-9]* holds a space, a quote or a backslash')"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+mode=pass tmp_leaf=''
+
+for mode in wal-flat wal-unreadable wal-garbage wal-after-unreadable; do
+  case_name="WAL readings: $mode"
+  run --daemon-ref historical --dispatch-ref current --group 2
+  expect_status 0
+  case $mode in
+    wal-flat) want=$'wal_lsn_before_go_test=0/16B3D28\nwal_lsn_after_go_test=0/16B3D28\nwal_bytes_during_go_test=0' order='psql psql go psql' ;;
+    wal-unreadable)
+      reason='UNKNOWN (psql exited 1: ERROR:  fixture: permission denied for function pg_current_wal_lsn)'
+      want="wal_lsn_before_go_test=$reason"$'\nwal_lsn_after_go_test=UNKNOWN (no reading before go test)\nwal_bytes_during_go_test=UNKNOWN (no reading before go test)'
+      order='psql psql go' ;;
+    wal-garbage)
+      want=$'wal_lsn_before_go_test=UNKNOWN (not an LSN: not an lsn)\nwal_lsn_after_go_test=UNKNOWN (no reading before go test)\nwal_bytes_during_go_test=UNKNOWN (no reading before go test)'
+      order='psql psql go' ;;
+    wal-after-unreadable)
+      reason='UNKNOWN (psql exited 2: psql: error: fixture: server closed the connection)'
+      want=$'wal_lsn_before_go_test=0/16B3D28\n'"wal_lsn_after_go_test=$reason"$'\n'"wal_bytes_during_go_test=$reason"
+      order='psql psql go psql' ;;
+  esac
+  check "$case_name: records the WAL readings it could take and names the others UNKNOWN" "$(is "$(wal_lines)" "$want")"
+  check "$case_name: queries the WAL only around go test" "$(is "$(grep -xE 'psql|go' "$case_dir/calls" | paste -sd ' ')" "$order")"
+done
+mode=pass
+
+for mode in docker-run-hang docker-exec-hang docker-inspect-hang psql-hang context-hang docker-rm-hang; do
+  case_name="a hanging call: $mode"
+  docker_host='' container_left=false
+  [ "$mode" != context-hang ] || docker_host=none
+  [ "$mode" != docker-rm-hang ] || container_left=true
+  run --daemon-ref historical --dispatch-ref current --group 2
+  case $mode in
+    docker-run-hang)
+      expect_status 3
+      check "$case_name: names the timed-out docker run" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f]* (docker run exited 124)')"
+      check "$case_name: still removes the container" "$(is "$(bounded '--foreground -k 5 90 docker rm ')" 1)" ;;
+    docker-exec-hang)
+      expect_status 0
+      check "$case_name: ends the hung probe and probes again" "$(is "$(bounded '--foreground -k 2 10 docker exec ')" 2)" ;;
+    docker-inspect-hang)
+      expect_status 3
+      check "$case_name: names the timed-out docker inspect" "$(contains "$output" 'could not inspect daemon-dispatch-skew-[0-9a-f]* (docker inspect exited 124)')" ;;
+    psql-hang)
+      expect_status 3
+      check "$case_name: names the unreachable address" "$(contains "$output" '192\.0\.2\.2:5432, .* could not be reached from this process')" ;;
+    context-hang)
+      expect_status 3
+      check "$case_name: bounds docker context inspect by 30 s" "$(is "$(bounded '--foreground -k 2 30 docker context inspect ')" 1)"
+      check "$case_name: names the unread endpoint" "$(contains "$output" "could not read the current Docker context's endpoint")"
+      check "$case_name: starts no container" "$(is "$(grep -cx go "$case_dir/calls" || true):$(test -e "$case_dir/docker-run.args" && echo run || echo none)" 0:none)" ;;
+    docker-rm-hang)
+      expect_status 3
+      check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f]*$')"
+      check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')" ;;
+  esac
+  check "$case_name: runs every docker and psql call under timeout" "$(contains "$(unbounded)" '^\([0-9]*\) docker and psql calls, \1 under timeout$')"
+done
+mode=pass docker_host='' container_left=false
+
+case_name='an --out directory that cannot be listed'
+out_setup=existing extra_path=$work/find-fails
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: says it could not list --out" "$(contains "$output" "UNKNOWN: could not list --out $case_dir/out (find exited 1)")"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+out_setup='' extra_path=''
+
+case_name='an --out directory that holds a file'
+out_setup=nonempty
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 2
+check "$case_name: refuses it" "$(contains "$output" "--out is not empty: $case_dir/out")"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+out_setup=''
+
+case_name='a worktree registry that cannot be read at cleanup'
+extra_path=$work/registry-fails registry_check=false
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: says the registry is UNKNOWN" "$(contains "$output" 'UNKNOWN: could not read the worktree registry of .*, so cannot tell whether .*/daemon is still registered')"
+check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')"
+git -C "$repo" worktree prune
+check "$case_name: leaves only registrations that git can prune" "$(is "$(git -C "$repo" worktree list --porcelain | grep '^worktree ')" "worktree $(git -C "$repo" rev-parse --show-toplevel)")"
+extra_path='' registry_check=true
+
+case_name='a scratch path that cannot be resolved'
+extra_path=$work/scratch-dangles
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: names the scratch path" "$(contains "$output" 'could not resolve the scratch directory .*/daemon-dispatch-skew\.dangling$')"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+extra_path=''
+
+case_name='a run under bash -x'
+bash_flags=(-x)
+run --daemon-ref historical --dispatch-ref current --group 2
+bash_flags=()
+expect_status 0
+password=$(case_password)
+check "$case_name: turns tracing off at its third line" "$(is "$(grep -c '^+' <<<"$output" || true)" 2)"
+check "$case_name: prints no copy of the password" "$(is "$(grep -cF -e "${password:-no password}" <<<"$output" || true)" 0)"
+check "$case_name: generated a password to look for" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
 
 mode=missing
 case_name='local regex judges observed results without an expected-name list'

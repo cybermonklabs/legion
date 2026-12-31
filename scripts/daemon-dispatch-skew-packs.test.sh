@@ -72,4 +72,30 @@ fi
 [[ -z $(ls -A "$work/out-dir") ]] || { echo 'pack creation wrote into the existing output directory' >&2; exit 1; }
 [[ -z $(compgen -G "$work/out-dir.????????") ]] || { echo 'pack creation left its temporary file beside the output' >&2; exit 1; }
 cat "$work/out-dir.err"
+
+launcher=$root/scripts/e2e/daemon-dispatch-skew-live.sh
+mkdir -p "$work/bin" "$work/runfiles/state"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/docker.calls"\nexit 0\n' "$work" >"$work/bin/docker"
+chmod +x "$work/bin/docker"
+refuse_launch() {
+  local want=$1 state=$2 host=$3 cgroup=$4 status=0 output
+  rm -rf -- "$work/outputs"
+  if [[ $state == none ]]; then rm -f -- "$work/runfiles/state/missing"; else printf '%s\n' "$state" >"$work/runfiles/state/missing"; fi
+  output=$(PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" SKEW_PACK_STATE=state/missing TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
+    TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" bash "$launcher" 2>&1) || status=$?
+  [[ $status == 1 ]] || { printf 'the launcher exited %s, want 1, for %s:\n%s\n' "$status" "$want" "$output" >&2; exit 1; }
+  [[ $output == "daemon-dispatch-skew live: $want" ]] || { printf 'expected the launcher to print only %s, got\n%s\n' "$want" "$output" >&2; exit 1; }
+  [[ ! -e $work/docker.calls ]] || { echo "the launcher called Docker before it refused: $want" >&2; exit 1; }
+  [[ ! -e $work/outputs ]] || { echo "the launcher wrote evidence before it refused: $want" >&2; exit 1; }
+  printf 'launcher refused: %s\n' "$output"
+}
+host=unix:///run/legion-test-docker/docker.sock cgroup=/init/legion-test-net/tests
+refuse_launch 'missing inputs: dispatch-pack' dispatch-pack "$host" "$cgroup"
+refuse_launch 'missing inputs: daemon-pack' daemon-pack "$host" "$cgroup"
+refuse_launch 'missing inputs: daemon-pack dispatch-pack' 'daemon-pack dispatch-pack' "$host" "$cgroup"
+refuse_launch "cannot read the pack state $work/runfiles/state/missing" none "$host" "$cgroup"
+refuse_launch 'requires an isolated --grade-docker Job' '' unix:///var/run/docker.sock "$cgroup"
+refuse_launch 'requires an isolated --grade-docker Job' '' "$host" /init/other/tests
+refuse_launch 'requires an isolated --grade-docker Job' '' '' ''
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
+printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'

@@ -6,7 +6,7 @@ real=${SKEW_DOCKER:?}
 evidence=${SKEW_ARM_EVIDENCE:?}
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 env_form=$'^POSTGRES_PASSWORD=([0-9a-f]{32})\n$'
-inspect_seconds=10 psql_seconds=5 pg_address='' address_error='' final_end=0 limit_seconds=''
+inspect_seconds=10 psql_seconds=5 pg_address='' address_error='' budget_end=0 limit_seconds=''
 errors=${SKEW_ARM_PRIVATE:?}/psql-errors.$$
 
 failed() {
@@ -118,7 +118,7 @@ readable() {
 
 limits() {
   local name=$1 id=$2 settings nano memory swap shm actual_image cgroupns expected_image mounts tmpfs
-  local cgroup cpu quota period maximum peak datadir mountinfo deadline ready=false unread
+  local cgroup cpu quota period maximum peak datadir mountinfo ready=false unread
   [[ $id =~ ^[0-9a-f]{64}$ ]] || { failed 'UNKNOWN: Docker did not return a full Postgres container ID'; return 1; }
   settings=$(timeout --foreground -k 2 10 "$real" inspect -f \
     '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.ShmSize}} {{.Image}} {{.HostConfig.CgroupnsMode}}' "$id") ||
@@ -140,16 +140,18 @@ limits() {
   [[ $cgroupns == private ]] || { failed "Docker records the cgroup namespace mode '$cgroupns', not private"; return 1; }
 
   if lookup_address "$name"; then
-    deadline=$((SECONDS + 300))
-    while true; do
+    budget_end=$(($(now_ms) + 300000))
+    while budget 5000; do
+      psql_seconds=$limit_seconds
       if host_psql "$name" -c 'select 1' >/dev/null 2>&1; then ready=true; break; fi
-      ((SECONDS < deadline)) || break
       sleep 1
     done
+    psql_seconds=5
     unread='UNKNOWN (Postgres did not answer over the bridge network within 300 s)'
   else
     unread="UNKNOWN ($address_error)"
   fi
+  printf 'bridge_address=%s\n' "${pg_address:-UNKNOWN ($address_error)}"
   if [[ $ready == true ]]; then
     cgroup=$(kernel_read "$name" /proc/self/cgroup) || true
     cpu=$(kernel_read "$name" /sys/fs/cgroup/cpu.max) || true
@@ -194,7 +196,7 @@ now_ms() {
 
 budget() {
   local left
-  left=$((final_end - $(now_ms) - 200))
+  left=$((budget_end - $(now_ms) - 200))
   ((left <= $1)) || left=$1
   ((left >= 100)) || return 1
   printf -v limit_seconds '%d.%03d' "$((left / 1000))" "$((left % 1000))"
@@ -215,7 +217,7 @@ final_read() {
 final_evidence() {
   local start peak events rows='' state warn=0
   name=$1 start=$(now_ms)
-  final_end=$((start + 4500))
+  budget_end=$((start + 4500))
   if budget 1500; then
     inspect_seconds=$limit_seconds
     lookup_address "$name" || true
@@ -283,10 +285,10 @@ case $1 in
       echo 'skew Docker: expected the script-owned Postgres, its env file and the pinned image' >&2
       exit 1
     fi
-    mode=$(stat -c %a -- "$envfile")
+    mode=$(stat -c %a -- "$envfile") || { echo "skew Docker: cannot read the mode of the env file $envfile" >&2; exit 1; }
     printf '%s\n' "$envfile" >"$SKEW_ARM_PRIVATE/env-file"
     content=''
-    IFS= read -r -d '' content <"$envfile" || true
+    if IFS= read -r -d '' content <"$envfile"; then content=''; fi
     if [[ $content =~ $env_form ]]; then
       password=${BASH_REMATCH[1]} form='one line POSTGRES_PASSWORD=<32 hexadecimal digits>'
     else
@@ -298,8 +300,10 @@ case $1 in
     for arg in "${args[@]}"; do
       [[ $arg != *"$password"* ]] || { echo 'skew Docker: a docker run argument holds the database password' >&2; exit 1; }
     done
-    (umask 077 && printf '%s\n' "$password" >"$SKEW_ARM_PRIVATE/password")
-    id=$("$real" run --pull=never "${args[@]}")
+    (umask 077 && printf '%s\n' "$password" >"$SKEW_ARM_PRIVATE/password") ||
+      { echo 'skew Docker: could not write the private copy of the database password' >&2; exit 1; }
+    id=$(timeout --foreground -k 5 120 "$real" run --pull=never "${args[@]}") ||
+      { rc=$?; echo "skew Docker: docker run of $name $(outcome "$rc" 120)" >&2; exit 1; }
     verified=true
     report=$(limits "$name" "$id") || verified=false
     printf '%s\n' "$report" >"$evidence/postgres-limits.txt" ||
@@ -319,7 +323,7 @@ case $1 in
     if [[ -s $SKEW_ARM_PRIVATE/container && $name == "$(<"$SKEW_ARM_PRIVATE/container")" ]]; then
       timeout --foreground -k 0.5 5 "$BASH" "${BASH_SOURCE[0]}" --final-evidence "$name" || true
     fi
-    exec "$real" "$@"
+    exec timeout --foreground -k 5 60 "$real" "$@"
     ;;
   *) exec "$real" "$@" ;;
 esac

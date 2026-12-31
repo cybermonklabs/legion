@@ -4,7 +4,7 @@ set -euo pipefail
 fail() { printf 'daemon-dispatch-skew live: %s\n' "$*" >&2; exit 1; }
 runfiles=${TEST_SRCDIR:?}
 pack_state=$runfiles/${SKEW_PACK_STATE:?}
-missing=$(<"$pack_state")
+missing=$(cat -- "$pack_state" 2>/dev/null) || fail "cannot read the pack state $pack_state"
 [[ -z $missing ]] || fail "missing inputs: $missing"
 [[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock &&
    ${LEGION_TEST_NET_CGROUP:-} == /init/legion-test-net/tests ]] || fail 'requires an isolated --grade-docker Job'
@@ -73,6 +73,7 @@ stop_group() {
 
 interrupt_group() {
   interrupted=true
+  [[ -n $interrupted_at ]] || interrupted_at=$SECONDS
   [[ -n $group ]] || return 0
   trap '' INT TERM HUP
   echo 'skew run interrupted; sent SIGTERM to the test process group' | tee "$evidence/interrupted.txt" || true
@@ -81,7 +82,7 @@ interrupt_group() {
 }
 
 final_census() {
-  local cli prefix=skew-live-${work##*.}- listed name status=0
+  local until=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen=''
   if [[ ! -s $work/docker-cli ]]; then
     if [[ -d $work/pass || -d $work/failure ]]; then
       echo "final container census of $prefix*: UNKNOWN (the run recorded no Docker CLI)"
@@ -91,26 +92,37 @@ final_census() {
     return 0
   fi
   cli=$(<"$work/docker-cli")
-  listed=$(DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout -k 1 2 "$cli" ps -a --filter "name=^/$prefix" --format '{{.Names}}') || status=$?
-  if ((status != 0)); then
-    echo "final container census of $prefix*: UNKNOWN (docker ps exited $status)"
-    return 1
-  fi
-  echo "final container census of $prefix*: ${listed:-none}"
-  [[ -n $listed ]] || return 0
-  while IFS= read -r name; do
-    if [[ $name =~ ^$prefix(pass|failure)-[0-9a-f]{8}$ ]] &&
-      DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout -k 1 3 "$cli" rm --force --volumes -- "$name" >/dev/null; then
-      echo "removed leftover container $name"
-    else
-      echo "could not remove leftover container $name"
+  while true; do
+    status=0
+    listed=$(DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 2 "$cli" ps -a --filter "name=^/$prefix" --format '{{.Names}}') || status=$?
+    listings=$((listings + 1))
+    if ((status != 0)); then
+      echo "listing $listings of $prefix*: UNKNOWN (docker ps exited $status)"
+      rc=1
     fi
-  done <<<"$listed"
-  return 1
+    while IFS= read -r name; do
+      [[ -n $name ]] || continue
+      seen+=" $name" rc=1
+      if [[ $name =~ ^$prefix(pass|failure)-[0-9a-f]{8}$ ]] &&
+        DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 3 "$cli" rm --force --volumes -- "$name" >/dev/null; then
+        echo "listing $listings: removed leftover container $name"
+      else
+        echo "listing $listings: could not remove leftover container $name"
+      fi
+    done <<<"$listed"
+    ((SECONDS < until)) || break
+    sleep 1
+  done
+  if [[ -z $seen ]] && ((rc == 0)); then
+    echo "final container census of $prefix*: none in $listings listings over $((SECONDS - began)) s"
+  else
+    echo "final container census of $prefix*: FAILED (${seen:+leftovers:$seen; }$listings listings over $((SECONDS - began)) s)"
+  fi
+  return "$rc"
 }
 
 password_scan() {
-  local arm value patterns=$work/password-patterns status=0 matched found=0
+  local arm value patterns=$work/password-patterns status=0 matched found=0 file
   local -a files
   for arm in pass failure; do
     [[ -d $work/$arm ]] || continue
@@ -122,23 +134,26 @@ password_scan() {
     fi
   done
   [[ -s $patterns ]] || { echo 'password scan: UNKNOWN (no arm kept a password)'; return 1; }
-  find "$evidence" -type f -print0 >"$work/evidence-files" || { echo "password scan: UNKNOWN (find exited $? under $evidence)"; return 1; }
-  mapfile -d '' files <"$work/evidence-files"
+  find "$evidence" -type f ! -path "$evidence/password-scan.txt" -print0 >"$work/evidence-files" ||
+    { echo "password scan: UNKNOWN (find exited $? under $evidence)"; return 1; }
+  mapfile -d '' files < <(sort -z "$work/evidence-files") || { echo 'password scan: UNKNOWN (cannot sort the evidence file list)'; return 1; }
   ((${#files[@]} > 0)) || { echo "password scan: UNKNOWN (found no evidence file under $evidence)"; return 1; }
   matched=$(grep -lF -f "$patterns" -- "${files[@]}") || status=$?
   ((status <= 1)) || { echo "password scan: UNKNOWN (grep exited $status over ${#files[@]} files)"; return 1; }
+  for file in "${files[@]}"; do printf 'scanned %s\n' "${file#"$evidence"/}"; done
   [[ -z $matched ]] || found=$(grep -c . <<<"$matched")
   echo "password scan: ${#files[@]} files, $found matches"
   [[ -z $matched ]] || { printf 'password found in %s\n' "${matched//$'\n'/ }"; return 1; }
 }
 
 finish() {
-  local rc=$?
+  local rc=$? until=$((SECONDS + 15))
   trap - EXIT
   trap '' INT TERM HUP
+  if [[ -n $interrupted_at ]] && ((interrupted_at + 16 < until)); then until=$((interrupted_at + 16)); fi
   if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
   if [[ -s $evidence/memory-guard.txt ]]; then rc=1; cat "$evidence/memory-guard.txt" || true; fi
-  final_census | tee "$evidence/final-census.txt" || rc=1
+  final_census "$until" | tee "$evidence/final-census.txt" || rc=1
   parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
   password_scan | tee "$evidence/password-scan.txt" || rc=1
   rm -rf -- "$work" || rc=1
@@ -168,7 +183,7 @@ if (($# == 0)); then
   unset DOCKER_CONTEXT
   mkdir -p "$evidence"
   work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
-  guard='' group='' interrupted=false rc=0
+  guard='' group='' interrupted=false interrupted_at='' rc=0
   trap finish EXIT
   trap interrupt_group INT TERM HUP
   resolved_work=$(realpath "$work") || fail 'cannot resolve the scratch directory'
@@ -207,8 +222,9 @@ repo=$work/source
 python3 -c 'import json, re, sys; print("Python", sys.version.split()[0], sys.executable)' |
   tee "$evidence/python.txt" || fail 'the skew script needs the grade image Python 3 interpreter and standard library'
 
-version=$("$SKEW_DOCKER" version --format '{{.Server.Version}}')
-[[ -n $version ]] || fail 'cannot read the Docker server version'
+version=$(timeout --foreground -k 2 30 "$SKEW_DOCKER" version --format '{{.Server.Version}}') ||
+  fail "cannot read the Docker server version (docker version exited $?)"
+[[ -n $version ]] || fail 'cannot read the Docker server version (docker version printed nothing)'
 printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
@@ -266,23 +282,108 @@ sanitize_log() {
 }
 
 arm_error() {
-  tail -n 80 "$SKEW_ARM_PRIVATE/script.log" | sanitize_log |
-    cut -b 1-1000 >"$SKEW_ARM_EVIDENCE/unexpected.log" || true
+  tail -n 80 "$SKEW_ARM_PRIVATE/script.log" | sanitize_log | cut -b 1-1000 >"$SKEW_ARM_EVIDENCE/unexpected.log" ||
+    echo "daemon-dispatch-skew live: could not keep the tail of the $SKEW_ARM arm's log in unexpected.log" >&2
   fail "$*"
 }
 
 keep_go_output() {
   local log=$1 stderr=$2 kept=$3
   awk '/^=== output of failed / {on = 1} on || /^RESULT / {print} /^=== end of / {on = 0}' "$log" |
-    sanitize_log | cut -b 1-1000 | tail -n 400 >"$kept/go-failures.txt" || true
-  if [[ -f $stderr ]]; then
-    grep -v '^go: downloading ' "$stderr" | sanitize_log | cut -b 1-1000 | tail -n 200 >"$kept/go-test-stderr.txt" || true
+    sanitize_log | cut -b 1-1000 | tail -n 400 >"$kept/go-failures.txt" || return 1
+  if [[ -e $stderr ]]; then
+    { grep -v '^go: downloading ' "$stderr" || (($? == 1)); } |
+      sanitize_log | cut -b 1-1000 | tail -n 200 >"$kept/go-test-stderr.txt" || return 1
   fi
+}
+
+check_final_evidence() {
+  local arm=$1 final=$SKEW_ARM_EVIDENCE/postgres-final.txt tsv=$SKEW_ARM_EVIDENCE/pg-stat-final.tsv rows='' ms
+  local -a lines reasons=()
+  if ! mapfile -t lines 2>/dev/null <"$final"; then
+    echo 'final evidence: UNKNOWN (cannot read postgres-final.txt)'
+    return 1
+  fi
+  ((${#lines[@]} == 4)) || reasons+=("postgres-final.txt holds ${#lines[@]} lines, not 4")
+  [[ ${lines[0]:-} =~ ^memory\.peak=[1-9][0-9]*$ ]] || reasons+=("${lines[0]:-no memory.peak line}")
+  [[ ${lines[1]:-} =~ ^memory\.events=low\ [0-9]+\;\ high\ [0-9]+\;\ max\ [0-9]+\;\ oom\ [0-9]+\;\ oom_kill\ 0\;\ oom_group_kill\ 0$ ]] ||
+    reasons+=("${lines[1]:-no memory.events line}")
+  if [[ $arm == failure ]]; then
+    [[ ${lines[2]:-} == 'pg_stat_database=not read in this arm' ]] || reasons+=("${lines[2]:-no pg_stat_database line}")
+  elif [[ ${lines[2]:-} =~ ^pg_stat_database=([1-9][0-9]*)\ rows\ in\ pg-stat-final\.tsv$ ]]; then
+    rows=${BASH_REMATCH[1]}
+    awk -F '\t' -v want="$rows" '
+      NR == 1 { ok = $1 == "sample_utc" && NF == 2 && $2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/; next }
+      NR == 2 { ok = ok && $0 == "datname\tnumbackends\txact_commit\ttup_inserted\ttup_returned"; next }
+      { n++; if (!(NF == 5 && $1 != "" && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/)) { bad++; printf "pg-stat-final.tsv line %d is no row of a name and four counts: %s\n", NR, substr($0, 1, 200) } }
+      END { if (!ok) print "pg-stat-final.tsv has no sample_utc line and header"; if (n != want) printf "pg-stat-final.tsv holds %d rows, not %d\n", n, want; exit !(ok && !bad && n == want) }
+    ' "$tsv" >"$SKEW_ARM_PRIVATE/final-tsv.txt" 2>&1 || reasons+=("$(paste -sd ';' "$SKEW_ARM_PRIVATE/final-tsv.txt" 2>/dev/null || echo 'cannot read pg-stat-final.tsv')")
+  else
+    reasons+=("${lines[2]:-no pg_stat_database line}")
+  fi
+  if [[ ${lines[3]:-} =~ ^final_reads_ms=([0-9]+)$ ]]; then
+    ms=${BASH_REMATCH[1]}
+    ((10#$ms <= 5000)) || reasons+=("the final reads took $ms ms, more than 5000")
+  else
+    reasons+=("${lines[3]:-no final_reads_ms line}")
+  fi
+  if ((${#reasons[@]})); then
+    printf 'final evidence: FAILED: %s\n' "${reasons[@]}"
+    return 1
+  fi
+  echo "final evidence: ${lines[0]}; oom_kill 0 and oom_group_kill 0;${rows:+ $rows rows in pg-stat-final.tsv;} final reads in $ms ms"
+}
+
+check_database() {
+  local arm=$1 log=$2 lines container bridge before after bytes count key
+  local lsn='^[0-9A-F]+/[0-9A-F]+$'
+  local -a reasons=()
+  lines=$({ grep -E '^(postgres .+ on .+:5432, max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*)$' "$log" || (($? == 1)); }) ||
+    { echo 'database evidence: UNKNOWN (cannot read the script log)'; return 1; }
+  [[ -z $lines ]] || printf '%s\n' "$lines"
+  container=$(<"$SKEW_ARM_PRIVATE/container") || { echo 'database evidence: UNKNOWN (cannot read the verified container name)'; return 1; }
+  bridge=$(grep -x 'bridge_address=[0-9a-f.:][0-9a-f.:]*' "$SKEW_ARM_EVIDENCE/postgres-limits.txt") ||
+    { echo 'database evidence: UNKNOWN (postgres-limits.txt holds no bridge_address)'; return 1; }
+  [[ $bridge != *$'\n'* ]] || { echo 'database evidence: FAILED: postgres-limits.txt holds more than one bridge_address'; return 1; }
+  bridge=${bridge#bridge_address=}
+  for key in '^postgres ' '^test DSN ' '^wal_lsn_before_go_test=' '^wal_lsn_after_go_test=' '^wal_bytes_during_go_test='; do
+    count=$(grep -c -- "$key" <<<"$lines") || true
+    [[ $count == 1 ]] || reasons+=("the script log holds ${count:-no} lines matching $key, not 1")
+  done
+  [[ $(grep -cxF -- "postgres $container on $bridge:5432, max_connections 1039" <<<"$lines") == 1 ]] ||
+    reasons+=("no line says the verified container $container at its bridge address $bridge allows 1039 connections")
+  [[ $(grep -cxF -- "test DSN postgres://postgres@$bridge:5432/postgres?sslmode=disable" <<<"$lines") == 1 ]] ||
+    reasons+=("the test DSN does not point at $bridge:5432, the bridge address of $container")
+  before=$(sed -n 's/^wal_lsn_before_go_test=//p' <<<"$lines")
+  after=$(sed -n 's/^wal_lsn_after_go_test=//p' <<<"$lines")
+  bytes=$(sed -n 's/^wal_bytes_during_go_test=//p' <<<"$lines")
+  if [[ $arm == pass ]]; then
+    [[ $before =~ $lsn ]] || reasons+=("wal_lsn_before_go_test=${before:-missing}")
+    [[ $after =~ $lsn ]] || reasons+=("wal_lsn_after_go_test=${after:-missing}")
+    [[ $bytes =~ ^[1-9][0-9]*$ ]] || reasons+=("wal_bytes_during_go_test=${bytes:-missing}, not a positive count")
+  fi
+  if ((${#reasons[@]})); then
+    printf 'database evidence: FAILED: %s\n' "${reasons[@]}"
+    return 1
+  fi
+  if [[ $arm == pass ]]; then
+    echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during go test, from $before to $after"
+  else
+    echo "database evidence: the test DSN points at $container on $bridge:5432; the WAL readings have no weight in the failure arm"
+  fi
+}
+
+record_samples() {
+  local samples='none (no pg-stat-samples.tsv)' file=$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv
+  if [[ -e $file ]]; then
+    samples=$(awk '$1 == "sample_utc" {n++} END {print n + 0}' "$file") || samples='UNKNOWN (cannot read pg-stat-samples.tsv)'
+  fi
+  echo "periodic pg_stat_database samples, supporting evidence with no pass or fail weight: $samples; the sampler exited $1"
 }
 
 name=TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
 run_arm() {
-  local arm=$1 pattern=$2 rc=0 cleanup_status=0 sample_status=0 log file
+  local arm=$1 pattern=$2 rc=0 cleanup_status=0 sample_status=0 output_status=0 final_status=0 database_status=0 log file
   export SKEW_ARM=$arm SKEW_ARM_PRIVATE=$work/$arm SKEW_ARM_EVIDENCE=$evidence/$arm
   export DAEMON_DISPATCH_SKEW_PG_PREFIX="skew-live-${work##*.}-$arm"
   log=$SKEW_ARM_PRIVATE/script.log
@@ -299,43 +400,38 @@ run_arm() {
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
-  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE"
+  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" || output_status=$?
   check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
   for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
   done
-  grep -E '^(postgres .*max_connections [0-9]+|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+)$' "$log" |
-    sanitize_log || true
+  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+)$' "$log" ||
+    (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
   [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
   ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"
-  ((sample_status == 0)) || arm_error "$arm arm could not record periodic PostgreSQL samples (exit $sample_status)"
+  ((output_status == 0)) || arm_error "$arm arm could not keep its go test output in go-failures.txt and go-test-stderr.txt"
   [[ -s $SKEW_ARM_PRIVATE/container ]] || arm_error "$arm arm did not verify a running Postgres container"
+  check_final_evidence "$arm" | tee "$SKEW_ARM_EVIDENCE/final-evidence.txt" || final_status=$?
+  check_database "$arm" "$log" | tee "$SKEW_ARM_EVIDENCE/database.txt" || database_status=$?
+  if [[ $arm == pass ]]; then
+    record_samples "$sample_status" | tee "$SKEW_ARM_EVIDENCE/pg-stat-sampler.txt" ||
+      echo 'daemon-dispatch-skew live: could not write pg-stat-sampler.txt' >&2
+  fi
 
   if [[ $arm == failure ]]; then
     if ! { [[ $rc == 1 ]] && grep -Fxq 'go test exited 0' "$log" &&
       grep -Fxq 'SUMMARY UNKNOWN: no test reported a result' "$log" && grep -Fxq 'SKEW FAIL' "$log"; }; then
       arm_error 'failure arm did not reject a selector that matched no Go test'
     fi
+  else
+    [[ $rc == 0 ]] || arm_error "pass arm exited $rc"
+  fi
+  ((final_status == 0)) || arm_error "$arm arm has no complete final evidence from before the removal of its Postgres"
+  ((database_status == 0)) || arm_error "$arm arm cannot show that its tests used its limited Postgres"
+  if [[ $arm == failure ]]; then
     echo 'failure arm: the ^$ selector matched no Go test and the skew script rejected the run' | tee "$SKEW_ARM_EVIDENCE/failure.txt"
     return
   fi
-
-  [[ $rc == 0 ]] || arm_error "pass arm exited $rc"
-  if [[ -s $SKEW_ARM_EVIDENCE/pg-stat-final.tsv ]]; then
-    cp "$SKEW_ARM_EVIDENCE/pg-stat-final.tsv" "$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
-  fi
-  [[ -s $SKEW_ARM_EVIDENCE/pg-stat-last.tsv ]] || arm_error 'pass arm captured no pg_stat_database rows'
-  cat "$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
-  [[ -s $SKEW_ARM_EVIDENCE/pg-stat-samples.tsv ]] || arm_error 'pass arm captured no periodic pg_stat_database samples'
-  awk -F '\t' '
-    $1 == "sample_utc" {time = $2}
-    $1 ~ /^dispatch_scratch_test_/ && $4 ~ /^[0-9]+$/ && $4 > 0 {
-      printf "scratch Dispatch database work sample at %s: %s\n", time, $0
-      found = 1
-    }
-    END {exit !found}
-  ' "$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv" | tee "$SKEW_ARM_EVIDENCE/pg-stat-work.txt" ||
-    arm_error 'no pg_stat_database sample recorded inserts in a scratch Dispatch database'
   jq -Rrse --arg name "$name" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/go-test.json" |
     tee "$SKEW_ARM_EVIDENCE/named-go-test.json" || arm_error "pass arm recorded no single passing terminal event of $name"
 }

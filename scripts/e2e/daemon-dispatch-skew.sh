@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +x
 
 daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false
 root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
@@ -11,12 +12,14 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
   if [ -n "$pg" ]; then
-    docker rm --force --volumes "$pg" >/dev/null || { echo "daemon-dispatch-skew: could not remove the container $pg" >&2; status=3; }
+    timeout --foreground -k 5 90 docker rm --force --volumes "$pg" >/dev/null || { echo "daemon-dispatch-skew: could not remove the container $pg" >&2; status=3; }
   fi
   for tree in "$daemon_tree" "$dispatch_tree"; do
     [ -n "$tree" ] || continue
-    listed=$(git -C "$root" worktree list --porcelain) || listed=''
-    if grep -Fxq "worktree $tree" <<<"$listed"; then
+    if ! listed=$(git -C "$root" worktree list --porcelain); then
+      echo "daemon-dispatch-skew: UNKNOWN: could not read the worktree registry of $root, so cannot tell whether $tree is still registered" >&2
+      status=3
+    elif grep -Fxq "worktree $tree" <<<"$listed"; then
       git -C "$root" worktree remove --force "$tree" || { echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2; status=3; }
     elif [ -e "$tree" ]; then
       echo "daemon-dispatch-skew: $tree exists but git lists no worktree there" >&2
@@ -25,7 +28,7 @@ cleanup() {
   done
   if [ -n "$password" ] && [ -n "$out" ] && [ -d "$out" ]; then
     scan=0
-    leaked=$(grep -rlF -e "$password" -- "$out" 2>/dev/null) || scan=$?
+    leaked=$(grep -rlF -f "$work/password" -- "$out" 2>/dev/null) || scan=$?
     if [ -n "$leaked" ]; then
       echo "daemon-dispatch-skew: the generated database password is in $(paste -sd ' ' <<<"$leaked")" >&2
       status=3
@@ -68,7 +71,8 @@ fi
 [ "$job" = false ] || [[ $pattern != */* ]] || refuse '--job takes a --run pattern of top-level tests only'
 if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ]; }; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
-  [ -z "$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit)" ] || refuse "--out is not empty: $out"
+  entries=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || die "UNKNOWN: could not list --out $out (find exited $?)"
+  [ -z "$entries" ] || refuse "--out is not empty: $out"
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -77,8 +81,9 @@ daemon_commit=$(git -C "$root" rev-parse --verify --quiet "$daemon_ref^{commit}"
 dispatch_commit=$(git -C "$root" rev-parse --verify --quiet "$dispatch_ref^{commit}") || refuse "--dispatch-ref is not a commit: $dispatch_ref"
 [ -z "$out" ] || { mkdir -p "$out" && out=$(cd "$out" && pwd); }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew.XXXXXXXX")
-work=$(cd "$work" && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew.XXXXXXXX") || die 'could not make a scratch directory'
+resolved=$(cd "$work" && pwd -P) || die "could not resolve the scratch directory $work"
+work=$resolved
 daemon_tree="$work/daemon"
 dispatch_tree="$work/dispatch"
 
@@ -172,6 +177,7 @@ if [[ ${CC:-} == */zig-cc.sh ]]; then
   zig=$(realpath -e -- "$LEGION_ZIG") || die "cannot resolve the Zig binary $LEGION_ZIG"
   zig_cc=$(realpath -e -- "$CC") || die "cannot resolve the cc tool $CC"
   [[ $zig != *"'"* && $zig_cc != *"'"* ]] || die "a quote in the Zig binary's path $zig or the cc tool's path $zig_cc"
+  [[ $work != *[[:space:]\'\"\\]* ]] || die "the scratch directory $work holds a space, a quote or a backslash, which Go would split or unquote in CC; set TMPDIR to a plain path"
   mkdir "$work/cc"
   printf "#!/bin/sh\nexport LEGION_ZIG='%s'\nexec '%s' \"\$@\"\n" "$zig" "$zig_cc" >"$work/cc/zig-cc"
   chmod 0755 "$work/cc/zig-cc"
@@ -181,7 +187,7 @@ fi
 
 docker_daemon=${DOCKER_HOST:-}
 if [ -z "$docker_daemon" ]; then
-  docker_daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||
+  docker_daemon=$(timeout --foreground -k 2 30 docker context inspect --format '{{.Endpoints.docker.Host}}') ||
     die "could not read the current Docker context's endpoint (docker context inspect), so the run cannot tell whether its Docker is on this machine"
 fi
 case ${docker_daemon:-unix://} in
@@ -215,28 +221,50 @@ image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 [[ $password =~ ^[0-9a-f]{32}$ ]] || die 'could not generate the database password'
-redact() { LC_ALL=C sed -u "s/$password/[redacted]/g"; }
-(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env")
-docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
+(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env" &&
+  printf '%s\n' "$password" >"$work/password" && printf 's/%s/[redacted]/g\n' "$password" >"$work/redact.sed") ||
+  die 'could not write the private password files'
+redact() { LC_ALL=C sed -u -f "$work/redact.sed"; }
+timeout --foreground -k 10 900 docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
   --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$work/postgres.env" "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
-  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"
+  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg (docker run exited $?)"
 ready=false
-for _ in $(seq 300); do
-  if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then ready=true; break; fi
+deadline=$((SECONDS + 300))
+while ((SECONDS < deadline)); do
+  left=$((deadline - SECONDS))
+  ((left <= 10)) || left=10
+  if timeout --foreground -k 2 "$left" docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then ready=true; break; fi
   sleep 1
 done
-[ "$ready" = true ] || { docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }
-address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg"
+[ "$ready" = true ] || { timeout --foreground -k 2 30 docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }
+address=$(timeout --foreground -k 2 30 docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg (docker inspect exited $?)"
 [ -n "$address" ] || die "$pg has no address on Docker's bridge network"
 login="postgres:$password"
 dsn="postgres://$login@$address:5432/postgres?sslmode=disable"
-connections=$(PGPASSWORD=$password PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections' 2>"$work/psql.stderr") || {
+pg_query() {
+  PGPASSWORD=$password PGCONNECT_TIMEOUT=10 timeout --foreground -k 2 30 \
+    psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -F ' ' -c "$1" 2>"$work/psql.stderr"
+}
+psql_reason() {
+  local reason
+  reason=$(redact <"$work/psql.stderr") || reason=''
+  reason=${reason//$'\n'/ }
+  printf 'UNKNOWN (psql exited %s%s)' "$1" "${reason:+: ${reason:0:200}}"
+}
+connections=$(pg_query 'show max_connections') || {
   redact <"$work/psql.stderr" >&2 || true
   die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
 }
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
 echo "postgres $pg on $address:5432, max_connections $connections"
+shown_dsn=${dsn/":$password@"/"@"}
+[[ $shown_dsn != *"$password"* ]] || die 'could not redact the test DSN'
+echo "test DSN $shown_dsn"
+lsn='^[0-9A-F]+/[0-9A-F]+$'
+wal_before=$(pg_query 'select pg_current_wal_lsn()') || wal_before=$(psql_reason $?)
+[[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: ${wal_before:0:80})"
+echo "wal_lsn_before_go_test=$wal_before"
 
 log_dir=${out:-$work}
 report_py=$(cat <<'PY'
@@ -310,6 +338,20 @@ statuses=("${PIPESTATUS[@]}")
 redact <"$work/go-test.stderr.raw" >"$log_dir/go-test.stderr.log"
 stderr_status=$?
 set -e
+wal_after='UNKNOWN (no reading before go test)' wal_bytes='UNKNOWN (no reading before go test)'
+if [[ $wal_before =~ $lsn ]]; then
+  if reading=$(pg_query "select l, pg_wal_lsn_diff(l, '$wal_before') from (select pg_current_wal_lsn() as l) s"); then
+    if [[ $reading =~ ^([0-9A-F]+/[0-9A-F]+)\ (-?[0-9]+)$ ]]; then
+      wal_after=${BASH_REMATCH[1]} wal_bytes=${BASH_REMATCH[2]}
+    else
+      wal_after="UNKNOWN (not an LSN and a byte count: ${reading:0:80})" wal_bytes=$wal_after
+    fi
+  else
+    wal_after=$(psql_reason $?) wal_bytes=$wal_after
+  fi
+fi
+echo "wal_lsn_after_go_test=$wal_after"
+echo "wal_bytes_during_go_test=$wal_bytes"
 if [ -s "$log_dir/go-test.stderr.log" ]; then
   echo "--- go test's standard error"
   cat "$log_dir/go-test.stderr.log"

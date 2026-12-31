@@ -35,13 +35,15 @@ Before Docker starts anything, `run` refuses:
 
 - a second `--env-file`, and `-e`, `--env` or `--env-file=` in any form;
 
-- an env file whose mode is not 0600, or that is not exactly one line `POSTGRES_PASSWORD=<32 lowercase hexadecimal digits>`;
+- an env file whose mode is not 0600, or that is not exactly one line `POSTGRES_PASSWORD=<32 lowercase hexadecimal digits>`, a file with a NUL byte anywhere included;
 
 - an argument, to Docker or to the server, that holds that password.
 
 It records the env file's mode and form in `env-file.txt`, and the env file's path in the arm's private directory, where the launcher's cleanup check reads it.
 It keeps a copy of the password in the arm's private directory, in a file of mode 0600.
 It then starts the container from the image that `SKEW_PG_TAG` names, the local image that the Bazel target declares (`//bazel/images:ci_pgvector_textsearch`), with `--pull=never` and the script's other arguments.
+That `docker run` has 120 s, and gets SIGKILL 5 s after its SIGTERM.
+A `docker run` that fails or passes that bound fails the start by name, before any check, and the script's cleanup removes the container by its name.
 
 ## Checks of Docker's record
 
@@ -63,7 +65,9 @@ A Docker inspection that fails, or a container ID that is not 64 hexadecimal dig
 
 ## Checks of the kernel inside the container
 
-The wrapper reads the container's address on Docker's bridge network, and waits up to 300 s for `select 1` to succeed there.
+The wrapper reads the container's address on Docker's bridge network, records it as `bridge_address=` in `postgres-limits.txt`, and waits up to 300 s for `select 1` to succeed there.
+Each probe has at most 5 s and never more than the time left of the 300 s, less 200 ms for its SIGKILL, so no probe that starts near the end can answer after the deadline.
+An address that cannot be read is `bridge_address=UNKNOWN (<reason>)`.
 Then it reads `/proc/self/cgroup`, `/sys/fs/cgroup/cpu.max`, `memory.max` and `memory.peak`, and `/proc/self/mountinfo` with `pg_read_file`, and the server's `data_directory`.
 Each `psql` call has 5 s.
 The standard error of `psql` goes to one file per wrapper process in the arm's private directory, which the process removes when it exits.
@@ -118,7 +122,8 @@ A write that fails is reported on standard error.
 
 `timeout` sends that process SIGTERM at 5 s and SIGKILL at 5.5 s.
 Each `psql` and `docker inspect` of the wrapper gets SIGKILL 0.2 s after its own SIGTERM, so a read that ignores SIGTERM is killed too.
-Then the wrapper runs the `docker rm` it was given, whatever the evidence reads did.
+Then the wrapper runs the `docker rm` it was given, whatever the evidence reads did, with 60 s for it and SIGKILL 5 s after its SIGTERM.
+The script's own deadline for that `docker rm`, 90 s, is longer than the 5.5 s of the evidence reads and the 65 s of the removal together.
 `rm` of any other container goes to Docker at once.
 
 ## Unit test
@@ -127,18 +132,22 @@ Then the wrapper runs the `docker rm` it was given, whatever the evidence reads 
 Bazel runs it as `//scripts:daemon_dispatch_skew_docker_test`.
 It checks:
 
-- a valid start: the container ID it prints, the local image with `--pull=never` and no pinned digest, the env file's record, the private copy of the password with mode 0600, `PGPASSWORD` as psql's only source of the password, no password in any Docker or `psql` argument, and the recorded limits, mount chains and `mountinfo`;
-  then a removal that reaches Docker after it records the final kernel readings and the final sample, and that leaves no `psql` error file;
+- a valid start: the container ID it prints, the local image with `--pull=never` and no pinned digest, the env file's record, the private copy of the password with mode 0600, `PGPASSWORD` as psql's only source of the password, no password in any Docker or `psql` argument, the recorded limits, bridge address, mount chains and `mountinfo`, and the 120 s bound of `docker run`;
+  then a removal that reaches Docker under its 60 s bound after it records the final kernel readings and the final sample, and that leaves no `psql` error file;
+
+- a `docker run` that fails, and one that hangs and ignores SIGTERM, which a stand-in `timeout` cuts to 1 s: both fail by name, and the hung one is not left running;
+
+- a `docker rm` that hangs and ignores SIGTERM, cut to 1 s the same way, which fails after the final evidence is recorded and leaves no `docker rm` running;
 
 - a valid start in a Docker that records `MemorySwap=-1`;
 
 - the refusals before Docker starts anything:
-  another image, a name without the arm's prefix, an env file in a deeper directory, an env file of mode 0644, six malformed env files (a second line, uppercase hexadecimal letters, 31 digits, another key first, no newline and a carriage return), `-e`, `--env`, `--env=<value>`, `-e<value>`, a second `--env-file`, and the password in a Docker flag or in an argument of the server;
+  another image, a name without the arm's prefix, an env file in a deeper directory, an env file of mode 0644, seven malformed env files (a second line, uppercase hexadecimal letters, 31 digits, another key first, no newline, a carriage return, and a valid line followed by a NUL byte and another line), `-e`, `--env`, `--env=<value>`, `-e<value>`, a second `--env-file`, and the password in a Docker flag or in an argument of the server;
   a start that cannot write `env-file.txt` fails without a container too;
 
 - the failures by name of a wrong `NanoCpus`, `Memory`, `ShmSize`, image, `Mounts` or `CgroupnsMode`, of each Docker inspection that fails, and of a short container ID;
 
-- a container without a bridge address, which records each kernel value as UNKNOWN with the reason;
+- a container without a bridge address, which records the address and each kernel value as UNKNOWN with the reason;
 
 - wrong kernel values: one CPU, `max`, a leading zero in the quota or in the period, `010 4`, which is two CPUs only when read as octal, a `memory.max` of 4 GiB, a `memory.peak` of 0, a nested cgroup, and a two-line `/proc/self/cgroup`, each line under its own key;
 
@@ -158,4 +167,5 @@ It checks:
 - `--sample`, the readiness probe and `--list`.
 
 It runs its cases in parallel, each in its own fixture directory, and a case that stops before its last check fails.
-The test fails as UNKNOWN when it ran fewer than 85 cases or fewer than 280 checks passed.
+The test fails as UNKNOWN when it ran fewer than 89 cases or fewer than 301 checks passed.
+The unit test does not wait out the 300 s readiness deadline.

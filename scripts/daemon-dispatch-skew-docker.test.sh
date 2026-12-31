@@ -13,6 +13,19 @@ id=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
 image_id=1ac8204f475c5a2bbb22a0a96e7081bff3ddd0c850d94100cf2ec0d9229a71fb
 bin=$work/bin
 mkdir -p "$bin"
+FIXTURE_TIMEOUT=$(command -v timeout)
+export FIXTURE_TIMEOUT
+
+cat >"$bin/timeout" <<'SH'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >>"$FIXTURE/timeout.log"
+if [ "$#" -ge 6 ] && [ "$1 $2" = '--foreground -k' ] && [ -e "$FIXTURE/state/$6-hang" ]; then
+  shift 4
+  exec "$FIXTURE_TIMEOUT" --foreground -k 1 1 "$@"
+fi
+exec "$FIXTURE_TIMEOUT" "$@"
+SH
 
 cat >"$bin/docker" <<'SH'
 #!/bin/sh
@@ -30,6 +43,7 @@ case $1 in
       if [ "$1" = --name ]; then printf '%s\n' "$2" >"$FIXTURE/started"; break; fi
       shift
     done
+    [ ! -e "$state/run-hang" ] || hang
     show "$state/id" ;;
   inspect)
     case $3 in
@@ -57,7 +71,8 @@ case $1 in
   rm)
     date +%s%6N >"$FIXTURE/rm.time"
     shift
-    printf '%s\n' "$@" >"$FIXTURE/rm.args" ;;
+    printf '%s\n' "$@" >"$FIXTURE/rm.args"
+    [ ! -e "$state/rm-hang" ] || hang ;;
 esac
 SH
 
@@ -92,7 +107,7 @@ case $sql in
   *) echo "unexpected query: $sql" >&2; exit 3 ;;
 esac
 SH
-chmod +x "$bin/docker" "$bin/psql"
+chmod +x "$bin/docker" "$bin/psql" "$bin/timeout"
 
 mountinfo_text() {
   local root='492 400 0:50 / / rw,relatime - overlay overlay rw,lowerdir=x'
@@ -254,6 +269,8 @@ case_valid_start() {
   check "$case_name: records the mount that serves each path" "$(is "$(grep -E '^(data|shm)_mount_(resolution|chain)=' "$fix/ev/postgres-limits.txt" | paste -sd ' ')" 'data_mount_resolution=ok data_mount_chain=492 504 shm_mount_resolution=ok shm_mount_chain=492 495 500')"
   check "$case_name: keeps the whole mountinfo" "$(is "$(grep -c '^mountinfo=' "$fix/ev/postgres-limits.txt")" 4)"
   check "$case_name: reports no failure" "$(is "$(grep -c 'verification failed' "$fix/ev/postgres-limits.txt" || true)" 0)"
+  check "$case_name: records the bridge address it probed" "$(has_line ev/postgres-limits.txt bridge_address=192.0.2.7)"
+  check "$case_name: bounds docker run by 120 s" "$(is "$(grep -c "^--foreground -k 5 120 $bin/docker run --pull=never " "$fix/timeout.log")" 1)"
 
   remove
   check "$case_name, then removal: reaches Docker" "$(removed)"
@@ -262,6 +279,47 @@ case_valid_start() {
   check "$case_name, then removal: keeps that sample" "$(is "$(sed -n '2,5p' "$fix/ev/pg-stat-final.tsv")" "$(printf 'datname\tnumbackends\txact_commit\ttup_inserted\ttup_returned\n'; file_of kernel/pg_stat)")"
   check "$case_name, then removal: records the time of the final reads" "$(is "$(grep -Ec '^final_reads_ms=[0-9]+$' "$fix/ev/postgres-final.txt")" 1)"
   check "$case_name, then removal: leaves no psql error file" "$(is "$(compgen -G "$fix/priv/psql-errors.*" || true)" '')"
+  check "$case_name, then removal: bounds docker rm by 60 s" "$(is "$(grep -Fxc -- "--foreground -k 5 60 $bin/docker rm --force --volumes $name" "$fix/timeout.log")" 1)"
+}
+
+case_run_fails() {
+  new_case 'a docker run that fails'
+  touch "$fix/state/run-fail"
+  start
+  check "$case_name: exits 1" "$(is "$status" 1)"
+  check "$case_name: names the failed docker run" "$(contains "$errors" "skew Docker: docker run of $name exited 1$")"
+  check "$case_name: writes no limits evidence" "$(is "$(test -e "$fix/ev/postgres-limits.txt" && echo written || echo none)" none)"
+  check "$case_name: does not record the container as verified" "$(is "$(file_of priv/container)" '')"
+}
+
+case_run_hangs() {
+  local began took observed
+  new_case 'a docker run that hangs while SIGTERM is ignored'
+  touch "$fix/state/run-hang"
+  began=${EPOCHREALTIME//[!0-9]/}
+  start
+  took=$(((${EPOCHREALTIME//[!0-9]/} - began) / 1000))
+  check "$case_name: exits 1" "$(is "$status" 1)"
+  check "$case_name: names the timed-out docker run" "$(contains "$errors" "skew Docker: docker run of $name timed out after 120 s$")"
+  check "$case_name: ends it at the shortened bound ($took ms)" "$(is "$( ((took < 8000)) && echo yes)" yes)"
+  observed="$(grep -c . "$fix/hung.pids")/$(running)"
+  check "$case_name: leaves no docker run running (hung/running $observed)" "$(is "$observed" 1/0)"
+  check "$case_name: does not record the container as verified" "$(is "$(file_of priv/container)" '')"
+}
+
+case_rm_hangs() {
+  local began took observed
+  new_case 'a docker rm that hangs while SIGTERM is ignored'
+  start
+  touch "$fix/state/rm-hang"
+  began=$EPOCHREALTIME
+  remove
+  took=$(elapsed_ms "$began")
+  check "$case_name: reaches Docker" "$(removed)"
+  check "$case_name: fails" "$(is "$([ "$status" != 0 ] && echo failed)" failed)"
+  observed="$(grep -c . "$fix/hung.pids")/$(running)"
+  check "$case_name: leaves no docker rm running (hung/running $observed)" "$(is "$observed" 1/0)"
+  check "$case_name: records the final evidence first" "$(has_line ev/postgres-final.txt 'memory.peak=107757568')"
 }
 
 case_no_swap_limit() {
@@ -313,6 +371,7 @@ case_env_file_form() {
     other-key) printf 'OTHER=1\nPOSTGRES_PASSWORD=%s\n' "$password" >"$envfile" ;;
     no-newline) printf 'POSTGRES_PASSWORD=%s' "$password" >"$envfile" ;;
     carriage-return) printf 'POSTGRES_PASSWORD=%s\r\n' "$password" >"$envfile" ;;
+    nul) printf 'POSTGRES_PASSWORD=%s\n\0OTHER=1\n' "$password" >"$envfile" ;;
   esac
   start
   refused 'the env file must hold one line POSTGRES_PASSWORD=<32 hexadecimal digits>'
@@ -402,6 +461,7 @@ case_no_address() {
   for key in cgroup_view cpu.max memory.max memory.peak data_directory mountinfo; do
     check "$case_name: records $key as UNKNOWN with the reason" "$(is "$(grep -c "^$key=UNKNOWN (docker inspect of the bridge address of $name exited 1" "$fix/ev/postgres-limits.txt")" 1)"
   done
+  check "$case_name: records the bridge address as UNKNOWN with the reason" "$(has_line ev/postgres-limits.txt "bridge_address=UNKNOWN (docker inspect of the bridge address of $name exited 1 with '')")"
   check "$case_name: fails by the first unread name" "$(contains "$errors" "skew Docker: UNKNOWN /proc/self/cgroup: UNKNOWN (docker inspect")"
 }
 
@@ -682,12 +742,15 @@ queue case_final_reads_hang
 queue case_kernel_hang
 queue case_address_hang
 queue case_valid_start
+queue case_run_fails
+queue case_run_hangs
+queue case_rm_hangs
 queue case_no_swap_limit
 queue case_another_image
 queue case_name_prefix
 queue case_deeper_env_file
 queue case_env_file_mode
-for form in second-line uppercase short other-key no-newline carriage-return; do queue case_env_file_form "$form"; done
+for form in second-line uppercase short other-key no-newline carriage-return nul; do queue case_env_file_form "$form"; done
 for extra in -e --env --env=OTHER=1 -eOTHER=1 --env-file; do queue case_environment_flag "$extra"; done
 queue case_password_in_flag
 queue case_password_in_server_argument
@@ -752,8 +815,8 @@ for ((n = 1; n <= queued; n++)); do
     FAIL=$((FAIL + 1))
   fi
 done
-if ((queued < 85 || PASS < 280)); then
-  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 85 cases and at least 280 checks" >&2
+if ((queued < 89 || PASS < 301)); then
+  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 89 cases and at least 301 checks" >&2
   FAIL=$((FAIL + 1))
 fi
 summary 'daemon-dispatch-skew-docker.sh limits, evidence and removal'

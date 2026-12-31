@@ -5,7 +5,7 @@ load("//bazel/sh:defs.bzl", "deadline_test", "docker_images_check", "test_tags")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "tool_attributes")
 
 _IMAGE = "//bazel/images:ci_pgvector_textsearch"
-_LAUNCHER = ":e2e/daemon-dispatch-skew-live.sh"
+_LAUNCHER = "//scripts:e2e/daemon-dispatch-skew-live.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _PACK_STATE = "@daemon_dispatch_skew_packs//:missing"
 
@@ -36,10 +36,10 @@ def daemon_dispatch_skew_live_test(name):
         data = merge_data([
             _LAUNCHER,
             _WITH_TOOLS,
-            "e2e/daemon-dispatch-skew-docker.sh",
-            "e2e/daemon-dispatch-skew-event.jq",
-            "e2e/daemon-dispatch-skew.sh",
-            "e2e/import-daemon-dispatch-skew-pack.sh",
+            "//scripts:e2e/daemon-dispatch-skew-docker.sh",
+            "//scripts:e2e/daemon-dispatch-skew-event.jq",
+            "//scripts:e2e/daemon-dispatch-skew.sh",
+            "//scripts:e2e/import-daemon-dispatch-skew-pack.sh",
             _PACK_STATE,
             "@daemon_dispatch_skew_packs//:packs",
         ], images.data + tools.data),
