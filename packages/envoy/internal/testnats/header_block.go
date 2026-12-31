@@ -17,7 +17,7 @@ import (
 )
 
 // PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed or, with no seed, as
-// the user that uri names, a message whose header block is block byte for byte and whose payload is
+// the user that uri names, if any, a message whose header block is block byte for byte and whose payload is
 // data, on a connection of its own to uri that speaks the client protocol itself, and closes the
 // connection once the server has taken the message: its PING after the HPUB is answered. nats.go
 // writes a message's header block from its Header map, which holds no empty line inside a block, so a
@@ -52,10 +52,10 @@ func PublishHeaderBlock(t testing.TB, uri, seed, subject string, block, data []b
 		"verbose": false, "pedantic": false, "protocol": 1, "headers": true, "no_responders": true,
 		"name": t.Name() + " raw publish",
 	}
-	if seed == "" {
-		password, _ := parsed.User.Password()
+	if password, ok := parsed.User.Password(); ok {
 		options["user"], options["pass"] = parsed.User.Username(), password
-	} else {
+	}
+	if seed != "" {
 		options["nkey"], options["sig"] = signedNonce(t, seed, greeting.Nonce)
 	}
 	connect, err := json.Marshal(options)
