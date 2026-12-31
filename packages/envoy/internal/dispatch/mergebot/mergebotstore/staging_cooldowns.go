@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -9,12 +10,14 @@ import (
 )
 
 const stagingInfrastructureVerdicts = `('stalled','cancelled_three_times')`
+const stagingCooldownLevels = 4
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
-const stagingCooldownRunQuery = `select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + `)-1,count(*)) from (
+
+var stagingCooldownRunQuery = `select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + `)-1,count(*)) from (
  select s.verdict,row_number() over (order by s.ended_at desc,s.id desc) n` + stagingCooldownMatch + `
- order by s.ended_at desc,s.id desc limit 3) e`
+ order by s.ended_at desc,s.id desc limit ` + strconv.Itoa(stagingCooldownLevels-1) + `) e`
 
 func stagingCooldownUntil(endedAt, level string) string {
 	return `(` + endedAt + `+case when ` + level + `<=1 then interval '30 minutes' when ` + level + `=2 then interval '1 hour' when ` + level + `=3 then interval '2 hours' else interval '4 hours' end)`
@@ -26,7 +29,7 @@ func memberCooldownLevel(repo, number, head, endedAt, id string) string {
  row_number() over (order by x.ended_at desc,x.id desc) n from merge_bot_stagings x
  where x.repo=` + repo + ` and x.ended_at is not null and (x.ended_at,x.id)<=(` + endedAt + `,` + id + `)
  and x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `))
- order by x.ended_at desc,x.id desc limit 4) e)`
+ order by x.ended_at desc,x.id desc limit ` + strconv.Itoa(stagingCooldownLevels) + `) e)`
 }
 
 var stagingMemberCooldownsQuery = `select c.number,c.until,c.until>now() from (
@@ -73,5 +76,5 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if err := tx.QueryRow(ctx, stagingCooldownRunQuery, repo, numbers, heads).Scan(&run); err != nil {
 		return 0, err
 	}
-	return min(4, run+1), nil
+	return run + 1, nil
 }

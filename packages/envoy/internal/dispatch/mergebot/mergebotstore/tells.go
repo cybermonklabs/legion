@@ -41,9 +41,11 @@ func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool
 }
 
 var untoldLeftQuery = `with departures as materialized(
- select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
+ select repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests from merge_bot_staging_left
+ where repo=$1 and told_at is null order by staging,number limit $2
 ), units as materialized(
- select * from merge_bot_stagings where repo=$1 and verdict in ('unknown','stalled')
+ select repo,id,members,departure_issues,verdict,unknown_reason,hold_count,ended_at,unknown_names_only_members,tester,told_members
+ from merge_bot_stagings where repo=$1 and verdict in ('unknown','stalled')
  and cardinality(told_members)<case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end
  order by id limit $2
 )
