@@ -135,7 +135,21 @@ runs:
           echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
           exit 1
         fi
-        bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" >> "$HOME/.bazelrc"
+        mapfile -t ci_rc_files < "$GITHUB_ACTION_PATH/ci-rc-files"
+        if (( ${#ci_rc_files[@]} == 0 )); then
+          echo "::error::setup-bazel: ci-rc-files must start with the sandbox options file" >&2
+          exit 1
+        fi
+        for rc in "${ci_rc_files[@]}"; do
+          if [[ ! $rc =~ ^[A-Za-z0-9_./+-]+$ || /$rc/ == *'/../'* || /$rc/ == *'/./'* || /$rc/ == *'//'* ]]; then
+            echo "::error::setup-bazel: invalid workspace rc path $rc" >&2
+            exit 1
+          fi
+        done
+        bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" "$GITHUB_WORKSPACE/${ci_rc_files[0]}" >> "$HOME/.bazelrc"
+        for rc in "${ci_rc_files[@]:1}"; do
+          printf 'import %%workspace%%/%s\n' "$rc" >> "$HOME/.bazelrc"
+        done
         # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
         # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
         # GOMODCACHE, which are in each test's key); those writes reach no result, since go keys
