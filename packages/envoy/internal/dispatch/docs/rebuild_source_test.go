@@ -275,6 +275,8 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
+	block := markedBlockID(t, service, artifactID, string(MarkComment), commentID)
+	pinAnchorBlock(t, service, "comments", commentID, block)
 	saved := savedVersionsOf(t, service, artifactID)
 	breakHistory(t, service, held, artifactID)
 
@@ -289,7 +291,14 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != newest {
 		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, newest)
 	}
-	requireCommentKept(t, service, artifactID, commentID, quote, body)
+	requireCommentPlace := func(when string) {
+		t.Helper()
+		requireCommentKept(t, service, artifactID, commentID, quote, body)
+		if stands, cleared := anchorBlockAndClear(t, service, "comments", commentID); stands != block || cleared != "" {
+			t.Fatalf("%s the comment names the block %q and the cleared block %q, want %q and none", when, stands, cleared, block)
+		}
+	}
+	requireCommentPlace("after the rebuild")
 	if line := linesHolding(logs.String(), "rebuilt a document's history"); !strings.Contains(line, "source=stored_updates") || !strings.Contains(line, "waiting_items=0") || !strings.Contains(line, artifactID) {
 		t.Fatalf("the rebuild logged %q, want the document, its source and no waiting item", line)
 	}
@@ -304,6 +313,7 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 	if authors := versionAuthors(t, database, artifactID, number); len(authors) != 1 || !bob.SameAs(authors[0]) {
 		t.Fatalf("version %d is credited to %+v, want bob alone, who typed", number, authors)
 	}
+	requireCommentPlace("after the settlement")
 	settleCurrentGeneration(t, service, artifactID)
 	if again := savedVersionsOf(t, service, artifactID); len(again) != number {
 		t.Fatalf("a second settlement left %d versions, want %d", len(again), number)
