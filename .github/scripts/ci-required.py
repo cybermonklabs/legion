@@ -69,6 +69,9 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+CLIENT = 'packages/daemon/internal/dispatch'
+CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
+CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -328,6 +331,9 @@ def related_targets(changed, definitions, script_tests):
             targets[package] = RELATED_TESTS[package]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
+    if changed & CLIENT_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
+        targets[CLIENT] = {'api_document_test'}
     return labels_in(targets, definitions)
 
 
