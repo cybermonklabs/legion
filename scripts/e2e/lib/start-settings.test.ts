@@ -2925,6 +2925,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // pinned-toolchain.sh runs in a Job at the checked-out tree's root, which its relative
   // ci-tools.sh path belongs to. dispatch-spec-job.sh gives it to the Job as `bash -c` text, with no
   // script file there to name that path by.
+  // agent-report.sh's fault runs the program its caller names in AGENT_REPORT_FAULT, after checking that
+  // it is executable; that program answers reads of the staging Dispatch.
   // daemon-go-job.sh's retry runs the command its callers write: kubectl, daemon_go_gcloud or
   // daemon_go_io.
   // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh's dispatch_broker_start.
@@ -2936,6 +2938,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     () => {
       expect(withoutLines(unreadable())).toEqual(
         withoutLines([
+          'scripts/e2e/agent-report.sh:237: "$AGENT_REPORT_FAULT" "$1" "$case" "$issue": its name may be `source`: $AGENT_REPORT_FAULT holds nothing known here',
           'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
