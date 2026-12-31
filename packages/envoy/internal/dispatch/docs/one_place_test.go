@@ -657,6 +657,13 @@ func TestAnAcceptRemovesNothingThatStandsUnmarkedBetweenTheWords(t *testing.T) {
 				requireKept("before a settlement")
 				d.settle(t)
 				requireKept("after a settlement")
+				if err := d.reject(bob); err != nil {
+					t.Fatalf("reject the suggestion: %v", err)
+				}
+				tree := liveTree(t, d.service, d.artifactID)
+				if drawn := drawPlaces(tree, MarkSuggestion, d.anchors[0].id); len(markedBlocks(drawn)) != 0 || takeInline(inline)(tree) == nil {
+					t.Errorf("the reject left\n\t%s\nwant no mark and the node %s", drawn, inline)
+				}
 			})
 		}
 	}
