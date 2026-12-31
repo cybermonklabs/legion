@@ -64,6 +64,11 @@ func TestTheOperatorTreeMigrationKeepsEachEpochAndReadsAClaimOfTheReleaseBeforeU
 		if epoch != c.epoch || recorded != nil || left != nil {
 			t.Errorf("the claim %s after the migration holds epoch %d, operator tree %v and tree left %v; want epoch %d and no values", c.token, epoch, recorded, left, c.epoch)
 		}
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("run the later migrations, which the store's reads need: %v", err)
+	}
+	for _, c := range claims {
 		read, found, err := st.ReadClaim(ctx, claim.Token(c.token))
 		if err != nil || !found {
 			t.Fatalf("read the claim %s through the store: found %t, %v", c.token, found, err)
