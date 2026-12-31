@@ -63,6 +63,7 @@ One loaded thread receives the pod's messages at a time; its Codex id still sele
 A new thread in a registered pod, also by `/new`, goes on with the pod's session: its record, its role and its follows.
 It gets what still waits for the older thread.
 Outside a pod, a message that came over from the session that you left, by `/new` or `/resume`, can wait for a minute at most: the plugin first reads whether that session had shown it.
+A notice of the plugin about the session that you left waits there until you go back to it, but goes to the new session where this Codex holds a role.
 Codex asks again for each new version of the plugin. When Codex installs a newer version, it deletes
 the old version's directory, and a session started from the old version puts it back within a second
 or two, so the hooks of a turn that is running go on. A terminal session starts its next turn on the

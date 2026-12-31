@@ -214,6 +214,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A session that goes on after `/new` or `/resume` outside a pod asks the same about each session that it left in the last 72 hours, but only about what that session had when it was left: what it showed, or what Codex already held for it, does not show in the new one.
   It asks only about mail that came to it by the move: what the plugin handed on, mail to the session that was left, and the mail of the role that this session held then (`src/came-by-move.ts`).
   Envoy's own notices in place of such mail are asked about too.
+  A notice that stands for no message has no identity, so it names the session that it is about, and the move decides for it as for the mail: with a role it goes to the next session, and without one it waits in its own session's inbox until a person is back there (`place` and `decide` in `src/codex/codex-delivery.ts`).
+  A server that starts for that session drops it, as it does everything that waits there.
   The mail of a role that it claims by itself later is its own.
   Mail that is its own from the start, such as a post on a topic that both sessions follow, shows in each of them.
   A session before that cannot be read holds the new one's mail for a minute at most, and the log names it.

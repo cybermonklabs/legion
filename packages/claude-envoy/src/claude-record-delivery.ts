@@ -1783,14 +1783,14 @@ export function createClaudeRecordDelivery(
       return answer
     },
 
-    async notice(content, addressed, identity) {
+    async notice(content, addressed, identity, session = input.identity.id) {
       if (input.stopping?.() === true) return
       if (addressed !== undefined && addressed !== input.identity.id) {
         throw new Error(
           `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
         )
       }
-      await show({ content, ...(identity === undefined ? {} : { identity }) })
+      await show({ content, ...(identity === undefined ? { session } : { identity }) })
     },
 
     async status(content, line) {

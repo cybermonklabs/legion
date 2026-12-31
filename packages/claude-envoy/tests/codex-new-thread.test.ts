@@ -553,6 +553,29 @@ async function shows(run: Conversation, { append, thread }: Rollout): Promise<st
   return queued.message
 }
 
+test("without a role, a notice that waits for the end of a turn stays with its own session at a /new, and is given there once the person is back", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  first.append(turnStarted, toolCallRow())
+  run.reportGapWithoutKey()
+  await run.start(first)
+  await run.until("the notice to wait", () => run.waiting() === 1)
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await run.record(next)
+  await run.until("the next session to register", run.subscribed)
+  run.send(run.mail("evt-next", "for the next session"))
+  expect(await shows(run, next)).toContain("for the next session")
+  const left = await waitingItems(codexInboxDirectory(run.state, FIRST))
+  expect(left.map(({ item }) => item.content)).toEqual([
+    expect.stringContaining("messages may be missing"),
+  ])
+
+  first.append(turnEnded)
+  await run.record(first)
+  expect(await shows(run, first)).toContain("messages may be missing")
+  expect(run.queuedRuns()).toBe(2)
+})
+
 test("with a role, a card that waits in the queue of an interrupted thread stays there after a /new, and its copy does not show in the next session", async () => {
   const run = openConversation(FIRST)
   const first = run.rollout({ made: 1 })
