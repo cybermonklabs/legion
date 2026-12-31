@@ -65,7 +65,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, budget)
+				_, _, _, err := parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
