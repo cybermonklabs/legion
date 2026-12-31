@@ -494,6 +494,15 @@ describe("a gap", () => {
     expect(row.run().since()).toEqual(["gap 7"]);
   });
 
+  test("a message that was held when it was shown comes again in the place of its number once another session had the role", () => {
+    const row = new Row().store("m1").run();
+    row.gapAt = 7;
+    row.store("m2", "m3").push().run().answer("m1", "handled").answer("gap 7", "handled");
+    row.answer("m3", "not-now").answer("m2", "not-now").since();
+    row.state = hold(drop(row.state));
+    expect(row.wait(5 * SECOND).since()).toEqual(["m1", "m2", "m3"]);
+  });
+
   test("G3: an empty page brings it", () => {
     const row = new Row();
     row.gapAt = 7;
