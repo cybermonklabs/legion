@@ -11,4 +11,4 @@ body: |-
   again.
 time: 2026-12-31T16:12:19Z
 custom:
-  Issue: unstored-issue-notification
+  Issue: INFRA-3570
