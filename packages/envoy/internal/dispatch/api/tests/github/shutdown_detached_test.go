@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,7 +134,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 		served <- time.Now()
 	}))
 	t.Cleanup(listening.Close)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, listening.URL+snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, listening.URL+apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestASnippetFetchTheExitDeadlineEndsReleasesItsClaim(t *testing.T) {
 		return count
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
 	go func() {
 		response := httptest.NewRecorder()
 		rig.handlers[0].ServeHTTP(response, request)
@@ -203,7 +204,7 @@ func TestASnippetFetchTheExitDeadlineEndsReleasesItsClaim(t *testing.T) {
 		t.Fatalf("%d GitHub read claims held while the snippet fetch waits on GitHub, want its 1", held)
 	}
 	api.ServerBackgroundForTest(rig.servers[0]).ArmExit(time.Now())
-	answer, body := snippetAnswer(t, testwait.Receive(t, "the snippet request's answer once the exit deadline ended its fetch", responses))
+	answer, body := testserver.SnippetAnswer(t, testwait.Receive(t, "the snippet request's answer once the exit deadline ended its fetch", responses))
 	requireNoSnippet(t, "the snippet fetch the exit deadline ended", answer, body)
 	if held := claims(); held != 0 {
 		t.Fatalf("%d GitHub read claims held once the exit deadline ended the fetch, want none: another process would wait out the claim's lease", held)
