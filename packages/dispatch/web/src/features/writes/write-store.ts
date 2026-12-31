@@ -463,6 +463,11 @@ export class Writes {
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
 
+  requestUnderKey(id: number, key: string): WriteRequest | undefined {
+    const entry = this.#entries.get(id);
+    return entry?.write.key === key ? (entry.request ?? undefined) : undefined;
+  }
+
   readonly subscribe = (listener: () => void, picks?: readonly WritePick[]): (() => void) =>
     this.#groups.subscribe(listener, picks);
 

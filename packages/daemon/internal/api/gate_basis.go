@@ -307,8 +307,8 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 
 	session := ""
-	if machine, holds := s.claimHolds(grant); holds {
-		session = machine.Claim().Session
+	if held, holds := s.claimHolds(grant); holds {
+		session = held.Session
 	}
 	basis := &record.GateBasis{Issue: ancestor.Key, ArtifactID: basisID, Version: req.BasisVersion, Reason: req.Reason, Session: session}
 	switch {
