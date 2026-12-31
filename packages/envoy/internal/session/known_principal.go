@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -187,9 +186,8 @@ func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) str
 	if watcher == nil || a.streamCreated.IsZero() {
 		return ""
 	}
-	state, err := watcher.KV().ReadStreamState(ctx)
-	eventline.APIError("KnownSessions.RegistrationBucket", "STREAM.INFO", err)
-	if err != nil || !state.FromLeader || !state.Created.Equal(a.streamCreated) {
+	state, err := watcher.KV().ReadLeadersState(ctx)
+	if err != nil || !state.Created.Equal(a.streamCreated) {
 		return ""
 	}
 	return state.Created.UTC().Format(time.RFC3339Nano)
