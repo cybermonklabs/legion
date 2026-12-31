@@ -27,7 +27,7 @@ func (c *Conn) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, time
 			return runtime.UnpushedWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.UnpushedWork{}, c.refusal(shimwire.TypeReadUnpushed, answer.Error, "")
+			return runtime.UnpushedWork{}, c.resultRefusal(answer, shimwire.TypeReadUnpushed, answer.Error)
 		}
 		return runtime.UnpushedWork{Commits: answer.Commits, WorkingCopyChanged: answer.WorkingCopyChanged}, nil
 	case shimwire.Response:

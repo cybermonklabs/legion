@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,8 +23,8 @@ type editMessageInput struct {
 }
 
 func (s *server) beginMessageCorrection(
-	w http.ResponseWriter, r *http.Request, actor model.Actor, verb, past string,
-) (pgx.Tx, model.Message, time.Time, bool) {
+	r *http.Request, actor model.Actor, verb, past string,
+) (pgx.Tx, model.Message, time.Time, error) {
 	var message model.Message
 	var now time.Time
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -39,15 +40,13 @@ func (s *server) beginMessageCorrection(
 		return err
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Message{}, time.Time{}, false
+		return nil, model.Message{}, time.Time{}, err
 	}
 	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
 		_ = tx.Rollback(r.Context())
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Message{}, time.Time{}, false
+		return nil, model.Message{}, time.Time{}, err
 	}
-	return tx, message, now.UTC(), true
+	return tx, message, now.UTC(), nil
 }
 
 func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
@@ -90,8 +89,9 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !s.requireMessageReads(w, r) {
 		return
 	}
-	tx, message, editedAt, ok := s.beginMessageCorrection(w, r, actor, "edit", "edited")
-	if !ok {
+	tx, message, editedAt, err := s.beginMessageCorrection(r, actor, "edit", "edited")
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -109,12 +109,11 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, "message.edited", actor, referenceChanges)
+	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, model.MessageEdited, actor, referenceChanges)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// An edit of a message's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var messageNode graphstore.Uncaused
 	if previousBody != message.Body {
 		if messageNode, err = planMessageChangedForRun(r.Context(), tx, message, editedAt, actor); err != nil {
@@ -172,43 +171,54 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	s.deleteMessageAs(w, r, actor)
 }
 
+const messageDeleteDeadlockAttempts = 5
+
 func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	if !s.requireMessageReads(w, r) {
 		return
 	}
-	tx, message, deletedAt, ok := s.beginMessageCorrection(w, r, actor, "delete", "deleted")
-	if !ok {
-		return
+	for attempt := 1; ; attempt++ {
+		message, appended, err := s.deleteMessageAttempt(r, actor)
+		if err == nil {
+			s.Publish(r.Context(), appended...)
+			core.WriteJSON(w, http.StatusOK, message)
+			return
+		}
+		if attempt == messageDeleteDeadlockAttempts || !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+}
+
+func (s *server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model.Message, []model.Event, error) {
+	tx, message, deletedAt, err := s.beginMessageCorrection(r, actor, "delete", "deleted")
+	if err != nil {
+		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(r.Context())
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
-	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	messageNode, err := planMessageChangedForRun(r.Context(), tx, message, deletedAt, actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
 	message.Body = ""
 	message.DeletedAt = &deletedAt
 	message.DeletedBy = &actor
-	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, "message.deleted", actor, referenceChanges)
+	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, model.MessageDeleted, actor, referenceChanges)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
 	if err := s.HydrateWrittenMessage(r.Context(), tx, &message); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
 	laterRelease, err := messagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
 	var pending []model.MessageDelivery
 	var receipts []model.Event
@@ -240,22 +250,19 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Message{}, nil, err
 	}
-	s.Publish(r.Context(), appended...)
-	core.WriteJSON(w, http.StatusOK, message)
+	return message, appended, nil
 }
 
 func (s *server) messageCorrectionEvent(
 	ctx context.Context,
 	tx pgx.Tx,
 	message *model.Message,
-	eventType string,
+	kind model.EventPayload[model.MessageEventPayload],
 	actor model.Actor,
 	changes model.ReferenceChanges,
 ) (model.Event, *events.Logins, error) {
@@ -275,10 +282,9 @@ func (s *server) messageCorrectionEvent(
 		payload.ReplyBody = ""
 		payload.ReplyBlock = deleteEventReplyBlock(payload.ReplyBlock)
 	}
-	return core.MessageEvent(*message, eventType, actor, payload), events.ThreadLoginsOf(root), nil
+	return core.MessageEvent(*message, kind, actor, payload), events.ThreadLoginsOf(root), nil
 }
 
-// (deleteMessage), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planMessageChangedForRun(ctx context.Context, tx pgx.Tx, message model.Message, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
 		project, _, err := graphstore.ScopeOf(ctx, tx, message.IssueKey, nil)
