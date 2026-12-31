@@ -143,18 +143,19 @@ var leftOutColumns = map[string]string{
 	"search_records.total_us":   measured,
 	"search_upkeep_window_slots.slot": "a hash of the id of what the write is about, which is random where the server made it; how many slots " +
 		"a request takes is compared",
-	"search_upkeep_window_slots.touched": "how many writes took the slot, which follows from the slot's number",
 }
 
-// firstUseTables are the tables where a write makes a row at the row's first use and updates it after
-// that. The row a write takes is random there, so either operation stands for the other.
+var raisedColumns = map[string]string{
+	"search_upkeep_window_slots.touched": "how many writes took the slot before follows from the slot's number, which is random: by how much a write raises that count is " +
+		"compared, from 0 where the write makes the row",
+}
+
 var firstUseTables = map[string]string{
 	"search_upkeep_window_slots": "whether the write is the first to take the slot, which follows from the slot's number",
 }
 
-// batchedTables are the tables the search index's batches write. A batch takes what the queue holds when it
-// starts, so the items that a request and the settlement after it queued go in one batch or in several, and
-// an item, or a count over the items, is then written once or several times on its way to the same row.
+const indexQueue = "search_items_queue"
+
 var batchedTables = map[string]bool{"search_items": true, "search_word_counts": true, "search_word_projects": true}
 
 var leftOutColumnMembers = map[string]map[string]string{

@@ -4,17 +4,20 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type passedField struct {
-	Rule    string   `json:"rule,omitempty"`
-	Why     string   `json:"why"`
-	LeftOut bool     `json:"left_out,omitempty"`
-	Place   string   `json:"place"`
-	Routes  []string `json:"routes"`
-	Count   int      `json:"count"`
+	Rule     string   `json:"rule,omitempty"`
+	Why      string   `json:"why"`
+	LeftOut  bool     `json:"left_out,omitempty"`
+	Place    string   `json:"place"`
+	Routes   []string `json:"routes"`
+	Requests []int    `json:"requests,omitempty"`
+	Count    int      `json:"count"`
 }
 
 func passedFields(passed []comparison.Passed, of scope) []passedField {
@@ -28,8 +31,17 @@ func passedFields(passed []comparison.Passed, of scope) []passedField {
 			fields = append(fields, passedField{Rule: at.Rule, Why: at.Why, LeftOut: at.LeftOut, Place: at.Place})
 			last++
 		}
-		fields[last].Routes = append(fields[last].Routes, at.Route)
-		fields[last].Count += at.Count
+		field := &fields[last]
+		if len(field.Routes) == 0 || field.Routes[len(field.Routes)-1] != at.Route {
+			field.Routes = append(field.Routes, at.Route)
+		}
+		if at.ByRequest {
+			field.Requests = append(field.Requests, at.Request)
+		}
+		field.Count += at.Count
+	}
+	for _, field := range fields {
+		slices.Sort(field.Requests)
 	}
 	return fields
 }
@@ -59,11 +71,22 @@ func (r report) passedSections(line func(format string, args ...any)) {
 				line("- %s.", rule)
 				said = rule
 			}
-			line("  - %s, %s: %s", field.Place, timesSaid(field.Count), routesSaid(field.Routes))
+			line("  - %s, %s: %s%s", field.Place, timesSaid(field.Count), routesSaid(field.Routes), requestsSaid(field.Requests))
 		}
 	}
 }
 
 func timesSaid(count int) string {
 	return fmt.Sprintf("%d %s", count, cmp.Or(map[int]string{1: "time"}[count], "times"))
+}
+
+func requestsSaid(requests []int) string {
+	if len(requests) == 0 {
+		return ""
+	}
+	numbers := make([]string, len(requests))
+	for k, request := range requests {
+		numbers[k] = strconv.Itoa(request)
+	}
+	return "; at the requests " + strings.Join(numbers, ", ")
 }
