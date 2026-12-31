@@ -395,8 +395,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*api.MemberPanicForTest)
-			if !ok || api.MemberPanicPathForTest(member) != "/api/v1/comments/{name}" || api.MemberPanicValueForTest(member) != panicked {
-				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
+			if !ok || api.MemberPanicPathForTest(member) != "/api/v1/comments/{id}" || api.MemberPanicValueForTest(member) != panicked {
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/{id}", c.aborts, recovered)
 			}
 			message := member.Error()
 			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
