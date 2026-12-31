@@ -424,7 +424,8 @@ async function withOlderRead(
     land: (...rows: readonly DispatchEvent[]) => Promise<void>;
     pinOf: (seq: number) => HTMLElement | null;
     user: UserEvent;
-  }) => Promise<void>
+  }) => Promise<void>,
+  startedBy: "press" | "scroll" = "press"
 ): Promise<void> {
   const user = userEvent.setup();
   const older = Promise.withResolvers<DispatchEvent[]>();
@@ -432,7 +433,7 @@ async function withOlderRead(
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
     options?.before === undefined ? firstPage : older.promise
   );
-  let drawEnd = false;
+  let drawEnd = startedBy === "scroll";
   const layout = installRowLayout(() => drawEnd);
   setScrollY(LIST_TOP + (firstPage.length - 4) * ROW_STEP);
   const view = render(
@@ -446,18 +447,26 @@ async function withOlderRead(
     </main>
   );
   try {
-    const loadOlder = await screen.findByRole("button", { name: "Load older" });
-    act(() => loadOlder.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(loadOlder).toHaveTextContent("Loading…"));
-    expect(loadOlder).toHaveFocus();
-    drawEnd = true;
-    await waitFor(() => expect(document.querySelector('[data-event-seq="1"]')).not.toBeNull());
+    const pinOf = (seq: number) =>
+      document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`);
+    if (startedBy === "press") {
+      const loadOlder = await screen.findByRole("button", { name: "Load older" });
+      act(() => loadOlder.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(loadOlder).toHaveTextContent("Loading…"));
+      expect(loadOlder).toHaveFocus();
+      drawEnd = true;
+      await waitFor(() => expect(pinOf(1)).not.toBeNull());
+    } else {
+      const loading = await screen.findByRole("button", { name: "Loading…" });
+      act(() => pinOf(1)?.focus());
+      await user.tab();
+      expect(loading).toHaveFocus();
+    }
     await use({
       fail: () => act(async () => older.reject(new Error("offline"))),
       land: (...rows) => act(async () => older.resolve([...rows])),
-      pinOf: (seq) =>
-        document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`),
+      pinOf,
       user,
     });
   } finally {
@@ -482,6 +491,44 @@ test("Load older hands the focus to the last row when the older page is empty", 
     await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
     expect(pinOf(1)).toHaveFocus();
   });
+});
+
+for (const pressed of [false, true]) {
+  test(`the last older page hands the focus to its first row from a control ${pressed ? "pressed" : "reached"} while the page was read`, async () => {
+    await withOlderRead(async ({ land, pinOf, user }) => {
+      if (pressed) await user.keyboard("{Enter}");
+      await land(message(0), message(-1));
+      await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+      expect(pinOf(0)).toHaveFocus();
+    }, "scroll");
+  });
+}
+
+test("an empty last page hands the focus of an unpressed control to the last row", async () => {
+  await withOlderRead(async ({ land, pinOf }) => {
+    await land();
+    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    expect(pinOf(1)).toHaveFocus();
+  }, "scroll");
+});
+
+test("the last older page hands the focus to the Activity section when its rows are out of sight", async () => {
+  await withOlderRead(async ({ land }) => {
+    act(() => scrollTo(0));
+    await land(message(0));
+    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    expect(screen.getByRole("region", { name: "Activity" })).toHaveFocus();
+  }, "scroll");
+});
+
+test("a page that the reader did not ask for leaves the focus where the reader moved it during the read", async () => {
+  await withOlderRead(async ({ land, pinOf, user }) => {
+    await user.tab({ shift: true });
+    expect(pinOf(1)).toHaveFocus();
+    await land(message(0));
+    await waitFor(() => expect(pinOf(0)).not.toBeNull());
+    expect(pinOf(1)).toHaveFocus();
+  }, "scroll");
 });
 
 test("Load older retains its focus when the older read fails and the control becomes Retry", async () => {

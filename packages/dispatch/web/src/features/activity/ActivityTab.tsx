@@ -4,17 +4,19 @@ import {
   useInfiniteQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import { api, isReadRefusal } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import {
   armAcceptedPress,
+  causedByReader,
   focusableIn,
   focusedOutOfSight,
   focusNoScroll,
   inSightWhole,
+  ownStopOf,
   pressLive,
   pressOfWrite,
   useFocusLossOwner,
@@ -25,6 +27,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
@@ -155,36 +158,39 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     }));
 
   const section = useRef<HTMLElement>(null);
-  const lastRowAtPress = useRef<number | undefined>(undefined);
+  const lastRowBeforeRead = useRef<number | undefined>(undefined);
   const olderPress = useRef<WritePress>(null);
-  const drawnRows = () => [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
   const markOlderPress = (control: HTMLButtonElement) => {
     armAcceptedPress(control);
-    lastRowAtPress.current = events.at(-1)?.seq;
     olderPress.current = pressOfWrite();
   };
-  useFocusLossOwner(section, () => {
-    if (
-      lastRowAtPress.current === undefined ||
-      !pressLive(olderPress.current) ||
-      focusedOutOfSight()
-    ) {
-      return false;
-    }
-    const rows = drawnRows();
+  const hasOlder = after.cursor !== undefined;
+  useLayoutEffect(() => {
+    if (hasOlder) lastRowBeforeRead.current = events.at(-1)?.seq;
+  }, [events, hasOlder]);
+  const firstOlderPin = () => {
+    const rows = [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
     const at = rows.findIndex(
-      (row) => Number(row.getAttribute("data-event-seq")) === lastRowAtPress.current
+      (row) => Number(row.getAttribute("data-event-seq")) === lastRowBeforeRead.current
     );
-    if (at < 0) return false;
+    if (at < 0) return undefined;
     const clips = new Map<Element, boolean>();
     return rows
       .slice(at, at + 2)
       .reverse()
-      .some((row) => {
-        const pin = focusableIn(row).at(-1);
-        return pin !== undefined && inSightWhole(pin, clips) && focusNoScroll(pin);
-      });
+      .map((row) => focusableIn(row).at(-1))
+      .find((pin) => pin !== undefined && inSightWhole(pin, clips));
+  };
+  useFocusLossOwner(section, () => {
+    if (!pressLive(olderPress.current) || focusedOutOfSight()) return false;
+    const pin = firstOlderPin();
+    return pin !== undefined && focusNoScroll(pin);
   });
+  const olderLeft = useFocusHandOff((control) =>
+    section.current === null || causedByReader(control)
+      ? undefined
+      : (firstOlderPin() ?? ownStopOf(section.current))
+  );
 
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
@@ -222,6 +228,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         gap={4}
         label="Issue activity"
         onPagePress={markOlderPress}
+        pageControlRef={olderLeft}
         rowKey={(item) => item.id}
         rows={items}
         words={OLDER_ACTIVITY}

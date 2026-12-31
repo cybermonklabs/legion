@@ -230,7 +230,9 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
 });
 
 // SLOW(>=2s): Write enough real events to cross the Activity tab's 200-row page boundary.
-test("Load older keeps the focus while the older Activity rows are read", async ({ page }) => {
+test("Load older keeps the focus while the older Activity rows are read, and hands it to the first of them", async ({
+  page,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Older events" });
   for (let index = 0; index < 200; index += 1) {
@@ -259,6 +261,11 @@ test("Load older keeps the focus while the older Activity rows are read", async 
   await expect(older).toHaveAttribute("aria-disabled", "true");
   await read.continue();
   await expect(created).toBeVisible();
+  await expect(older, "the last page takes the control away").toHaveCount(0);
+  await expect(
+    created.getByRole("button", { name: "Pin", exact: true }),
+    "the first older event takes the focus"
+  ).toBeFocused();
 });
 
 async function verifyGapDetection(

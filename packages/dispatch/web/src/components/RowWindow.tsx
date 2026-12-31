@@ -1,9 +1,15 @@
 import { Button } from "@legion/design/ui";
-import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  measureElement,
+  useVirtualizer,
+  useWindowVirtualizer,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
 import {
   createContext,
   type FocusEvent,
   type ReactNode,
+  type RefCallback,
   type RefObject,
   useCallback,
   useContext,
@@ -65,6 +71,18 @@ interface ReadersRow {
 
 type AnyVirtualizer = Virtualizer<Window, Element> | Virtualizer<HTMLElement, Element>;
 
+function drawnOrKnownHeight(
+  row: Element,
+  entry: ResizeObserverEntry | undefined,
+  virtualizer: AnyVirtualizer
+): number {
+  const drawn = measureElement(row, entry, virtualizer);
+  if (drawn > 0) return drawn;
+  const index = virtualizer.indexFromElement(row);
+  const { estimateSize, getItemKey } = virtualizer.options;
+  return virtualizer.itemSizeCache.get(getItemKey(index)) ?? estimateSize(index);
+}
+
 function readersRowOf(
   virtualizer: AnyVirtualizer,
   keys: readonly string[],
@@ -100,6 +118,7 @@ export function useRowWindow({
     estimateSize: estimate,
     gap,
     getItemKey,
+    measureElement: drawnOrKnownHeight,
     overscan,
     scrollMargin: margin,
   };
@@ -370,6 +389,7 @@ export interface RowWindowProps<Row> {
   readonly as?: "ol" | "ul";
   readonly words?: ContinuationWords;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
+  readonly pageControlRef?: RefCallback<HTMLElement>;
 }
 
 export interface ContinuationWords {
@@ -380,10 +400,12 @@ export interface ContinuationWords {
 }
 
 function ContinuationControl({
+  controlRef,
   paging,
   onPagePress,
   words,
 }: {
+  readonly controlRef?: RefCallback<HTMLElement>;
   readonly paging: Paging;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly words: ContinuationWords;
@@ -402,6 +424,7 @@ function ContinuationControl({
           paging.press();
         }}
         pending={paging.shown === "loading"}
+        ref={controlRef}
       >
         {paging.shown === "loading"
           ? words.loading
@@ -421,6 +444,7 @@ export function RowWindow<Row>({
   gap = 0,
   label,
   onPagePress,
+  pageControlRef,
   rowKey,
   rows,
   scroller,
@@ -483,6 +507,7 @@ export function RowWindow<Row>({
       </List>
       {after === undefined || words === undefined ? null : (
         <ContinuationControl
+          controlRef={pageControlRef}
           onPagePress={onPagePress}
           paging={{ ...paging, shown }}
           words={words}
