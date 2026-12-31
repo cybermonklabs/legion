@@ -448,7 +448,7 @@ describe("executeDispatchTool", () => {
 
     const write = await run("dispatch_message", { issue: "DSP-1", body: "Shipped." });
     expect(write).toStartWith(
-      "POST http://dispatch.test/api/v1/issues/DSP-1/messages answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "POST http://dispatch.test/api/v2/issues/DSP-1/messages answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(write).not.toContain("<");
     expect(write).toEndWith(
@@ -457,7 +457,7 @@ describe("executeDispatchTool", () => {
         "does, so read the write back before you send it again: a new command sends it under a new key."
     );
     expect(write).not.toContain("a retry may succeed");
-    expect(requests).toEqual(Array.from({ length: 5 }, () => "POST /api/v1/issues/DSP-1/messages"));
+    expect(requests).toEqual(Array.from({ length: 5 }, () => "POST /api/v2/issues/DSP-1/messages"));
     requests.length = 0;
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
@@ -507,7 +507,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect(failure).toBe(
-        `POST http://dispatch.test/api/v1/issues/DSP-1/messages answered ${status} ${statusText} ` +
+        `POST http://dispatch.test/api/v2/issues/DSP-1/messages answered ${status} ${statusText} ` +
           `with a body that is not Dispatch's error JSON ("${status} ${statusText}")${gateway}` +
           advice
       );
@@ -1196,7 +1196,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/LEGION-3/messages") {
+      if (target.pathname === "/api/v2/issues/LEGION-3/messages") {
         return response({ id: "message-3", issue_key: "LEGION-3" });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -1214,7 +1214,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.details).toMatchObject({ issue: "LEGION-3" });
-    expect(requests).toEqual(["/api/v1/issues/LEGION-3/messages"]);
+    expect(requests).toEqual(["/api/v2/issues/LEGION-3/messages"]);
     expect(execCalls).toBe(0);
   });
 
@@ -1224,7 +1224,7 @@ describe("executeDispatchTool", () => {
     const bodies: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/messages") {
+      if (target.pathname === "/api/v2/issues/DSP-42/messages") {
         bodies.push(JSON.parse(init?.body as string));
         return response({ id: "message-2", issue_key: "DSP-42" });
       }
@@ -1270,7 +1270,7 @@ describe("executeDispatchTool", () => {
     const bodies: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname !== "/api/v1/issues/DSP-42/messages") {
+      if (target.pathname !== "/api/v2/issues/DSP-42/messages") {
         throw new Error(`unexpected request: ${target.pathname}`);
       }
       bodies.push(JSON.parse(init?.body as string));
@@ -1422,7 +1422,7 @@ describe("executeDispatchTool", () => {
           body: JSON.parse(init?.body as string).body,
         });
       }
-      if (target.pathname === "/api/v1/issues/LEGION-3/messages") {
+      if (target.pathname === "/api/v2/issues/LEGION-3/messages") {
         return response({ id: "message-9", issue_key: "LEGION-3" });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -1455,12 +1455,12 @@ describe("executeDispatchTool", () => {
       },
       {
         method: "POST",
-        path: "/api/v1/issues/LEGION-3/messages",
+        path: "/api/v2/issues/LEGION-3/messages",
         body: { body: "On it.", in_reply_to: parent },
       },
       {
         method: "POST",
-        path: "/api/v1/issues/LEGION-3/messages",
+        path: "/api/v2/issues/LEGION-3/messages",
         body: { body: "On it.", in_reply_to: parent },
       },
     ]);
@@ -1479,7 +1479,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       calls.push({ path: target.pathname, body: JSON.parse(init?.body as string) });
-      if (target.pathname !== `/api/v1/agents/${session}/messages`) {
+      if (target.pathname !== `/api/v2/agents/${session}/messages`) {
         throw new Error(`unexpected request: ${target.pathname}`);
       }
       return response(
@@ -1507,7 +1507,7 @@ describe("executeDispatchTool", () => {
 
       expect(calls).toEqual([
         {
-          path: "/api/v1/agents/01234567-0000-4000-8000-000000000001/messages",
+          path: "/api/v2/agents/01234567-0000-4000-8000-000000000001/messages",
           body: { body: "DSP-1: please take this.", delivery: "aside" },
         },
       ]);
@@ -2619,7 +2619,7 @@ describe("executeDispatchTool", () => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
       if (target.pathname === "/api/v1/issues/resolve") return response({ key: "LEGION-42" });
-      if (target.pathname === "/api/v1/issues/LEGION-42/messages") {
+      if (target.pathname === "/api/v2/issues/LEGION-42/messages") {
         return response({ id: "message-42", issue_key: "LEGION-42" });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -2639,7 +2639,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ issue: "LEGION-42" });
     expect(requests).toEqual([
       "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
-      "/api/v1/issues/LEGION-42/messages",
+      "/api/v2/issues/LEGION-42/messages",
     ]);
     expect(execCalls).toBe(0);
   });
@@ -6867,7 +6867,7 @@ describe("executeDispatchTool", () => {
 
   const closeRead = "GET /api/v1/issues/ACME-175";
   const closePreview = "POST /api/v1/issues/ACME-175/status-change";
-  const closeNote = "POST /api/v1/issues/ACME-175/messages";
+  const closeNote = "POST /api/v2/issues/ACME-175/messages";
   const closePatch = "PATCH /api/v1/issues/ACME-175";
 
   function closingServer(
@@ -6890,7 +6890,7 @@ describe("executeDispatchTool", () => {
         }
         return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
       }
-      if (pathname === "/api/v1/issues/ACME-175/messages") return answers.message();
+      if (pathname === "/api/v2/issues/ACME-175/messages") return answers.message();
       if (pathname !== "/api/v1/issues/ACME-175") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
@@ -7262,7 +7262,7 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says whether a failed post of the reason leaves it posted", async () => {
     const page = (status: string, text: string) =>
-      `POST http://dispatch.test/api/v1/issues/ACME-175/messages answered ${status} with a body ` +
+      `POST http://dispatch.test/api/v2/issues/ACME-175/messages answered ${status} with a body ` +
       `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
       "rather than Dispatch's own answer";
     const answered = (status: string, text: string) =>
@@ -7275,7 +7275,7 @@ describe("executeDispatchTool", () => {
       "issue's messages before retrying, since retrying this call posts its reason again";
     const notPosted = "; the reason was not posted, so the close was not sent";
     const retry = ", so the write did not reach Dispatch, and a retry may succeed";
-    const post = "POST http://dispatch.test/api/v1/issues/ACME-175/messages";
+    const post = "POST http://dispatch.test/api/v2/issues/ACME-175/messages";
     const refused = "Unable to connect. Is the computer able to access the url?";
     const reset =
       "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
@@ -7485,7 +7485,7 @@ describe("executeDispatchTool", () => {
     const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
     expect((failure as Error).message).toBe(
-      "POST http://dispatch.test/api/v1/issues/ACME-175/messages was made, but its answer was " +
+      "POST http://dispatch.test/api/v2/issues/ACME-175/messages was made, but its answer was " +
         "lost on the way back (KEY_COMMITTED), so this command cannot print what it made: read it " +
         "back with `dispatch read`, or with the matching list for something it created. That was " +
         "the closing reason, so the close was not sent: read the issue's messages for it, then " +
@@ -17923,7 +17923,7 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues") return response({ key: "DSP-42" });
-        if (target.pathname === "/api/v1/issues/DSP-42/messages") {
+        if (target.pathname === "/api/v2/issues/DSP-42/messages") {
           return response({ id: "message-42", issue_key: "DSP-42" });
         }
         throw new Error(`unexpected request: ${target.pathname}`);
@@ -23932,7 +23932,7 @@ test("edits an issue message through its reference and claims nothing of the bod
       body: "corrected text",
     },
     (pathname, method) => {
-      if (pathname !== `/api/v1/messages/${correctedMessage}`) {
+      if (pathname !== `/api/${method === "GET" ? "v1" : "v2"}/messages/${correctedMessage}`) {
         throw new Error(`unexpected request: ${pathname}`);
       }
       return method === "GET"
@@ -23949,7 +23949,7 @@ test("edits an issue message through its reference and claims nothing of the bod
     { method: "GET", pathname: `/api/v1/messages/${correctedMessage}`, body: undefined },
     {
       method: "PATCH",
-      pathname: `/api/v1/messages/${correctedMessage}`,
+      pathname: `/api/v2/messages/${correctedMessage}`,
       body: {
         body: "corrected text",
         actor: {
@@ -23982,7 +23982,7 @@ test("deletes an issue message by bare id and says no read of it gives its body 
   expect(requests).toEqual([
     {
       method: "DELETE",
-      pathname: `/api/v1/messages/${correctedMessage}`,
+      pathname: `/api/v2/messages/${correctedMessage}`,
       body: {
         actor: {
           kind: "session",
