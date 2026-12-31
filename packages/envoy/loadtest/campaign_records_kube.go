@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,6 +82,8 @@ else
 fi
 `
 
+var campaignPodUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 type kubeCampaignRecords struct {
 	namespace string
 	campaign  string
@@ -96,7 +99,11 @@ func (k kubeCampaignRecords) create(ctx context.Context, manifest string, owner 
 	if !recallKubeName.MatchString(k.namespace) || !recallKubeName.MatchString(k.name()) {
 		return fmt.Errorf("the namespace %q or the campaign %q is no Kubernetes name", k.namespace, k.campaign)
 	}
-	fields := []string{"__RECORDS_NAME__", k.name(), "__NAMESPACE__", k.namespace, "__RECORDS_CLAIM_BYTES__", strconv.FormatInt(campaignRecordsClaimBytes, 10)}
+	creator := os.Getenv("POD_UID")
+	if manifest == campaignRecordsClaimManifest && !campaignPodUID.MatchString(creator) {
+		return fmt.Errorf("POD_UID %q is not the UID of the campaign's pod, which the claim %s names as its maker: give it from the pod's metadata.uid", creator, k.name())
+	}
+	fields := []string{"__CREATOR_POD__", creator, "__RECORDS_NAME__", k.name(), "__NAMESPACE__", k.namespace, "__RECORDS_CLAIM_BYTES__", strconv.FormatInt(campaignRecordsClaimBytes, 10)}
 	for _, f := range [][2]string{{"__CAMPAIGN_ID__", owner.Campaign}, {"__CAMPAIGN_ISSUE__", owner.Issue}, {"__STATE_DIR__", owner.StateDir}, {"__RECORDS_IMAGE__", owner.Image}} {
 		quoted, err := json.Marshal(f[1])
 		if err != nil {

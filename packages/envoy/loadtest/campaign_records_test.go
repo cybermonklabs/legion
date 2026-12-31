@@ -22,35 +22,6 @@ const (
 	recordsCanaryDSN   = "PRIVATE_CANARY_SEED_DSN"
 )
 
-func (tc *testCampaign) resume(args ...string) []string {
-	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-campaign", tc.records.owner.Campaign}, args...)
-}
-
-func (tc *testCampaign) losePod() {
-	tc.t.Helper()
-	keep := []string{"cluster.sh", "loadgen", "repository", "seed.dsn"}
-	entries, err := os.ReadDir(filepath.Dir(tc.state))
-	if err != nil {
-		tc.t.Fatal(err)
-	}
-	for _, e := range entries {
-		if !slices.Contains(keep, e.Name()) {
-			if err := os.RemoveAll(filepath.Join(filepath.Dir(tc.state), e.Name())); err != nil {
-				tc.t.Fatal(err)
-			}
-		}
-	}
-	for _, flag := range []string{"-catalog-snapshots", "-recall-command"} {
-		dir := argAfter(tc.start, flag)
-		if flag == "-recall-command" {
-			dir = filepath.Dir(dir)
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			tc.t.Fatal(err)
-		}
-	}
-}
-
 func recordsLossProblems(tc *testCampaign) []string {
 	var problems []string
 	err := tc.run(tc.resume()...)

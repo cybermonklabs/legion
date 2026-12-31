@@ -96,7 +96,7 @@ func missingCampaignInputs(cfg campaignConfig) []string {
 	if cfg.RecallBuildLock != "" {
 		lock = filepath.Dir(cfg.RecallBuildLock)
 	}
-	for _, p := range []struct{ flag, value string }{{"repo", cfg.Repo}, {"rules-seed-dsn-file", cfg.RulesSeedDSNFile}, {"recall-build-lock's directory", lock}} {
+	for _, p := range []struct{ flag, value string }{{"repo", cfg.Repo}, {"rules-seed-dsn-file", cfg.RulesSeedDSNFile}, {"recall-build-lock's directory", lock}, {"recall-stages", cfg.RecallStages}} {
 		if _, err := os.Stat(p.value); p.value != "" && err != nil {
 			missing = append(missing, "-"+p.flag+" "+p.value)
 		}

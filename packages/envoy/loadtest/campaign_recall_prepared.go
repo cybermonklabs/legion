@@ -75,8 +75,17 @@ func checkPreparedRecallConfig(cfg campaignConfig, state string) error {
 	if !recallDispositionIssue.MatchString(cfg.Issue) || cfg.Issue == cfg.RecallRootIssue {
 		return errors.New("-recall-launcher requires -issue, the campaign's own issue key, which is not its root issue")
 	}
-	if cfg.RecallCommand == "" || cfg.RecallGOARCH == "" || cfg.RecallBuildLock == "" {
-		return errors.New("-recall-launcher requires -recall-command, its three -recall-input files, -recall-goarch and -recall-build-lock")
+	if cfg.RecallCommand == "" || cfg.RecallGOARCH == "" || (cfg.RecallBuildLock == "") == (cfg.RecallStages == "") {
+		return errors.New("-recall-launcher requires -recall-command, its three -recall-input files, -recall-goarch and either -recall-build-lock, to build the check, or -recall-stages, a folder that holds it built")
+	}
+	if cfg.RecallStages != "" {
+		stages, err := filepath.Abs(cfg.RecallStages)
+		if err != nil {
+			return err
+		}
+		if rel, err := filepath.Rel(state, stages); err == nil && filepath.IsLocal(rel) {
+			return fmt.Errorf("-recall-stages %s is under -state, which is empty on a pod that takes the campaign up: keep the folder outside it", stages)
+		}
 	}
 	if cfg.RecallGOARCH != "amd64" && cfg.RecallGOARCH != "arm64" {
 		return errors.New("-recall-goarch must be amd64 or arm64 for the prepared launcher")
@@ -148,6 +157,15 @@ func (c *campaign) preparedRecallStage(ctx context.Context, server string, v *ca
 	if content != v.ContentVersion || recallVersionHash(files) != v.Hash || !maps.Equal(files, v.Files) {
 		return "", "", errors.New("prepared recall source differs from its intended content version or campaign filename map")
 	}
+	name := server + "-" + v.Hash + "-" + cfg.RecallGOARCH
+	if cfg.RecallStages != "" {
+		stage := filepath.Join(cfg.RecallStages, name)
+		binary, err := preparedRecallStageIdentity(stage, server, cfg.BaseCommit, content)
+		if err != nil {
+			return "", "", fmt.Errorf("-recall-stages %s holds no finished recall check %s: %w", cfg.RecallStages, stage, err)
+		}
+		return stage, binary, nil
+	}
 	parent := c.path("recall-stages")
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", "", err
@@ -160,7 +178,7 @@ func (c *campaign) preparedRecallStage(ctx context.Context, server string, v *ca
 	if err != nil {
 		return "", "", err
 	}
-	stage := filepath.Join(parent, server+"-"+v.Hash+"-"+cfg.RecallGOARCH)
+	stage := filepath.Join(parent, name)
 	unlock, err := acquireRecallBuildLock(ctx, cfg.RecallBuildLock)
 	if err != nil {
 		return "", "", err

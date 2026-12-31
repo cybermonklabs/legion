@@ -40,7 +40,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "MIX-WEEK-*.md", "mix-top-up-*", "phase-mix", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
 	{"readings that a failed run's diagnosis does not need", []string{judgeProcessesFile, pgSizeFileName, probeFile, copyVectorsBeforeFile, copyVectorsAfterFile}},
 	{"what a judge wrote, from files that go to the log", []string{cloudsqlCPUFileName, cloudsqlIOFileName, connectionMemoryFile, reportFile, reportMarkdownFile, "route-cost.json", searchTimesFile}},
-	{"a mark that the run's parts leave each other", []string{"answer", "asked", "fix-room", "warmup-done", "window-end", "yield"}},
+	{"a mark that the run's parts leave each other", []string{"warmup-done", "window-end"}},
 	{"a record that no shape writes", []string{"containers-*.tsv", "copy-meta.json", "derive.json", "envoy-dispatch.json", "last-reset.json", "reset.json"}},
 	{"a file half written", []string{"*.new", "*.tmp"}},
 }
