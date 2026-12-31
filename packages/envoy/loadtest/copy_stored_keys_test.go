@@ -20,7 +20,7 @@ import (
 // writeSessionKeysSource writes the source of the resume tests, and has one of its sessions upload a file
 // and send one event. That event is the one that titled the session, and it holds the error of a delivery.
 // So the server's fill names the session in each kind of column that can name one: owner, writer_actor and
-// error_author.
+// error_author. The other session's one event names its project, and the fill places that session there.
 func writeSessionKeysSource(t *testing.T, database *store.Store) {
 	t.Helper()
 	writeResumeCopySource(t, database)
@@ -37,6 +37,10 @@ func writeSessionKeysSource(t *testing.T, database *store.Store) {
 			select 900001, 'message.delivery', jsonb_build_object('kind', 'session', 'id', t.session_id, 'origin', jsonb_build_object('session_title', t.title)),
 				jsonb_build_object('message_id', d.message_id, 'attempt', d.attempt, 'state', d.state, 'error', d.error), false, t.titled_at
 			from session_titles t join message_deliveries d on d.session_id = t.session_id where d.attempt = 9`,
+		`insert into events (seq, type, actor, payload, notify, created_at)
+			select 900002, 'message.delivery', jsonb_build_object('kind', 'session', 'id', t.session_id, 'project', 'RES', 'origin', jsonb_build_object('session_title', t.title)),
+				jsonb_build_object('message_id', d.message_id, 'attempt', 8, 'state', 'sent'), false, t.titled_at
+			from session_titles t, message_deliveries d where t.session_id = 'resume-session-2' and d.attempt = 9`,
 	} {
 		if tag, err := database.Pool.Exec(t.Context(), statement); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("%s: %d rows, %v", statement, tag.RowsAffected(), err)
@@ -163,6 +167,9 @@ func TestEachReplicaHoldsTheKeysThatTheServerWouldStore(t *testing.T) {
 			t.Errorf("no row of the source names a session in %s of a table whose keys the multiply carries, so the test reads nothing there", column)
 		}
 	}
+	if keysText(t, database, `select count(*)::text from session_owners where project_key is not null and session_id !~ '-r[12]$'`) == "0" {
+		t.Error("no session of the source belongs to a project, so the test cannot see a row that a replica got before its session")
+	}
 	if t.Failed() {
 		return
 	}
@@ -189,10 +196,14 @@ func TestEachReplicaHoldsTheKeysThatTheServerWouldStore(t *testing.T) {
 		if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
 			t.Fatal(err)
 		}
-		if err := emptyStoredKeys(ctx, database.Pool, colTypes, nil); err != nil {
-			t.Fatal(err)
-		}
 		keysExec(t, database, `delete from agent_sessions`, `delete from key_fills`)
+		// emptyStoredKeys leaves out the tables that the scrub truncates, and the multiply has written rows
+		// with keys to some of them since.
+		for table, columns := range colTypes {
+			if err := emptyKeysOf(ctx, database.Pool, table, columns); err != nil {
+				t.Fatalf("empty the stored keys of %s: %v", table, err)
+			}
+		}
 		if left, err := copyFilledColumns(ctx, database.Pool, nil); err != nil || len(left) > 0 {
 			t.Fatalf("the copy still holds keys in %v (%v), want none before the fill", left, err)
 		}
