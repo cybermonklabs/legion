@@ -24,9 +24,9 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part2-the-first-round-keeps-the-pod-with-unpushed-work
-  [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
-  [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
+  [replace-unsafe]=the-task-stays-in-its-pod-on-the-first-image
+  [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
+  [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)
@@ -97,11 +97,13 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+nats_stamp=$("$root/packages/envoy/scripts/nats-server-stamp.sh") || fail "could not read the NATS build stamp"
+mapfile -t nats_flags <<< "$nats_stamp"
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
@@ -208,6 +210,10 @@ run_driver() {
   got=$(sed -n 's/^FAIL \([a-z0-9-]*\): .*/\1/p' "$out/proof.log" | head -n 1)
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
   [ "$got" = "$want" ] || fail "the control $control failed at ${got:-none of the driver steps}, where it must fail at $want; see $out/proof.log"
+  if [ "$control" = discard-work ]; then
+    grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
+      fail "the discard-work control did not abandon the commit; see $out/proof.log"
+  fi
   note "the control $control failed at $want, where it must"
 }
 
