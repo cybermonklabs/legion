@@ -16,12 +16,12 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // The CI intake writes one envoy.durable_ack line for each answer it sends dispatch-ci, once the
@@ -238,7 +238,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{clientLogs: true})
 		r.tuning.fetchWait = time.Second
 		var answered atomic.Bool
-		pulls, err := r.admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ciRigDurable, func(pull *natsgo.Msg) {
+		pulls, err := r.admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+testnatsstream.NotificationsStream+"."+ciRigDurable, func(pull *natsgo.Msg) {
 			if answered.CompareAndSwap(false, true) {
 				if err := r.admin.Publish(pull.Reply, []byte("a message with no metadata")); err != nil {
 					t.Errorf("answer the intake's pull: %v", err)
@@ -281,7 +281,7 @@ const ciOutsideKind = "deployment"
 func (r *ciRig) makeWiderDurable() {
 	r.t.Helper()
 	filters := append(slices.Clone(ciDurableFilters), contracts.GithubTopicPrefix+"*.*."+contracts.GithubCIKind+"."+ciOutsideKind+".>")
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: 2 * time.Minute, MaxAckPending: 1000,
 		MaxDeliver: -1, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubjects: filters,
 	}); err != nil {

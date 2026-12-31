@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
@@ -153,8 +153,8 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	line := func(seconds int) keptLine {
 		return keptLine{fields: map[string]any{"time": at(seconds).Format(time.RFC3339Nano)}}
 	}
-	lookup := infoRequest{name: infoName{bus.Stream, "delivery-events"}, index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
-	read := infoRequest{name: infoName{bus.Stream, "delivery-events"}, index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
+	lookup := infoRequest{name: infoName{testnatsstream.NotificationsStream, "delivery-events"}, index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
+	read := infoRequest{name: infoName{testnatsstream.NotificationsStream, "delivery-events"}, index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
 	for _, row := range []struct {
 		name  string
 		lines []keptLine
@@ -183,7 +183,7 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	clickHouse := infoName{bus.Stream, bus.ClickHouseDurable}
+	clickHouse := infoName{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable}
 	answered := infoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second), required: true}
 	late := infoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second)}
 	read, unknown := notFoundLine(t, clickHouseReadCaller, consumerNotFound, 5), notFoundLine(t, "Client.OtherRead", consumerNotFound, 5)

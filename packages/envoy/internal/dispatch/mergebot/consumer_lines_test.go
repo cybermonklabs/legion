@@ -12,14 +12,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // The runner consumer writes one line for each answer it sends its durable: the acknowledgement of
@@ -83,7 +84,7 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	}
 	var got []string
 	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.durable_ack" && entry["durable"] == bus.DispatchMergeBotRunnerDurable {
+		if entry["event"] == "envoy.durable_ack" && entry["durable"] == envoybustest.DispatchMergeBotRunnerDurable {
 			got = append(got, fmt.Sprintf("%v %v %v %v", entry["stream_seq"], entry["subject_family"], entry["outcome"], entry["delivery_count"]))
 		}
 	}
@@ -95,7 +96,7 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	for line := range strings.Lines(string(lines.Bytes())) {
 		in.Entries = append(in.Entries, linequery.Entry{Line: line})
 	}
-	acked := []string{fmt.Sprintf(`{"durable":%q,"subject_family":%q,"acks":1}`, bus.DispatchMergeBotRunnerDurable, started)}
+	acked := []string{fmt.Sprintf(`{"durable":%q,"subject_family":%q,"acks":1}`, envoybustest.DispatchMergeBotRunnerDurable, started)}
 	if rows := linequery.Run(t, "durable_acks.sql", in); !slices.Equal(rows, acked) {
 		t.Errorf("durable_acks.sql over the runner consumer's own lines answers %q, want the event that applied alone: %q", rows, acked)
 	}
@@ -110,7 +111,7 @@ func TestTheRunnerConsumerWritesTheLineOfItsBindsConsumerRead(t *testing.T) {
 	}
 	const misdirected = "envoy.test.runner_bind.read"
 	testnats.RespondOn(t, r.conn, misdirected, testnats.ConsumerReadUnavailable)
-	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchMergeBotRunnerDurable)
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchMergeBotRunnerDurable)
 	conn := testnats.Connect(t, relay.URL())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

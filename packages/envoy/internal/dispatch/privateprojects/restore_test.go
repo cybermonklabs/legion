@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -953,9 +951,9 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 			value, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
 			require.NoError(t, err)
 			newest, systemEvents := r.newestRow(t, "ONE"), r.dispatchEvents(t, "ONE")
-			unread := bustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
-			unread.FailWhere(func(read bustest.StoredRead) bool {
-				if read.Kind != bustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
+			unread := envoybustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
+			unread.FailWhere(func(read envoybustest.StoredRead) bool {
+				if read.Kind != envoybustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
 					return false
 				}
 				current, err := r.admin.GetLastMsg(stream, read.Subject)
@@ -993,11 +991,11 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 				require.Equal(t, before.State.LastSeq, pass.sequence, "pass %d wrote project metadata or the completion marker", i+1)
 				require.Equal(t, failed, pass.state, "pass %d did not report the unread listing", i+1)
 			}
-			require.Contains(t, r.logs.String(), bus.ErrUnreadableSubject.Error())
+			require.Contains(t, r.logs.String(), envoybustest.ErrUnreadableSubject.Error())
 			require.Contains(t, r.logs.String(), key)
 			result, err := writer.sync(t.Context())
-			require.ErrorIs(t, err, bus.ErrUnreadableSubject)
-			var named *bus.UnreadKeysError
+			require.ErrorIs(t, err, envoybustest.ErrUnreadableSubject)
+			var named *envoybustest.UnreadKeysError
 			require.ErrorAs(t, err, &named)
 			require.Equal(t, []string{key}, named.Keys)
 			require.False(t, result.Compared)
