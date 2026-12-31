@@ -1,0 +1,176 @@
+//go:build testhooks
+
+package delivery_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+const (
+	vaultRankedPull   = 907101
+	hubRankedPull     = 907102
+	vaultUnrankedPull = 907103
+)
+
+func outsiderPullHead(number int) string { return fmt.Sprintf("head-%d", number) }
+
+func outsiderRank(key, project string) mergewindow.DeliveryRank {
+	priority := 1
+	own := deliveryrank.Base{Issue: key, Project: project, Board: "a0", CreatedAt: shadowDay}
+	return mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: key, Project: project, Priority: &priority, BoardRank: "a0",
+		Ranked: deliveryrank.Ranked{Own: own, Effective: own}}
+}
+
+func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string)) {
+	t.Helper()
+	members := []mergebot.Member{
+		{Number: vaultRankedPull, Head: outsiderPullHead(vaultRankedPull), Rank: outsiderRank("VAULT-1", "VAULT")},
+		{Number: hubRankedPull, Head: outsiderPullHead(hubRankedPull), Rank: outsiderRank("HUB-1", "HUB")},
+	}
+	queued := func(at time.Time, sha string, numbers ...int) mergebot.QueueRead {
+		read := shadowQueueRead(at, sha, numbers...)
+		for i, number := range numbers {
+			read.Groups[0].Entries[i].Head = outsiderPullHead(number)
+		}
+		return read
+	}
+	ended := func(number int, kind string, at time.Time, run int64, test string) mergebot.Outcome {
+		outcome := shadowOutcome(number, kind, at, run, test)
+		outcome.Head = outsiderPullHead(number)
+		return outcome
+	}
+	records := &shadowRecords{
+		groups: []mergebot.Group{{
+			Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base1", Size: 4, Mode: mergebot.ModePrint, Members: members,
+			LeftOut: []mergebot.LeftOut{
+				{Number: vaultUnrankedPull, Head: outsiderPullHead(vaultUnrankedPull), Reason: mergebot.LeftOutCheckNotPassed, Check: "the wombat check of VAULT-1"},
+			},
+		}},
+		reads: []mergebot.QueueRead{
+			queued(shadowAt(0, 59), "g1", vaultRankedPull, hubRankedPull),
+			queued(shadowAt(2, 59), "g2", vaultUnrankedPull),
+		},
+		outcomes: []mergebot.Outcome{
+			ended(vaultRankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(1, 30), 101, "//vault:narwhal_test"),
+			ended(hubRankedPull, mergebot.OutcomeLeftOther, shadowAt(1, 30), 101, ""),
+			ended(vaultUnrankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(3, 30), 102, "//vault:wombat_test"),
+		},
+		causes: []mergebot.RunCause{
+			{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 30), Verdict: "leaves", Named: []int{vaultRankedPull}, Tests: []string{"//vault:narwhal_test"}},
+			{Repo: shadowRepo, Run: 102, Attempt: 1, GroupSHA: "g2", At: shadowAt(3, 30), Verdict: "leaves", Named: []int{vaultUnrankedPull}, Tests: []string{"//vault:wombat_test"}},
+		},
+		bases: map[string]string{"g1": "base1", "g2": "base2"},
+	}
+	handler, database := shadowServer(t, records, []shadowRun{
+		{id: 101, sha: "g1", branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-base1", hubRankedPull), created: shadowAt(1, 0), conclusion: "failure"},
+		{id: 102, sha: "g2", branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-base2", vaultUnrankedPull), created: shadowAt(3, 0), conclusion: "failure"},
+	}, nil)
+	apitest.SeedPeople(t, database, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
+	for _, pull := range []struct {
+		number         int
+		project, title string
+	}{{vaultRankedPull, "VAULT", "Quokka ledger"}, {hubRankedPull, "HUB", "Plum harvest"}, {vaultUnrankedPull, "VAULT", "Axolotl outage"}} {
+		issue := apitest.CreatedIssue(t, "file "+pull.title, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": pull.project, "title": pull.title, "force": true}, "alice")).Key
+		apitest.WriteHeadOnBase(t, database, shadowRepo, pull.number, outsiderPullHead(pull.number), "open", issue, "main")
+		apitest.SeedExec(t, database, "the pull request's title", `update pull_request_heads set title = $1 where number = $2`, "feat: "+pull.title, pull.number)
+	}
+
+	staging := stagingDayRow(t, database, shadowRepo, shadowAt(4, 0), members)
+	apitest.SeedExec(t, database, "the departures", `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test) values
+		($1, $2, 907101, 'head-907101', 'VAULT-1', 'own_failure', 41, '//vault:narwhal_test'),
+		($1, $2, 907102, 'head-907102', 'HUB-1', 'own_failure', 41, '//hub:plum_test'),
+		($1, $2, 907103, 'head-907103', '', 'own_failure', 41, '//vault:wombat_test')`, shadowRepo, staging)
+	apitest.SeedExec(t, database, "the comments that told them", `insert into merge_bot_tells (repo, staging, number, head, comment_id) values
+		($1, $2, 907101, 'head-907101', 'comment-one'), ($1, $2, 907102, 'head-907102', 'comment-two')`, shadowRepo, staging)
+	apitest.SeedExec(t, database, "the merge journal", `insert into merge_bot_merges (repo, staging, action, main_before, intended_at, refused_kind, refused_reason, refused_at, stack_request, layers) values
+		($1, $2, 'success_posted', 'main-1', $3, '', '', null, 'request-1',
+			'[{"number":907101,"head":"head-907101","commit":""},{"number":907102,"head":"head-907102","commit":""}]'),
+		($1, $2, 'failure_posted', 'main-1', $3::timestamptz + interval '1 hour', 'github_refused', 'Pull request #907103 is not mergeable', $3, '',
+			'[{"number":907103,"head":"head-907103","commit":""}]')`, shadowRepo, staging, shadowAt(5, 0))
+	apitest.SeedExec(t, database, "the tested trees' checks", `insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, verdict, state, intended_at) values
+		($1, $2, 'merge_group', 'g1', 'refs/heads/gh-readonly-queue/main/pr-907102-base1', 'base1',
+			'[{"number":907101,"head":"head-907101","position":1},{"number":907102,"head":"head-907102","position":2}]', 'runs_ci', 'ci_running', $4),
+		($1, $3, 'merge_group', 'g2', 'refs/heads/gh-readonly-queue/main/pr-907103-base2', 'base2',
+			'[{"number":907103,"head":"head-907103","position":1}]', 'runs_ci', 'ci_running', $4::timestamptz + interval '1 hour')`,
+		shadowRepo, uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), shadowAt(6, 0))
+
+	return handler, func(visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, database, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
+	}
+}
+
+// TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages: a batch holds a pull request of
+// VAULT's and one of HUB's, and leaves out a second one of VAULT's whose rank the pass had not read; the
+// staging, the journal, the tested trees and the shadow report hold them too. Once VAULT is private,
+// bob, whom its list does not name, finds on none of the five pages VAULT's key, a title, or the test or
+// check that one of its pull requests failed, and still finds HUB's. Alice, whom the list names, is
+// answered the bytes of before, and so is bob while VAULT is public.
+func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
+	t.Parallel()
+	handler, makeVault := mergeBotOutsiderHandler(t)
+	routes := []string{"groups", "staging", "journal", "tree-checks", "shadow"}
+	markers := []string{"VAULT", "vault", "Quokka", "Axolotl", "narwhal", "wombat"}
+	read := func(login string) map[string]string {
+		t.Helper()
+		answers := map[string]string{}
+		for _, route := range routes {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s = %d %s, want 200", route, login, response.Code, response.Body)
+			}
+			answers[route] = response.Body.String()
+		}
+		return answers
+	}
+	requireSame := func(what string, got, want map[string]string) {
+		t.Helper()
+		for _, route := range routes {
+			if got[route] != want[route] {
+				t.Errorf("%s: %s is\n%s\nwant\n%s", what, route, got[route], want[route])
+			}
+		}
+	}
+
+	before := read("alice")
+	for route, words := range map[string][]string{
+		"groups":  {"VAULT-1", "the wombat check"},
+		"staging": {"dispatch://VAULT-1/comment/comment-one", "//vault:narwhal_test", "//vault:wombat_test"},
+		"shadow":  {"VAULT-1", "the wombat check", "//vault:narwhal_test", "//vault:wombat_test"},
+		"journal": {outsiderPullHead(vaultRankedPull)}, "tree-checks": {outsiderPullHead(vaultRankedPull)},
+	} {
+		for _, word := range words {
+			if !strings.Contains(before[route], word) {
+				t.Fatalf("%s lacks %q before VAULT is private: %s", route, word, before[route])
+			}
+		}
+	}
+	requireSame("bob before VAULT is private", read("bob"), before)
+
+	makeVault("private")
+	requireSame("alice once VAULT is private", read("alice"), before)
+	for route, body := range read("bob") {
+		if fields := apitest.LeakedFields(body, markers, apitest.SightCall{}); len(fields) > 0 {
+			t.Errorf("%s shows bob %q of VAULT's in %s", route, apitest.HeldMarkers(markers, apitest.SightCall{}, body), strings.Join(fields, ", "))
+		}
+		if !strings.Contains(body, outsiderPullHead(hubRankedPull)) {
+			t.Errorf("%s no longer shows bob HUB's pull request: %s", route, body)
+		}
+	}
+
+	makeVault("public")
+	requireSame("bob once VAULT is public again", read("bob"), before)
+}

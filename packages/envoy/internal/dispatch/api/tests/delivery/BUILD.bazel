@@ -78,6 +78,7 @@ go_test(
         "merge_bot_journal_test.go",
         "merge_bot_journal_writes_test.go",
         "merge_bot_named_answers_test.go",
+        "merge_bot_outsider_test.go",
         "merge_bot_rank_test.go",
         "merge_bot_shadow_checks_test.go",
         "merge_bot_shadow_diagnostics_test.go",
