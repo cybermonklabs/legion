@@ -20,11 +20,12 @@ This package has no `AGENTS.md`.
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
   "Role mail" below says how it is divided.
-  Nothing runs it yet: session mail's host side uses only the types of its `host.ts` and `clock.ts`.
+  Nothing runs it yet: session mail's host side uses only its types.
   So `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
   "Session mail host" below has the rules that a plugin keeps.
+  `src/host/session-mail.ts` holds the types between the two: the library's own, and the fields that the host reads and the library does not give yet.
   It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies what differs between the programs (`SessionMailHarness`): it shows a line, takes one back, runs a command, and speaks to Dispatch.
   Which messages the program carries out for Dispatch is one rule for every plugin (`isPersonsTurn` in `src/delivery.ts`): a person's direct message, and each side question, whoever asked it.
   A Stop takes back only those that a person wrote, so a side question of another session keeps its place and gets its answer.
@@ -60,7 +61,7 @@ This package has no `AGENTS.md`.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
   A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
   A refusal that answers no change of this session, as of a topic that only Envoy's old path had, is told once for each move to this path; each removal is told.
-  A topic that one save names both in its list and as taken off stays followed, without a line, and a change of it stays open, since a library may join several lists behind one save.
+  A topic that the service takes off leaves the list of the same save too, and its line shows.
   Nothing opens it yet, so the package does not export it.
 
 - The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
@@ -231,7 +232,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
-  The number of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
+  The place of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
+  Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).
   Nothing here compares it: only the library can judge by it whether the list still counts.
   `projectRecord` is the library's own record of its projects: it is kept whole too, and nothing here acts on it.
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
@@ -250,7 +252,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A handled message shows that the session read its mailbox up to there, and not that its list still stood, since a direct message arrives without the list.
   So `missingSince` never goes past `listConfirmedAt`, and it takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
   Neither holds while the session has handled nothing and the time of its first opening is known: `missingSince` then gives that time as it is, or the time of the oldest open message where that is earlier.
-  The library has no `status()` with its own times yet: once it has, the host must also give `missingSince` those times while the program runs, for this session alone, since they say nothing about the mailbox of a session that it replaced.
+  While the program runs, `mailTimes` gives `missingSince` the library's own times too, for this session alone, since they say nothing about the mailbox of a session that it replaced.
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
   Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
   `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.
@@ -258,9 +260,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
 
-- On the native path only the library's word (`wholeList: "over"`) ends `wholeListAsked`, and a saved gap does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
+- On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
+  A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
   Only a `save` with `listWasAsked` sets it, and `wholeList` saves the topics as changes alone.
   The library asks for the whole list in a running program too, after a list with a lower number, and nothing would end a mark that was set there.
+
+- A loss that comes with a list is told in the write of that list, once for each list by its number and `write`, also where a page told it before.
+  A page's gap is new only by its `gap_id`, and one that a list has told is answered `handled-before`.
 
 - On the native path the host marks a waiting follow with `wasFollowed` if an answer had already taken an earlier follow of its topic.
   Without a saved list that counts, the library cannot tell such a topic from one that the agent has just asked for, and only the first can have missed messages while Envoy's list was without it.
@@ -279,12 +285,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Besides a new follow that waits, only an end keeps it silent that the agent made itself and that has no answer yet.
   If the program stops before Envoy has confirmed that the removal was told, the agent can read its line twice: a start cannot tell that removal from a new one, and to be silent would hide the new one.
 
-- A `save` that takes topics from the session and brings no list takes them out of the saved list too, in the record that holds the agent's line.
+- A `save` that takes topics from the session takes them out of the saved list too, also out of the one that it brings, in the record that holds the agent's line.
   Those are the topics in `takenOff` with a reason of the service, and with `followsGone` all of them.
   A start compares Envoy's list with the saved one, so only then can it tell that another program followed such a topic again.
   Where Envoy has lost its list, a start sends the saved one in its place, and that would bring back mail of a topic that the agent takes for closed.
   The list keeps its `at`, since Envoy judges it by its number and never by its topics, and without the number it could not tell that a list was lost.
-  A list that a `save` brings is saved as it comes: only the library knows whether it is older than the removal.
+  The library's own copy of the list follows the same rule (`afterSave` in `src/native/session-news.ts`).
 
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
   So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
@@ -971,6 +977,7 @@ The search here goes broad over both halves together: two events from 51 starts,
 A longer order that no start stands for and no walk met has not been played.
 `bun test/native/session-orders/run-controls.ts` plants one fault at a time in a copy of the library and shows by which order the search finds it.
 `native-session-steady.test.ts` gives one kind of answer, or two in turn, for ten minutes and looks whether a call goes on without its pause; `test/native/session-steady-wide.ts` does so for each pair of answers.
+
 ## Session mail host
 
 A plugin that opens `openSessionMailHost` keeps these rules, which the types do not show.
@@ -1003,7 +1010,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - `wasRead` is true on Claude Code only for a row that a request carried.
 
-- `mailTimes` gives times at which a call went out, so that none is too late.
+- `mailTimes` gives the times of the library's `status()`: those at which a call went out, so that none is too late.
 
 - `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
 

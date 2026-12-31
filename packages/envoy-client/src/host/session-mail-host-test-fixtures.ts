@@ -4,15 +4,9 @@ import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { bearerCredential } from "../bearer";
 import { type DeliveryReplyArgs, type DispatchDelivery, postDeliveryReply } from "../delivery";
 import { DispatchServiceError } from "../dispatch-http";
-import type {
-  HostWord,
-  RoleGiven,
-  RoleName,
-  SessionGiven,
-  SessionItem,
-  SessionNews,
-} from "../native/host";
-import type { HandledIdentity } from "./identity";
+import type { HostWord, RoleGiven, RoleName } from "../native/host";
+import type { SessionGap } from "../native/session-news";
+import { digestOfWords, type HandledIdentity } from "./identity";
 import { createStoreHold } from "./record-delivery";
 import type {
   Binding,
@@ -24,6 +18,7 @@ import type {
   Unavailable,
 } from "./records";
 import { BINDING, deterministicStore, found, T0 } from "./records-test-fixtures";
+import type { SessionGiven, SessionItem, SessionNews } from "./session-mail";
 import {
   type Acceptance,
   type HostMessage,
@@ -43,9 +38,11 @@ export const PROTO = "__proto__";
 export const AT = {
   logId: "log-a",
   listSeq: 9_007_199_254_740_993n,
-  cameBy: 0,
+  write: "write-a",
+  cameBy: 9_007_199_254_740_995n,
   aLaterField: "kept",
 };
+export const SAVED_AT = { ...AT, listSeq: String(AT.listSeq), cameBy: String(AT.cameBy) };
 export const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 
 const attemptOf = ({ id, attempt }: DispatchDelivery): string => `${id}:${attempt}`;
@@ -59,9 +56,18 @@ function itemOf(id: string, envelope: object, { mail, ...item }: Item): MessageI
   return {
     kind: "message",
     mail: {
+      session: SESSION,
+      seq: 1n,
+      before: 0n,
+      log_id: AT.logId,
+      log_seq: 1n,
+      list_seq: AT.listSeq,
       message_id: id,
+      kind: "message",
       first_at: T0 + 1_000,
       publication_digest: `digest-${id}`,
+      publisher: "publisher-a",
+      mention_dedupe_keys: new Map(),
       origin_subject: `notifications.agent.${SESSION}`,
       origin_project: "project-a",
       body: JSON.stringify(envelope),
@@ -175,12 +181,16 @@ export function personsMessage(
   return itemOf(id, envelope, { ...item, mail: { origin_subject: topic, ...item.mail } });
 }
 
-type Gap = Extract<SessionItem, { readonly kind: "gap" }>["gap"];
+export function loss(fields: Partial<SessionGap> = {}): SessionGap {
+  const said = { kind: "lost", session: SESSION, mailbox_id: "mailbox-a", since: T0, ...fields };
+  return { gap_id: digestOfWords(Object.values(said).join("/")).slice(0, 32), ...said };
+}
 
-export function gap(fields: Partial<Gap> = {}): SessionItem {
+export function gap({ followsSlept, ...fields }: Partial<SessionGap> = {}): SessionItem {
   return {
     kind: "gap",
-    gap: { kind: "lost", session: SESSION, mailbox_id: "mailbox-a", since: T0, ...fields },
+    gap: loss(fields),
+    ...(followsSlept === undefined ? {} : { followsSlept }),
   };
 }
 
@@ -281,7 +291,7 @@ export class World {
   mayHaveSeen: boolean | Promise<boolean> = false;
   takesBack: "as it is" | "not-known" = "as it is";
   takingBack: Promise<void> | undefined;
-  mailTimes: MailTimes = {};
+  mailTimes: Partial<MailTimes> = {};
   readonly slow = new Map<string, Promise<void>>();
   noAnswer: string | undefined;
   holdWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined = () => undefined;
@@ -420,7 +430,7 @@ export class Process {
         },
       }),
       storeSilentMs,
-      mailTimes: () => this.#world.mailTimes,
+      mailTimes: () => ({ nothingMissingAt: new Map(), ...this.#world.mailTimes }),
       clock: timeline,
       log: (line) => logged.push(line),
       newId,

@@ -1,17 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { gapIdOf } from "../../test/native/hex-id";
+import {
+  ack,
+  beat,
+  currentReceipt,
+  known,
+  page,
+  STORED,
+  list as standing,
+  withOptions,
+} from "../../test/native/session-bench";
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
-import type {
-  RoleNotice,
-  SessionItem,
-  SessionMailNotice,
-  SessionNews,
-  TopicChange,
-} from "../native/host";
+import type { RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
+import type { TopicChange } from "../native/session-news";
+import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
@@ -24,10 +31,12 @@ import {
 } from "./records-native";
 import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
+import type { SessionItem, SessionNews } from "./session-mail";
 import {
   AT,
   gap,
   list,
+  loss,
   MINUTE,
   message,
   type NewRecord,
@@ -39,6 +48,7 @@ import {
   personsMessage,
   ReplyRoute,
   roleCopy,
+  SAVED_AT,
   SESSION,
   World,
 } from "./session-mail-host-test-fixtures";
@@ -66,6 +76,8 @@ const ONE = "2026-12-27T13:00:00Z";
 const ROLE = { role: "deployer", project: "project-a" };
 const OWN_TOPIC = `notifications.agent.${SESSION}`;
 const OTHER_POST = "6b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
+const LATER_GAP = "f".repeat(32);
+const IN_ANOTHER_LOG = { logId: "log-b", listSeq: 3n, write: "write-b" };
 
 const follows = (...topics: readonly string[]) => ({
   kind: "follow-change" as const,
@@ -119,6 +131,14 @@ const DURABLE: readonly Row[] = [
     gives: gap({ followsSlept: true }),
     reads: [
       `Messages of these topics since ${NOON} may be missing: alerts, deploys. ${LATE_ONES} This session follows them again from now on. Messages to a session that this one replaced may no longer come here.`,
+    ],
+  },
+  {
+    what: "topics that slept, from the answer to a list",
+    seeds: [follows("deploys", "alerts"), native({ wholeList: "asked" })],
+    saves: { list: list("alerts", "deploys"), gap: loss({ followsSlept: true }) },
+    reads: [
+      `Messages of these topics since ${NOON} may be missing: alerts, deploys. ${LATE_ONES} This session follows them again from now on.`,
     ],
   },
   {
@@ -247,7 +267,7 @@ const DURABLE: readonly Row[] = [
             list: {
               topics: ["alerts", "c.d", "deploys"],
               leavesOut: [],
-              at: { ...AT, listSeq: String(AT.listSeq) },
+              at: SAVED_AT,
             },
             wholeList: "asked",
             changes: [{ id: "back-1", topic: "deploys", kind: "follow" }],
@@ -256,7 +276,7 @@ const DURABLE: readonly Row[] = [
       },
     ],
     saves: {
-      list: { ...list("alerts", "reviews"), at: { logId: "log-b", listSeq: 3n } },
+      list: { ...list("alerts", "reviews"), at: IN_ANOTHER_LOG },
       takenOff: [{ topic: "c.d", reason: "changed_elsewhere" }],
       takenOn: [
         { topic: "reviews", reason: "changed_elsewhere" },
@@ -357,9 +377,9 @@ const DURABLE: readonly Row[] = [
   },
   {
     what: "a word that this program does not know",
-    gives: gap({ kind: "a_later_kind", last_lost: 5n }),
+    gives: gap({ gap_id: LATER_GAP, kind: "a_later_kind", last_lost: 5n }),
     reads: [
-      `Envoy says something that this program does not know: {"kind":"a_later_kind","session":"${SESSION}","mailbox_id":"mailbox-a","since":${T0},"last_lost":"5"}`,
+      `Envoy says something that this program does not know: {"gap_id":"${LATER_GAP}","kind":"a_later_kind","session":"${SESSION}","mailbox_id":"mailbox-a","since":${T0},"last_lost":"5"}`,
     ],
   },
 ];
@@ -1606,9 +1626,15 @@ describe("the order before the agent", () => {
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
     const process = await world.start();
-    await process.handle(message("m-1", "one", { from: "old-a", handledElsewhere: "yes" }));
-    await process.handle(message("m-2", "two", { from: "old-a", handledElsewhere: "maybe" }));
-    await process.handle(personsMessage("m-3", "!deploy", { handledElsewhere: "maybe" }));
+    await process.handle(
+      message("m-1", "one", { from: "old-a", mail: { handled_elsewhere: "yes" } })
+    );
+    await process.handle(
+      message("m-2", "two", { from: "old-a", mail: { handled_elsewhere: "maybe" } })
+    );
+    await process.handle(
+      personsMessage("m-3", "!deploy", { mail: { handled_elsewhere: "maybe" } })
+    );
     expect(world.read).toEqual([
       `${HANDLED_ELSEWHERE}\n(card) one`,
       `${MAY_BE_A_REPEAT}\ntwo`,
@@ -1992,7 +2018,7 @@ describe("a person's message", () => {
 
   test("a command that is a card has its answer after a restart too, and shows once", async () => {
     const world = new World();
-    const card = personsMessage("m-1", "!deploy", { handledElsewhere: "maybe" });
+    const card = personsMessage("m-1", "!deploy", { mail: { handled_elsewhere: "maybe" } });
     world.refusePost = () => AWAY;
     expect(await (await world.start()).handle(card)).toBe("handled");
     world.refusePost = () => undefined;
@@ -2005,7 +2031,8 @@ describe("a person's message", () => {
   });
 
   test("a command that is a card has one answer, at whichever write the program ends, and for all its copies", async () => {
-    const card = (id: string) => personsMessage(id, "!deploy", { handledElsewhere: "maybe" });
+    const card = (id: string) =>
+      personsMessage(id, "!deploy", { mail: { handled_elsewhere: "maybe" } });
     for (const at of [1, 2]) {
       for (const when of ["before", "after"] as const) {
         const world = new World();
@@ -2322,7 +2349,7 @@ describe("a person's message", () => {
     for (const isCommand of [false, true]) {
       const world = new World();
       const item = isCommand
-        ? personsMessage("m-1", "!deploy", { handledElsewhere: "maybe" })
+        ? personsMessage("m-1", "!deploy", { mail: { handled_elsewhere: "maybe" } })
         : personsMessage("m-1", "look");
       const killed = await world.start();
       world.kill = { at: world.writes + (isCommand ? 1 : 2), when: "before" };
@@ -2352,8 +2379,8 @@ describe("a person's message", () => {
 
   test.each([
     ["an earlier process may have shown", {}, {}],
-    ["another session may have handled", { handledElsewhere: "maybe" }, {}],
-    ["another session has handled", { handledElsewhere: "yes" }, {}],
+    ["another session may have handled", { mail: { handled_elsewhere: "maybe" } }, {}],
+    ["another session has handled", { mail: { handled_elsewhere: "yes" } }, {}],
     ["a replaced session had", { from: "old-a" }, { to: "old-a" }],
   ] as const)(
     "a Stop does not know of a message that %s, before the harness has it and after",
@@ -3644,8 +3671,7 @@ describe("what a start gives back", () => {
 
   test("a topic that Envoy's list had lost is told and stays an open change, also after a kill", async () => {
     const lowerInTheSameLog = { ...AT, listSeq: 3n };
-    const inAnotherLog = { logId: "log-b", listSeq: 3n };
-    for (const at of [lowerInTheSameLog, inAnotherLog]) {
+    for (const at of [lowerInTheSameLog, IN_ANOTHER_LOG]) {
       const world = new World();
       await (await world.start()).mail.host.save(news({ list: list("alerts", "deploys") }));
       const asked = await (await world.start()).mail.host.wholeList();
@@ -3800,13 +3826,13 @@ describe("what a start gives back", () => {
       }
     );
 
-    test("keeps the open change of a follow where the same save has the topic in its list", async () => {
+    test("ends the open follow of what was followed before, also where the same save has the topic in its list", async () => {
       const world = new World(follows("alerts", "deploys"));
       const { mail } = await world.start();
-      const open = await handedOn(mail, [follow]);
+      expect(marked(await handedOn(mail, [follow]))).toEqual(["deploys"]);
       await mail.host.save(removed({ list: list("alerts", "deploys") }));
-      expect((await world.start()).mail.options.changes).toEqual(open);
-      expect(world.read).toEqual([]);
+      expect((await world.start()).mail.options.changes).toEqual([]);
+      expect(world.read).toEqual([gone]);
     });
 
     test("is not in a whole list that is asked for while its notice is written", async () => {
@@ -4041,17 +4067,17 @@ describe("what a start gives back", () => {
       expect(await topicsOf(world)).toEqual(["alerts"]);
     });
 
-    test("stays followed without a line where the list of the same save has it", async () => {
+    test("is told and leaves the list of the same save too", async () => {
       const world = new World();
       const { mail } = await world.start();
       await mail.host.save(news({ list: list("alerts", "deploys") }));
       await mail.host.save(removed({ list: newer("alerts", "deploys") }));
       expect((await world.start()).mail.options.savedList).toEqual({
         at: NEWER,
-        topics: ["alerts", "deploys"],
+        topics: ["alerts"],
       });
-      expect(await topicsOf(world)).toEqual(["alerts", "deploys"]);
-      expect(world.read).toEqual([]);
+      expect(await topicsOf(world)).toEqual(["alerts"]);
+      expect(world.read).toEqual([gone]);
     });
 
     test("is told where only another program of the session followed it", async () => {
@@ -4099,7 +4125,7 @@ describe("what a start gives back", () => {
     test.each([
       ["a higher number", NEWER],
       ["a lower number", { ...AT, listSeq: 3n }],
-      ["another log", { logId: "log-b", listSeq: 3n }],
+      ["another log", IN_ANOTHER_LOG],
     ] as const)(
       "is followed again right after its line, where a list with %s says that another program took it on",
       async (_, at) => {
@@ -4392,8 +4418,9 @@ describe("what a start gives back", () => {
     "follows that are gone, %s, leave the saved list with its number and without topics",
     async (_, wished) => {
       const leavesOut = [{ topic: "deploys", what: ["private_projects"] }];
-      const at = { ...AT, listSeq: String(AT.listSeq) };
-      const world = new World(native({ list: { topics: ["alerts", "deploys"], leavesOut, at } }));
+      const world = new World(
+        native({ list: { topics: ["alerts", "deploys"], leavesOut, at: SAVED_AT } })
+      );
       const { mail } = await world.start();
       const made = await handedOn(
         mail,
@@ -4444,6 +4471,55 @@ describe("what a start gives back", () => {
     expect((await world.start()).mail.options.listWasAsked).toBe(false);
   });
 
+  test.each(["before", "after"] as const)(
+    "a list, the loss that it brings and the end of the mark stand together, where a kill comes right %s their write",
+    async (when) => {
+      const world = new World(follows("alerts"), native({ wholeList: "asked" }));
+      const { host } = (await world.start()).mail;
+      world.kill = { at: world.writes + 1, when };
+      const cut = endOf(
+        host.save(news({ list: list("alerts"), gap: loss({ followsSlept: true }) }))
+      );
+      await world.settle();
+      expect(await cut).toBe("AbortError");
+      const { options } = (await world.start()).mail;
+      const isSaved = when === "after";
+      expect(options.listWasAsked).toBe(!isSaved);
+      expect(options.savedList).toEqual(isSaved ? { at: AT, topics: ["alerts"] } : undefined);
+      expect(world.read).toHaveLength(isSaved ? 1 : 0);
+    }
+  );
+
+  test("a loss is told once with each list that brings it, and no more by a page", async () => {
+    const world = new World(follows("alerts"));
+    const process = await world.start();
+    const line = `Messages to this session since ${NOON} may be missing. ${LATE_ONES} ${LOOK_UP}`;
+    expect(await process.handle(gap())).toBe("handled");
+    expect(world.read).toEqual([line]);
+    for (const [at, lines] of [
+      [AT, 2],
+      [AT, 2],
+      [NEWER, 3],
+      [{ ...NEWER, write: "write-b" }, 4],
+    ] as const) {
+      await process.mail.host.save(news({ list: { ...list("alerts"), at }, gap: loss() }));
+      await world.settle();
+      expect(world.read).toEqual(Array.from({ length: lines }, () => line));
+    }
+  });
+
+  test("a page's loss that a list told does not show, and another in the same words does", async () => {
+    const world = new World(follows("alerts"));
+    await (await world.start()).mail.host.save(news({ list: list("alerts"), gap: loss() }));
+    const process = await world.start();
+    expect(world.read).toHaveLength(1);
+    expect(await process.handle(gap())).toBe("handled-before");
+    expect(world.read).toHaveLength(1);
+    expect(await process.handle(gap({ gap_id: "e".repeat(32) }))).toBe("handled");
+    expect(world.read).toHaveLength(2);
+    expect(new Set(world.read).size).toBe(1);
+  });
+
   test("two own gaps on two pages both name the topics, although the program stops between them", async () => {
     const world = new World(follows("alerts", "deploys"));
     const { host } = (await world.start()).mail;
@@ -4454,7 +4530,7 @@ describe("what a start gives back", () => {
       [6n, T0 + HOUR],
     ] as const) {
       const process = await world.start();
-      const followsSlept = process.mail.options.listWasAsked === true;
+      const followsSlept = process.mail.options.listWasAsked === true || undefined;
       expect(await process.handle(gap({ last_lost, since, followsSlept }))).toBe("handled");
     }
     expect(world.read).toEqual(
@@ -4554,5 +4630,84 @@ describe("what a start gives back", () => {
     expect(world.read).toEqual([
       "This session follows these topics too, from Envoy's old path: deploys.",
     ]);
+  });
+});
+
+describe("the library on this host", () => {
+  const storedAs = (list_seq: bigint) => ({
+    ...STORED,
+    list: { ...standing, list_seq, topics: ["alerts"], came_by: 7n },
+  });
+
+  async function open(world: World) {
+    const process = await world.start();
+    const rig = withOptions(process.mail.options);
+    rig.now = world.timeline.now();
+    rig.event({ kind: "up" }).run();
+    let done = 0;
+    const settles = async (): Promise<void> => {
+      for (const act of rig.acts.slice(done)) {
+        done += 1;
+        if (act.kind === "save") {
+          await process.mail.host.save(act.news);
+          rig.event({ kind: "saved", id: act.id }).run();
+        } else if (act.kind === "give" && act.item.kind === "gap") {
+          const word = await process.handle(act.item);
+          if (word === undefined) throw new Error("the host gave no word");
+          rig.event({ kind: "word", call: act.call, word }).run();
+        }
+      }
+      if (done < rig.acts.length) await settles();
+      await world.settle();
+    };
+    return { options: process.mail.options, rig, settles };
+  }
+
+  const kept = ({ rig }: Awaited<ReturnType<typeof open>>) => {
+    const saved = rig.state.follows.savedList;
+    return saved && { at: saved.at, topics: saved.topics };
+  };
+
+  test("a lost list, a loss and a removal leave the host with the list that the library holds", async () => {
+    const world = new World();
+    const lost = loss({ mailbox_id: "m1" });
+    const first = await open(world);
+    first.rig.answer("list", storedAs(1n));
+    await first.settles();
+
+    const recovering = await open(world);
+    expect(recovering.options.savedList).toEqual(kept(first));
+    recovering.rig.answer("list", { status: "no_list", last_write: null, came_by: 7n });
+    await recovering.settles();
+    recovering.rig.answer("list", { ...storedAs(11n), gap: lost });
+    await recovering.settles();
+    const slept = `Messages of these topics since ${NOON} may be missing: alerts. ${LATE_ONES} This session follows them again from now on.`;
+    expect(world.read).toEqual([slept]);
+
+    const next = await open(world);
+    expect(next.options.listWasAsked).toBe(false);
+    expect(next.options.savedList).toEqual(kept(recovering));
+    expect(next.options.savedList?.at.listSeq).toBe(11n);
+    next.rig.answer("list", storedAs(12n));
+    await next.settles();
+    ack(next.rig.answer("mail", page()));
+    beat(next.rig, { ...known(), list_seq: 12n, gaps: true });
+    next.rig.answer("mail", page([], 0n, { gaps: [lost] }));
+    await next.settles();
+    expect(currentReceipt(next.rig).gaps).toEqual([gapIdOf(lost)]);
+    expect(world.read).toEqual([slept]);
+
+    ack(next.rig);
+    const removal = { topic: "alerts", reason: "no_right" };
+    beat(next.rig, {
+      ...known(),
+      list_seq: 12n,
+      taken_off: new Map([[removal.reason, [removal.topic]]]),
+    });
+    await next.settles();
+    const last = await open(world);
+    expect(last.options.savedList).toEqual(kept(next));
+    expect(last.options.savedList?.topics).toEqual([]);
+    expect(world.read).toEqual([slept, refusedWords(removal)]);
   });
 });
