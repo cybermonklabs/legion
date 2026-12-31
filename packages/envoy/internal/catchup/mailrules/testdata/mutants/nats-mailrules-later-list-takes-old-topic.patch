@@ -1,0 +1,17 @@
+# nats-mailrules-later-list-takes-old-topic: a sign-in after the first list follows a topic of the old path that the agent can have ended since.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALaterListNamesTheOldTopicsAndTakesNone/missing
+# must fail: TestALaterWholeListTakesNoOldTopic
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -217,9 +217,7 @@
+ 			}
+ 		}
+ 	}
+-	if f.FirstAfterMove {
+-		requests = append(requests, old...)
+-	}
++	requests = append(requests, old...)
+ 	for _, topic := range requests {
+ 		verdict := verdictOn(verdicts, topic)
+ 		if verdict == nil {
