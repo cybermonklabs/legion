@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -59,6 +60,8 @@ var sweepStatements = []struct{ what, sql string }{
 	{"pane session registrations", sweepDelete("oauth_pane_sessions", "expires_at <= now()", "machine", "session")},
 	{"result grants", sweepDelete("result_grants", "expires_at <= now()", "id")},
 	{"approve grants", sweepDelete("approve_grants", "expires_at <= now()", "id")},
+	{"losses of access", sweepDelete("access_losses", "expires_at <= now()", "id")},
+	{"ended rights", sweepDelete("ended_rights", "expires_at <= now()", "number")},
 }
 
 // sweepDelete is the delete of one batch of a table's spent rows, oldest first, by the table's primary key.
@@ -198,10 +201,12 @@ type txState struct {
 	// fence is the issuer fence the transaction took, shared by every context that joins it, so
 	// its writes read the generation row once (fenceIssuer). It holds nothing before the first.
 	fence *issuerFence
+	// held are the counts that the transaction has locked (HoldAccess), shared as fence is.
+	held map[accesscount.Name]bool
 }
 
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}})
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}, held: map[accesscount.Name]bool{}})
 }
 
 func TxFrom(ctx context.Context) (pgx.Tx, bool) {
@@ -218,13 +223,13 @@ func (s *Store) db(ctx context.Context) Querier {
 
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
-		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
+		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence, held: state.held}), nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
 	}
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}}), nil
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}, held: map[accesscount.Name]bool{}}), nil
 }
 
 func (s *Store) Commit(ctx context.Context) error {
@@ -538,6 +543,9 @@ func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any,
 
 func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
 	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		if err := s.holdTokenAccess(ctx, request); err != nil {
+			return err
+		}
 		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
 			return s.insertAccessToken(ctx, signature, request, signer)
 		}
@@ -820,10 +828,28 @@ func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) 
 	return nil
 }
 
+// RevokeAccessToken ends the access tokens of a request and their connections at the hub (EndedRights).
 func (s *Store) RevokeAccessToken(ctx context.Context, requestID string) error {
+	ctx, err := s.BeginTX(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.Rollback(ctx)
+	if err := s.EndAccessTokens(ctx, requestID); err != nil {
+		return err
+	}
+	if err := writeEndedRight(ctx, s.db(ctx), "token", requestID, "token_revoked"); err != nil {
+		return err
+	}
+	return s.Commit(ctx)
+}
+
+// EndAccessTokens ends the access tokens of a request that never had a connection at the hub, so it leaves
+// no ended right.
+func (s *Store) EndAccessTokens(ctx context.Context, requestID string) error {
 	if _, err := s.db(ctx).Exec(ctx, `with plain as (update oauth_access_tokens set active = false where request_id = $1 and active)
 		update oauth_narrowed_access_tokens set active = false where request_id = $1 and active`, requestID); err != nil {
-		return fmt.Errorf("revoke access tokens: %w", err)
+		return fmt.Errorf("end access tokens: %w", err)
 	}
 	return nil
 }
@@ -909,7 +935,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, requestID string, signat
 			where signature = $1`, signature, refreshGrace.Seconds()); err != nil {
 			return fmt.Errorf("rotate refresh token: %w", err)
 		}
-		return s.RevokeAccessToken(ctx, requestID)
+		return s.EndAccessTokens(ctx, requestID)
 	})
 }
 
@@ -1019,21 +1045,27 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	tag, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID)
 	if err != nil {
 		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
+	}
+	if err := writeEndedCredential(ctx, tx, credentialID, "credential_revoked"); err != nil {
+		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
 }
 
-func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
+// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
+// reused when it comes again, and revokes the login.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
 		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
+		return fmt.Errorf("end the credential's access tokens: %w", err)
 	}
-	return nil
+	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")
 }
 
 const jtiRetentionMargin = time.Minute
