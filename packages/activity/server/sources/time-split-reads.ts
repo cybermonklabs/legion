@@ -50,6 +50,17 @@ function time(ms: number) {
   return `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
 }
 
+/** The earliest time a DateTime64 holds, 1900-01-01T00:00:00Z. */
+const earliestMs = -2_208_988_800_000;
+
+/**
+ * The admission read's thread count. Each thread holds the snapshot bodies of the granules it reads
+ * (see `timeSplitSql.admission`), so the read's peak memory follows its thread count; naming the
+ * count keeps that peak from following the store's own `max_threads`. The store's reader role lets
+ * a read change `max_threads`.
+ */
+export const admissionThreads = 4;
+
 const keptChars = 4000;
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
 const subscriptionAddress = /xd:\/\/envoy_(?:un)?subscribe\b/;
@@ -269,10 +280,13 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
    * `event` only through `KEY IN (that pass)`. The primary key turns that set into the granules
    * that hold those rows while the store's `use_index_for_in_with_subqueries_max_values` is 0 (its
    * default) or at least the set's size; every body in a selected granule is read, so memory grows
-   * with the store's granule size and the window's length. The predecessor and the check are
-   * bounded below by the last older snapshot's time, which lets a store that keeps time statistics
-   * per part skip the older parts. The key passes and the check still read narrow columns over the
-   * key range, a cost that grows with the project's history.
+   * with the store's granule size, the window's length and the read's thread count
+   * (`admissionThreads`). The predecessor and the check are bounded below by the last older
+   * snapshot's time, which lets a store that keeps time statistics per part skip the older parts.
+   * The `max(at)` scalar that finds that time has no lower bound: it reads the narrow `at` column
+   * of every older snapshot in the key range. So the key passes, that scalar and the check read
+   * narrow columns over the key range, a cost that grows with the project's history: they read no
+   * bodies, but no fewer rows.
    */
   admission(project: string, since: number, window: ExactWindow) {
     const view = "events.legion_state_events_public";
@@ -289,9 +303,10 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
     const until = time(ceilMs(window.toNs));
     const inWindow = `${scope} AND at >= ${time(since)} AND at < ${until}`;
     const older = `${scope} AND at < ${time(since)}`;
-    // With no older snapshot, max(at) is the zero time: no snapshot is the predecessor, and the
-    // check reads every snapshot that names an issue before the window's end.
-    const last = `(SELECT max(at) FROM ${view} WHERE ${older})`;
+    // With no older snapshot, the bound is the earliest time a DateTime64 holds: no snapshot is the
+    // predecessor, and the check reads every snapshot that names an issue before the window's end,
+    // one dated before 1970 among them.
+    const last = `(SELECT if(count() = 0, ${time(earliestMs)}, max(at)) FROM ${view} WHERE ${older})`;
     const predecessor = `${older} AND at = ${last}`;
     const issued = `project = ${literal(project)} AND issue_key != '' AND kind = 'admission' AND at < ${until}
   AND at >= ${last}`;

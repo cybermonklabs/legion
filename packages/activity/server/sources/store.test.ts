@@ -285,6 +285,33 @@ test("reads outside an HTTP request use 30 seconds unless the caller sets a tigh
   }
 });
 
+test("a read sends max_threads only when it names a whole thread count of at least one", async () => {
+  const sent: (string | null)[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      sent.push(new URL(request.url).searchParams.get("max_threads"));
+      return storeAnswer('{"value":1}\n');
+    },
+  });
+  try {
+    const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+    const { signal } = new AbortController();
+    const query = (threads?: number) =>
+      Array.fromAsync(read("SELECT 1 AS value", {}, decode, signal, undefined, undefined, threads));
+    expect(await query(4)).toEqual([{ value: 1 }]);
+    expect(await query()).toEqual([{ value: 1 }]);
+    // The reader's shared URL keeps no count from an earlier read.
+    expect(await query()).toEqual([{ value: 1 }]);
+    await expect(query(0)).rejects.toBeInstanceOf(RangeError);
+    await expect(query(1.5)).rejects.toBeInstanceOf(RangeError);
+    expect(sent).toEqual(["4", null, null]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a reader with retry repeats a read the store's door refused before any row, and only then", async () => {
   const answers: (number | "rows" | "clickhouse" | "partial")[] = [];
   let requests = 0;

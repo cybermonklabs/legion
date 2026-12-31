@@ -10,7 +10,8 @@ export type StoreReader = {
     decode: (raw: unknown) => T,
     signal: AbortSignal,
     executionSeconds?: number,
-    queryId?: string
+    queryId?: string,
+    threads?: number
   ): AsyncIterable<T>;
   proveReplica?(signal: AbortSignal): Promise<void>;
 };
@@ -568,11 +569,12 @@ export function createReader(
     decode: (raw: unknown) => T,
     signal: AbortSignal,
     executionSeconds?: number,
-    queryId?: string
+    queryId?: string,
+    threads?: number
   ): AsyncIterable<T> {
     if (gradedRuns.test(statementText(sql)) || Object.values(params).some(namesGradedRuns))
       throw new Error(gradeReadRefusal);
-    yield* readWithRetries(sql, params, decode, signal, executionSeconds, queryId);
+    yield* readWithRetries(sql, params, decode, signal, executionSeconds, queryId, threads);
   };
   read.proveReplica = (signal) => proveReplica(readWithRetries, signal);
   return read;
@@ -585,7 +587,8 @@ export function createReader(
     decode: (raw: unknown) => T,
     signal: AbortSignal,
     executionSeconds = defaultExecutionSeconds,
-    queryId?: string
+    queryId?: string,
+    threads?: number
   ): AsyncIterable<T> {
     const attempts = (retry?.delaysMs.length ?? 0) + 1;
     for (let attempt = 1; ; attempt++) {
@@ -593,7 +596,15 @@ export function createReader(
       try {
         // A retried read is a separate execution in the store's query log, so it gets its own ID.
         const id = queryId && attempt > 1 ? `${queryId}-retry${attempt}` : queryId;
-        for await (const row of readOnce(sql, params, decode, signal, executionSeconds, id)) {
+        for await (const row of readOnce(
+          sql,
+          params,
+          decode,
+          signal,
+          executionSeconds,
+          id,
+          threads
+        )) {
           returnedRows = true;
           yield row;
         }
@@ -614,11 +625,14 @@ export function createReader(
     decode: (raw: unknown) => T,
     signal: AbortSignal,
     executionSeconds: number,
-    queryId: string | undefined
+    queryId: string | undefined,
+    threads: number | undefined
   ): AsyncIterable<T> {
     signal.throwIfAborted();
     if (!Number.isFinite(executionSeconds) || executionSeconds < 1)
       throw new RangeError("Use a finite store execution limit of at least one second.");
+    if (threads !== undefined && (!Number.isInteger(threads) || threads < 1))
+      throw new RangeError("Use a whole store thread count of at least one.");
     const body = new FormData();
     body.set("query", sql);
     for (const [key, value] of Object.entries(params)) body.set(`param_${key}`, format(value));
@@ -642,10 +656,13 @@ export function createReader(
       // Credential retrieval also uses the request budget. ClickHouse treats zero as unlimited.
       const remainingSeconds = remainingRequestSeconds(signal, transportMarginMs);
       const cap = Math.min(defaultExecutionSeconds, Math.floor(executionSeconds), remainingSeconds);
-      const endpoint = cap === defaultExecutionSeconds && !queryId ? url : new URL(url);
+      const endpoint =
+        cap === defaultExecutionSeconds && !queryId && threads === undefined ? url : new URL(url);
       if (cap !== defaultExecutionSeconds)
         endpoint.searchParams.set("max_execution_time", String(cap));
       if (queryId) endpoint.searchParams.set("query_id", queryId);
+      // A read that names its thread count; the store's reader role lets a read change it.
+      if (threads !== undefined) endpoint.searchParams.set("max_threads", String(threads));
       const response = await fetch(endpoint, {
         method: "POST",
         body,

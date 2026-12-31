@@ -7,6 +7,7 @@ import { nullPairSessions, nullPairs } from "../../model/unlisted.fixture";
 import { cutHostsSql } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
 import * as assembly from "../../sources/time-split-assemble";
+import { admissionThreads } from "../../sources/time-split-reads";
 import { day, experimentModel, hour } from "./read.fixture";
 import {
   changedTimeSplitSessionsSql,
@@ -126,7 +127,8 @@ test("the change read reads the loads once with no FINAL, counts a batch by its 
   ).toHaveLength(2);
 });
 
-test("an admission snapshot that names an issue refuses the project's admission answer, and one without does not", async () => {
+test("an admission snapshot that names an issue refuses the project's admission answer, and one without does not; the admission read alone names its thread count", async () => {
+  const sent: [boolean, number | undefined][] = [];
   const admissionOf = async (issued: boolean) => {
     using model = experimentModel();
     const { db } = model;
@@ -134,8 +136,13 @@ test("an admission snapshot that names an issue refuses the project's admission 
     const store: StoreReader = async function* <T>(
       sql: string,
       _params: unknown,
-      decode: (row: unknown) => T
+      decode: (row: unknown) => T,
+      _signal?: AbortSignal,
+      _seconds?: number,
+      _queryId?: string,
+      threads?: number
     ) {
+      sent.push([sql.includes("kind = 'admission'"), threads]);
       if (sql === cutHostsSql)
         yield decode({
           host: "box-1",
@@ -199,6 +206,10 @@ test("an admission snapshot that names an issue refuses the project's admission 
   expect(
     (await admissionOf(false)).map((answer) => "rows" in answer && answer.rows.length)
   ).toEqual([1]);
+  expect(new Set(sent.filter(([admission]) => admission).map(([, threads]) => threads))).toEqual(
+    new Set([admissionThreads])
+  );
+  expect(sent.filter(([admission, threads]) => !admission && threads !== undefined)).toEqual([]);
 });
 
 test("the stale-read delete keeps each read a member pair with a null could name, as NOT IN does", () => {

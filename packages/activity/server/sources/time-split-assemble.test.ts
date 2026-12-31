@@ -540,6 +540,16 @@ storeTest(
       issued: [3],
       refused: true,
     });
+    // At the predecessor's own time but after it in seq: still a row the answer would take.
+    expect(await read([...kept, snapshot("EXA-1", 8 * hours, 3)])).toEqual({
+      issued: [3],
+      refused: true,
+    });
+    // With no older snapshot, one that names an issue is read however early it is dated.
+    expect(await read([snapshot("", 13 * hours, 4), snapshot("EXA-1", -1 * hours, 3)])).toEqual({
+      issued: [3],
+      refused: true,
+    });
     // Its control: one older than the predecessor, or after the window, is outside the answer.
     expect(await read([...kept, snapshot("EXA-1", 7.5 * hours, 3)])).toEqual({
       issued: [],

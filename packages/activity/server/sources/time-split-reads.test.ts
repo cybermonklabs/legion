@@ -149,7 +149,7 @@ test("admission and PR statements bind their independent predecessor and lifecyc
   // The predecessor's key pass is bounded by the last older snapshot's time and breaks a tie on
   // (at, seq) by the rest of the key.
   expect(admission).toContain(
-    "AND at = (SELECT max(at) FROM events.legion_state_events_public WHERE project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(250), 'UTC'))\n      ORDER BY at DESC, seq DESC, deployment DESC, state_id DESC, run DESC LIMIT 1)"
+    "AND at = (SELECT if(count() = 0, fromUnixTimestamp64Milli(toInt64(-2208988800000), 'UTC'), max(at)) FROM events.legion_state_events_public WHERE project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(250), 'UTC'))\n      ORDER BY at DESC, seq DESC, deployment DESC, state_id DESC, run DESC LIMIT 1)"
   );
   const prs = timeSplitSql.pullRequestSpans(
     "acme/widgets",
@@ -212,6 +212,26 @@ test("the admission read names a snapshot body only where its sort key bounds th
   // The check only says that such a snapshot exists, so it reads no body at all.
   expect(check).not.toMatch(/\bevent\b/);
   expect(check).toContain("CAST([], 'Array(String)') AS waiting, toUInt8(2) AS prior");
+});
+
+test("the predecessor's outer read and the check bound the bare time column by the last older time", () => {
+  const admission = timeSplitSql.admission("EXA", 250, {
+    fromNs: 300_000_000n,
+    toNs: 1_000_000_000n,
+  });
+  const older =
+    "project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')";
+  // With no older snapshot the time is DateTime64's earliest, so the check misses no older row.
+  const last = `(SELECT if(count() = 0, fromUnixTimestamp64Milli(toInt64(-2208988800000), 'UTC'), max(at)) FROM events.legion_state_events_public WHERE ${older})`;
+  const [, predecessor, check] = admission.split("\nUNION ALL\n") as [string, string, string];
+  // A bound on the bare `at` column is the form per-part time statistics can prune by.
+  expect(predecessor).toContain(
+    `  WHERE ${older} AND at = ${last}\n    AND (project, issue_key, deployment, state_id, run, seq) IN (`
+  );
+  expect(
+    check
+  ).toContain(`AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(1000), 'UTC')
+  AND at >= ${last}`);
 });
 
 const setColumns =

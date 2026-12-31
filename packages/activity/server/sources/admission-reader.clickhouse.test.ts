@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createReader } from "./store";
-import { timeSplitSql } from "./time-split-reads";
+import { admissionThreads, timeSplitSql } from "./time-split-reads";
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
 if (!clickhouse)
@@ -102,7 +102,7 @@ const asReader = (extra = "") => {
   url.searchParams.set("user", user);
   url.searchParams.set("password", password);
   const read = createReader({ TRANSCRIPT_STORE_URL: `${url.href}${extra}` });
-  return async (project: string) =>
+  return async (project: string, queryId?: string) =>
     (
       await Array.fromAsync(
         read(
@@ -110,7 +110,9 @@ const asReader = (extra = "") => {
           {},
           decode,
           AbortSignal.timeout(30_000),
-          60
+          60,
+          queryId,
+          admissionThreads
         )
       )
     ).sort((a, b) => a.prior - b.prior || a.at_ms - b.at_ms);
@@ -130,6 +132,18 @@ describe.skipIf(!clickhouse)("the admission read as a user of the store's reader
       { at_ms: start + 2 * hour, seq: 2, prior: 1, waiting: ["EXA-1"] },
       { at_ms: start + 6 * hour, seq: 4, prior: 2, waiting: [] },
     ]);
+  });
+
+  test("the admission read runs with Activity's thread count, which the role lets it set", async () => {
+    const queryId = `admission-${crypto.randomUUID()}`;
+    await asReader()("EXA", queryId);
+    await statement("SYSTEM FLUSH LOGS");
+    // The query log lists the settings a query changed, so the count is there only if it was sent.
+    expect(
+      await statement(
+        `SELECT Settings['max_threads'] FROM system.query_log WHERE query_id = '${queryId}' AND type = 'QueryFinish'`
+      )
+    ).toBe(`${admissionThreads}\n`);
   });
 
   test("a private project's snapshots stay out, though the table holds them", async () => {

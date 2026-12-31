@@ -30,6 +30,7 @@ import {
   type TimeSplitAnswers,
 } from "../../sources/time-split-assemble";
 import {
+  admissionThreads,
   issuedAdmission,
   type SessionKey,
   sessionCalls,
@@ -211,7 +212,8 @@ async function readRows<S extends z.ZodType>(
   schema: S,
   sql: string,
   signal: AbortSignal,
-  params: Record<string, string | number | readonly string[]> = {}
+  params: Record<string, string | number | readonly string[]> = {},
+  threads?: number
 ): Promise<z.output<S>[]> {
   const decode = (raw: unknown): z.output<S> => {
     const parsed = schema.safeParse(raw);
@@ -220,7 +222,8 @@ async function readRows<S extends z.ZodType>(
     return parsed.data;
   };
   const out: z.output<S>[] = [];
-  for await (const row of store(sql, params, decode, signal, executionSeconds)) out.push(row);
+  for await (const row of store(sql, params, decode, signal, executionSeconds, undefined, threads))
+    out.push(row);
   return out;
 }
 
@@ -379,9 +382,9 @@ async function readBatch(
   });
   const before = await guard.before(keys, signal);
   // A read whose hosts the guard refused before it began cannot be proven, so it sends no statement.
-  const read = <S extends z.ZodType>(name: string, schema: S, sql: string) => {
+  const read = <S extends z.ZodType>(name: string, schema: S, sql: string, threads?: number) => {
     refuseCut(before);
-    return readRows(store, name, schema, sql, signal);
+    return readRows(store, name, schema, sql, signal, {}, threads);
   };
   const whole: Span = { from: floorMs(window.fromNs), to: ceilMs(window.toNs) };
   const spans = await answer(asked, whole, () =>
@@ -556,7 +559,12 @@ async function readBatch(
   const admissions: Answer<unknown>[] = [];
   for (const [project, group] of byProject) {
     const snapshots = await answer(project === "" ? [] : [project], covered, () =>
-      read("admission", rows.admission, timeSplitSql.admission(project, since, window))
+      read(
+        "admission",
+        rows.admission,
+        timeSplitSql.admission(project, since, window),
+        admissionThreads
+      )
     );
     const issued = "rows" in snapshots ? issuedAdmission(project, snapshots.rows) : null;
     const admission = issued === null ? snapshots : { asked: snapshots.asked, refused: issued };
