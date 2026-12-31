@@ -111,7 +111,7 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		}
 		return rolenotice.ShownValue(e.sentTo()), received
 	}
-	session := rolenotice.ShownValue(sessionNamedBy(e.addressed))
+	session := rolenotice.ShownValue(contracts.SubjectSession(e.addressed))
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}
