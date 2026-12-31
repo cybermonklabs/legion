@@ -69,7 +69,7 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 		return fmt.Errorf("role-init: %w", err)
 	}
 	if err := roleWorkspace(stop); err != nil {
-		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
+		return fmt.Errorf("role-init: %w", err)
 	}
 	if cfg.RoleCover.AdminDir != "" {
 		if err := verifyAdminSocketCover(cfg.RoleCover.AdminDir); err != nil {
