@@ -116,6 +116,7 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from casecap.bun_timeouts import files_run  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 import slow_tests  # noqa: E402
@@ -167,40 +168,34 @@ service_shell_binaries = {name for name in service_runners if name in graph.rule
 test_file_targets = test_names | service_shell_binaries
 
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
-BUN_BINARY = "$(rlocationpath @bun//:bun)"
+
+# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
+# and every consumer (the reader of the test files a Bun command runs, the Bun lock inputs, the Bun
+# timeout ratchet and its workspace exports and manifest commands) takes what it read. No consumer
+# opens a manifest itself.
+manifests = name_list_manifests()
+workspace_manifest_paths = manifests.workspace_manifests("package.json")
+for path in tracked:
+    if path.rsplit("/", 1)[-1] == "package.json":
+        manifests.load(path)
+root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
 
 
-def bun_runs(name):
-    """The tracked files a Bun target runs where its own args say which, or None where they are
-    the test files of its data. A bun_script_test (no tag bun-case-cap) that runs Bun is no test
-    run, as a type check: it runs only the files its command names. One that runs a shell script
-    may run the test files of its data, as codegraph-text-test.sh does, so its data counts. A
-    bun_test whose command is `bun test` followed by files alone runs only those. A target whose
-    args are on its service wrapper holds no command, and none of these rules applies to it."""
-    if not graph.listed(name, "tags", rf"\b{BUN_TAG}\b"):
-        return None
-    args = list(graph.values(name, "args"))
-    if BUN_BINARY not in args:
-        return None
-    start = args.index(BUN_BINARY)
-    if "--" not in args[start:]:
-        return None
-    directory = args[start + 2]
-    command = args[args.index("--", start) + 1:]
-    named = [os.path.normpath(os.path.join(directory, word)) for word in command]
-    if not graph.listed(name, "tags", r"\bbun-case-cap\b"):
-        if command[:1] != ["bun"]:
-            return None
-        return {path for path in named if path in tracked}
-    if command[:2] == ["bun", "test"] and named[2:] and all(path in tracked for path in named[2:]):
-        return set(named[2:])
-    return None
+def manifest_text(path):
+    return manifests.text(path) if path in tracked else None
 
 
+# A Bun runner holds the test files its command runs, read as the Bun timeout ratchet reads a
+# command (casecap.bun_timeouts.files_run); where that reader gives None, the test files of its
+# data count as run.
+wrappers_of = {}
+for wrapper in service_wrappers:
+    for runner in graph.values(wrapper, "test"):
+        wrappers_of.setdefault(runner, []).append(wrapper)
 holders = set()
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    runs = bun_runs(name)
+    runs = files_run(graph, name, manifest_text, tracked, wrappers_of.get(name, ()))
     data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
     for label in graph.values(name, "srcs") + data:
         path = path_of(label)
@@ -222,16 +217,6 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
             wrappers.write(graph.rules[name].line + "\n")
 
 problems = []
-
-# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
-# and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
-# manifest commands) takes what it read. No consumer opens a manifest itself.
-manifests = name_list_manifests()
-workspace_manifest_paths = manifests.workspace_manifests("package.json")
-for path in tracked:
-    if path.rsplit("/", 1)[-1] == "package.json":
-        manifests.load(path)
-root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
 
 
 def label_of(path):
