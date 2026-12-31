@@ -186,9 +186,6 @@ func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 		{"an empty private source and a trailing comma", "", func(env map[string]string) {
 			env[sources] = "github.com/example/private,,github.com/partner/widgets,"
 		}},
-		{"two owners with one profile", "", func(env map[string]string) {
-			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
-		}},
 		{"no private sources", "", func(env map[string]string) { delete(env, sources) }},
 		{"test-only mode", "", func(env map[string]string) { env["DISPATCH_CODEGRAPH_TEST_ONLY"] = "1" }},
 		{"a private source whose owner no entry covers", sources, func(env map[string]string) {
@@ -227,6 +224,9 @@ func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 		}},
 		{"an owner named twice", schedulerReadProfilesEnv, func(env map[string]string) {
 			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"two owners with one profile", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
 		{"a profile that is no broker name", schedulerReadProfilesEnv, func(env map[string]string) {
 			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=not a profile"

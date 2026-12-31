@@ -34,7 +34,7 @@ import (
 const (
 	airlockTestProfile   = "EXAMPLE_SCHEDULER_GITHUB_READ"
 	airlockTestProfileB  = "EXAMPLE_PARTNER_GITHUB_READ"
-	airlockTestProfiles  = "example=" + airlockTestProfile + ",other=" + airlockTestProfile + ",partner=" + airlockTestProfileB
+	airlockTestProfiles  = "example=" + airlockTestProfile + ",partner=" + airlockTestProfileB
 	airlockTestService   = "example-scheduler"
 	airlockTestAPIHost   = "localhost"
 	airlockTestGitHost   = "github.com"

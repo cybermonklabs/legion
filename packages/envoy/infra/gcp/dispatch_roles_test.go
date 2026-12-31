@@ -390,9 +390,6 @@ func TestDispatchAcceptsEachFormOfTheSchedulerReadProfiles(t *testing.T) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = " example = EXAMPLE_SCHEDULER_GITHUB_READ , partner=EXAMPLE_PARTNER_GITHUB_READ "
 			a.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"] = " github.com/example/private , github.com/partner/widgets "
 		}},
-		{"two owners with one profile", func(a *gcp.DispatchArgs) {
-			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
-		}},
 		{"an owner with no private source", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"] = "github.com/example/private"
 		}},
@@ -453,6 +450,9 @@ func TestDispatchRefusesAnIncompleteSchedulerAirlockRead(t *testing.T) {
 		}},
 		{"an owner named twice", "roles", schedulerReadProfilesEnv + `: owner "example" is named more than once`, func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"two owners with one profile", "roles", schedulerReadProfilesEnv + ": entries 1 and 2 name the same profile: each owner needs a profile of its own account", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
 		{"no broker name", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=not a profile"

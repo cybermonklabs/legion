@@ -18,15 +18,18 @@ const Setting = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES"
 // Parse reads value, comma-separated owner=PROFILE entries, into a map from owner to profile.
 // Each owner is a GitHub login in lower case and is named once. The scheduler asks for each grant
 // with no target, which the broker refuses for a token profile of more than one account, so each
-// owner needs a profile of its own account; the broker, not Parse, holds that rule. Parse checks
-// only the form of each profile name: the caller holds the names to its own broker rules. An empty
-// value is an empty map.
+// owner needs a profile of its own account: Parse refuses a profile named for two owners, and the
+// broker holds each profile to one account. Parse checks only the form of each profile name: the
+// caller holds the names to its own broker rules. An empty value is an empty map.
 func Parse(value string) (map[string]string, error) {
 	profiles := map[string]string{}
 	if strings.TrimSpace(value) == "" {
 		return profiles, nil
 	}
+	entries := map[string]int{}
+	n := 0
 	for entry := range strings.SplitSeq(value, ",") {
+		n++
 		owner, profile, found := strings.Cut(strings.TrimSpace(entry), "=")
 		owner, profile = strings.TrimSpace(owner), strings.TrimSpace(profile)
 		switch {
@@ -38,6 +41,10 @@ func Parse(value string) (map[string]string, error) {
 		if _, named := profiles[owner]; named {
 			return nil, fmt.Errorf("owner %q is named more than once", owner)
 		}
+		if first, named := entries[profile]; named {
+			return nil, fmt.Errorf("entries %d and %d name the same profile: each owner needs a profile of its own account, as the broker refuses a grant with no target for a profile of more than one account (not echoed)", first, n)
+		}
+		entries[profile] = n
 		profiles[owner] = profile
 	}
 	return profiles, nil

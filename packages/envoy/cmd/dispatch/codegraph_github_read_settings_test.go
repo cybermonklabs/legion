@@ -27,7 +27,7 @@ func codegraphGitHubReadSettings(t *testing.T) map[string]string {
 	}
 	settings["DISPATCH_ROLES"] = "codegraph-bases"
 	settings[codegraphSetting+"PRIVATE_SOURCES"] = "github.com/example/sandbox,github.com/partner/widgets"
-	settings[codegraphSetting+"GITHUB_READ_BROKER_PROFILES"] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,other=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
+	settings[codegraphSetting+"GITHUB_READ_BROKER_PROFILES"] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,other=EXAMPLE_OTHER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
 	settings[codegraphSetting+"GITHUB_READ_BROKER_SERVICE"] = "example-scheduler"
 	settings["DISPATCH_AGENT_SECRETS_URL"] = "https://secrets.example.test"
 	settings["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = writeFile(t, "projected-token", "eyJhbGciOiJSUzI1NiJ9."+claims+".c2ln\n")
@@ -40,14 +40,14 @@ func codegraphGitHubReadSettings(t *testing.T) map[string]string {
 func TestCodegraphGitHubReadSettingsMapEachOwnerToItsProfile(t *testing.T) {
 	t.Parallel()
 	base := codegraphGitHubReadSettings(t)
-	want := map[string]string{"example": "EXAMPLE_SCHEDULER_GITHUB_READ", "other": "EXAMPLE_SCHEDULER_GITHUB_READ", "partner": "EXAMPLE_PARTNER_GITHUB_READ"}
+	want := map[string]string{"example": "EXAMPLE_SCHEDULER_GITHUB_READ", "other": "EXAMPLE_OTHER_GITHUB_READ", "partner": "EXAMPLE_PARTNER_GITHUB_READ"}
 	for _, row := range []struct {
 		name   string
 		change func(map[string]string)
 	}{
 		{"the complete settings", func(map[string]string) {}},
 		{"spaces around each entry", func(s map[string]string) {
-			s[codegraphSetting+"GITHUB_READ_BROKER_PROFILES"] = " example = EXAMPLE_SCHEDULER_GITHUB_READ , other=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ "
+			s[codegraphSetting+"GITHUB_READ_BROKER_PROFILES"] = " example = EXAMPLE_SCHEDULER_GITHUB_READ , other=EXAMPLE_OTHER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ "
 		}},
 		{"no private sources", func(s map[string]string) { delete(s, codegraphSetting+"PRIVATE_SOURCES") }},
 		{"test-only mode", func(s map[string]string) { s[codegraphSetting+"TEST_ONLY"] = "1" }},
@@ -85,6 +85,9 @@ func TestCodegraphGitHubReadSettingsRefuseAnIncompleteAirlockRead(t *testing.T) 
 		{"an owner that is no GitHub login", profiles, func(s map[string]string) { s[profiles] = "-example=EXAMPLE_SCHEDULER_GITHUB_READ" }},
 		{"an owner named twice", profiles, func(s map[string]string) {
 			s[profiles] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"two owners with one profile", profiles + ": entries 1 and 2 name the same profile: each owner needs a profile of its own account", func(s map[string]string) {
+			s[profiles] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
 		{"no broker name", profiles, func(s map[string]string) { s[profiles] = "example=not a profile" }},
 		{"the results token's reserved name", profiles, func(s map[string]string) { s[profiles] = "example=" + oauthwire.AirlockResultsName }},

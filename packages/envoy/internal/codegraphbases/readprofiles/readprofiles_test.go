@@ -14,13 +14,26 @@ func TestParseMapsEachOwnerToItsProfile(t *testing.T) {
 		"":                     {},
 		"   ":                  {},
 		"example=EXAMPLE_READ": {"example": "EXAMPLE_READ"},
-		" example = EXAMPLE_READ , other=EXAMPLE_READ,partner=PARTNER_READ ": {
-			"example": "EXAMPLE_READ", "other": "EXAMPLE_READ", "partner": "PARTNER_READ",
+		" example = EXAMPLE_READ , other=OTHER_READ,partner=PARTNER_READ ": {
+			"example": "EXAMPLE_READ", "other": "OTHER_READ", "partner": "PARTNER_READ",
 		},
 	} {
 		got, err := Parse(value)
 		if err != nil || !maps.Equal(got, want) {
 			t.Errorf("Parse(%q) = %v, %v; want %v", value, got, err, want)
+		}
+	}
+}
+
+func TestParseRefusesOneProfileForTwoOwners(t *testing.T) {
+	t.Parallel()
+	for value, entries := range map[string]string{
+		"example=EXAMPLE_READ,partner=EXAMPLE_READ":                    "entries 1 and 2",
+		" example = EXAMPLE_READ , partner = EXAMPLE_READ ":            "entries 1 and 2",
+		"example=EXAMPLE_READ,partner=PARTNER_READ,other=EXAMPLE_READ": "entries 1 and 3",
+	} {
+		if got, err := Parse(value); err == nil || !strings.Contains(err.Error(), entries+" name the same profile") {
+			t.Errorf("Parse(%q) = %v, %v; want a refusal saying that %s name the same profile", value, got, err, entries)
 		}
 	}
 }
