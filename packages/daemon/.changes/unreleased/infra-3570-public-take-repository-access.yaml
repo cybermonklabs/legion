@@ -1,5 +1,0 @@
-kind: Fixed
-body: >-
-  Taking an original task reports an access refusal when GitHub hides the source repository from the launch credential.
-  A GitHub rate limit or an inconclusive read of a repository role leaves the task available for a later Take.
-  A renewed GitHub credential for a taken task keeps the original task's repository and role after a daemon restart, and renewal stops when Dispatch no longer holds that launch.

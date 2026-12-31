@@ -1049,7 +1049,6 @@ export const QUESTION_MAP_RULES: Record<
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
-  "issue.role_failed": "none",
   "issue.role_holders_changed": "none",
   "issue.stopped": "none",
   "issue.updated": "none",
@@ -1290,23 +1289,6 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
-export const accessSensitiveReads: readonly RefreshTarget[] = [
-  { queryKey: ["project-plans"], discardData: true },
-  { queryKey: ["handoffs"], discardData: true },
-  {
-    queryKey: ["events"],
-    matchesKey: (key) => key.length === 3 && key[2] === "history",
-    discardData: true,
-  },
-  {
-    queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && key[2] === "steps",
-    discardData: true,
-  },
-];
-
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.type === "project.updated" && rankOrderOnly(event)) {
     return [{ queryKey: projectsKey }];
@@ -1395,7 +1377,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
+    return [];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1404,14 +1386,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
       ? []
-      : [
-          { exact: true, queryKey: projectAccessQuery(project).queryKey },
-          { queryKey: projectsKey },
-          ...accessSensitiveReads,
-        ];
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
   }
   if (event.type === "access_group.changed") {
-    return [{ queryKey: projectsKey }, ...accessSensitiveReads];
+    return [];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1488,16 +1466,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
-  if (
-    event.type === "issue.closed" ||
-    event.type === "workflow.report.accepted" ||
-    (event.type === "issue.updated" &&
-      (issueChanges(event) === undefined ||
-        issueChanges(event)?.has("status") ||
-        issueChanges(event)?.has("title")))
-  ) {
-    targets.push({ queryKey: ["project-plans", project || issueProject(key)] });
-  }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
@@ -1516,8 +1484,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
     event.type === "issue.stopped" ||
-    event.type === "issue.role_holders_changed" ||
-    event.type === "issue.role_failed"
+    event.type === "issue.role_holders_changed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
@@ -1997,6 +1964,32 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     default:
       return [];
   }
+}
+
+/** What a new version of `document` refreshes, for a page that learns of it without its event. */
+export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+  const version = {
+    authors: [],
+    created_at: document.created_at,
+    named: false,
+    number: 0,
+    summary: null,
+  };
+  return eventRefreshTargets(
+    {
+      actor: document.created_by,
+      artifact_id: document.id,
+      created_at: document.created_at,
+      id: 0,
+      issue_key: document.issue_key,
+      notify: false,
+      payload: { artifact_id: document.id, name: document.name, version },
+      project: document.project,
+      seq: 0,
+      type: "artifact.version",
+    },
+    signedInLogin
+  );
 }
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {

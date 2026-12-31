@@ -1447,16 +1447,15 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.tick()
+	// The round asks no role. The launching tester runs no turn and has begun no task, and its plugin owes
+	// no work, so nothing relaunches it: it holds nothing, and the round replaces the pod.
+	rig.awaitReplacement(1, "of a round whose launching claim holds nothing")
 
 	if notices := rig.notices(); len(notices) != 0 {
 		t.Fatalf("the controller was told %d times about a claim that is still launching: %+v", len(notices), notices)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was told to drain the pod for a claim that is still launching: %q", messages)
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
 	}
 }
 

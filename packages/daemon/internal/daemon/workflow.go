@@ -51,7 +51,6 @@ type workflowRuntime struct {
 	records                                                 record.Store
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
-	stopReleases                                            sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -86,11 +85,11 @@ type workflowRuntime struct {
 	agentProgramRole                                        func(claim.Role) bool
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
+	unprovedEnds                                            sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
-	dialed                                                  func(name string)
 	consumers                                               *intake.Consumers
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
@@ -244,7 +243,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
-	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
+	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,

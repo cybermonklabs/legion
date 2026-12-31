@@ -242,19 +242,11 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
 	// namespace cleanup. Ordinary stop replies also update the process cache.
 	// Only the launcher's own drained state proves the native generation ended.
 	state := session.reported
-	if session.closed {
+	if session.closed || session.state.Child != nil || state.Child != nil {
 		return false
 	}
-	for _, child := range []*shimwire.LauncherChild{session.state.Child, state.Child} {
-		if child != nil && child.Generation <= generation {
-			return false
-		}
-	}
-	if state.Child != nil {
-		return true
-	}
 	if state.LastExit != nil {
-		return state.LastExit.Generation >= generation
+		return state.LastExit.Generation == generation
 	}
 	if !restarted || session.state.LastExit != nil {
 		return false

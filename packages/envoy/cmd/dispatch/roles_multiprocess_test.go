@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -1143,15 +1142,6 @@ const (
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
-const (
-	pullTakeoverTest   = "TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub"
-	pullTakeoverNumber = 91
-)
-
-var pullTakeoverDone = fmt.Sprintf(`select exists (select from pull_request_heads
-	where repo = 'acme/deploy' and number = %d and pull_request_id = %d and state = 'merged')`,
-	pullTakeoverNumber, pullTakeoverNumber)
-
 var workerTakeovers = []workerTakeover{
 	{name: "search-text-versions-fill", otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/keyword"},
 	{name: api.BM25CountsFillLease, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/BM25 counts"},
@@ -1188,12 +1178,9 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
-	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
-	{name: "delivery-consumer-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest},
-	{name: "delivery-intake-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest, doneSQL: pullTakeoverDone},
 	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
@@ -1245,83 +1232,6 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("takeover row %q has no worker lease or hold", name)
 	}
-}
-
-//nolint:paralleltest // the case cap measures the takeover, without a wait for Dispatch process slots.
-func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
-	dispatchSlots.reserve(t, 2)
-	database := storetest.Open(t)
-	natsServer, natsURL := multiprocessNATS(t)
-	makeCIStateBucket(t, natsURL)
-	nc := testnats.Connect(t, natsURL)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pair := &dispatchPair{database: database, natsServer: natsServer}
-	rig := workerTakeoverRig{t: t, database: database, js: js}
-	const durable = bus.DispatchPullRequestDurable
-	const holdName = "delivery-intake-" + durable
-
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey,
-		Env: map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s"}}
-	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
-	c.waitHealthy(t)
-	reading := testwait.ReadingContext(t)
-	before := testwait.Until(t, "C to bind the pull request durable", func() (durableBinding, bool) {
-		binding := readDurableBinding(reading, pair, js, durable)
-		return binding, binding.bound() && len(deliveryOutcomeFor(c, durable).bound) > 0
-	})
-	testwait.Until(t, "C to run the separate pull replay duty", func() (bool, bool) {
-		ran := rig.sqlBool(`select exists (select from duty_passes where lease = 'delivery-pull-replay')`)
-		return ran, ran
-	})
-
-	c.signal(t, syscall.SIGSTOP)
-	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
-	waitFrozen(t, c, 5*time.Second)
-	publishMergedPullRequests(t, js, "pull-takeover", pullTakeoverNumber, 1, 0)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, next_attempt_at)
-		values ('pull-replay-takeover', 'notifications.github.acme.deploy.pr.76543',
-			json_build_object('kind', 'pr', 'action', 'opened', 'number', '76543', 'repo', 'acme/deploy',
-				'head_repo', 'acme/deploy', 'head_sha', repeat('a', 40), 'head_ref', 'work',
-				'base_ref', 'main', 'pull_request_id', '76543', 'pull_repository_id', '7100')::text,
-			'pr', 'opened', now() + interval '1 hour')`); err != nil {
-		t.Fatalf("keep a pull request envelope while C is frozen: %v", err)
-	}
-	testwait.Until(t, "C's durable to count the pending pull event", func() (*natsgo.ConsumerInfo, bool) {
-		info := rig.consumer(durable)
-		return info, info.NumPending+uint64(info.NumAckPending) > 0
-	})
-	if rig.sqlBool(pullTakeoverDone) || !workerHoldIs(t, database, holdName, before.hold.holder) {
-		t.Fatal("C did not leave a pending pull event under its live hold")
-	}
-	c.signal(t, syscall.SIGKILL)
-	c.WaitExit(t, "SIGKILL")
-
-	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
-	d.waitHealthy(t)
-	testwait.Until(t, "D to bind under a new fenced hold", func() (durableBinding, bool) {
-		binding := readDurableBinding(reading, pair, js, durable)
-		return binding, binding.bound() && binding.hold.holder != before.hold.holder &&
-			len(deliveryOutcomeFor(d, durable).bound) > 0 &&
-			rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, holdName)
-	})
-	testwait.Until(t, "D to acknowledge C's pending pull event", func() (*natsgo.ConsumerInfo, bool) {
-		info := rig.consumer(durable)
-		return info, info.NumPending == 0 && info.NumAckPending == 0
-	})
-	if !rig.sqlBool(pullTakeoverDone) {
-		t.Fatal("D acknowledged C's pending pull event without storing the pull request")
-	}
-	testwait.Until(t, "D to replay the saved pull head while leaving the reader's envelope", func() (bool, bool) {
-		stored := rig.sqlBool(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 76543 and pull_request_id = 76543)
-			and exists (select from delivery_owed_envelopes where delivery_guid = 'pull-replay-takeover' and attempts = 0 and next_attempt_at > now())
-			and not exists (select from duty_passes where lease = 'delivery-reconcile')`)
-		return stored, stored
-	})
 }
 
 const resumingSettleDelay = 500 * time.Millisecond
@@ -2270,12 +2180,6 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
-	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{
-		"TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce",
-		"TestATesterReportWithNoCheckSetToldTheArchitectNoneNamesItsChecks",
-		"TestATesterWaitPassLeavesABusyIssueAfterItsBound",
-		"TestATesterReportDecidedEarlyOrNoLongerLiveGetsNoWaitNotice",
-	}},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2930,49 +2834,6 @@ func (r *workerAloneRig) seedAsk() {
 			model.Event{IssueKey: &issue, Type: "issue.closed", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "done", Title: "Open ask to withdraw"}}})
 	})
-}
-
-const (
-	workerAloneTesterWaitIssue     = "ACME-40"
-	workerAloneTesterWaitAttempt   = "4a0b5c7e-1d2f-4e3a-9b8c-7d6e5f4a3b20"
-	workerAloneTesterWaitReceipt   = "4a0b5c7e-1d2f-4e3a-9b8c-7d6e5f4a3b21"
-	workerAloneTesterWaitArchitect = "worker-alone-architect"
-)
-
-// seedTesterWait stores a tester report that has waited eleven minutes for its decision, under a
-// task plan, with a proven architect: the tester wait notices owe that architect one notice.
-func (r *workerAloneRig) seedTesterWait() {
-	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		textversionstest.InsertIssue(r.t, tx, 40, "Tester report waits for its checks")
-	})
-	const daemon = `'{"kind":"session","id":"legion-daemon:ACME"}'`
-	r.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('plan', 'worker-alone-tester-wait', 'plan', 'project', 'live',
-			jsonb_build_object('issue', $1::text, 'generation', 1, 'source', 'default', 'tasks', '[{"id":"test","role":"tester"}]'::jsonb),
-			now(), `+daemon+`, 0)`, workerAloneTesterWaitIssue)
-	r.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('plan', 'worker-alone-tester-wait', 'part_of', 'issue', $1, now(), `+daemon+`, 0, true)`, workerAloneTesterWaitIssue)
-	r.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, 'default/test', 'test')`, workerAloneTesterWaitIssue)
-	r.exec(`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
-		values ($1, $2, 'default/test', 'test', gen_random_uuid(), 'ACME', 'worker-alone-tester-wait', 1, '{"id":"test","role":"tester"}')`,
-		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt)
-	r.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
-		values ($1, $2, 1, $2::uuid::text, 'task', 0, 1, 'worker-alone-tester', gen_random_uuid(),
-			jsonb_build_object('workspace', 'worktree', 'place_key', 'test', 'repository', 'acme/widgets', 'revision', repeat('a', 40)))`,
-		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt)
-	r.exec(`insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, received_at)
-		values ($3, $1, $2, 1, 'Test recorded', '', repeat('a', 40), '{}', 'waiting', now() - interval '11 minutes')`,
-		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt, workerAloneTesterWaitReceipt)
-	r.exec(`update workflow_task_slots set attempt = $2 where issue_key = $1 and task_key = 'default/test'`,
-		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt)
-	r.exec(`insert into issue_role_session_holders (issue_key, role, session, daemon_proven) values ($1, 'architect', $2, true)`,
-		workerAloneTesterWaitIssue, workerAloneTesterWaitArchitect)
-}
-
-func (r *workerAloneRig) checkTesterWait() {
-	r.waitSQL(`select exists (select from delivery_intents where dedupe_id = 'task-tester-wait:' || $1)
-		and exists (select from messages where issue_key = $2 and target = 'session:' || $3 and body like '%' || $1 || '%')`,
-		workerAloneTesterWaitReceipt, workerAloneTesterWaitIssue, workerAloneTesterWaitArchitect)
 }
 
 func (r *workerAloneRig) seedMaintenance() {
@@ -4778,7 +4639,7 @@ func readWorkerFillProgress(t *testing.T, database *store.Store) workerFillProgr
 
 func requireWorkerFillsDone(t *testing.T, database *store.Store, last int64) {
 	t.Helper()
-	testwait.Until(t, "the keyword cursor and BM25 progress row to advance", func() (workerFillProgress, bool) {
+	testwait.Until(t, fmt.Sprintf("the keyword cursor to reach %d and the BM25 fill to end with the owed counts", last), func() (workerFillProgress, bool) {
 		progress := readWorkerFillProgress(t, database)
 		return progress, progress.keyword >= last && progress.id != "" && progress.done && progress.counted
 	})
@@ -4801,13 +4662,49 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 	if connections != 0 {
 		t.Fatalf("%s holds %d lease connections, want none", tag, connections)
 	}
+	for _, fill := range workerFills {
+		if running := p.goroutinesIn(t, functionName(fill)); len(running) != 0 {
+			t.Fatalf("%s runs %s:\n%s", tag, functionName(fill), strings.Join(running, "\n\n"))
+		}
+	}
 }
 
-//nolint:paralleltest // the no-worker observation and subprocesses use the case's wall-clock bound.
+func awaitTwoLoadReadsOfEachFill(t *testing.T, database *store.Store, tag string) {
+	t.Helper()
+	seen := map[string][]time.Time{tag: nil, tag + "/dispatch-leases": nil}
+	testwait.Until(t, "the keyword fill and the BM25 fill to read the database load two more times each", func() (map[string][]time.Time, bool) {
+		rows, err := database.Pool.Query(t.Context(), `select application_name, max(query_start) from pg_stat_activity
+			where datname = current_database() and application_name = any($1) and query = $2
+			group by application_name`, slices.Collect(maps.Keys(seen)), textversions.LoadSignalStatement)
+		if err != nil {
+			t.Fatalf("read when the fills last read the load: %v", err)
+		}
+		var application string
+		var started time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&application, &started}, func() error {
+			if reads := seen[application]; len(reads) == 0 || started.After(reads[len(reads)-1]) {
+				seen[application] = append(reads, started)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read when the fills last read the load: %v", err)
+		}
+		for _, reads := range seen {
+			if len(reads) < 3 {
+				return seen, false
+			}
+		}
+		return seen, true
+	})
+}
+
+var workerFills = []any{textversions.Run, api.RunSearchCounts}
+
 func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
+	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	options := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{
-		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8",
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8", "DISPATCH_PPROF_PORT": "0",
 	}}
 	t.Run("worker alone", func(t *testing.T) {
 		database := storetest.Open(t)
@@ -4822,21 +4719,13 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 		if !slices.Contains(started, "keyword fill") || !slices.Contains(started, "search counts") {
 			t.Errorf("worker started %v; want keyword fill and search counts", started)
 		}
-		var progress workerFillProgress
-		if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
-			progress = readWorkerFillProgress(t, database)
-			return progress.keyword >= ids[len(ids)-1] && progress.id != "" && progress.done && progress.counted
-		}) {
-			if progress.keyword < ids[len(ids)-1] {
-				t.Errorf("worker alone left the keyword cursor at %d, want at least %d", progress.keyword, ids[len(ids)-1])
-			}
-			if progress.id == "" || !progress.done || !progress.counted {
-				t.Errorf("worker alone left BM25 progress at (%q, %q), done=%t, counted=%t; want the owed counts and a completed fill",
-					progress.kind, progress.id, progress.done, progress.counted)
-			}
-			return
-		}
+		requireWorkerFillsDone(t, database, ids[len(ids)-1])
 		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		for _, fill := range workerFills {
+			if running := worker.goroutinesIn(t, functionName(fill)); len(running) == 0 {
+				t.Errorf("the worker's goroutines name no %s, so the same read of a process without the worker role shows nothing", functionName(fill))
+			}
+		}
 		for _, word := range []string{"api,rooms", "rooms"} {
 			tag := "fill-beside-" + word
 			p := startTaggedRole(t, database, tag, word, options)
@@ -4852,11 +4741,10 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 			p := startTaggedRole(t, database, tag, word, options)
 			p.waitHealthy(t)
 			requireNoRoleFill(t, database, p, tag)
-			testwait.Span(t, 2*time.Second, "The subprocess has no completion barrier for an incorrectly started fill. Its first pass runs at startup; observing more than the one-second pause sampler permits that pass to write.")
+			stopRepairBoot(t, p)
 			if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
 				t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
 			}
-			stopRepairBoot(t, p)
 		})
 	}
 }
@@ -4988,7 +4876,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	if waiting := left + (left - ids[0] + 1); before.keyword > waiting {
 		t.Fatalf("the keyword fill paused at cursor %d; want no batch after the one that waited when the load began, which ends at %d", before.keyword, waiting)
 	}
-	testwait.Span(t, 2200*time.Millisecond, "The fills run in another process. No test barrier joins their timers; more than two one-second samples exercises a fill that resumes while the external transactions remain open.")
+	awaitTwoLoadReadsOfEachFill(t, database, tag)
 	requireFillSignal(t, database, true)
 	if after := readWorkerFillProgress(t, database); after != before {
 		t.Fatalf("fill progress moved while database load stayed high: before %+v, after %+v", before, after)
@@ -5147,22 +5035,15 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		if !rig.fillHeld(lease, "fill-take-c") {
 			t.Fatal("C lost the search-items-fill lease before its SIGKILL, so D's takeover would not follow from the kill")
 		}
-		takeover, cancel := context.WithDeadline(testwait.Context(t), c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin))
+		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
+		takeover, cancel := context.WithDeadline(testwait.Context(t), deadline)
 		defer cancel()
 		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
-		deadline, _ := takeover.Deadline()
-		within := time.Until(deadline)
-		if within <= 0 {
-			t.Fatalf("no time remains for D to resume the BM25 counts fill: %v", within)
-		}
-		if !testwait.Holds(within, 10*time.Millisecond, func() bool {
-			return rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+		untilWithin(t, time.Until(deadline), testwait.Poll, fmt.Sprintf("D to resume the BM25 counts fill, which C left at (comment, bm25-take-01), within %v of C's SIGKILL", keywordFillTakeOverWithin), func() (workerFillProgress, bool) {
+			return readWorkerFillProgress(t, database), rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and application_name = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
-		}) || !time.Now().Before(deadline) {
-			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
-				keywordFillTakeOverWithin, readWorkerFillProgress(t, database))
-		}
+		})
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}

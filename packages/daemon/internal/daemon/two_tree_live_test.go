@@ -49,7 +49,6 @@ type twoTreeBuild struct {
 	Entries        string              `json:"entries"`
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
-	Plugins        string              `json:"plugins,omitempty"`
 	Digests        map[string]string   `json:"digests"`
 }
 

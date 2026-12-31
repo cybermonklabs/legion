@@ -310,10 +310,9 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: gone}); err == nil {
 		t.Fatal("the relaunches the runtime refused answered no error")
 	}
-	wantArchitectStillRetrying(t, h, architectToken, 3)
-	failed := failedArchitect(t, h, architectToken)
-	if failed.Budgets.LaunchFailures != 3 || failed.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stored %+v, want the failed architect counting its refused launches and its session file kept", failed)
+	failed := h.stored(architectToken)
+	if failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures != 3 || failed.SessionFile != "/sessions/ses_architect.jsonl" {
+		t.Fatalf("stored %+v, want the architect failed with its launch budget spent and its session file kept", failed)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
@@ -357,8 +356,7 @@ func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *t
 	}}); err == nil {
 		t.Fatal("the missing-session relaunches answered no error")
 	}
-	wantArchitectStillRetrying(t, h, architectToken, 3)
-	if failed := failedArchitect(t, h, architectToken); failed.SessionFile == "" {
+	if failed := h.stored(architectToken); failed.State != supervise.StateFailed || failed.SessionFile == "" {
 		t.Fatalf("failed claim = %+v, want failed with its session recorded", failed)
 	}
 
@@ -426,8 +424,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 		t.Fatal(err)
 	}
 	before, spawns := h.stored(workerToken), len(h.runtime.CallsOf("Spawn"))
-	if before.State != supervise.StateExhausted {
-		t.Fatalf("the worker is %s, want exhausted before its retry", before.State)
+	if before.State != supervise.StateFailed {
+		t.Fatalf("the worker is %s, want failed before its retry", before.State)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil)
@@ -444,7 +442,7 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 	}
 }
 
-func exhaustedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*harness, claim.Token) {
+func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*harness, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -470,7 +468,7 @@ func exhaustedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role)
 func TestTheOperatorsRetryOfAFailedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
-	h, workerToken := exhaustedPhaseWorker(t, facts, claim.RoleImplementer)
+	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	workingIssue(t, h, phase.Implementing)
 	calls := len(h.runtime.Calls())
 
@@ -481,8 +479,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.Token != workerToken || got.State != string(ClaimExhausted) {
-		t.Errorf("retry answered %+v, want the worker as it is, exhausted, until the phase's start runs", got)
+	if got.Token != workerToken || got.State != string(ClaimFailedToStart) {
+		t.Errorf("retry answered %+v, want the worker as it is, failed to start, until the phase's start runs", got)
 	}
 	wantOnlyRestartFact(t, &facts.factRecorder, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: workerToken})
 	if got := h.runtime.Calls()[calls:]; len(got) != 0 {
@@ -494,7 +492,7 @@ func TestTheOperatorsRetryPreservesTheWorkflowsRefusal(t *testing.T) {
 	t.Parallel()
 	const reason = "the worker's step is no longer current"
 	facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: reason}}
-	h, workerToken := exhaustedPhaseWorker(t, facts, claim.RoleImplementer)
+	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	workingIssue(t, h, phase.Implementing)
 	calls := len(h.runtime.Calls())
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil),
@@ -503,8 +501,8 @@ func TestTheOperatorsRetryPreservesTheWorkflowsRefusal(t *testing.T) {
 	if got := h.runtime.Calls()[calls:]; len(got) != 0 {
 		t.Errorf("the refused retry reached the runtime: %+v", got)
 	}
-	if after := h.stored(workerToken); after.State != supervise.StateExhausted {
-		t.Errorf("the refused worker is %s, want exhausted", after.State)
+	if after := h.stored(workerToken); after.State != supervise.StateFailed {
+		t.Errorf("the refused worker is %s, want failed", after.State)
 	}
 }
 
@@ -543,7 +541,7 @@ func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *test
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			facts := &childrenWaiter{}
-			h, workerToken := exhaustedPhaseWorker(t, facts, tc.role)
+			h, workerToken := failedPhaseWorker(t, facts, tc.role)
 			workingIssue(t, h, tc.from)
 			calls := len(h.runtime.Calls())
 
@@ -562,7 +560,7 @@ func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *test
 func TestTheOperatorsRetryOfAFailedWorkerOutsideItsPhaseStartsNoPhase(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
-	h, workerToken := exhaustedPhaseWorker(t, facts, claim.RoleImplementer)
+	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	workingIssue(t, h, phase.Testing)
 	spawns := len(h.runtime.CallsOf("Spawn"))
 
@@ -1267,7 +1265,19 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 
 	failArchitect := func() {
 		t.Helper()
-		failedArchitect(t, h, architectToken)
+		refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
+		h.runtime.ScriptResume(refused, refused)
+		locator := m.Claim().Locator
+		if locator == nil {
+			t.Fatalf("the architect records no process, and this step fails it through the one it runs")
+		}
+		if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *locator, Kind: runtime.Gone}}); err == nil {
+			t.Fatal("the relaunches the runtime refused were taken, want the refusal")
+		}
+		if failed := h.stored(architectToken); failed.State != supervise.StateFailed {
+			t.Fatalf("the architect is %s, want it failed before its retry", failed.State)
+		}
 	}
 
 	for _, answer := range []struct {

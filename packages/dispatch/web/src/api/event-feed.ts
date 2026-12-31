@@ -11,12 +11,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import {
-  accessSensitiveReads,
-  askThreadsIssue,
-  eventRefreshTargets,
-  unknownEventTargets,
-} from "./event-refresh";
+import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -98,7 +93,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
 function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[] {
   const seen = new Set<string>();
   return targets.filter((target) => {
-    if (target.when !== undefined || target.matchesKey !== undefined) {
+    if (target.when !== undefined) {
       return true;
     }
     const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
@@ -171,22 +166,14 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
-      // A discard does not wait for the batch, so no answer read before an access change stays
-      // on screen for the batch window.
-      const immediate = targets.filter(({ discardData }) => discardData === true);
-      if (immediate.length > 0) {
-        refreshQueries(queryClient, immediate);
-      }
       if (!pendingAll) {
-        pending.push(...targets.filter(({ discardData }) => discardData !== true));
+        pending.push(...targets);
       }
       scheduleFlush();
     };
 
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
-      // The events missed in a gap may include a loss of access.
-      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -195,7 +182,6 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;

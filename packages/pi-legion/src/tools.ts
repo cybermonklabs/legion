@@ -735,7 +735,6 @@ export function createLegionTool(deps: {
   readonly branchHead: PhaseOpRuntime["branchHead"];
   readonly dispatch: (sessionID?: string) => Promise<DispatchClient | undefined>;
   readonly tellAgent?: NonNullable<PhaseOpRuntime["tellAgent"]>;
-  readonly publishWait?: PhaseOpRuntime["publishWait"];
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -923,11 +922,12 @@ export function createLegionTool(deps: {
         "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
         "\n#### Pods\n\n" +
         "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
-        "Use this instead of deleting the Sandbox and risking unpushed work. " +
+        "Use this instead of deleting the Sandbox, which gives no role time to push. " +
         "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
         "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
         "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
-        "Legion does not check the workspace before replacement.\n" +
+        "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
+        "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
         "  - An unready repository cache that the replacement needs can also hold the round. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
@@ -936,8 +936,8 @@ export function createLegionTool(deps: {
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
         "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
-        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means Legion kept the pod. " +
-        "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
+        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
+        "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
         "No update round opens while paused.\n" +
         "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
@@ -1033,7 +1033,6 @@ export function createLegionTool(deps: {
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.tellAgent === undefined ? {} : { tellAgent: deps.tellAgent }),
-              publishWait: deps.publishWait,
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters

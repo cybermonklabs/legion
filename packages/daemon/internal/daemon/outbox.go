@@ -266,7 +266,7 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken)
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
 	})
 }
 
@@ -494,7 +494,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 		}
 	}
 	step := ownerStepOfRow(row)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -523,6 +523,13 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+func (r *outbox) finishing(ctx context.Context, row record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
+	if record.NamesKept(row) {
+		return store.TransactKept(ctx, r.pool, "finish a row that names kept decisions", write)
+	}
+	return store.Transact(ctx, r.pool, write)
 }
 
 func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
@@ -661,11 +668,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		var posts time.Time
 		follow = func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.why)
+			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.reason(), undelivered.unknown)
 			return err
 		}
 		told = func() {
-			r.log.Warn("outbox hook prompt finished undelivered; the issue's comment names it", "row", row.ID, "issue", row.Issue,
+			line := "outbox hook prompt finished undelivered; the issue's comment names it"
+			if undelivered.unknown {
+				line = "outbox hook prompt finished with no word whether it was delivered; the issue's comment names it"
+			}
+			r.log.Warn(line, "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "comment_posts_at", posts, "error", kept)
 		}
 	case record.ControllerNotice:
@@ -686,9 +697,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-		return store.Transact(ctx, r.pool, write)
+		return r.finishing(ctx, row, write)
 	}
-	if dropsFence {
+	if dropsFence && !record.NamesKept(row) {
 		finish = r.settling
 	}
 	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -861,13 +872,13 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) {
-		delay = max(delay, undecided.After)
-	}
 	nextAt := now.Add(delay)
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
+	}
+	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) && undecided.NotBefore(now).After(nextAt) {
+		nextAt = undecided.NotBefore(now)
 	}
 	return r.retryAt(ctx, row, nextAt, cause)
 }
@@ -2294,13 +2305,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
-	if recovered, err := r.failedChildRecovered(ctx, tree.project, issue, payload); err != nil || recovered {
-		if recovered {
-			r.log.Info("outbox notice finished without publishing: the child architect it names started again",
-				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
-		}
-		return err
-	}
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2561,9 +2565,15 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
 		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
 		kept: "outbox phase-ended message finished: it is kept for the role's next holder", fields: fields,
+		over: func(_ context.Context, _ pgx.Tx, issue record.Issue, _ *record.RunRetro) (string, error) {
+			if issue.WaitsOnChildren() {
+				return "", nil
+			}
+			return issue.Key + " no longer waits on its children", nil
+		},
 	})
 	if ended != nil {
-		r.log.Info("outbox phase-ended message finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
+		r.logUndelivered("outbox phase-ended message", ended, fields)
 		return nil
 	}
 	return err
@@ -2621,6 +2631,13 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: it is kept for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
+		over: func(ctx context.Context, tx pgx.Tx, issue record.Issue, change *record.RunRetro) (string, error) {
+			finished, err := r.finishedStepSince(ctx, tx, issue, change, token, row.CreatedAt)
+			if err != nil || !finished {
+				return "", err
+			}
+			return fmt.Sprintf("the %s finished a run of its step that started after the hook fired", payload.Role), nil
+		},
 	})
 	if ended != nil {
 		return ended
@@ -2639,7 +2656,7 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 		kept: "outbox cap prompt finished: it is kept for the role's next holder", fields: fields,
 	})
 	if ended != nil {
-		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
+		r.logUndelivered("outbox cap prompt", ended, fields)
 		return nil
 	}
 	return err
@@ -2982,7 +2999,7 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
-	return checkWaitStart(payload) && supervise.IsGone(state)
+	return checkWaitStart(payload) && state == supervise.StateFailed
 }
 
 func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token claim.Token, reason string) error {
@@ -3531,7 +3548,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
-		case supervise.StateFailed, supervise.StateExhausted:
+		case supervise.StateFailed:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil

@@ -958,15 +958,9 @@ run the same program again unchanged, but to bound its output or send heavy work
 deployment's instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
-When a worker's or the controller's budget runs out (launches that failed, deaths with work
-outstanding, prompts it never took a turn on) the supervisor stops relaunching it on its own and
-ends its claim `exhausted`. A provider error that cannot clear ends its claim `failed`. An
-architect, root or child, has no such budget: it keeps launching, spaced by the backoff and the
-hour hold below, until it starts or a stop ends it. Each time its failed launches in a row reach a
-multiple of `launch_failure_limit`, its issue gets one `worker-died` notice that names the
-failure. A child architect's notice goes to its current parent and is dropped if the child starts
-first. A root architect's notice waits on its own issue for the architect that starts next. No copy
-goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
+When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
+never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
+own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
@@ -981,12 +975,12 @@ Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
-to look for is the error whose `msg` is `supervise: claim exhausted`, whose `why` says which budget ran
+to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
 out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
 out`):
 
 ```text
-{"level":"ERROR","msg":"supervise: claim exhausted","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
+{"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
 ```
 
 The log is no longer the only place that cause lives. The daemon keeps it on the claim itself, as
@@ -1011,7 +1005,7 @@ deployment that names no check runs none: the daemon logs `daemon: the deploymen
 not configured` once at boot, and no launch is refused for the check and no claim carries this
 sentence.
 A start whose check could not be installed is not sent, and it is charged as a launch failure, so
-a worker's claim that keeps meeting it ends exhausted with `launch failures ran out: <the refusal>` and the cause
+a claim that keeps meeting it fails with `launch failures ran out: <the refusal>` and the cause
 word `launch_refused`, or `died` where the refused launches were the relaunch of a process that
 died. The sentence is the reason:
 
@@ -1072,14 +1066,14 @@ claim and the launch step that measured the frame, and its `lastStartFailure` ca
 sentence, both read with `read_state`. Cut the prompt: the deployment's instructions, the role's
 prompt, or an experiment arm's instructions.
 
-Once the cause is fixed, `legion claims retry --claim <token>` starts a failed or exhausted claim again. The
+Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
 
 The controller's `stop`, `retry`, `compact` and `fresh_session` each take `claim`, the agent token from `read_state`.
 
 For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 
-Before the `supervise: claim exhausted` line come `supervise: launch failed` or `supervise: process
+Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the
 next launch`: the tries are spaced by
 a backoff (1–2 s, then 2–4 s), so a fault that lasts a moment cannot spend the whole budget. Under
@@ -1093,10 +1087,8 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, architect, workers}'
 ```
 
-A failed or exhausted worker does not change its issue's phase. The claim's `state` is `exhausted`
-when its budget ran out and `failed to start` for any other failure, with its `failure` beside it
-until the workflow starts it again. A reader older than the `claims-exhausted` contract entry sees
-`failed to start` for both. If the same step run reaches its restart
+A failed worker does not change its issue's phase. The claim's `state` is `failed to start` with its
+`failure` beside it until the workflow starts it again. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
 A root's architect that failed (`architect.state` is `failed to start` on the root) leaves nobody to act on the
@@ -1736,12 +1728,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 6 minutes at the
   defaults), often because the registration's answer never reached it. The daemon resumes the same
   session one generation later and counts a launch failure; after `launch_failure_limit` of them
-  the claim of a worker or the controller ends exhausted, and an architect keeps launching. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
-  this retirement counts and the limit it counts toward. A daemon-launched controller whose Envoy
-  role claim the listener keeps answering `503` at its start lands here, and its waits are in the
-  Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused when it
-  registers the new session (`SameAgentRefusal`, `409`), exits, and is relaunched on its recorded
-  session.
+  the claim fails. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
+  this retirement counts and the limit it counts toward. A daemon-launched controller that cannot
+  claim its Envoy role for that long at its start, because the listener is not reached, does not
+  answer or answers `503`, or because its session has no relay subject, lands here, and its waits
+  are in the Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused
+  when it registers the new session (`SameAgentRefusal`, `409`), exits, and is relaunched on its
+  recorded session.
   While the tree's cleanup is reserved (the tree is closing), the retirement waits: the process is
   kept, nothing is counted, and the deadline is tried again at the probe interval
   (`probe_interval_seconds`, 30 seconds at the default). Each try logs **`supervise: timer`** at
@@ -1753,6 +1746,19 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `supervise: timer` with `timer=turn`: only a prompt that started no turn and got no answer is
   counted, since a prompt the agent refused or ran no turn for is an answer and charges nothing.
   Nothing to do: the lines stop once the tree has closed.
+- **`claim of Envoy role <claim> did not land at attempt <n>; claiming it again in 30000 ms: …`** (or
+  `was answered 503 at attempt <n>`), every 30 seconds in a worker's own log, means the worker is up
+  and works on its task, but holds no Envoy role, so messages to its role do not reach it.
+  The daemon counts nothing and does not relaunch it.
+  The end of the line gives the reason.
+  Where the listener is not reached, does not answer or answers `503`, repair the listener.
+  A `503` with the code `handover_unrecorded` is the exception to "holds no Envoy role": the claim
+  stands, and only the handover of the role is not recorded yet. The next try records it.
+  Where the session holds no relay subject, the line says why it could not be opened: repair what it
+  names, such as the worker's NATS connection or its credential.
+  The worker tries again at most 30 seconds after each failed try, so it needs no restart.
+  If the lines go on after that, stop the claim and start it again with `legion claims stop --claim
+  <claim>` and `legion claims retry --claim <claim>`, which keeps its conversation.
 - **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
   starts, the pending task is delivered (a turn took it), or a production check look's report is
@@ -1966,8 +1972,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.
   A start with no end means the turn is running, or that it ended another way: look for
-  `supervise: process died`, `supervise: claim failed`, `supervise: claim exhausted`,
-  `supervise: the agent reported its exit`,
+  `supervise: process died`, `supervise: claim failed`, `supervise: the agent reported its exit`,
   `supervise: the process
   speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
@@ -3006,8 +3011,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
-  consumers was gone when the daemon opened it, for example after the stream was recreated,
+  with `consumer` and `start`).
+  One of the daemon's durable consumers was gone when the daemon opened it, for example after the stream was recreated,
   and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
   delivered; the one at `start`, applied already, is dropped as a duplicate. The stream keeps 72
@@ -3019,69 +3024,6 @@ A person can end the repeated line with an edit or move that writes the issue's 
   no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
   `-private-wake`, start at the beginning of their subject instead, with no line: the daemon
   acknowledges the wakes it applied and those somebody discarded, and applies none of them again.
-  On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
-  new name at the start its `intake_consumers` row proves, never by time, with no line.
-- **`intake: a durable consumer's physical name could not be settled`** (an error line with
-  `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers but the two readers of the project's own wakes, that is
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
-  four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and
-  `-private-project`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
-  `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
-  daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
-  refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
-  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
-  update of the selected consumer,
-  `connect` and `info` are the dial of one name's own connection and a read on it, and
-  `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
-  narrows a later restart, stops the boot. The same line from a later step does not stop the
-  daemon: a repositories change is tried again, the state route's lag says the consumer is
-  unavailable, and the poll of a held release reads again. The `error` says why:
-  - `consumer names: the cutover has not run`: the project's sentinel row
-    (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
-    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
-    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
-    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
-  - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
-    its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
-    the row.
-  - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
-    but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
-    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
-    identity, and stops at its boot until it is written.
-  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
-    position for the logical name and `intake_consumers` no row, so the record was lost; a new
-    consumer at the next message would skip what the daemon had not applied. The operator gives it
-    a start with `envoy-infra consumer-names replay`.
-  - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
-    start for one made again (no saved start, no floor read from that consumer on this stream).
-    The daemon never creates it by time or at the next message; the operator's `replay` gives it
-    a start.
-  - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
-    a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
-    and that connection was not admitted. The connection presents the daemon's own credential and
-    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
-    consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
-    Nothing was deleted, and the next boot settles the step it left.
-  - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
-    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
-    fixed name did not land, so the replace is still open and the stream still holds the fixed
-    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator's credential is
-    denied the fixed name's delete too. No grant authorizes deleting a daemon's fixed name, so
-    fixed-name recovery cannot close this replace until an authorized recovery grant is available.
-
-  A name the daemon retired after a create nobody answered stays on the server, since the daemon's
-  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
-  it.
-- **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
-  done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
-  consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon
-  runs with `consumer_names: fixed`, or with no `consumer_names`: creating the fixed names again
-  would run the race the cutover removed. The daemon reads the marker at its start and again after
-  each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
-  that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
-  cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
 
 - **`agent-secrets: the token login failed; retrying`** (an error line with the `service` the login
   asked for, the cause, the class it was sorted into and the retry schedule that class takes).

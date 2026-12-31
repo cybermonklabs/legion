@@ -54,7 +54,7 @@ type IdleClaim struct {
 
 func (c IdleClaim) Live() bool {
 	switch c.State {
-	case supervise.StateQueued, supervise.StateFailed, supervise.StateExhausted:
+	case supervise.StateQueued, supervise.StateFailed:
 		return false
 	}
 	return true

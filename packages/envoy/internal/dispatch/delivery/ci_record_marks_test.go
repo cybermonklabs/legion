@@ -86,7 +86,7 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 			(*between)()
 		}
 	}
-	tuningFor(t).recordWatchAttached.Store(&hook)
+	setRecordWatchAttached(t, tuningFor(t), &hook)
 	return r
 }
 
@@ -268,11 +268,9 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *envoybust
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			connected, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
-			if name == ciRecordWatchConnectionName {
-				client = connected
-			}
-			return connected, err
+			var err error
+			client, err = envoybustest.Connect([]string{url}, envoybustest.WithName(name))
+			return client, err
 		},
 		Pool:       pool,
 		Leases:     deliveryTestIntakeLeases(r.t, pool),
