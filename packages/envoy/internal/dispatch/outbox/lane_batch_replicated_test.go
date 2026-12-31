@@ -87,8 +87,6 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 	}{
 		{"the leader steps down", 1, false, sends, sends, nil},
 		{"the leader stops after a message was lost", 2, true, copied, copied, envoybustest.ErrBatchStopped},
-		// The batch's first message and its flow answers are answered on their own, and an answer
-		// can arrive just before the connection ends. So from none to all of the copied messages count.
 		{"the leader stops with the outbox's connection", 0, true, 0, copied, envoybustest.ErrUnavailable},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
