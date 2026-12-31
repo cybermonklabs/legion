@@ -1105,27 +1105,35 @@ func TestAStopTheWorkflowRecordsAfterARetryEndedTheLaunchHoldsAndTheRetryAnswers
 	var once sync.Once
 	rollback := func() { once.Do(func() { _ = tx.Rollback(context.Background()) }) }
 	t.Cleanup(rollback)
-	var locked int
-	if err := tx.QueryRow(r.ctx, `select count(*) from (select 1 from claims where token = $1 for update) held`, string(r.token)).Scan(&locked); err != nil || locked != 1 {
-		t.Fatalf("lock the claim %s for the workflow's stop: %d rows locked, %v", r.token, locked, err)
+	var holder int
+	if err := tx.QueryRow(r.ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatalf("read the backend of the workflow's stop of %s: %v", r.token, err)
 	}
-	later, err := r.records.EnqueueID(r.ctx, tx, mustOutboxRow(t, r.issue, record.SuperviseRequest{Op: "end_session", Tree: r.issue,
-		Role: claim.RoleImplementer, Claim: r.token, Generation: 1, Reason: "the workflow stops the worker"}, r.clock.Now()))
-	if err != nil {
+	var later int64
+	var answered <-chan taskRetryAnswer
+	if err := store.QueueClaimStop(r.ctx, tx, r.token, func() (int64, error) {
+		row, err := r.records.EnqueueID(r.ctx, tx, mustOutboxRow(t, r.issue, record.SuperviseRequest{Op: "end_session", Tree: r.issue,
+			Role: claim.RoleImplementer, Claim: r.token, Generation: 1, Reason: "the workflow stops the worker"}, r.clock.Now()))
+		if err != nil {
+			return 0, err
+		}
+		later = row
+		r.rows.mu.Lock()
+		r.rows.held[later] = true
+		r.rows.mu.Unlock()
+		answered = r.retryInFlight()
+		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool {
+			return len(answered) > 0 || r.first().EndedAt != nil && r.waitsOn(holder, "select stopped_start_row from claims")
+		}) || len(answered) > 0 {
+			rollback()
+			got := r.answer("the retry", answered)
+			t.Fatalf("the retry of %s answered %d (%s) while the workflow's stop held its outbox row %d and had not yet recorded its mark, or it "+
+				"did not end launch %d and wait on the stop's lock of the claim. %s; want the retry to wait for the stop, then answer its conflict",
+				r.token, got.status, got.body, later, r.took.Launch, r.say("after the retry"))
+		}
+		return row, nil
+	}); err != nil {
 		t.Fatalf("queue the workflow's stop of %s: %v", r.token, err)
-	}
-	r.rows.mu.Lock()
-	r.rows.held[later] = true
-	r.rows.mu.Unlock()
-	answered := r.retryInFlight()
-	if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return len(answered) > 0 || r.first().EndedAt != nil }) || len(answered) > 0 {
-		rollback()
-		got := r.answer("the retry", answered)
-		t.Fatalf("the premise does not stand: the retry of %s did not end launch %d before its start past the stop; it answered %d (%s). %s",
-			r.token, r.took.Launch, got.status, got.body, r.say("after the retry"))
-	}
-	if err := store.RecordClaimStartStop(r.ctx, tx, r.token, later); err != nil {
-		t.Fatalf("record the workflow's stop of %s at row %d: %v", r.token, later, err)
 	}
 	if err := tx.Commit(r.ctx); err != nil {
 		t.Fatalf("commit the workflow's stop of %s at row %d: %v", r.token, later, err)
