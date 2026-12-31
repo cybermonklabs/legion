@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,9 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -133,7 +136,7 @@ func (w *heldWords) inTx(write func(context.Context, pgx.Tx) error) {
 func (w *heldWords) runAgain() {
 	w.t.Helper()
 	again := w.root
-	again.Phase, again.Status, again.Generation = phase.Admitted, "todo", w.root.Generation+1
+	again.Phase, again.Status, again.Generation, again.LingerUntil = phase.Admitted, "todo", w.root.Generation+1, nil
 	putOutboxIssue(w.t, w.pool, w.records, again)
 }
 
@@ -390,4 +393,40 @@ func TestTheWordsOfARetroByCommandCarryItsStepGuidance(t *testing.T) {
 	w.run(id)
 	w.said("Phase: retro.", guidanceWords)
 	wantRowDone(t, w.pool, id)
+}
+
+func TestAPersonsAnswerReachesATypedArchitectThatWorksAnotherRolesTask(t *testing.T) {
+	t.Parallel()
+	r := newHeldTaskRig(t, func(rig *heldTaskRig) {
+		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
+			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
+		}
+	})
+	m, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatal("the architect has no claim")
+	}
+	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), claim.RoleImplementer, "the next task has another role"); err != nil {
+		t.Fatalf("end the architect's session for its implementer task: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
+	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
+	if err := m.StartTaskProcess(r.ctx, "", nil); err != nil {
+		t.Fatalf("start the process of the implementer's task: %v", err)
+	}
+	answerLaunch(t, r.ctx, m, r.token, "ses-implementer")
+	if c := m.Claim(); m.TakesTasksByCommand() || c.Role != claim.RoleImplementer || !supervise.SaidReady(c.State) {
+		t.Fatalf("the architect's claim is %s as %s, by command %t; want it ready for typed tasks of the implementer", c.State, c.Role, m.TakesTasksByCommand())
+	}
+	r.runner.dispatch = answeredWaitBoard{snapshot: answeredWait(r.root.Key)}
+	waits := personWaits(answeredWait(r.root.Key), time.Now())
+	if len(waits) != 1 {
+		t.Fatalf("the board shows %d ended waits, want one", len(waits))
+	}
+	id := enqueueID(t, r.pool, r.records, mustOutboxRow(t, r.root.Key, record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect,
+		Generation: r.root.Generation, WaitID: waits[0].deliveryID(), Task: waitWords + " ended by answer."}, time.Now()))
+	runLeased(t, r.runner, id)
+	testwait.Eventually(t, "the person's answer typed to the architect", func() bool {
+		return slices.ContainsFunc(r.conn.Prompts(), func(p fake.Prompt) bool { return p.DeliveryID == fmt.Sprintf("outbox:%d", id) })
+	})
 }

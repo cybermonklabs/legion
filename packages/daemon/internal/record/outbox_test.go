@@ -222,6 +222,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
 			Decision: &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1", Text: "Selected: B",
 				Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}},
+		AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Look 2 of the production check of LEGION-208.",
+			Holds: &StartHolds{WaitID: "wait-9", Phase: phase.Step, Generation: 3, Entry: 4, PlanTask: "default",
+				OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}, CheckLook: 2, CheckOpenedAt: now,
+				LookID: "LOOKIDOFLOOKTWOOFTHECHECK", RetroRun: 3, RetroWake: true}},
 		StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-208", Changes: []StateFieldChange{
 			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
 			{Field: StateFieldSlot, Old: json.RawMessage(`null`), New: json.RawMessage(`3`)},
@@ -797,6 +801,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "the words of a start that name a session", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Session: "ses_implementer", Text: "Thanks."}, reason: "carry no session and no decision of their own"},
 		{name: "the words of a start that carry a decision", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
 			Decision: &AgentMessageDecision{ID: "dispatch:34"}}, reason: "carry no session and no decision of their own"},
+		{name: "a message for a released agent that carries what holds a start's words", payload: AgentMessage{Role: claim.RoleImplementer,
+			Session: "ses_implementer", Text: "Thanks.", Holds: &StartHolds{RetroRun: 3}}, reason: "only the words of a start carry what the checks before their send read"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
@@ -1153,6 +1159,10 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 		{name: "the words of a start, for the session its claim runs",
 			payload: `{"role":"architect","claim":"legion-legion-legion-208-architect","session":"","start":true,"text":"Your wait ended by answer."}`,
 			want:    AgentMessage{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Start: true, Text: "Your wait ended by answer."}},
+		{name: "the words of a start, with what the checks before their send read",
+			payload: `{"role":"implementer","session":"","start":true,"text":"Continue root. Phase: retro.","holds":{"retroRun":3,"planTask":"b"}}`,
+			want: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Continue root. Phase: retro.",
+				Holds: &StartHolds{RetroRun: 3, PlanTask: "b"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
