@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
@@ -48,12 +50,15 @@ func TestThePlaceOnThreeServers(t *testing.T) {
 		filters    func(s *livetest.Hub) []string
 		later      func(s *livetest.Hub) string
 		nobodyAsks bool
+		misses     bool
 		want       string
 	}{
 		{name: "it confirmed at once, and the server passed over the mail of others", want: theLast},
 		{name: "it confirmed late, and the server passed over the mail of others", late: true, want: theLast},
 		{name: "it had no mail yet, and the server passed over the mail of others", noMail: true, want: theLast},
 		{name: "the server passed over mail on a stored topic that the consumer lacks",
+			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
+		{name: "the server passed over such mail, and the leader's first search does not find it", misses: true,
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
 		{name: "the consumer has each stored topic", nobodyAsks: true,
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, filters: func(s *livetest.Hub) []string { return []string{added(s)} }, want: theEnd},
@@ -128,7 +133,20 @@ func TestThePlaceOnThreeServers(t *testing.T) {
 				confirmed: fmt.Sprintf("%d server", r.first), theLast: fmt.Sprintf("%d server", last),
 				rightBefore: fmt.Sprintf("%d server", r.later-1), theEnd: fmt.Sprintf("%d log_end", last),
 			}[tc.want]
-			state, err := open(t, r.URL).OldSide().Look(testwait.Context(t), r.ID)
+			url := r.URL
+			if tc.misses {
+				oneServer, _, _ := strings.Cut(r.URL, ",")
+				reads := bustest.StartUnreadableReads(t, oneServer)
+				reads.Fail(bustest.SinceRead, added(r.Hub), 1)
+				url = reads.URL()
+			}
+			side := open(t, url).OldSide()
+			if tc.misses {
+				if state, err := side.Look(testwait.Context(t), r.ID); err != nil || state.PlaceErr == nil {
+					t.Errorf("the look whose search missed gave %q and %v, want an error of the place", placeText(state), err)
+				}
+			}
+			state, err := side.Look(testwait.Context(t), r.ID)
 			if got := placeText(state); err != nil || state.ListErr != nil || got != want {
 				t.Errorf("the look gave %q, %v and %v, want %q, %s", got, err, state.ListErr, want, tc.want)
 			}

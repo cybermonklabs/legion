@@ -25,6 +25,8 @@ var (
 )
 
 // ErrChanging is a place that has no answer yet, since the listener is changing the session's consumer.
+// The listener's record of the consumer's names holds the place meanwhile. A listener that died leaves
+// the change unfinished until another one serves the session.
 var ErrChanging = errors.New("the listener is changing the session's consumer")
 
 // ErrOldEnd is a place that has no answer yet, since the hub names an end of the log before it: a

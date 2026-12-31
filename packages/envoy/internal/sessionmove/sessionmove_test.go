@@ -185,6 +185,8 @@ func stories() []story {
 				w.on(w.step(native.TransferStepOldSide), func() { w.placeErr = nil; w.Move(otherMove, toSide) })
 			},
 			person: func(w *world) { w.Move(strings.Repeat("d", 32), legacy) }},
+		{name: "a listener died while it changed the consumer", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n  reason: the listener had not finished a change of its consumer for 15 minutes\n"},
+			set: func(w *world) { w.on(w.step(native.TransferStepRead), func() { w.changing = true }) }},
 		{name: "the place cannot be read", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n  reason: the old consumer's place could not be read for 15 minutes\n"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepRead), w.turnsBack)

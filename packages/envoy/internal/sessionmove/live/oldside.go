@@ -263,7 +263,11 @@ func (o oldSide) firstSince(ctx context.Context, topic string, since time.Time) 
 	case err != nil:
 		return 0, fmt.Errorf("read the answer about the log's first message since a time: %w", err)
 	case first.Error != nil && first.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
-		return 0, nil
+		last, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, topic, writer)
+		if err == nil && !last.StoredAt.Before(since) {
+			err = errors.New("the log's leader found no message on a topic since a time, and holds a newer one")
+		}
+		return 0, err
 	case first.Error != nil:
 		return 0, fmt.Errorf("read the log's first message on a topic since a time: %w", first.Error)
 	case first.Message == nil || first.Message.Seq == 0 || first.Message.StoredAt.Before(since) || !bus.SubjectContains(topic, first.Message.Topic):

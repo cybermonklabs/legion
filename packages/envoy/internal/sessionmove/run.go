@@ -435,10 +435,9 @@ func (r *run) oldPath(ctx context.Context) (*Path, *Result) {
 func (r *run) standsOnOldSide(ctx context.Context) (stands, ok bool) {
 	for looks := 0; ; looks++ {
 		old, err := r.OldSide.Look(ctx, r.Session)
-		if err == nil {
-			err = old.PlaceErr
-		}
-		switch {
+		switch err := cmp.Or(err, old.PlaceErr); {
+		case errors.Is(err, ErrChanging):
+			return true, true
 		case err != nil:
 			r.waits(ctx, "the old side", err, retry)
 			return false, false

@@ -269,6 +269,35 @@ func TestAMoveGoesOnThoughTheFirstDeleteFails(t *testing.T) {
 	m.requireHandedOver(t, stood)
 }
 
+func TestAMoveGoesBackThoughNobodyFinishesACreate(t *testing.T) {
+	t.Parallel()
+	s := newStand(t, consumernames.ModeFresh, nil)
+	m := s.mover(t, "has a create that nobody finishes")
+	m.stores(t, m.Follows)
+	m.mail(t, m.Follows, "before the place")
+	kept := m.mail(t, m.Follows, "kept")
+	m.killedAtWrite(t, func(n int, _ native.Transfer) bool { return n == 1 }, true)
+	m.Put(t, consumernames.SessionBucket, consumernames.Record{Key: m.ID, Start: kept, Op: &consumernames.Op{
+		Kind: consumernames.OpCreate, Owner: "a listener that died", Candidate: consumernames.FreshName(consumernames.SessionPrefix),
+		CreateWithin: 5 * time.Second, ReservedAt: time.Now().Add(-time.Hour),
+	}})
+	m.service.Offered = false
+	result, code := m.start(t).end(t)
+	if !strings.HasPrefix(result, "given up: legacy serves "+m.ID+". ") || strings.Contains(result, "place: unknown") || code != sessionmove.ExitRefused {
+		t.Errorf("the move ended with %d and\n%s", code, result)
+	}
+	if record, _ := m.record(t); record.State != native.TransferClosed || !record.Kept {
+		t.Errorf("the record is %+v", record)
+	}
+	m.client = listenertest.StartStandIn(t, m.Admin, m.ID, listenertest.Done)
+	answer := m.registers(t, m.Follows)
+	if answer.status != http.StatusOK || answer.Delivery == nil || answer.Delivery.Gap != nil && *answer.Delivery.Gap || answer.Delivery.ConsumerStart != kept {
+		t.Fatalf("the registration answered %d %s, want no gap and the start %d", answer.status, answer.body, kept)
+	}
+	m.hears(t, "kept")
+	m.awaitConfirmed(t, kept)
+}
+
 func (s *stand) requireSilence(t *testing.T, stays *mover) {
 	t.Helper()
 	s.mu.Lock()
