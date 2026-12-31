@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,16 +24,7 @@ import (
 func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		SettleDelay: time.Hour,
-		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1"},
-	})
-	process.waitHealthy(t)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())
-		}
-	})
+	process := startDispatchThatSettlesOnlyForAClose(t, database)
 	const project = "RERUN"
 	process.createProject(t, project, "A close that settles first")
 	lastSeq := func(t *testing.T, key string) int {
@@ -75,22 +67,7 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 				key, artifact := process.createIssueIn(t, project, "Close after its settlement: "+name, spec)
 				waitForSettlementOwed(t, database, artifact, true)
 				if failsRoom {
-					editor := process.openEditor(t, artifact, spec+"\n")
-					before := storedDocumentHead(t, database, artifact)
-					if err := rewriteDocument(editor, func(tree *pmdoc.Node) error {
-						if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" || tree.Children[0].ID() == "" {
-							return errors.New("the document is not one paragraph with a block id")
-						}
-						tree.Children[0] = &pmdoc.Node{Type: "paragraph", Children: tree.Children[0].Children}
-						return nil
-					}); err != nil {
-						t.Fatalf("the editor's edit: %v", err)
-					}
-					testwait.Until(t, "the editor's update to be stored", func() (int64, bool) {
-						head := storedDocumentHead(t, database, artifact)
-						return head, head > before
-					})
-					failFirstSettlementCommit(t, database, artifact, "fail_settlement_commit_"+route.name)
+					openRoomThatItsFirstSettlementFails(t, process, database, artifact, spec, route.name)
 					holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
 					defer holdFailedRoomRecovery(t, process, artifact, 0)
 				}
@@ -148,6 +125,120 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestACloseWhoseClientLeavesWhileItsNextAttemptWaitsForARoomDoesNotRunAgain(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := startDispatchThatSettlesOnlyForAClose(t, database)
+	const project = "LEAVE"
+	process.createProject(t, project, "A close whose client leaves")
+	beforeMetrics := process.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
+	const spec = "A spec the close settles."
+	for _, write := range []struct {
+		name, requestKey string
+	}{
+		{"unkeyed", ""},
+		{"keyed", "half-closed-close"},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			key, artifact := process.createIssueIn(t, project, "Close from a client that half-closes: "+write.name, spec)
+			waitForSettlementOwed(t, database, artifact, true)
+			browser := openRoomThatItsFirstSettlementFails(t, process, database, artifact, spec, write.name)
+			before := readAttemptDocument(t, database, artifact)
+			var status string
+			readAttemptSQL(t, database.Pool, `select status from issues where key = $1`, []any{key}, &status)
+			holdFailedRoomRecovery(t, process, artifact, heldUntilReleased)
+			defer holdFailedRoomRecovery(t, process, artifact, 0)
+
+			path := "/api/v2/issues/" + key
+			fault := armBinaryConflict(t, process, http.MethodPatch, path, "40001", 1, 1, "before_first_write")
+			headers := asUser(dispatchTestLogin)
+			if write.requestKey != "" {
+				headers = asKeyed(dispatchTestLogin, write.requestKey)
+			}
+			userAgent := "close-attempts-half-close-" + write.name
+			conn := sendBinaryHalfCloseRequest(t, process, http.MethodPatch, path, `{"status":"done"}`, userAgent, headers)
+			testwait.Until(t, "the close's first attempt to conflict", func() ([]binaryWriteAttempt, bool) {
+				attempts := readBinaryWriteAttempts(t, process, http.MethodPatch, path)
+				return attempts, len(attempts) != 0
+			})
+			answer := closeWriteAndReadBinaryAnswer(t, conn)
+			holdFailedRoomRecovery(t, process, artifact, 0)
+			requireBinaryWriteConflict(t, answer, write.requestKey)
+			requireBinaryClosedRequestLog(t, process, userAgent)
+
+			attempts := readBinaryWriteAttempts(t, process, http.MethodPatch, path)
+			requireBinaryAttemptRequest(t, attempts, "", 1)
+			attempts[0].requireConflict(t, "40001", "", fault)
+			if len(attempts[0].Rooms) == 0 {
+				t.Fatalf("the client left while the close waited for no room; want the room of %s, which its settlement failed", artifact)
+			}
+			for _, room := range attempts[0].Rooms {
+				if room.ArtifactID != artifact || room.FailedAt.IsZero() || !room.RecoveredAt.IsZero() {
+					t.Fatalf("the client left while the close waited for %+v; want the room of %s, failed and not back", attempts[0].Rooms, artifact)
+				}
+			}
+			requireAttemptIssueStatus(t, database, key, status)
+			requireAttemptEvents(t, database, key, "issue.closed", 0)
+			requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions, before.markdown)
+			if write.requestKey != "" {
+				if row := readBinaryKey(t, database, write.requestKey); row.rows != 0 {
+					t.Fatalf("the half-closed close left %+v under the key, want no row", row)
+				}
+			}
+			testwait.Receive(t, "the failed room's browser connection to end", browser.Ended)
+		})
+	}
+	after := process.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
+	requireWriteCounterDeltas(t, beforeMetrics, after, "PATCH /api/v2/issues/{key}", 0, 2)
+}
+
+func startDispatchThatSettlesOnlyForAClose(t *testing.T, database *store.Store) *dispatchProcess {
+	t.Helper()
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		SettleDelay: time.Hour,
+		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1"},
+	})
+	process.waitHealthy(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())
+		}
+	})
+	return process
+}
+
+const (
+	roomRecoveryHold  = 2 * time.Second
+	heldUntilReleased = 10 * time.Minute
+)
+
+func holdFailedRoomRecovery(t *testing.T, process *dispatchProcess, artifactID string, hold time.Duration) {
+	t.Helper()
+	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds",
+		encodedBody(t, map[string]any{"artifact_id": artifactID, "delay_ms": hold.Milliseconds()}), http.StatusNoContent)
+}
+
+func openRoomThatItsFirstSettlementFails(t *testing.T, process *dispatchProcess, database *store.Store, artifactID, spec, name string) *docstest.Peer {
+	t.Helper()
+	editor := process.openEditor(t, artifactID, spec+"\n")
+	before := storedDocumentHead(t, database, artifactID)
+	if err := rewriteDocument(editor, func(tree *pmdoc.Node) error {
+		if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" || tree.Children[0].ID() == "" {
+			return errors.New("the document is not one paragraph with a block id")
+		}
+		tree.Children[0] = &pmdoc.Node{Type: "paragraph", Children: tree.Children[0].Children}
+		return nil
+	}); err != nil {
+		t.Fatalf("the editor's edit: %v", err)
+	}
+	testwait.Until(t, "the editor's update to be stored", func() (int64, bool) {
+		head := storedDocumentHead(t, database, artifactID)
+		return head, head > before
+	})
+	failFirstSettlementCommit(t, database, artifactID, "fail_settlement_commit_"+name)
+	return editor
 }
 
 func storedDocumentHead(t *testing.T, database *store.Store, artifactID string) int64 {

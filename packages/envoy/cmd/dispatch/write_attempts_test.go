@@ -67,31 +67,32 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		path := "/api/v1/artifacts/" + artifact + "/edits"
 		before := readAttemptDocument(t, database, artifact)
 		browser := process.openEditor(t, artifact, "Before the edit.\n")
-		holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
-		defer holdFailedRoomRecovery(t, process, artifact, 0)
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
 		answer := process.send(t, http.MethodPost, path, editBody, asKeyed(dispatchTestLogin, "commit-edit"))
 		requireBinaryAnswer(t, answer, http.StatusOK)
 		attempts := requireRetriedBinaryWrite(t, process, http.MethodPost, path, "40001", "commit", fault, http.StatusOK)
-		rooms := attempts[0].Rooms
-		if len(rooms) != 1 || rooms[0].ArtifactID != artifact || rooms[0].Generation == 0 || rooms[0].FailedAt.IsZero() ||
-			rooms[0].RecoveredAt.Sub(rooms[0].FailedAt) < roomRecoveryHold || attempts[1].StartedAt.Before(rooms[0].RecoveredAt) {
-			t.Fatalf("attempt 2 started at %s; want it to start after %s's failed room was held for %s and recovered: %+v",
-				attempts[1].StartedAt, artifact, roomRecoveryHold, rooms)
+		if rooms := attempts[0].Rooms; len(rooms) != 0 {
+			t.Fatalf("the first attempt failed the rooms %+v; want none, since PostgreSQL refused its COMMIT and stored nothing", rooms)
 		}
 		requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions+1, edited)
 
-		testwait.Receive(t, "the failed room's browser connection to end", browser.Ended)
-		browser = process.openEditor(t, artifact, edited)
+		if err := browser.AwaitText(t, markdown, edited); err != nil {
+			t.Fatalf("the browser that was connected before the edit: %v", err)
+		}
 		const withBrowserEdit = "Before the edit. Appended by the browser.\n\nMade by the API.\n"
 		replaceText(t, browser, "Before the edit.", "Before the edit. Appended by the browser.")
 		waitForDocumentText(t, process, artifact, withBrowserEdit)
-		browser.Close()
 		latest := testwait.Until(t, "the browser append to produce a stored version", func() (attemptDocument, bool) {
 			state := readAttemptDocument(t, database, artifact)
 			return state, state.versions >= before.versions+2
 		})
 		requireAttemptDocument(t, latest, before.versions+2, withBrowserEdit)
+		select {
+		case <-browser.Ended:
+			t.Fatalf("%s; want the browser's connection open through the edit's two attempts", browser.Ending())
+		default:
+		}
+		browser.Close()
 	})
 
 	t.Run("c_daemon_status_patch_40P01", func(t *testing.T) {
@@ -274,52 +275,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		for _, edit := range []struct {
 			name, requestKey string
 		}{
-			{"unkeyed_edit", ""},
-			{"keyed_edit", "half-closed-edit"},
-		} {
-			t.Run(edit.name, func(t *testing.T) {
-				_, artifact := issue(t, "Edit from a client that half-closes")
-				path := "/api/v1/artifacts/" + artifact + "/edits"
-				before := readAttemptDocument(t, database, artifact)
-				browser := process.openEditor(t, artifact, "Before the edit.\n")
-				holdFailedRoomRecovery(t, process, artifact, heldUntilReleased)
-				defer holdFailedRoomRecovery(t, process, artifact, 0)
-				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
-				headers := asUser(dispatchTestLogin)
-				if edit.requestKey != "" {
-					headers = asKeyed(dispatchTestLogin, edit.requestKey)
-				}
-				userAgent := "write-attempts-half-close-" + edit.name
-				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
-
-				testwait.Until(t, "the first edit attempt to conflict", func() ([]binaryWriteAttempt, bool) {
-					attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
-					if len(attempts) == 0 {
-						return attempts, false
-					}
-					requireBinaryAttemptRequest(t, attempts, "", 1)
-					attempts[0].requireConflict(t, "40001", "commit", fault)
-					return attempts, true
-				})
-				answer := closeWriteAndReadBinaryAnswer(t, conn)
-				holdFailedRoomRecovery(t, process, artifact, 0)
-				requireBinaryWriteConflict(t, answer, edit.requestKey)
-				attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
-				requireBinaryAttemptRequest(t, attempts, "", 1)
-				requireBinaryClosedRequestLog(t, process, userAgent)
-				requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions, before.markdown)
-				if edit.requestKey != "" {
-					if row := readBinaryKey(t, database, edit.requestKey); row.rows != 0 {
-						t.Fatalf("the half-closed edit left %+v under the key, want no row", row)
-					}
-				}
-				testwait.Receive(t, "the failed room's browser connection to end", browser.Ended)
-			})
-		}
-
-		for _, edit := range []struct {
-			name, requestKey string
-		}{
 			{"unkeyed_edit_closed_before_conflict", ""},
 			{"keyed_edit_closed_before_conflict", "edit-closed-before-conflict"},
 		} {
@@ -333,8 +288,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				headers := asUser(dispatchTestLogin)
 				if edit.requestKey != "" {
 					headers = asKeyed(dispatchTestLogin, edit.requestKey)
-					holdFailedRoomRecovery(t, process, artifact, heldUntilReleased)
-					defer holdFailedRoomRecovery(t, process, artifact, 0)
 				}
 				userAgent := "write-attempts-half-close-" + edit.name
 				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
@@ -396,7 +349,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			name               string
 			retries, conflicts int64
 		}{
-			{"POST /api/v1/artifacts/{id}/edits", 2, 3},
+			{"POST /api/v1/artifacts/{id}/edits", 2, 1},
 			{daemonStatusRoute, 1, 0},
 			{"DELETE /api/v1/issues/{key}/claim", 1, 0},
 			{"PATCH /api/v2/issues/{key}", 1, 0},
@@ -488,17 +441,6 @@ func armBinaryConflict(t *testing.T, process *dispatchProcess, method, path, sta
 	}
 	t.Cleanup(func() { clearBinaryConflict(t, process, armed.ID) })
 	return armed.ID
-}
-
-const (
-	roomRecoveryHold  = 2 * time.Second
-	heldUntilReleased = 10 * time.Minute
-)
-
-func holdFailedRoomRecovery(t *testing.T, process *dispatchProcess, artifactID string, hold time.Duration) {
-	t.Helper()
-	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds",
-		encodedBody(t, map[string]any{"artifact_id": artifactID, "delay_ms": hold.Milliseconds()}), http.StatusNoContent)
 }
 
 func clearBinaryConflict(t *testing.T, process *dispatchProcess, id string) {
