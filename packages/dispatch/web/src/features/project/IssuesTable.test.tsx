@@ -3441,6 +3441,41 @@ test.each([
   }
 );
 
+test.each([
+  ["turns the wheel", "wheel"],
+  ["presses Page Down", "key"],
+  ["has waited for as long as a request may take", "bound"],
+] as const)(
+  "in the List sorted by priority, the focus does not go to a row that left the drawn window under its open priority list once the reader %s",
+  async (_how, how) => {
+    sizeVirtualRows();
+    jest.useFakeTimers();
+    try {
+      const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
+      const user = userOnFakeClock();
+      act(() => priority().focus());
+      await user.keyboard("{Enter}");
+      const opened = priority();
+      scrolledTo.length = 0;
+      rows[0] = issue("CORE-1", { priority: 3 });
+      await act(() => client.invalidateQueries());
+      await tick(1_000);
+      expect(opened).not.toBeInTheDocument();
+      expect(scrolledTo.at(-1), "Where the List scrolled to").toBe(end);
+      if (how === "wheel") {
+        act(() => void document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
+      } else if (how === "key") await user.keyboard("{PageDown}");
+      else await tick(REQUEST_DEADLINE_MS);
+      scrollListBoxTo(box, end);
+      await tick(100);
+      expect(priority()).toBeInTheDocument();
+      expect(document.activeElement === document.body, `Focus was ${focusedName()}`).toBe(true);
+    } finally {
+      realClock();
+    }
+  }
+);
+
 test("in the List sorted by priority, a row that the reader scrolls out of the drawn window under its open priority list does not pull the List back", async () => {
   sizeVirtualRows();
   jest.useFakeTimers();

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -32,6 +33,7 @@ import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../componen
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import type { PagerOptions } from "../../components/Pager";
+import { useDelayedFocus } from "../../components/reader-acts";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
@@ -507,6 +509,7 @@ export function IssuesTable({
   const focusedPriority = useRef<{ element: Element; key: string; listAt?: number } | null>(null);
   const placeOf = (key: string) => table.getRowModel().rows.findIndex(({ id }) => id === key);
   const followsPriorityPick = usePriorityPick();
+  const watchLanding = useDelayedFocus();
   const notePriorityFocus = (event: FocusEvent) => {
     if (focusedPriority.current?.element.isConnected === false) return;
     const { target } = event;
@@ -539,7 +542,9 @@ export function IssuesTable({
     if (listAt === undefined) {
       if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
     } else if (listAt === lost.listAt) return;
-    model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
+    const bound = listAt === undefined ? undefined : AbortSignal.timeout(REQUEST_DEADLINE_MS);
+    const landing = watchLanding(() => false, bound);
+    landing.signal.addEventListener("abort", model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR));
   });
 
   // The keys the table lists under the filters and the search it is showing, in row order. A key
