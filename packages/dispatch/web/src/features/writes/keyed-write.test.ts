@@ -412,6 +412,16 @@ test("a stopped PUT or DELETE promises one change only where it went under its k
     "an access row": oneChange,
     "an access row that also went under an earlier key": twice,
   });
+
+  const ownWords = async (path: string) =>
+    (await stoppedAfterALostAnswer({ method: "PUT", path })).message;
+  expect({
+    "a setting whose route reads no key": await ownWords("/api/v2/settings/delivery"),
+    "an access row": await ownWords("/api/v2/projects/CORE/access"),
+  }).toEqual({
+    "a setting whose route reads no key": noPromise.replace("the change", "this change"),
+    "an access row": oneChange.replace("the change", "this change"),
+  });
 });
 
 test("each kind of stopped write's sentence, and each Retry's promise, reads as written here", () => {
