@@ -222,3 +222,44 @@ func TestAParkAndATodoReadTogetherReleaseTheOpenAttemptOfARoot(t *testing.T) {
 		})
 	}
 }
+
+func TestAStopOfARootIsTakenThoughTheHistoryBeforeItDoesNotSettle(t *testing.T) {
+	t.Parallel()
+	for _, edit := range append([]rootEdit{renameOfAFreeRoot}, linkEdits...) {
+		for name, listed := range map[string]bool{"the event of the stop": false, "a listing alone": true} {
+			t.Run(edit.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				h.store(verifiedClose)
+				h.board.store(xpRoot, "result.recorded", gcPerson, map[string]any{"issue": xpRoot, "check_issue": xpRoot,
+					"check_block_id": "default-doc", "verdict": "fail", "commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"})
+				h.store(rootStep{status: "in_progress"})
+				h.store(editRoot)
+				stop := h.store(parkRoot)
+				after := h.issue().LastDispatchSeq
+				closed, err := intake.ReadUnobservedTaskClose(t.Context(), h.board.EventsPage, xpRoot, after, stop.Revision)
+				if err != nil || closed.Event == 0 {
+					t.Fatalf("premise: the missed close reads as %+v, %v, want a verified close", closed, err)
+				}
+				missed := closed.Fact.(intake.DispatchIssue)
+				if _, err := intake.ReadTaskReopenProgress(t.Context(), h.board.EventsPage, xpRoot, missed.Seq, stop.Revision, *missed.VerifiedCloseAt); err == nil {
+					t.Fatal("premise: the history after the missed close settles")
+				}
+				if !listed {
+					h.deliver(stop)
+				}
+				h.list(false)
+				h.admit()
+				if got := h.end(); got.Ends != "stopped" || got.StoppedBy != xpRoot || got.Slotted || got.Failing != "" {
+					t.Fatalf("a person's stop after a history that does not settle leaves %+v, want the root stopped", got)
+				}
+				h.deliver(h.store(todoRoot))
+				h.admit()
+				h.list(false)
+				if got := h.end(); got.Ends != "runs" || got.Failing != "" {
+					t.Fatalf("a person's todo after that stop leaves %+v, want the root to run", got)
+				}
+			})
+		}
+	}
+}
