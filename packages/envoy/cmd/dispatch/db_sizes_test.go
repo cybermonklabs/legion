@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-const skippedLine = "dispatch: the size read skipped what a lock held"
+var skippedLine = logLine("dispatch: the size read skipped what a lock held, and serves the last size read of each")
 
 // TestTheServerServesTheSizeOfEachTableAndIndex starts a server on a migrated database, reading
 // the sizes each second, and reads its size series: one gauge for each table and each index of the
@@ -100,10 +100,10 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	if err := <-granted; err != nil {
 		t.Fatalf("lock sizes_probe in access exclusive mode: %v", err)
 	}
-	skips := len(process.logLines(skippedLine))
+	skips := len(process.linesMatching(skippedLine))
 	testwait.Until(t, "two size reads that skip sizes_probe", func() (int, bool) {
-		lines := process.logLines(skippedLine)
-		return len(lines), len(lines) >= skips+2 && strings.Contains(lines[len(lines)-1], "table sizes_probe")
+		lines := process.linesMatching(skippedLine)
+		return len(lines), len(lines) >= skips+2 && skippedLine.holding("skipped", `"table sizes_probe"`).holds(lines[len(lines)-1])
 	})
 	if waiting, err := sizeStatementsWaiting(ctx, database); err != nil || waiting > 0 {
 		t.Errorf("with the ACCESS EXCLUSIVE lock granted, %d size statements wait on a lock (%v), want none", waiting, err)
@@ -139,7 +139,7 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	})
 	process.waitHealthy(t)
 	testwait.Eventually(t, "the start read to skip sizes_held", func() bool {
-		return len(process.logLines(skippedLine, "table sizes_held")) > 0
+		return len(process.linesMatching(skippedLine.holding("skipped", `"table sizes_held"`))) > 0
 	})
 	served := scrapeSizes(t, ctx, process)
 	if _, ok := served.tables["sizes_held"]; ok || served.readAt != 0 || len(served.tables) == 0 {
