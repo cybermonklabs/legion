@@ -222,6 +222,28 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 	}
 }
 
+// A pull request that waits out its retry deadline takes no place: under size 8, #2 waits and #9
+// goes in. In a stack, the layer that waits and every layer above it are left out as cooling_down,
+// each layer above naming it, and the layers below it go in. A wait at another head does not count.
+func TestMergeBotAPullRequestThatWaitsTakesNoPlace(t *testing.T) {
+	t.Parallel()
+	prs := plainPulls(1, 10)
+	in := windowPass(t, prs)
+	in.CoolingDown = map[int][]string{2: {botHead(2)}}
+	requireGroup(t, mergebot.Build(in), []int{1, 3, 4, 5, 6, 7, 8, 9},
+		slices.Concat(rows(prs, mergebot.LeftOutCoolingDown, 2), rows(prs, mergebot.LeftOutBeyondSize, 10)))
+
+	prs = append(githubStack(1, 5), plainPulls(6, 1)...)
+	in = windowPass(t, prs)
+	in.CoolingDown = map[int][]string{3: {botHead(3)}}
+	want := rows(prs, mergebot.LeftOutCoolingDown, 3, 4, 5)
+	want[1].Behind, want[2].Behind = 3, 3
+	requireGroup(t, mergebot.Build(in), []int{1, 2, 6}, want)
+
+	in.CoolingDown = map[int][]string{3: {"another-head"}}
+	requireGroup(t, mergebot.Build(in), numbers(1, 6), nil)
+}
+
 func setKind(in *mergebot.Input, number int, kind mergewindow.VerdictKind) {
 	for i := range in.Evaluation.Admissions {
 		if in.Evaluation.Admissions[i].Number == number {

@@ -189,7 +189,7 @@ func TestStagingMembersThatWaitTakeNoPlaceInTheGroupUntilTheWaitEnds(t *testing.
 	waiting := func(g mergebot.Group) []int {
 		var numbers []int
 		for _, l := range g.LeftOut {
-			if l.Reason == mergebot.LeftOutReason("cooling_down") {
+			if l.Reason == mergebot.LeftOutCoolingDown {
 				numbers = append(numbers, l.Number)
 			}
 		}
