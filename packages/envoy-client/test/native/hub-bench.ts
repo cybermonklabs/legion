@@ -1,10 +1,10 @@
 import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
 import type { RoleHost } from "../../src/native/host";
 import { openRoleMail, type SignedIn } from "../../src/native/role-links";
+import { StandInRoleService, type Verb } from "./hub-service";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { rightsTo } from "./rights";
 import { Timeline } from "./role-mail-runs/timeline";
-import { StandInRoleService, type Verb } from "./hub-service";
 
 export { rightsTo };
 

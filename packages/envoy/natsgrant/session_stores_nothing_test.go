@@ -21,7 +21,7 @@ var (
 		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
 		topology.ControlStream:   {"notifications.envoy.control.>"},
 	}
-	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream, topology.CatchupRequestsStream}
+	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )
 
 func storedByStream(t *testing.T) map[string][]string {
@@ -64,16 +64,17 @@ func storedBy(grant natsgrant.Permissions, stored map[string][]string) []string 
 func TestASessionsGrantPublishesNothingThatIsStored(t *testing.T) {
 	t.Parallel()
 	stored := storedByStream(t)
+	const operatorsMoveTool = "SessionMove"
 	var builders []string
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")
-		if !strings.Contains(builder, "Session") {
+		if !strings.Contains(builder, "Session") || builder == operatorsMoveTool {
 			continue
 		}
 		builders = append(builders, builder)
 		require.Empty(t, storedBy(grant, stored), name)
 	}
-	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession"}, builders)
+	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession", "NativeSession"}, builders)
 
 	presence, err := native.PresenceKeySubject("ses_a", "client-1")
 	require.NoError(t, err)

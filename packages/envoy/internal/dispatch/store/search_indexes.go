@@ -26,9 +26,13 @@ import (
 // again. A bm25 index's holds searchBM25ConfigMarker where its text_config goes: the builder writes
 // there the literal of the configuration search_items_bm25_config() names when it builds the index,
 // and compares an index's text_config by the configuration it names (searchIndexCatalogSQL), since
-// pg_get_indexdef writes the option as it was given, english or 'pg_catalog.english'. Statement is
-// the concurrent build of Definition under Name (searchIndexOf), with the marker unreplaced, for a
-// harness that names what the builder builds (storetest's template).
+// pg_get_indexdef writes the option as it was given, english or 'pg_catalog.english'. The comparison
+// passes over one storage parameter, compaction, set or not and whatever its value: it says when a
+// bm25 index's segments are joined and nothing of what the index holds, so it makes no index a
+// stranger. An index that is built again for another difference follows Definition, and loses a
+// compaction that was set on it. Statement is the concurrent build of Definition under Name
+// (searchIndexOf), with the marker unreplaced, for a harness that names what the builder builds
+// (storetest's template).
 type SearchIndex struct {
 	Name       string
 	Definition string
@@ -87,9 +91,9 @@ var searchFilteredPassIndexes = []SearchIndex{
 var searchIndexes = slices.Concat(searchIndexesOfThePresent, searchFilteredPassIndexes)
 
 // FilteredPassIndexesCurrentSQL is a boolean SQL expression of the catalog alone: whether each of
-// the filtered count pass's four indexes is valid, ready and live (searchIndexReadable). The pass
-// reads it in its own statement, so it proves no count while one is missing or building, and no
-// search is marked indexes_building for one.
+// the four indexes that the filtered count pass and the lists of a filter's items read is valid,
+// ready and live (searchIndexReadable). Each reads it in its own statement, so it proves no count and
+// no list while one is missing or building, and no search is marked indexes_building for one.
 const FilteredPassIndexesCurrentSQL = `((select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
 	where ` + searchIndexReadable + `
 	  and (i.indrelid = to_regclass('search_items') and c.relname in ('` + searchIndexProjectKindAuthor + `', '` + searchIndexProjectKindWrittenAt + `', '` + searchIndexProjectKindIssueKey + `')
@@ -558,8 +562,13 @@ func (c searchIndexCatalog) leftovers(name string, keepNext bool) []string {
 	return drops
 }
 
+const searchIndexOptionValueSQL = `(''[^'']*''|[^,) ]+)`
+
+const searchIndexCompactionOptionSQL = `, compaction=` + searchIndexOptionValueSQL + `|compaction=` + searchIndexOptionValueSQL + `, `
+
 const searchIndexCatalogSQL = `select c.relname::text, ` + searchIndexReadable + `,
-		regexp_replace(pg_get_indexdef(i.indexrelid), 'text_config=(''[^'']*''|[^,) ]+)', 'text_config=` + searchBM25ConfigMarker + `')
+		regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '` + searchIndexCompactionOptionSQL + `', ''),
+			'text_config=` + searchIndexOptionValueSQL + `', 'text_config=` + searchBM25ConfigMarker + `')
 			= format('CREATE INDEX %I ON public.search_items %s', c.relname, $2::text)
 		and coalesce((select o.option_value::regconfig = search_items_bm25_config()
 			from pg_options_to_table(c.reloptions) o where o.option_name = 'text_config'), true)
@@ -619,8 +628,8 @@ func (set SearchIndexSet) Has(name string) bool {
 // are not on search_items valid, ready and live, which is when a search of the present can read
 // them: none where every one is built (the zero set), and every one where search_items is not
 // there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
-// leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
-// one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
+// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
+// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
