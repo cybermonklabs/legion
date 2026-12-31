@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +36,8 @@ func (s *withdrawalParentStore) Download(_ context.Context, bucket, _ string, _ 
 
 // Ruling 196 and requirement R20: a generation that any readable index
 // withdraws is never a parent, whichever bucket lists a usable copy of it.
+// An index read with an error can still supply entries, and it must not offer
+// a generation that it withdraws itself.
 func TestInstallParentHonoursWithdrawalFromEveryIndex(t *testing.T) {
 	const (
 		westRegion, westBucket       = "us-west1", "fixture-west"
@@ -51,10 +54,14 @@ func TestInstallParentHonoursWithdrawalFromEveryIndex(t *testing.T) {
 	// West lists both generations as usable; the withdrawn one has the higher
 	// run sequence, so only a withdrawal can make selection pass it over.
 	westBoth := index([]codegraphbases.Entry{entry(withdrawn, 3, false), entry(older, 2, false)})
+	// ReadParentCandidates returns the entries it could use together with this
+	// error when it skipped an invalid one.
+	partialWest := fmt.Errorf("%w: parent index in %s contains invalid entries", codegraphbases.ErrObjectIntegrity, westBucket)
 	for _, tc := range []struct {
 		name        string
 		west        codegraphbases.Index
 		central     codegraphbases.Index
+		westErr     error
 		centralErr  error
 		predecessor string
 		want        string // "" wants the parent-missing stage failure
@@ -67,12 +74,19 @@ func TestInstallParentHonoursWithdrawalFromEveryIndex(t *testing.T) {
 		// The failed read also returns a withdrawal, which must not count:
 		// an index that could not be read supplies nothing.
 		{name: "unreadable_central", west: westBoth, central: index(nil, withdrawn), centralErr: errors.New("central index unavailable"), want: withdrawn},
+		// West's read returns both entries with an error, so its withdrawal of
+		// the higher-sequence generation does not join the set taken from
+		// readable indexes: only west's own mark can keep that generation out,
+		// and the older one installs.
+		{name: "partial_west_withdrawal_list", west: index([]codegraphbases.Entry{entry(withdrawn, 3, false), entry(older, 2, false)}, withdrawn), westErr: partialWest, central: index(nil), want: older},
+		{name: "partial_west_withdrawn_entry", west: index([]codegraphbases.Entry{entry(withdrawn, 3, true), entry(older, 2, false)}), westErr: partialWest, central: index(nil), want: older},
+		{name: "partial_west_no_withdrawal", west: westBoth, westErr: partialWest, central: index(nil), want: withdrawn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := &withdrawalParentStore{
 				indexes:  map[string]codegraphbases.Index{westBucket: tc.west, centralBucket: tc.central},
-				readErrs: map[string]error{centralBucket: tc.centralErr},
+				readErrs: map[string]error{westBucket: tc.westErr, centralBucket: tc.centralErr},
 			}
 			req := Request{
 				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: publicationEngine(),
