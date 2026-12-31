@@ -1,6 +1,7 @@
 package mergewindowtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/json"
@@ -1030,7 +1031,12 @@ func (h *Harness) SettleRulesetWake() {
 // the payload goes through delivery's RecordEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
-	ctx := h.t.Context()
+	if err := h.deliver(h.t.Context(), payload); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *Harness) deliver(ctx context.Context, payload map[string]any) error {
 	payload["repo"] = Repo
 	if payload["kind"] == "pr" {
 		number, _ := strconv.Atoi(fmt.Sprint(payload["number"]))
@@ -1046,16 +1052,17 @@ func (h *Harness) Deliver(payload map[string]any) {
 			head.IssueKey = &key
 		}
 		if err := delivery.UpsertPullRequestHead(ctx, h.Store.Pool, nil, head); err != nil {
-			h.t.Fatalf("write the head row of #%d: %v", number, err)
+			return fmt.Errorf("write the head row of #%d: %w", number, err)
 		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		h.t.Fatal(err)
+		return err
 	}
 	if _, err := h.forTest(h.windowReconcile()).RecordEnvelope(ctx, string(encoded)); err != nil {
-		h.t.Fatalf("record %s: %v", encoded, err)
+		return fmt.Errorf("record %s: %w", encoded, err)
 	}
+	return nil
 }
 
 func (h *Harness) pr(n int, action string) map[string]any {
@@ -1083,6 +1090,67 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 	h.Open(n, issue, head, headRef, baseRef)
 	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
+}
+
+// OpenPull is a pull request OpenSettledLinked opens: Number at Head, on branch HeadRef of Repo
+// into BaseRef, linked to Issue.
+type OpenPull struct {
+	Number                        int
+	Issue, Head, HeadRef, BaseRef string
+}
+
+// OpenSettledLinked is OpenLinked and then Settle, with no failed check, of each of pulls, less
+// the GitHub read of each pull request that both make (ReadGitHub): it is for a test that reads the
+// fake GitHub whole next (Reconcile), a read that writes each pull request's GitHub facts over the
+// ones those reads wrote. It gives the fake GitHub each pull request and the CI record each head,
+// in the order of pulls; then it makes the writes OpenLinked and Settle make, through the same calls,
+// for up to writers pull requests at once, and writes the issues' links in one statement.
+func (h *Harness) OpenSettledLinked(writers int, pulls ...OpenPull) {
+	h.t.Helper()
+	for _, p := range pulls {
+		h.mu.Lock()
+		h.heads[p.Number] = &headRow{head: p.Head, headRef: p.HeadRef, baseRef: p.BaseRef, issue: p.Issue, headRepo: Repo}
+		h.mu.Unlock()
+		h.GitHub.update(p.Number, func(g *Pull) {
+			g.Head, g.HeadRef, g.BaseRef, g.Cross = p.Head, p.HeadRef, p.BaseRef, false
+			g.ReviewDecision, g.Mergeable = "REVIEW_REQUIRED", mergewindow.MergeableYes
+		})
+		h.CI.Failed(p.Head)
+	}
+	ctx := h.t.Context()
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		first error
+	)
+	slots := make(chan struct{}, max(writers, 1))
+	for _, p := range pulls {
+		payload := h.pr(p.Number, "opened")
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			err := h.deliver(ctx, payload)
+			if err == nil {
+				err = h.recordHead(ctx, p.Number, p.Head)
+			}
+			if err != nil {
+				mu.Lock()
+				first = cmp.Or(first, err)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if first != nil {
+		h.t.Fatal(first)
+	}
+	issues, urls := make([]string, len(pulls)), make([]string, len(pulls))
+	for i, p := range pulls {
+		issues[i], urls[i] = p.Issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, p.Number)
+	}
+	h.Exec(`insert into issue_external_links (issue_key, url, kind) select issue, url, 'url' from unnest($1::text[], $2::text[]) as l(issue, url)`,
+		issues, urls)
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
@@ -1326,15 +1394,21 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 // (delivery.CIWindow.RecordHead).
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
+	if err := h.recordHead(h.t.Context(), n, head); err != nil {
+		h.t.Fatal(err)
+	}
+	h.refreshReadiness(n, head)
+}
+
+func (h *Harness) recordHead(ctx context.Context, n int, head string) error {
 	window := delivery.CIWindow{Repos: []string{Repo}}
-	ctx := h.t.Context()
 	if h.readsOnClock {
 		ctx = h.forTest(h.windowReconcile()).ReadAt(ctx)
 	}
 	if err := window.RecordHead(ctx, h.Store.Pool, h.CI, Repo, head); err != nil {
-		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
+		return fmt.Errorf("record the window's view of #%d at %s: %w", n, head, err)
 	}
-	h.refreshReadiness(n, head)
+	return nil
 }
 
 // RecordChecks writes view as the window's checks of pull request n at head, read, as the CI intake

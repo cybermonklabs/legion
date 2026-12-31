@@ -303,6 +303,9 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	}
 }
 
+// verdictTimeWriters is how many pull requests the setup of runVerdictTime writes at once.
+const verdictTimeWriters = 4
+
 func verdictTimeNumbers() []int {
 	numbers := make([]int, 700)
 	for i := range numbers {
@@ -354,6 +357,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
 	heads := make([]string, 0, open)
+	pulls := make([]mergewindowtest.OpenPull, 0, open)
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
 		if answers != nil {
@@ -364,12 +368,16 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		}
 		heads = append(heads, head)
 		worker.head(head, n)
-		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
-		r.h.Settle(n, head)
+		pulls = append(pulls, mergewindowtest.OpenPull{Number: n, Issue: fmt.Sprintf("ACME-%d", n), Head: head, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main"})
+	}
+	// The reconcile below reads the fake GitHub whole after the edits, so the pull requests are
+	// opened and settled with no read of their own (OpenSettledLinked).
+	r.h.OpenSettledLinked(verdictTimeWriters, pulls...)
+	for i, n := range numbers {
 		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Mergeable = mergewindow.MergeableYes
 			p.ReviewDecision = "APPROVED"
-			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
+			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: heads[i], WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
 	}
 	r.h.Reconcile()
