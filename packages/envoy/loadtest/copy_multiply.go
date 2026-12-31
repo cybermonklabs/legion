@@ -893,11 +893,6 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := setKeyTriggers(ctx, database.Pool, true); err != nil {
 		return err
 	}
-	if rec.carriesKeys() {
-		if err := openServerKeyFill(ctx, database.Pool); err != nil {
-			return err
-		}
-	}
 	if err := mp.vacuumLarge(ctx, logger); err != nil {
 		return err
 	}
