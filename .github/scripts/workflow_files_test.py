@@ -1,4 +1,5 @@
-"""Check workflow and action pins, workflow file sizes, and safe use of background steps."""
+"""Check workflow and action pins, workflow file sizes, safe use of background steps, and that ci restores the graph
+that main keeps."""
 
 import json
 import os
@@ -407,3 +408,26 @@ class BackgroundStepsTest(unittest.TestCase):
         # The selection step writes $GITHUB_ENV in its script, so the guard above refuses it as a background step.
         step = {"run": "exec bash -e .github/scripts/ci-steps/select-affected-targets.sh\n"}
         self.assertRegex(shell_run(step), RUNNER_FILE_WRITE)
+
+
+class DispatchGraphCacheTest(unittest.TestCase):
+    """A ci selection finds the graph of its comparison base only at the path, key and runner where main saved it."""
+
+    def test_the_required_selection_restores_the_graph_that_main_keeps(self):
+        keeper = yaml.safe_load((ROOT / ".github/workflows/dispatch-graph.yaml").read_bytes())["jobs"]["dispatch-graph"]
+        read, = [step for step in keeper["steps"] if "ci-required.py graph " in step.get("run", "")]
+        save, = [step for step in keeper["steps"] if step.get("uses", "").startswith("actions/cache/save@")]
+        self.assertIn('"$GITHUB_SHA"', read["run"])
+        self.assertEqual(Path(save["with"]["path"]), Path(read["env"]["LEGION_DISPATCH_GRAPH"]).parent)
+        self.assertEqual("dispatch-graph-${{ github.sha }}", save["with"]["key"])
+        ci = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_bytes())["jobs"]
+        for job in ("ci", "package-part"):
+            with self.subTest(job=job):
+                self.assertEqual(keeper["runs-on"], ci[job]["runs-on"])
+                steps = ci[job]["steps"]
+                select = [step.get("id") for step in steps].index("affected")
+                restore, = [step for step in steps[:select] if step.get("uses", "").startswith("actions/cache/restore@")]
+                self.assertEqual({"path": save["with"]["path"], "key": "dispatch-graph-${{ env.LEGION_BASE_SHA }}"},
+                                 restore["with"])
+                self.assertEqual("env.LEGION_PACKAGE_TESTS == 'required'", restore["if"])
+                self.assertEqual(read["env"]["LEGION_DISPATCH_GRAPH"], steps[select]["env"]["LEGION_DISPATCH_GRAPH"])

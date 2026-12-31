@@ -49,6 +49,7 @@ emit() {
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
+    *'buildfiles($inputs)'*) emit graph ;;
     *'attr(size,'*)
         emit results
         case "$*" in
@@ -296,6 +297,131 @@ class RequiredTest(RequiredFixture):
         for package in ('packages/contracts-old', 'packages/daemonx', 'packages/envoy/dispatchbody', 'packages', ''):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
+
+
+class DispatchGraphTest(RequiredFixture):
+    WEB = 'packages/dispatch'
+    BUS = 'packages/envoy/internal/bus'
+    TESTS = ('bun_test_web_main_list', 'e2e_embedder', 'heavy_bodies_digests_test', 'lint', 'typecheck_app')
+
+    def setUp(self):
+        super().setUp()
+        self.write('.github/scripts/ci-required.py', assigned(
+            selector_text('//scripts:known_failure'), 'DISPATCH_TEST_INPUTS',
+            "{'packages/contracts': {'heavy_bodies_digests_test'}}"))
+        for path in (f'{self.WEB}/BUILD.bazel', 'packages/contracts/BUILD.bazel', 'packages/contracts/src/a.ts',
+                     'packages/contracts/README.md', f'{self.BUS}/BUILD.bazel', f'{self.BUS}/server.sql',
+                     'packages/envoy/accesswire/BUILD.bazel', 'packages/envoy/accesswire/wire.sql',
+                     'macros/bun/BUILD.bazel', 'macros/bun/defs.bzl'):
+            self.write(path)
+        self.base = self.commit()
+
+    def heads(self, *changes, heavy_reads='//packages/contracts:srcs'):
+        heads = []
+        for change in changes:
+            self.git('checkout', '-q', '--detach', self.base)
+            for path in change:
+                self.write(path, 'changed')
+            heads.append(self.commit())
+        self.workspace = self.comparison('')
+
+        def rule(name, kind, *inputs):
+            return {'type': 'RULE', 'rule': {'name': name, 'ruleClass': kind, 'ruleInput': list(inputs)}}
+
+        def source(name):
+            return {'type': 'SOURCE_FILE', 'sourceFile': {'name': name}}
+
+        web, bus = f'//{self.WEB}', f'//{self.BUS}'
+        entries = [
+            rule(f'{web}:heavy_bodies_digests_test', 'sh_test', *([heavy_reads] if heavy_reads else [])),
+            rule(f'{web}:typecheck_app', 'sh_test', f'{web}:web_srcs', '@npm//:typescript'),
+            rule(f'{web}:bun_test_web_main_list', 'sh_test', f'{web}:web_srcs'),
+            rule(f'{web}:web_srcs', 'filegroup', '//packages/contracts:srcs'),
+            rule(f'{web}:e2e_embedder', 'sh_test', f'{bus}:server'),
+            rule(f'{web}:lint', 'sh_test'),
+            {'type': 'GENERATED_FILE', 'generatedFile': {'name': f'{bus}:server', 'generatingRule': f'{bus}:build'}},
+            rule(f'{bus}:build', 'genrule', f'{bus}:server.sql'),
+            rule('//packages/contracts:srcs', 'filegroup', '//packages/contracts:src/a.ts'),
+            source('//packages/contracts:src/a.ts'), source(f'{bus}:server.sql'), source('//macros/bun:defs.bzl'),
+            source('@rules_go//go:def.bzl'),
+        ]
+        (self.workspace / 'graph').write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
+        return heads
+
+    def selected(self, head, *pool, fails=False):
+        self.git('checkout', '-q', '--detach', head)
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in pool)
+        if self.WEB in pool:
+            rows += ''.join(f'sh_test rule //{self.WEB}:{name}\n' for name in self.TESTS)
+        self.results(rows, path=self.workspace / 'results')
+        result = self.select(head, rows, fails=fails)
+        self.last = result
+        if fails:
+            return result
+        return {line.partition(':')[2] for line in result.stdout.splitlines() if line.startswith(f'//{self.WEB}:')}
+
+    def keep(self):
+        script = self.workspace / '.github/scripts/ci-required.py'
+        return subprocess.run([sys.executable, '-I', script, 'graph', self.base], env=self.env, cwd=self.workspace,
+                              capture_output=True, text=True)
+
+    def test_the_graph_selects_each_dispatch_test_that_reads_a_changed_file(self):
+        contracts = 'packages/contracts'
+        source, added, readme, wire, server, macro = self.heads(
+            [f'{contracts}/src/a.ts'], [f'{contracts}/src/b.ts'], [f'{contracts}/README.md'],
+            ['packages/envoy/accesswire/wire.sql'], [f'{self.BUS}/server.sql'], ['macros/bun/defs.bzl'])
+        readers = {'heavy_bodies_digests_test', 'typecheck_app', 'bun_test_web_main_list'}
+        for head, pool, expected in (
+            (source, (contracts, self.WEB), readers),
+            (added, (contracts, self.WEB), readers),
+            (readme, (contracts,), set()),
+            (wire, ('packages/envoy/accesswire',), set()),
+            (server, (self.BUS, self.WEB), {'e2e_embedder'}),
+            (macro, ('macros/bun', self.WEB, 'scripts'), set(self.TESTS)),
+        ):
+            with self.subTest(pool=pool, expected=expected):
+                self.assertEqual(expected, self.selected(head, *pool))
+
+    def test_a_graph_that_loses_a_reader_the_table_names_selects_every_dispatch_test(self):
+        head, = self.heads(['packages/contracts/src/a.ts'], heavy_reads=None)
+        broken = "['//packages/dispatch:heavy_bodies_digests_test'], which DISPATCH_TEST_INPUTS says read it"
+        self.assertEqual(set(self.TESTS), self.selected(head, 'packages/contracts', self.WEB))
+        self.assertIn(f"::error::Bazel's graph shows no input in //packages/contracts for {broken}", self.last.stderr)
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.env['LEGION_DISPATCH_GRAPH'] = str(Path(holder.name) / 'graph.json')
+        kept = self.keep()
+        self.assertNotEqual(0, kept.returncode)
+        self.assertIn(broken, kept.stderr)
+
+    def test_the_graph_of_a_base_serves_each_selection_on_that_base(self):
+        head, = self.heads(['packages/contracts/src/a.ts'])
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        cache = Path(holder.name) / 'graph.json'
+        self.env['LEGION_DISPATCH_GRAPH'] = str(cache)
+        readers = {'heavy_bodies_digests_test', 'typecheck_app', 'bun_test_web_main_list'}
+        self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
+        (self.workspace / 'graph').unlink()
+        self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
+        graph = json.loads(cache.read_text())
+        cache.write_text(json.dumps(dict(graph, base='0' * 40)))
+        self.selected(head, 'packages/contracts', self.WEB, fails=True)
+
+    def test_the_graph_that_main_keeps_serves_each_selection_on_its_commit(self):
+        head, = self.heads(['packages/contracts/src/a.ts'])
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        cache = Path(holder.name) / 'dispatch-graph' / 'graph.json'
+        unnamed = self.keep()
+        self.assertIn('LEGION_DISPATCH_GRAPH names no file', unnamed.stderr)
+        self.env['LEGION_DISPATCH_GRAPH'] = str(cache)
+        kept = self.keep()
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        self.assertEqual(self.base, json.loads(cache.read_text())['base'])
+        (self.workspace / 'graph').unlink()
+        readers = {'heavy_bodies_digests_test', 'typecheck_app', 'bun_test_web_main_list'}
+        self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
 
 
 class SelectionGuardTest(RequiredFixture):
