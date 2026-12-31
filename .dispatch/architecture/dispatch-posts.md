@@ -3,6 +3,7 @@ title: Dispatch posts
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-lib: build
   dispatch-model: build

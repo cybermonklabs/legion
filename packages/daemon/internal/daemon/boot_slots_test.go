@@ -304,6 +304,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	heldReady, merging, lingerChild := bootProject+"-5", bootProject+"-6", bootProject+"-8"
 	lingers := time.Now().UTC().Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		predecessor := preReleaseGateRecords{}
 		seeded := []record.Issue{
 			bootIssue(spec, spec, "in_progress", phase.Admitted),
 			bootIssue(running, running, "needs_review", phase.Accepting),
@@ -316,7 +317,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if err := seedLegacyBootIssue(ctx, tx, records, issue); err != nil {
+			if err := seedLegacyBootIssue(ctx, tx, predecessor, issue); err != nil {
 				return err
 			}
 		}
@@ -324,7 +325,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 			return err
 		}
 		for index, root := range []string{spec, running, lingering} {
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			if err := putPreReleaseSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 				return err
 			}
 		}
