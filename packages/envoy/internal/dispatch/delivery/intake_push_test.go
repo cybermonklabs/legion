@@ -174,12 +174,13 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, branch string
-		blocked      bool
+		name, branch, forced string
+		blocked, uncertain   bool
 	}{
-		{name: "first_try", branch: "main"},
-		{name: "past_the_cap", branch: "main", blocked: true},
-		{name: "past_the_cap_on_another_branch", branch: "release", blocked: true},
+		{name: "first_try", branch: "main", forced: "true"},
+		{name: "past_the_cap", branch: "main", forced: "true", blocked: true},
+		{name: "past_the_cap_on_another_branch", branch: "release", forced: "true", blocked: true},
+		{name: "past_the_cap_without_a_force_flag", branch: "release", blocked: true, uncertain: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,7 +216,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if row.branch != "main" {
 				after = "release-after"
 			}
-			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, "true")); err != nil {
+			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, row.forced)); err != nil {
 				t.Fatal(err)
 			}
 			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
@@ -274,6 +275,15 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			if sha, marked, owed, _, kept, current := state(); sha != wantBase || marked != 1 || owed != 0 || !kept || current {
 				t.Fatalf("after the first repair pass: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list kept but read again", sha, marked, owed, kept, current, wantBase)
+			}
+			var uncertain bool
+			if err := pool.QueryRow(ctx, `select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1`,
+				row.branch).Scan(&uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if uncertain != row.uncertain {
+				t.Errorf("the repair pass recorded the parked push of %s with force flag %q as uncertain %t, want %t: only a push that names no force flag is a move the window cannot judge",
+					row.branch, row.forced, uncertain, row.uncertain)
 			}
 		})
 	}
