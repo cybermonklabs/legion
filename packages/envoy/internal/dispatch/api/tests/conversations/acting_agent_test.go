@@ -64,8 +64,8 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	apitest.RequirePersonActor(t, "the review's", review.Actor, "alice")
 	apitest.RequireActingToken(t, "the review's", review.Actor.Act, apitest.ActingSession, token, model.ScopePerson, model.ScopeApprove)
 
-	snoozed := apitest.AgentRequest(t, handler, http.MethodPut,
-		"/api/v1/me/asks/"+named+"/snooze?session="+apitest.ActingSession,
+	snoozed := apitest.AgentRequest(t, handler, http.MethodPatch,
+		"/api/v2/me/marks/ask/"+named+"?session="+apitest.ActingSession,
 		map[string]any{"snoozed_until": testserver.DatabaseNow(t, database.Pool).Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}, token.Token)
 	if snoozed.Code != http.StatusOK {
 		t.Fatalf("snooze with a personal token: status=%d body=%s", snoozed.Code, snoozed.Body.String())

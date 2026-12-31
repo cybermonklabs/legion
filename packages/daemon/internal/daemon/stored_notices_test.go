@@ -87,6 +87,7 @@ type storedNoticeRig struct {
 	spec   intake.ConsumerSpec
 	logs   *syncBuffer
 	clock  time.Time
+	stop   func()
 }
 
 func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
@@ -178,6 +179,7 @@ func (r *storedNoticeRig) run(conn *nats.Conn, handlers ...intake.Handler) (done
 		<-finished
 	}
 	r.t.Cleanup(stop)
+	r.stop = stop
 	return ended, stop
 }
 
@@ -362,6 +364,10 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 					step()
 				}
 				c.owes(reason, c.approval, c.answer, c.review)
+				c.tellsWhatIsOwedAgain()
+				c.restarts()
+				c.endsAgain(reason)
+				c.owesNothing()
 			})
 		}
 		t.Run("a catch-up, "+reason+" once newer records replaced what it named", func(t *testing.T) {
@@ -531,15 +537,38 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				t.Errorf("the decisions owed are %+v, want both held by the start's task %+v", owed, holds)
 			}
 		})
-		t.Run("a catch-up, "+reason+" once its root went on to its next change", func(t *testing.T) {
-			t.Parallel()
-			c := newPublishedCatchUp(t)
-			c.told()
-			c.settled()
-			c.generation()
-			c.ends(reason)
-			c.owes(reason, c.approval, c.answer, c.review)
-		})
+		for _, row := range []struct {
+			name                          string
+			approved, changed, askedAgain bool
+		}{
+			{name: "once its root went on to its next change", changed: true},
+			{name: "once a newer approval replaced its request, and its root went on to its next change", approved: true, changed: true},
+			{name: "once a later request ended the approval that replaced its request", approved: true, askedAgain: true},
+			{name: "once a newer approval replaced its request, its root went on to its next change and a later request ended that approval",
+				approved: true, changed: true, askedAgain: true},
+		} {
+			t.Run("a catch-up, "+reason+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				c.told()
+				c.settled()
+				approval, owed := c.approval, []record.ParkedDecision{c.answer, c.review}
+				if row.approved {
+					c.approve(9)
+					approval = record.KeptApproval{}
+				}
+				if row.changed {
+					c.generation()
+				}
+				if row.askedAgain {
+					c.requestsChanges(10)
+				} else if row.approved {
+					owed = owed[:1]
+				}
+				c.ends(reason)
+				c.owes(reason, approval, owed...)
+			})
+		}
 	}
 }
 
@@ -724,8 +753,9 @@ func (r *storedNoticeRig) endedOnce(c storedNoticeCase) {
 		r.t.Errorf("%s queued %d copies, want none", c.name, copies)
 	}
 	if warnings := r.keyed("WARN", body.DedupeKey); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
+		warnings[0]["msg"] != "outbox notice ended undelivered: Envoy reported it "+body.Reason ||
 		warnings[0]["issue"] != "INFRA-12" || warnings[0]["notice"] != c.id {
-		r.t.Errorf("%s wrote the warnings %v, want one naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
+		r.t.Errorf("%s wrote the warnings %v, want one of an ended notice, naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
 	}
 }
 
@@ -858,6 +888,28 @@ func (c *publishedCatchUp) approve(version int) {
 	})
 }
 
+func (c *publishedCatchUp) requestsChanges(version int) {
+	c.t.Helper()
+	seq := int64(100 + version)
+	if _, err := intake.ApplyFact(c.t.Context(), c.pool, "dispatch", fmt.Sprintf("review-%d", seq), intake.DispatchArtifact{Key: "INFRA-12",
+		ArtifactID: c.review.Artifact, Kind: intake.DispatchArtifactChangesRequested, Version: version, Reason: "name the way back",
+		Mark: record.EventMark{Seq: seq}}, c.runner.engine); err != nil {
+		c.t.Fatalf("apply the request for changes of version %d: %v", version, err)
+	}
+	told, err := c.pool.Exec(c.t.Context(), "delete from outbox where kind = 'notice' and payload->>'kind' <> 'catch-up'")
+	if err != nil || told.RowsAffected() != 1 {
+		c.t.Fatalf("UNKNOWN: the architect was told %d notices of the request for changes of version %d (%v), want one", told.RowsAffected(), version, err)
+	}
+}
+
+func (c *publishedCatchUp) restarts() {
+	c.t.Helper()
+	c.stop()
+	c.runner = restarted(c.runner)
+	c.gates(record.DesignStepSpec)
+	c.run(c.connect(), c.handler())
+}
+
 func (c *publishedCatchUp) told() {
 	c.t.Helper()
 	if err := c.runner.toldKept(c.t.Context(), "INFRA-12", record.OutboxKey(c.row.ID)); err != nil {
@@ -975,7 +1027,7 @@ func (c *publishedCatchUp) awaitBlocked(ctx context.Context, what string, want i
 			}
 		}
 		var waiting int
-		if err := c.pool.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting); err != nil {
+		if err := c.pool.QueryRow(ctx, lockwaittest.CountWaiting).Scan(&waiting); err != nil {
 			c.t.Fatalf("count the transactions that wait for a lock: %v", err)
 		}
 		return waiting+c.pool.FactGateWaiting() == want
@@ -1503,6 +1555,41 @@ func TestTheDaemonEndsANoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 			}
 			if n := c.givenUp(); n != 0 {
 				t.Errorf("the intake kept %d failure records of the stored notices, want none", n)
+			}
+		})
+	}
+}
+
+// The message to an architect about a closed child's failed check keeps its proof with its key. Its stored
+// notice is matched for as long as that key is kept, so after the 72 hours in which a copy could follow it
+// still ends its message.
+func TestTheDaemonEndsAClosedChildNoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredNoticeRig(t)
+			row := record.OutboxRow{ID: 41, Issue: "INFRA-12", CreatedAt: r.clock.Add(-101 * time.Hour)}
+			row.FirstPublish = &record.FirstPublish{DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+			notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: closedReholdReason}
+			if err := r.runner.keepClosedChildNotice(t.Context(), row, record.ClosedChildCheckNotice{Notice: notice, Proof: closedReholdProof}); err != nil {
+				t.Fatalf("keep the notice with its key: %v", err)
+			}
+			r.keptBack(row.FirstPublish.DedupeKey, "100 hours")
+			payload, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatalf("encode the published notice: %v", err)
+			}
+			ended := expiredNotice().with(t, "a closed child's notice that ended as "+reason, "a-stored-notice-of-row-41", func(body *listenerwire.RoleLaneException) {
+				body.Reason, body.OriginalTopic, body.DedupeKey = reason, storedArchitectTopic(t, "INFRA-1"), row.FirstPublish.DedupeKey
+				body.PayloadSummary, body.Payload = noticeSummary(notice.Kind, row.Issue), string(payload)
+			})
+			last := r.publish(ended)
+			r.run(r.connect(), r.handler())
+			r.acknowledged(last)
+			r.endedOnce(ended)
+			if queued := r.queued(); queued != 0 {
+				t.Errorf("the outbox holds %d rows, want none", queued)
 			}
 		})
 	}

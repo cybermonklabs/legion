@@ -131,8 +131,12 @@
       "$KV.envoy_waiting_items.>",
       "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
       "_INBOX_envoy._waiting_edge.*.>",
+      "$JS.API.STREAM.INFO.KV_envoy_presence",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+      "$KV.envoy_presence.*.*",
       "envoy.private.direct_send.origin.*.*.*",
-      "envoy.private.direct_send.handled.*.*.*.*.*.*"
+      "envoy.private.direct_send.handled.*.*.*.*.*.*",
+      "envoy.roles.v1.successors.listener.__MACHINE_ID__"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -158,9 +162,9 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.cistate.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.roleleases.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.rolesuccession.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.store.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
-      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>",
-      "_INBOX_envoy.listener.__MACHINE_ID__.store.>"
+      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>"
     ],
     "deny": [
       "notifications.ci.>"
