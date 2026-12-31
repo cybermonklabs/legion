@@ -30,6 +30,11 @@ func fallbackLineReason(entry record.LineEntry) string {
 	return waitingWithNoRankRoute
 }
 
+func readyTaskLineReason(place, length int) string {
+	return fmt.Sprintf("Its task is ready. It is %s of %s on the waiting line from Dispatch's delivery rank.",
+		englishOrdinal(place), issuesCounted(length))
+}
+
 func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
 	if entry.Band == "" {
 		return waitingForRank
