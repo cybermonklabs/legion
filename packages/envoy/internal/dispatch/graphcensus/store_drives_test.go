@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -480,6 +479,83 @@ const seedScale = "0.0002"
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
+const seedApplication = "graphcensus-seed-run"
+
+func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
+	for _, row := range []struct {
+		name        string
+		query       string
+		application string
+	}{
+		{"mixed-case timeout key", "Statement_Timeout=7&application_name=dsn-name", "seed-child-identity"},
+		{"explicit empty identity", "application_name=dsn-name", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			dsn := database.Pool.Config().ConnString()
+			separator := "?"
+			if strings.Contains(dsn, "?") {
+				separator = "&"
+			}
+			dsn += separator + row.query
+			timeouts := storetest.RecordStatementTimeouts(t, database, "projects", "insert")
+			writes, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writes.Rollback(context.Background())
+			if _, err := writes.Exec(t.Context(), `lock table issues in share mode`); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
+				"--database-url", dsn, "--scale", seedScale, "--no-migrate", "--application-name", row.application))
+			testwait.Until(t, "the named seed child to queue behind the held projects table", func() (int, bool) {
+				select {
+				case <-process.Exited:
+					t.Fatalf("the seed exited before reaching the projects read:\n%s", process.Output)
+				default:
+				}
+				count, err := storetest.LockWaitersFrom(t.Context(), holder, row.application)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return count, count > 0
+			})
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			seen := testwait.Until(t, "the seed's project write to record its statement_timeout", func() ([]time.Duration, bool) {
+				select {
+				case <-process.Exited:
+					t.Fatalf("the seed exited before its project write committed:\n%s", process.Output)
+				default:
+				}
+				seen := timeouts(database.Pool)
+				return seen, len(seen) > 0
+			})
+			for _, timeout := range seen {
+				if timeout != 0 {
+					t.Errorf("the seed's project write ran with statement_timeout %s, want 0", timeout)
+				}
+			}
+			if err := process.Cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			process.WaitExit(t, "the identity and timeout proof killed its held seed")
+		})
+	}
+}
+
 // seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
 // an empty database of its own. The seed is package main, which no package can import, so the
 // test builds its binary (cmdtest.BuildCommand) and runs it as `go run ./cmd/dispatch-seed` would,
@@ -521,24 +597,38 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	// any statement but one that starts as statement does.
 	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
 		t.Helper()
-		testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
+		queue := testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
 			select {
 			case <-process.Exited:
 				t.Fatalf("the seed exited before it queued behind the hold on %s; it wrote:\n%s", table, process.Output.String())
 			default:
 			}
-			waiters, err := storetest.LockWaiters(ctx, holder)
+			rows, err := database.Pool.Query(ctx, `
+				select pid from pg_stat_activity where datname = current_database() and application_name = $1
+			`, seedApplication)
 			if err != nil {
-				t.Fatalf("count the backends queued behind the hold on %s: %v", table, err)
+				t.Fatalf("read the seed's backends: %v", err)
 			}
-			queue := seedQueue{waiters: waiters, output: process.Output}
-			return queue, queue.waiters >= 1
+			backends, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+			if err != nil {
+				t.Fatalf("read the seed's backends: %v", err)
+			}
+			queue := seedQueue{backends: backends, output: process.Output}
+			for _, pid := range backends {
+				queued, err := storetest.QueuedBehind(ctx, holder, pid)
+				if err != nil {
+					t.Fatalf("read whether the seed's backend %d queued behind the hold on %s: %v", pid, table, err)
+				}
+				if queued {
+					queue.queued = pid
+					return queue, true
+				}
+			}
+			return queue, false
 		})
 		var waited string
-		if err := database.Pool.QueryRow(ctx, `
-			select query from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waited); err != nil {
-			t.Fatalf("read the statement the seed waits at behind the hold on %s: %v", table, err)
+		if err := database.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, queue.queued).Scan(&waited); err != nil {
+			t.Fatalf("read the statement the seed's backend %d waits at behind the hold on %s: %v", queue.queued, table, err)
 		}
 		if folded := strings.TrimSpace(seedStatementSpace.ReplaceAllString(strings.ToLower(waited), " ")); !strings.HasPrefix(folded, statement) {
 			t.Fatalf("the seed waits behind the hold on %s at %q, not at its first %s: what it appended so far is not the sites before it alone",
@@ -563,7 +653,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			if _, selected := os.LookupEnv("PGSERVICE"); given && selected {
 				t.Fatal("a URL password and PGSERVICE cannot be used together")
 			}
-			seed := exec.Command(binary, "--database-url", bare, "--scale", seedScale, "--no-migrate")
+			seed := exec.Command(binary, "--database-url", bare, "--application-name", seedApplication, "--scale", seedScale, "--no-migrate")
 			if given {
 				seed.Env = append(os.Environ(), "PGPASSWORD="+password)
 			}
@@ -662,14 +752,12 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
-// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
-// wait's give-up copies.
 type seedQueue struct {
-	waiters int
-	output  *cmdtest.LockedBuffer
+	backends []uint32
+	queued   uint32
+	output   *cmdtest.LockedBuffer
 }
 
 func (q seedQueue) String() string {
-	return fmt.Sprintf("%d backends queued behind the hold; the seed wrote:\n%s", q.waiters, q.output)
+	return fmt.Sprintf("the seed's backends %v, none queued behind the hold; the seed wrote:\n%s", q.backends, q.output)
 }
