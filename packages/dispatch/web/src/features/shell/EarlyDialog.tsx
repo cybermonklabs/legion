@@ -15,7 +15,7 @@ import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 import { useCloseOnNavigation, useDialog } from "./useDialog";
 
 const DIALOG_FRAME = "top-0 max-h-dvh p-4 xl:max-w-lg";
-const BAR_FRAME = "top-12 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:max-w-2xl";
+const BAR_FRAME = "top-8 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:mt-1 xl:max-w-2xl";
 
 export function EarlyDialog({
   bar,
@@ -46,14 +46,12 @@ export function EarlyDialog({
     onClose,
     open: true,
   });
-  useCloseOnNavigation(true, onClose);
   useLeaveCaret(words, fieldRef);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let waiting = true;
     loadDialogParts().catch(() => {
       if (!waiting) return;
-      setFailed(true);
       say({ entered: false, sendsTo: undefined });
     });
     return () => {

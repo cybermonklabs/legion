@@ -63,7 +63,7 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
       field="Search"
       name="Search"
       onClose={onClose}
-      onEnter={() => say({ entered: true })}
+      onEnter={() => {}}
       placeholder="Search Dispatch"
       say={say}
       type="search"
