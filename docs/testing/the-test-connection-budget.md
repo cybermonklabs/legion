@@ -3,7 +3,7 @@
 Dispatch test binaries that use one Postgres server and one budget directory share one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
 `packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
 `storetest.Main` and `Run`, and each `MainEager…` and `RunEager…` form, take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
-`internal/dispatch/store`, `internal/pgmigrate`, `consumernames/pgstore` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
+`internal/dispatch/store`, `internal/pgmigrate` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
@@ -14,7 +14,7 @@ A binary asks for one slot for each test it runs at once (its `-test.parallel`),
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: the server's health checks beside the tests, `pg_isready` in CI and `legion-testpg`'s `ensure` in a pod), over `SlotConnections`, and at least 1 (`testdb`'s `slotCount`); a binary reads the three settings from its server when it takes its slots.
-So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1183 has 58, and `//bazel/postgres:server_pg_stat` at 200 has 9.
+So it is the server's own: with Postgres's default superuser reserve of 3, a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` has 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1183 has 58, and `//bazel/postgres:server_pg_stat` at 200 has 9.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 `DISPATCH_TEST_SLOTS_DIR=<dir>` sets the budget's root directory; unset or empty, it falls back to `<os.TempDir()>/dispatch-test-slots`.
 The take sets the root's mode to 1777, so it must name a directory of the budget's own, never `$HOME` or another private directory.
@@ -55,7 +55,7 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
 With the default reserve, this takes 8 processes × 143 connections + 20 connections for the suite + 3 reserved for superusers = 1167.
-A pod's `legion-testpg` allows 1183 connections, and CI's Postgres allows 1255.
+A pod's `legion-testpg` allows 1183 connections, and a Bazel target's own server allows 1255.
 At `testlimits.ServerConnections` plus reserve (1159), `PoolBudget` gives each process 142 connections, one fewer than with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.
