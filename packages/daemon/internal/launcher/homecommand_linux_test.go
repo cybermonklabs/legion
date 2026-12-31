@@ -807,7 +807,7 @@ func TestHowACommandInTheHomeEnds(t *testing.T) {
 			"with a code":              {"echo out; echo err >&2; exit 3", "out\n", "exit 3"},
 			"on a signal":              {"echo out; kill -9 $$", "out\n", "exit 137"},
 			"with much output":         {`head -c 300000 /dev/zero | tr '\0' a`, strings.Repeat("a", 300_000), "exit 0"},
-			"after it kills its group": {`trap "" USR1; kill -USR1 0; exit 4`, "", "exit 4"},
+			"after it ends its group":  {`trap "" TERM; kill 0; exit 4`, "", "exit 4"},
 		} {
 			run := r.runs(tc.line)
 			if got := endedWith(r.ends(run)); got != tc.want || run.heard.String() != tc.output {
