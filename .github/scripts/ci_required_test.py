@@ -2137,6 +2137,10 @@ sh_test rule //pkg/new:moved
         labels, _ = self.select_in_workflow()
         self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
 
+    def test_the_caller_check_runs_on_every_pull_request(self):
+        labels, _ = self.select_in_workflow()
+        self.assert_runs(labels, ('//packages/envoy/cmd/envoy:envoy_callers_test',))
+
     def test_migration_checks_already_selected_by_the_package_run_once(self):
         labels, _ = self.select_in_workflow(change_envoy=True)
         self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
