@@ -140,8 +140,12 @@ func (l lifetime) line(n int, clock, event string, keys ...any) linequery.Entry 
 }
 
 func (l lifetime) record(seq int, clock, kind string, keys ...any) linequery.Entry {
+	return l.recordAt(seq, at(clock), kind, keys...)
+}
+
+func (l lifetime) recordAt(seq int, when time.Time, kind string, keys ...any) linequery.Entry {
 	payload := map[string]any{
-		"time":           at(clock).Format(time.RFC3339Nano),
+		"time":           when.Format(time.RFC3339Nano),
 		"level":          "INFO",
 		"msg":            "envoy census record",
 		"kind":           kind,
@@ -220,13 +224,17 @@ func (l lifetime) apiError(n int, clock, family string, code int, caller string)
 }
 
 func (l lifetime) registration(seq int, clock string, status int, session string, topics int, emptyInstance bool) linequery.Entry {
+	return l.registrationAt(seq, at(clock), status, session, topics, emptyInstance)
+}
+
+func (l lifetime) registrationAt(seq int, when time.Time, status int, session string, topics int, emptyInstance bool) linequery.Entry {
 	keys := []any{"committed", true, "status", status, "body", "decoded", "session_id", session,
 		"plugin", "pi-envoy", "plugin_version", "1.0.0", "topics", topics, "resume", false,
 		"client_instance_id_empty", emptyInstance}
 	if status != 200 {
 		keys = append(keys, "refusal_code", "SESSION_BINDING")
 	}
-	return l.record(seq, clock, "registration", keys...)
+	return l.recordAt(seq, when, "registration", keys...)
 }
 
 func (l lifetime) undecoded(seq int, clock string) linequery.Entry {

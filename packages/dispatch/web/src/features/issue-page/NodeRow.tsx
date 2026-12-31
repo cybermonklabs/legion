@@ -51,6 +51,7 @@ import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { bringOnScreen, partToPlace, useHeldInRoom } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
+import { LineAct } from "./LineAct";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
@@ -770,31 +771,27 @@ export function RowActs({
   return (
     <p className={pageRowActs} data-row-acts="">
       {acts.map(({ act, label, run }) => (
-        <button
-          className={`dispatch-inline-link ${pageRowAct}`}
+        <LineAct
           data-row-act={act}
           key={act}
+          line={pageRowAct}
           onClick={run}
-          onMouseDown={(event) => event.preventDefault()}
           tabIndex={tabStops ? undefined : -1}
-          type="button"
           {...pageChrome}
         >
           {label}
-        </button>
+        </LineAct>
       ))}
       {reference === undefined ? null : (
-        <button
-          className={`dispatch-inline-link ${pageRowAct}`}
+        <LineAct
           data-row-copy=""
+          line={pageRowAct}
           onClick={() => copy(reference)}
-          onMouseDown={(event) => event.preventDefault()}
           tabIndex={tabStops ? undefined : -1}
-          type="button"
           {...pageChrome}
         >
           {CONTROL_LABELS.copy_reference}
-        </button>
+        </LineAct>
       )}
       {status === "idle" ? null : (
         <span
@@ -1162,17 +1159,15 @@ export function KeepOpen({
   tabStops: boolean;
 }): ReactNode {
   return (
-    <p>
-      <button
-        className={`dispatch-inline-link text-xs leading-6 font-medium ${pageQuietText}`}
+    <p className={pageRowActs}>
+      <LineAct
+        line={pageQuietText}
         onClick={onPin}
-        onMouseDown={(event) => event.preventDefault()}
         tabIndex={tabStops ? undefined : -1}
-        type="button"
         {...pageChrome}
       >
         {pinned ? CONTROL_LABELS.let_close : CONTROL_LABELS.keep_open}
-      </button>
+      </LineAct>
     </p>
   );
 }

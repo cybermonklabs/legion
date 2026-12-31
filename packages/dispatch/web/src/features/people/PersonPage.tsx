@@ -19,7 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { parseIssuePath, unknownToShell } from "../refs/page-routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
@@ -95,7 +95,7 @@ export function PersonPage(): ReactNode {
                   source={textSourceOf(
                     textSourceKind(row.kind),
                     row.id,
-                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key,
+                    parseIssuePath(row.href)?.key,
                     row.question_document
                   )}
                   surface="person-node-title"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,11 +36,39 @@ import (
 
 var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemetry", "testdata", "one-record")
 
-const eventStoreAppliedLine = `msg="dispatch: the ClickHouse event store is at its newest migration"`
+const eventStoreAppliedLine = "dispatch: the ClickHouse event store is at its newest migration"
 
 const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
+
+func noEventStoreMigrationApplied() lineWant {
+	return logLine(eventStoreAppliedLine).where(`applied="[]" or "null"`, func(line dispatchlog.Line) bool {
+		got, found := line.Field("applied")
+		return found && (got == "[]" || got == "null")
+	})
+}
+
+func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
+	t.Parallel()
+	for _, form := range serverLogForms {
+		for _, applied := range []struct {
+			name     string
+			versions []int
+			want     bool
+		}{
+			{"no version applied", nil, true},
+			{"no version applied, as an empty list", []int{}, true},
+			{"two versions applied", []int{1, 2}, false},
+		} {
+			written := form.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+			lines := dispatchlog.ServerLines(written)
+			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
+				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, applied.want)
+			}
+		}
+	}
+}
 
 func openEventStorePostgres(t *testing.T) *store.Store {
 	t.Helper()
@@ -79,11 +109,11 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := bootEventStoreDispatch(t, databaseURL, store)
-	first.awaitLog(t, eventStoreAppliedLine)
+	first.awaitLoggedLine(t, logLine(eventStoreAppliedLine))
 	versions := recordedVersions(t, store)
 	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
-	applied := "applied=[" + strings.Join(pending, " ") + "]"
-	if !slices.Equal(pending, []string{newest}) || !first.logged(eventStoreAppliedLine, applied) {
+	applied := "[" + strings.Join(pending, " ") + "]"
+	if !slices.Equal(pending, []string{newest}) || !first.loggedLine(logLine(eventStoreAppliedLine, "applied", applied)) {
 		t.Fatalf("step 1: want the first boot to apply %s alone; the store had %v and records new versions %v; Dispatch logged:\n%s", newest, prepared, pending, first.Output)
 	}
 	if after := store.Query(t, telemetrytest.Admin, versionsQuery+prior); after != before {
@@ -141,14 +171,14 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
 	second := bootEventStoreDispatch(t, databaseURL, store)
-	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
+	second.awaitLoggedLine(t, noEventStoreMigrationApplied())
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
 	}
-	t.Logf("step 4: the second boot logged %s applied=[], and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
-	snapshotLine := "msg=" + strconv.Quote(telemetry.SnapshotLine)
-	second.awaitLog(t, snapshotLine)
-	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0],
+	t.Logf("step 4: the second boot logged %s with no version applied, and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
+	snapshotLine := logLine(telemetry.SnapshotLine)
+	second.awaitLoggedLine(t, snapshotLine)
+	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.linesMatching(snapshotLine)[0].Raw,
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
 	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
 	t.Logf("step 4: after the snapshot legion_reader reads %d events of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
@@ -175,7 +205,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	store := telemetrytest.Start(t, options)
 	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
 	first := bootEventStoreDispatch(t, databaseURL, store)
-	first.awaitLog(t, eventStoreAppliedLine)
+	first.awaitLoggedLine(t, logLine(eventStoreAppliedLine))
 	store.StartReader(t)
 	store.GrantReaders(t)
 
@@ -269,10 +299,12 @@ func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
 		NATSURL: natsURL, Env: eventStoreSettings("http://" + testport.Refused(t)),
 	})
 	third.waitHealthy(t)
-	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
+	failedLine := logLine(telemetry.FailedLine).at("ERROR")
+	third.awaitLoggedLine(t, failedLine)
 	requireAPIAnswers(t, third, "step 5")
-	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
-		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, strings.Join(failed, "\n"))
+	third.awaitLinesQueuedSoFar(t)
+	if failed := third.linesMatching(failedLine); len(failed) != 1 {
+		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, rawLines(failed))
 	}
 	t.Logf("step 5: the boot with DISPATCH_CLICKHOUSE_URL on a refusing port wrote one ERROR line %q, and GET /api/v1 answers 200", telemetry.FailedLine)
 }

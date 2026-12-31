@@ -386,7 +386,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 // A session consumer's filter carries every followed topic a consumer can filter on, whatever any
 // stream's subjects capture (sessionConsumerFilter, bus.CanFilterOn).
 func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *testing.T) {
-	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish,
+	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish.
 	const (
 		sessionID = "ses_tb_newer_subject"
 		topic     = "notifications.twobuild.mp-newer-subject"
@@ -527,7 +527,7 @@ func tbRoutedMessage(t *testing.T, answer, sessionID string, published time.Time
 // pulling consumer past a message its filter does not match, so the message on the topic would be
 // skipped and never reach the session.
 func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow(t *testing.T) {
-	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
+	// Not parallel: the publish and the receipt must come inside pod-a's refresh window.
 	const (
 		sessionID = "ses_tb_roll_window_relay"
 		topic     = "notifications.twobuild.mp-roll-window-relay"
@@ -575,7 +575,7 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 // connect, with a warning naming it, so that the session's row never holds it and no message on
 // it reaches the session.
 func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
-	// Not parallel: the registration and the receipt must come inside pod-a's refresh window,
+	// Not parallel: the registration and the receipt must come inside pod-a's refresh window.
 	const (
 		sessionID = "ses_tb_roll_window_register"
 		topic     = "notifications.twobuild.mp-roll-window-register"
@@ -627,7 +627,7 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 // subjects by then (internal/bus's TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects is that
 // judgement's row).
 func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
-	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
+	// Not parallel: the publish and the receipt must come inside pod-a's refresh window.
 	const (
 		sessionID = "ses_tb_roll_window_publish"
 		topic     = "notifications.twobuild.mp-roll-window-publish"

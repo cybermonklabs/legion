@@ -110,8 +110,8 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 	return act(ctx, call)
 }
 
-func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn, error) {
-	options := []nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}
+func connectMarks(servers, tokenFile, seedFile, inboxPrefix string, more ...nats.Option) (*nats.Conn, error) {
+	options := append([]nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}, more...)
 	if inboxPrefix == "" && tokenFile != "" {
 		inboxPrefix = natsgrant.OperatorInbox
 	}
