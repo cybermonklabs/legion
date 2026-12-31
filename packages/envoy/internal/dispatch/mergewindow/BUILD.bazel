@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":cold_verdict_fixture.bzl", "cold_verdict_builder")
 
 go_library(
     name = "mergewindow",
@@ -71,6 +72,7 @@ go_test(
         "check_writes_test.go",
         "codeowners_test.go",
         "cold_passes_test.go",
+        "cold_verdict_fixture_test.go",
         "conflict_test.go",
         "decisions_overlay_test.go",
         "decisions_test.go",
@@ -138,7 +140,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
     data = glob(["testdata/**"]) + ["//packages/envoy/internal/dispatch/model:event_payload_recordings"],  # keep
     embed = [":mergewindow"],
-    services = ["postgres_dispatch"],
+    services = ["postgres_cold_verdict"],  # keep
     shards = 4,  # keep
     tools = ["git"],
     deps = [
@@ -184,6 +186,15 @@ go_test(
 )
 
 # keep
+cold_verdict_builder(
+    name = "cold_verdict_fixture_builder",
+    testonly = True,
+    clock = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    test_binary = ":mergewindow_test_inner",
+    visibility = ["//bazel/postgres:__pkg__"],
+)
+
+# keep
 go_test_part(
     name = "mergewindow_check_states_test",
     timeout = "short",
@@ -195,6 +206,7 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_check_states_test.tsv",
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
     deadline = 60,
+    services = ["postgres_dispatch"],
     tools = ["git"],
 )
 

@@ -924,6 +924,16 @@ func hostPort(host string, port uint16) string {
 	return net.JoinHostPort(host, strconv.Itoa(int(port)))
 }
 
+// OpenBazelFixture copies a named database from a declared snapshot. The test owns the clone.
+func OpenBazelFixture(t testing.TB, name string) *store.Store {
+	t.Helper()
+	if os.Getenv(bazelTemplateEnv) != "1" {
+		t.Fatal("storetest.OpenBazelFixture needs a declared Bazel PostgreSQL snapshot")
+	}
+	ready(t)
+	return clone(t, name, nil)
+}
+
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
 // alone: it returns a store on a new database cloned from the template of key, dropped after t
 // ends. The template is made once per key in the test binary (makeTemplate), by the first test

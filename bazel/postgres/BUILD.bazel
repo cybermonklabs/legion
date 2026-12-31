@@ -239,6 +239,50 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+_COLD_VERDICT_BUILDER = "//packages/envoy/internal/dispatch/mergewindow:cold_verdict_fixture_builder"
+
+postgres_snapshot(
+    name = "cold_verdict_snapshot",
+    testonly = True,
+    builder = _COLD_VERDICT_BUILDER,
+)
+
+postgres_server(
+    name = "server_cold_verdict",
+    medium_shm_mib = 2048,
+    snapshot = ":cold_verdict_snapshot",
+    visibility = ["//packages/envoy/internal/dispatch/mergewindow:__pkg__"],
+)
+
+_COLD_VERDICT_SNAPSHOT_INPUTS = [
+    "pg_server.sh",
+    ":bin_postgres",
+    ":locale_ctype",
+    ":libfixed_clock.so",
+    _COLD_VERDICT_BUILDER,
+    "@bsd_tar_toolchains//:resolved_target_toolchain",
+]
+
+sh_test(
+    name = "cold_verdict_snapshot_dump_test",
+    size = "large",
+    srcs = ["pg_snapshot.sh"],
+    args = ["$(rootpath %s)" % file for file in _COLD_VERDICT_SNAPSHOT_INPUTS] + [
+        "--verify",
+        "$(rootpath :cold_verdict_snapshot)",
+    ],
+    data = _COLD_VERDICT_SNAPSHOT_INPUTS + [
+        "bin/locale",
+        ":cold_verdict_snapshot",
+        ":locale",
+        ":postgres",
+    ],
+    tags = [
+        "block-network",
+        "manual",
+    ],
+)
+
 postgres_server(
     name = "server_dispatch_disk",
     snapshot = ":dispatch_snapshot",

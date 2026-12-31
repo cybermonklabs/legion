@@ -11,5 +11,8 @@ go_library(
 go_binary(
     name = "buildtemplate",
     embed = [":buildtemplate_lib"],
-    visibility = ["//bazel/postgres:__pkg__"],
+    visibility = [
+        "//bazel/postgres:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
+    ],
 )

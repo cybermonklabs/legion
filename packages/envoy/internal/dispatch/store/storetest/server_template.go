@@ -65,14 +65,17 @@ func BazelTemplateTime() (time.Time, error) {
 	return at, nil
 }
 
-// BuildBazelTemplate makes Open's template on the snapshot action's private PostgreSQL server.
-func BuildBazelTemplate(socketDir string) (string, error) {
-	server := url.URL{
+func bazelSnapshotServer(socketDir string) url.URL {
+	return url.URL{
 		Scheme:   "postgres",
 		User:     url.User("postgres"),
-		RawQuery: url.Values{"host": {socketDir}, "sslmode": {"disable"}}.Encode(),
+		RawQuery: url.Values{"host": {socketDir}, "port": {"5432"}, "sslmode": {"disable"}}.Encode(),
 	}
-	c, err := openTemplateConn(server, time.Time{}, false)
+}
+
+// BuildBazelTemplate makes Open's template on the snapshot action's private PostgreSQL server.
+func BuildBazelTemplate(socketDir string) (string, error) {
+	c, err := openTemplateConn(bazelSnapshotServer(socketDir), time.Time{}, false)
 	if err != nil {
 		return "", err
 	}
@@ -94,6 +97,41 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 		return "", fmt.Errorf("mark the snapshot template %s: %w", name, err)
 	}
 	return name, nil
+}
+
+// BuildBazelFixture adds a named, closed template to the snapshot action's private server.
+// It writes through a copy of Open's template and leaves both databases in the archive.
+func BuildBazelFixture(t testing.TB, socketDir, name string, fill func(*store.Store)) {
+	t.Helper()
+	ctx := t.Context()
+	template, err := BuildBazelTemplate(socketDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := bazelSnapshotServer(socketDir)
+	admin, err := pgx.Connect(ctx, databaseURL(server, "postgres"))
+	if err != nil {
+		t.Fatalf("open the snapshot server: %v", err)
+	}
+	defer admin.Close(ctx)
+	for _, statement := range []string{
+		cloneStatement(name, template),
+		testdb.WithoutJIT(name),
+		testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout),
+	} {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("prepare the snapshot fixture %s: %v", name, err)
+		}
+	}
+	database, err := store.Open(ctx, databaseURL(server, name))
+	if err != nil {
+		t.Fatalf("open the snapshot fixture %s: %v", name, err)
+	}
+	defer database.Pool.Close()
+	fill(database)
+	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
+		t.Fatalf("close the snapshot fixture %s to connections: %v", name, err)
+	}
 }
 
 var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep}), "\n")
