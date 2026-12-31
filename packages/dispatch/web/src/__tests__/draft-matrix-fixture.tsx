@@ -1,6 +1,6 @@
 import { expect, spyOn } from "bun:test";
 import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
@@ -244,12 +244,10 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   };
 }
 
-const READ_ONCE = {
-  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-};
-
 export function newQueryClient(): QueryClient {
-  return new QueryClient(READ_ONCE);
+  return new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
 }
 
 const READER_LOGIN = "alice";
@@ -348,7 +346,7 @@ export async function openMarginThread(user: UserEvent, id: string): Promise<voi
 }
 
 export function marginClient(comments: readonly Comment[]): QueryClient {
-  const queryClient = new DispatchQueryClient(READ_ONCE);
+  const queryClient = newQueryClient();
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);

@@ -65,7 +65,6 @@ import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -1872,7 +1871,7 @@ test("Accept hands the focus on when an earlier read of the comments was paused 
   };
   const stub = stubLists({ comments: [root] });
   const write = spyOn(api, "acceptComment").mockResolvedValue({ ...closed, lost: false });
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   try {
     await screen.findByText(root.body);
@@ -2103,9 +2102,6 @@ test.each([
   }
 );
 
-const ONE_TRY = {
-  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-};
 const COMMENTS_FAILED = "Could not refresh the comments. Showing what was last loaded.";
 
 test.each([
@@ -2156,7 +2152,7 @@ test.each([
     const write = spyOn(api, "acceptComment").mockRejectedValue(
       new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
     );
-    const client = new DispatchQueryClient(ONE_TRY);
+    const client = newQueryClient();
     client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
     client.setQueryData(["whoami"], { login: viewer });
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
@@ -2280,7 +2276,7 @@ test.each(CONVERSATION_READS)(
     const read = api[list] as Mock<() => Promise<unknown>>;
     const again = Promise.withResolvers<unknown>();
     read.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-    const client = new DispatchQueryClient(ONE_TRY);
+    const client = newQueryClient();
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
     try {
       expect((await screen.findByText(failedLoad(what))).closest('[role="alert"]')).not.toBeNull();
@@ -2323,7 +2319,7 @@ test.each(CONVERSATION_READS)(
     const read = api[list] as Mock<() => Promise<unknown>>;
     const again = Promise.withResolvers<unknown>();
     read.mockResolvedValue(answer("kept"));
-    const client = new DispatchQueryClient(ONE_TRY);
+    const client = newQueryClient();
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
     try {
       await screen.findByText(words.kept);
@@ -2385,9 +2381,8 @@ test("a refresh of the comments that failed is still told once a later page of t
     if (down) throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
     return page("kept", "older-1", 2);
   });
-  const client = new DispatchQueryClient({
-    defaultOptions: { queries: { ...ONE_TRY.defaultOptions.queries, retryDelay: 0 } },
-  });
+  const client = newQueryClient();
+  client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
   const { queryKey } = conversationCommentsQuery("CORE-1");
   const pagesRead = () => client.getQueryData(queryKey)?.pages.length;
   notifyManager.setScheduler(oneTaskNotifications());
@@ -2476,7 +2471,7 @@ test("each of four failed reads has its own line, and a Retry takes away its lin
       new ApiError(503, { code: "UNAVAILABLE", error: "down" })
     );
   }
-  const client = new DispatchQueryClient(ONE_TRY);
+  const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   const said = () =>
     screen.getAllByRole("alert").map((line) => line.querySelector("p")?.textContent);
@@ -4986,7 +4981,10 @@ for (const { cause, replaced } of [
     try {
       render(tab({ "CORE-1": issueState() }, true, queryClient));
       await waitFor(() => expect(walk).toEqual(["older-1"]));
-      if (replaced) void queryClient.invalidateQueries({ queryKey: pagesKey });
+      if (replaced) {
+        void queryClient.cancelQueries({ queryKey: pagesKey });
+        void queryClient.invalidateQueries({ queryKey: pagesKey });
+      }
       await waitFor(() => {
         const state = queryClient.getQueryState(pagesKey);
         expect({
