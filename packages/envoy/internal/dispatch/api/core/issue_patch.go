@@ -1107,6 +1107,14 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	if call.Close != nil {
+		// A write of the project's gated steps takes only the project's owner lock, and it changes which
+		// checks verified close counts without a new revision of the issue. The close now holds that lock
+		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
+		if err := s.confirmVerifiedCloseInputs(ctx, tx, key, verifiedRead); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
 	return prepared(func() (IssueWriteResult, error) {
 		p0Role, err := recheckPatchP0(ctx, tx, LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 		if err != nil {

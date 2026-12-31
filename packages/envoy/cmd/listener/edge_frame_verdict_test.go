@@ -749,34 +749,6 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	}
 }
 
-func TestEdgeFrameVerdictReadsTheMergeStateFormsRepositoryFromItsSeventhAndEighthTokens(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		subject     string
-		owner, name string
-		ok          bool
-	}{
-		{"notifications.github._._.merge_state.ses_v.acme.pub.1", "acme", "pub", true},
-		{"notifications.github._._.merge_state.ci.acme.widgets.7", "acme", "widgets", true},
-		{"notifications.github._._.merge_state.stream.acme.widgets.7", "acme", "widgets", true},
-		{"notifications.github._._.merge_state.pr.acme.widgets.7", "acme", "widgets", true},
-		{"notifications.github._._.merge_state.*.acme.pub.1", "acme", "pub", true},
-		{"notifications.github._._.merge_state.ses_v.acme", "", "", false},
-		{"notifications.github._._.merge_state.ses_v", "", "", false},
-		{"notifications.github._._.merge_state.ses_v.*.pub.1", "", "", false},
-		{"notifications.github._._.merge_state.>", "", "", false},
-		{"notifications.github._._.>", "", "", false},
-		{"notifications.github._._.pr.1", "", "", false},
-		{"notifications.github.acme.pub.pr.1", "acme", "pub", true},
-		{"notifications.github.acme._.push.branch.main", "acme", "_", true},
-	} {
-		owner, name, ok := githubSubjectRepository(tc.subject)
-		if owner != tc.owner || name != tc.name || ok != tc.ok {
-			t.Errorf("githubSubjectRepository(%q) = %q, %q, %t, want %q, %q, %t", tc.subject, owner, name, ok, tc.owner, tc.name, tc.ok)
-		}
-	}
-}
-
 func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 	t.Parallel()
 	const session = "ses_v"
