@@ -81,6 +81,7 @@ export interface WriteBase<D = unknown> {
   readonly target: string | undefined;
   readonly issue: string | undefined;
   readonly pressedAt: number;
+  readonly firstPressedAt?: number | undefined;
   readonly joined: number;
   readonly sent: boolean;
   readonly uploaded: number | undefined;
@@ -115,14 +116,20 @@ export function lastMadeOf<W extends Write>(rows: readonly W[]): W | undefined {
   );
 }
 
+function firstPress(write: Pick<WriteBase, "firstPressedAt" | "pressedAt">): number {
+  return write.firstPressedAt ?? write.pressedAt;
+}
+
 function baseOf<D>(write: Write<D>): WriteBase<D> {
-  const { about, detail, done, id, issue, joined, key, keyed, kind, label, login } = write;
+  const { about, detail, done, firstPressedAt, id, issue, joined, key, keyed, kind } = write;
+  const { label, login } = write;
   const { made, presentation, pressedAt, pressedKey, resumed, retried, sent } = write;
   const { signingOutElsewhere, stored, subject, target, unseen, uploaded } = write;
   return {
     about,
     detail,
     done,
+    firstPressedAt,
     id,
     issue,
     joined,
@@ -668,6 +675,7 @@ export class Writes {
     entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
+      firstPressedAt: firstPress(entry.write),
       joined: this.#nextJoin(),
       key,
       pressedAt: Date.now(),
@@ -958,8 +966,13 @@ export class Writes {
     this.#resumed = true;
     const now = Date.now();
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
-    for (const loaded of this.#kept.load(login)) {
-      if (held.has(loaded.key)) continue;
+    const lines = this.#kept.load(login).filter(({ key }) => !held.has(key));
+    const ids = new Map<string, number>();
+    for (const { key } of [...lines].sort((a, b) => firstPress(a) - firstPress(b))) {
+      ids.set(key, this.#nextId());
+    }
+    for (const loaded of lines) {
+      const id = ids.get(loaded.key) ?? this.#nextId();
       const kept = adoptedByItsKind(loaded);
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
@@ -971,20 +984,27 @@ export class Writes {
       if (kept.request !== null && "form" in kept.request) {
         void this.#files.get(kept.key).then((file) => {
           if (this.#login === undefined || this.#login === login) {
-            this.#resume(kept, kind, detail, now, file);
+            this.#resume(id, kept, kind, detail, now, file);
           } else {
             this.#kept.forget(kept.key);
           }
         });
       } else {
-        this.#resume(kept, kind, detail, now, undefined);
+        this.#resume(id, kept, kind, detail, now, undefined);
       }
     }
     this.#supersedeUnsent("all");
     void this.#files.keepOnly(login);
   }
 
-  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
+  #resume(
+    id: number,
+    kept: KeptWrite,
+    kind: AnyKind,
+    detail: unknown,
+    now: number,
+    file?: File
+  ): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
@@ -1025,7 +1045,8 @@ export class Writes {
         about: kept.about,
         detail,
         done: kept.done,
-        id: this.#nextId(),
+        firstPressedAt: kept.firstPressedAt,
+        id,
         issue: kept.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
         key,
@@ -1482,6 +1503,7 @@ export class Writes {
         write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
           ? "indicator"
           : write.presentation,
+      ...(write.firstPressedAt === undefined ? {} : { firstPressedAt: write.firstPressedAt }),
       pressedAt: write.pressedAt,
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,

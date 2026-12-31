@@ -2,7 +2,6 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  type ApiError,
   api,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
@@ -73,6 +72,7 @@ import {
   keptOfVersions,
   pressOfKeptRetry,
   pressOn,
+  refusedForOlderVersion,
   setFormRefusal,
   settlePress,
   showFormRefusal,
@@ -435,7 +435,6 @@ export function ApprovalChip({
   const tooltips = useTooltips();
   const page = usePageWords();
   const drawnVersions = useDrawn(formRefusalVersions);
-  const [olderRefusal, setOlderRefusal] = useState<ApiError | null>(null);
 
   const review = useKeyedWrite({
     about: ({ at }: DocumentReview) => at?.versions,
@@ -456,8 +455,7 @@ export function ApprovalChip({
     target: () => undefined,
     onError: (error, { at, input, refusalKey }) => {
       if (input.state === "approved" && at !== undefined) {
-        const shown = showFormRefusal(queryClient, refusalKey, error, at, refusalsHere);
-        if (!shown && isSpecFormRefusal(error)) setOlderRefusal(error);
+        showFormRefusal(queryClient, refusalKey, error, at, refusalsHere);
       }
       onReviewFailed?.();
     },
@@ -592,7 +590,7 @@ export function ApprovalChip({
     setRequestChangesOpen(true);
   });
 
-  const findings = formRefusal ?? (review.error === olderRefusal ? olderRefusal : null);
+  const findings = formRefusal ?? (refusedForOlderVersion(review.error) ? review.error : null);
   const reviewNotice = (): ReactNode => {
     if (findings !== null) {
       return (

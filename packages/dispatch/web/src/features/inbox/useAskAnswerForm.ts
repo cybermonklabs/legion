@@ -50,6 +50,7 @@ import {
   keptOfVersions,
   pressOfKeptRetry,
   pressOn,
+  refusedForOlderVersion,
   requestRefusalKey,
   requestVersions,
   setFormRefusal,
@@ -281,7 +282,6 @@ export function useAskAnswerForm({
   const justAnsweredByReader = useRef(false);
 
   const [askChanged, setAskChanged] = useState(false);
-  const [olderRefusal, setOlderRefusal] = useState<Error | null>(null);
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -449,7 +449,6 @@ export function useAskAnswerForm({
       const key = requestRefusalKey(press.ask.id);
       const shown = { key: formRefusalKey, versions };
       if (showFormRefusal(queryClient, key, error, press.at, shown, press.input)) return;
-      if (isSpecFormRefusal(error)) setOlderRefusal(error);
       readAgainAfter(error, press, focus);
     },
     onSettled: () => {
@@ -852,7 +851,7 @@ export function useAskAnswerForm({
   askedBack.current = !shown.choice && backLanded;
   const pressFailure =
     mutation.error === null ||
-    (isSpecFormRefusal(mutation.error) && mutation.error !== olderRefusal)
+    (isSpecFormRefusal(mutation.error) && !refusedForOlderVersion(mutation.error))
       ? null
       : answerFailure({
           asksChanges: false,

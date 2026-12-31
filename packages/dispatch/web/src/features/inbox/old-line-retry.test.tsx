@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, signedInClient } from "../../__tests__/reloaded-write";
 import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
@@ -229,7 +230,7 @@ async function reloadedWith(lines: readonly Line[]): Promise<QueryClient> {
 async function onPlace(
   name: PlaceName,
   lines: readonly Line[],
-  body: (sent: Sent, client: QueryClient) => Promise<void>
+  body: (sent: Sent, client: QueryClient, page: ReturnType<Place["draw"]>) => Promise<void>
 ): Promise<void> {
   const { draw, sent: answer } = PLACES[name];
   const width = widenToReadingPane();
@@ -244,7 +245,7 @@ async function onPlace(
   try {
     if (lines.length > 0) await screen.findByTestId("pending-writes");
     await waitFor(() => expect(PLACES[name].shows()).toBeInTheDocument());
-    await body(sent, client);
+    await body(sent, client, page);
   } finally {
     page.unmount();
     writesOf(client).clear();
@@ -358,7 +359,11 @@ const NOW_SHOWN: readonly {
 const RETRIES = NOW_SHOWN.flatMap(({ at, from, now, show }) =>
   from.flatMap((where) =>
     (Object.keys(ENDS) as End[])
-      .filter((end) => end !== "SPEC_FORM" || at !== "the card of an answered question")
+      .filter((end) =>
+        end === "SPEC_FORM"
+          ? at !== "the card of an answered question"
+          : at !== "the row in the Inbox"
+      )
       .map((end) => ({ at, end, now, show, where }))
   )
 );
@@ -409,27 +414,57 @@ test("the findings that the chip shows still open Request changes after an older
 
 const NEWER_WORDS = "the newer line was refused";
 const newer = () => new ApiError(403, { code: "FORBIDDEN", error: NEWER_WORDS });
+const LINED_UP = Object.keys(PLACES) as PlaceName[];
 
-test.each([
-  "the card of a question",
-  "the card of an answered question",
-  "the chip beside a title",
-  "the approval of several documents",
-  "the row in the Inbox",
-] as const)(
+async function olderSentAfterNewer(at: PlaceName, sent: Sent, client: QueryClient): Promise<void> {
+  const { shows } = PLACES[at];
+  const [, last] = linesOf();
+  sent.mockImplementation(() => Promise.reject(newer()));
+  await press(last as HTMLElement, "Retry");
+  await waitFor(() => expect(shows().textContent).toContain(NEWER_WORDS));
+  const older = linesOf().find((line) => line.textContent?.includes(NEWER_WORDS) === false);
+  await sendAgain(older as HTMLElement, "FORBIDDEN", sent, client);
+}
+
+function expectNewerSaid(at: PlaceName): void {
+  const { shows } = PLACES[at];
+  expect(pending().textContent).toContain("the older line was refused");
+  expect(shows().textContent).toContain(NEWER_WORDS);
+  expect(shows().textContent).not.toContain("the older line was refused");
+}
+
+test.each(LINED_UP)(
   "%s keeps the words about the newer of two lines when the older one is sent again from Pending changes",
   async (at) => {
-    const { line, shows } = PLACES[at];
+    const { line } = PLACES[at];
     await onPlace(at, [line, line], async (sent, client) => {
-      const [, last] = linesOf();
-      sent.mockImplementation(() => Promise.reject(newer()));
-      await press(last as HTMLElement, "Retry");
-      await waitFor(() => expect(shows().textContent).toContain(NEWER_WORDS));
-      const older = linesOf().find((line) => line.textContent?.includes(NEWER_WORDS) === false);
-      await sendAgain(older as HTMLElement, "FORBIDDEN", sent, client);
-      expect(pending().textContent).toContain("the older line was refused");
-      expect(shows().textContent).toContain(NEWER_WORDS);
-      expect(shows().textContent).not.toContain("the older line was refused");
+      await olderSentAfterNewer(at, sent, client);
+      expectNewerSaid(at);
+    });
+  }
+);
+
+test.each(LINED_UP)(
+  "%s has the words about the newer of two lines also after the older one was sent again and the page was loaded again",
+  async (at) => {
+    const { draw, line, shows } = PLACES[at];
+    await onPlace(at, [line, line], async (sent, client, page) => {
+      await olderSentAfterNewer(at, sent, client);
+      reloadKeepingWrites(() => {
+        page.unmount();
+        writesOf(client).clear();
+      });
+      const reloaded = signedInClient();
+      writesOf(reloaded).resume("alice");
+      const again = draw(reloaded);
+      try {
+        await screen.findByTestId("pending-writes");
+        await waitFor(() => expect(shows().textContent).toMatch(/line was refused/));
+        expectNewerSaid(at);
+      } finally {
+        again.unmount();
+        writesOf(reloaded).clear();
+      }
     });
   }
 );
@@ -561,3 +596,42 @@ test.each([
     }
   }
 );
+
+test("findings on an Approve of the Inbox whose document got a newer version stay on the card after a look at another question", async () => {
+  const width = widenToReadingPane();
+  const inbox = spyOn(api, "getInbox").mockResolvedValue([approval, other]);
+  const asks = mockAskReads([approval, other]);
+  const issues = mockIssueReads();
+  const documents = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const refused = Promise.withResolvers<never>();
+  const sent = answers().mockImplementation(() => refused.promise);
+  const client = signedInClient();
+  const page = renderInbox("/?item=ask-a", { beside: <PendingWritesIndicator />, client });
+  const pane = () => screen.getByTestId("inbox-pane");
+  const user = userEvent.setup();
+  try {
+    await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane()).findByRole("radio", { name: "Approve" }));
+    await user.click(button(pane(), "Answer"));
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    inbox.mockResolvedValue([newVersion, other]);
+    asks.mockImplementation(async (id) => readOf(id === "ask-a" ? newVersion : other));
+    await act(() => client.invalidateQueries());
+    await act(async () => refused.reject(specFormRefusal()));
+    const said = specFormRefusalBody.refusal;
+    await waitFor(() => expect(pane().textContent).toContain(said));
+
+    await user.click(shortRow("ask-b"));
+    await waitFor(() => expect(pane().textContent).toContain("Which format?"));
+    expect(pane().textContent).not.toContain(said);
+    await user.click(shortRow("ask-a"));
+    await waitFor(() => expect(pane().textContent).toContain("Approve the plan?"));
+    expect(pane().textContent).toContain(said);
+    expect(within(pane()).getByRole("radio", { name: "Approve" })).toBeChecked();
+  } finally {
+    page.unmount();
+    writesOf(client).clear();
+    width();
+    for (const mock of [inbox, asks, issues, documents]) mock.mockRestore();
+  }
+});
