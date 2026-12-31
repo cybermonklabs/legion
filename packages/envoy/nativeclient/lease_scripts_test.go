@@ -54,7 +54,7 @@ type scriptLease struct {
 }
 
 type leasePlay struct {
-	t      *testing.T
+	t      testing.TB
 	lease  leaseChecked
 	part   uint32
 	now    time.Time
@@ -65,6 +65,7 @@ type leasePlay struct {
 
 	held        *scriptLease
 	saved       scriptLease
+	older       scriptLease
 	epochs      uint64
 	old         leaseAnswer
 	isOld, isMe bool
@@ -91,6 +92,10 @@ type leasePlay struct {
 	given              uint64
 	endedAt            time.Time
 	saidAt             []time.Time
+
+	won     map[uint64]int
+	granted int
+	harms   []string
 }
 
 type scriptCall struct {
@@ -217,6 +222,9 @@ func (p *leasePlay) takes(what string, out leaseOut) {
 			p.t.Errorf("at %.2f the host hears %s of a role that it has given up", p.clock(), text)
 		}
 		p.heard, p.heardAt = append(p.heard, text), append(p.heardAt, p.clock())
+		if w.kind == heardHeld {
+			p.granted = len(p.saidAt)
+		}
 	}
 	if out.mail == leaseHold {
 		p.reads(out.epoch)
@@ -399,10 +407,12 @@ func (p *leasePlay) sends(c leaseCall) {
 			panic("no such word: " + what[i])
 		}
 	}
-	link := p.connections
+	link, said := p.connections, len(p.saidAt)
 	p.after(arrives, func() {
 		if isStored {
-			p.says("  %s is stored: %+v", name, p.serves(c, isUnseen))
+			stored := p.serves(c, isUnseen)
+			p.wins(stored, said)
+			p.says("  %s is stored: %+v", name, stored)
 		}
 		if !isServed {
 			isServed, answer = true, p.serves(c, isUnseen)
@@ -410,12 +420,17 @@ func (p *leasePlay) sends(c leaseCall) {
 				answer.holder = leaseHolder{}
 			}
 			p.says("  %s is served: %+v", name, answer)
+			p.wins(answer, said)
+			p.givesBack(c, answer)
 		}
 	})
 	if answers >= 0 {
 		p.after(max(answers, arrives), func() {
 			if link == p.connections {
 				p.says("%s is answered: %+v", name, answer)
+				if answer.result == native.RoleClaimResultHeld {
+					p.granted = max(p.granted, said)
+				}
 				p.hearsBack(call, answer)
 				p.mayLook = p.mayLook || call.verb != native.RoleCallVerbRead && (answer.isBarred() || answer.result == native.RoleEndResultSuperseded)
 				if answer.result == native.RoleClaimResultHeld || answer.holder == p.lease.me && !answer.handedBack {
@@ -489,12 +504,24 @@ func (p *leasePlay) does(what string, every time.Duration) {
 		p.isLosing = true
 	case does == "takes":
 		p.grants(others[name])
+	case name == "other":
+		if l := p.held; l != nil && !l.free && !p.isMine() {
+			l.free, l.isAway = l.free || does == "lets go", l.isAway || does == "is gone"
+			if does == "hands back" {
+				l.handedBack, l.backAt = true, p.now
+			}
+		}
 	case what == "free":
 		p.held.free = true
 	case what == "gone":
 		p.held = nil
 	case what == "save":
 		p.saved = *p.held
+	case what == "save older":
+		p.older = *p.held
+	case what == "goes older":
+		l := p.older
+		p.held = &l
 	case what == "restored":
 		l := p.saved
 		p.held = &l
@@ -548,14 +575,37 @@ func (p *leasePlay) runs(until time.Time) {
 	}
 }
 
-func newLeasePlay(t *testing.T, part uint32) *leasePlay {
-	p := &leasePlay{t: t, lease: leaseChecked{lease: newLease("me", "now", "", DefaultTimes())}, part: part, now: leaseStart, count: map[string]int{}, sentAt: map[string][]time.Time{}, until: map[string]time.Time{}}
+func (p *leasePlay) wins(a leaseAnswer, said int) {
+	if a.result == native.RoleClaimResultHeld {
+		p.won[a.epoch] = said
+	}
+}
+
+func (p *leasePlay) hasHeardLost() bool {
+	return len(p.heard) != 0 && strings.HasPrefix(p.heard[len(p.heard)-1], "lost")
+}
+
+func (p *leasePlay) givesBack(c leaseCall, a leaseAnswer) {
+	isDone := c.verb == native.RoleCallVerbRelease && a.result == native.RoleEndResultDone
+	if isDone && p.isWanted && !p.isEnding && !p.isUnseen && p.hasHeardLost() && p.won[c.epoch] == len(p.saidAt) && p.granted < len(p.saidAt) {
+		p.harms = append(p.harms, "the library gives back a role that a claim for the host's last word has won, and the host has heard that it is lost")
+	}
+}
+
+func newLeasePlay(t testing.TB, part uint32) *leasePlay {
+	p := &leasePlay{t: t, lease: leaseChecked{lease: newLease("me", "now", "", DefaultTimes())}, part: part, now: leaseStart, count: map[string]int{}, sentAt: map[string][]time.Time{}, until: map[string]time.Time{}, won: map[uint64]int{}}
 	p.lease.tellsOnce(t, func() string { return fmt.Sprintf("at %.2f\n%s", p.clock(), strings.Join(p.trace, "\n")) })
+	p.lease.tellsLost = true
 	return p
 }
 
-func playLeaseScript(t *testing.T, s leaseScript, part uint32) *leasePlay {
+func playLeaseScript(t testing.TB, s leaseScript, part uint32) *leasePlay {
 	p := newLeasePlay(t, part)
+	p.plays(s)
+	return p
+}
+
+func (p *leasePlay) plays(s leaseScript) {
 	for line := range strings.SplitSeq(s.calls, ",") {
 		words := strings.Fields(line)
 		if len(words) == 0 {
@@ -585,7 +635,6 @@ func playLeaseScript(t *testing.T, s leaseScript, part uint32) *leasePlay {
 		p.at(scriptTime(scriptSeconds(at)), func() { p.does(what, every) })
 	}
 	p.runs(scriptTime(s.until))
-	return p
 }
 
 func (p *leasePlay) judges(s leaseScript) (wrong []string) {

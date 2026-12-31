@@ -223,7 +223,7 @@ func (l *lease) belief(now time.Time) (leaseHeard, leaseHolder) {
 		if l.holds() {
 			return heardHeld, leaseHolder{}
 		}
-	case l.isWishOpen() && last != heardHeld && !(who.isPending() && l.word.served.order != 0):
+	case l.isWishOpen() && last != heardHeld && !(who.isPending() && (l.word.served.order != 0 || l.word.returned.order != 0 && !l.isForcing())):
 	case who.isPending() && isNews && l.isWanted():
 		return heardPending, l.known.holder
 	case (who == leaseOther || who == leaseHidden) && isNews:

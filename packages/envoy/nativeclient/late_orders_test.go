@@ -35,6 +35,7 @@ type known struct {
 	within  time.Duration
 	either  bool
 	by      string
+	kept    int
 }
 
 func (k *known) names(c *lateCall, epoch uint64, holder string) {
@@ -53,7 +54,7 @@ func (k *known) ends(c *lateCall, holder string) {
 	}
 }
 
-func (k *known) takes(t *testing.T, c *lateCall, isLast bool) {
+func (k *known) takes(t testing.TB, c *lateCall, isLast bool) {
 	switch c.q.Verb {
 	case native.RoleCallVerbClaim:
 		a, err := native.DecodeRoleClaimAnswer(c.raw)
@@ -66,6 +67,9 @@ func (k *known) takes(t *testing.T, c *lateCall, isLast bool) {
 			k.names(c, 0, a.Holder.Session)
 			if c.knew == k.top && k.holder == mineKnown && !k.over {
 				k.over, k.holder, k.by = true, a.Holder.Session, c.q.Verb
+			}
+			if c.q.claim.Mode != native.RoleClaimModeHard && (c.knew == k.top || k.holder == a.Holder.Session) && !a.Holder.HandedBack && a.Holder.Session != mySession {
+				k.kept = c.number
 			}
 			k.asks, k.refused = time.Time{}, time.Now()
 		case a.Result == native.RoleClaimResultRefused && k.refused.Equal(time.Now()):
@@ -131,7 +135,7 @@ type lateCall struct {
 }
 
 type lateOrder struct {
-	t        *testing.T
+	t        testing.TB
 	r        *rig
 	rand     *rand.Rand
 	calls    *rand.Rand
@@ -423,7 +427,7 @@ func (o *lateOrder) finds(how string, wants bool, spokeAt, gaveUpAt int) string 
 	return ""
 }
 
-func playLateOrder(t *testing.T, seed uint64) (wrong, how string, trace []string) {
+func playLateOrder(t testing.TB, seed uint64) (wrong, how string, trace []string) {
 	var roles []nativeclient.Role
 	draw := rand.New(rand.NewPCG(seed, 9024))
 	starts := draw.IntN(5)
@@ -457,7 +461,9 @@ func playLateOrder(t *testing.T, seed uint64) (wrong, how string, trace []string
 	r.host.busy = func(w nativeclient.Word) {
 		o.with(func() {
 			o.says("  the host hears %s", w.Kind)
-			if asks := o.known.asks; w.Kind == nativeclient.WordLost && !asks.IsZero() && time.Since(asks) <= max(0, o.known.within-time.Millisecond) {
+			isOther := !slices.Contains([]string{"", nobodyKnown, mineKnown}, o.known.holder)
+			isNamed, isKept := isOther && o.known.by == native.RoleCallVerbRead, isOther && o.known.kept == o.count[native.RoleCallVerbClaim]
+			if asks := o.known.asks; w.Kind == nativeclient.WordLost && !asks.IsZero() && !isKept && time.Since(asks) <= max(0, o.known.within-time.Millisecond) && !(isNamed && time.Now().Before(o.until)) {
 				o.early = "the host hears of a loss by the refusal of an earlier try, and no read has said so"
 			}
 		})
@@ -488,6 +494,7 @@ func playLateOrder(t *testing.T, seed uint64) (wrong, how string, trace []string
 		e := may[draw.IntN(len(may))]
 		o.with(func() { o.says("%s", e.name) })
 		if spoken, says := strings.CutPrefix(e.name, "the host: "); says {
+			o.with(func() { o.known.kept = 0 })
 			if wants, spokeAt = spoken == wordClaim || spoken == wordForce, len(r.host.heard(reviewer)); !wants {
 				gaveUpAt = spokeAt
 			}
@@ -543,13 +550,15 @@ func TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord(t *testing.T) {
 	if *everyCall {
 		plays = 40_000
 	}
+	search := nativeclient.NewSearch(t, "random orders, %d in each of %d shares", plays, shares)
 	for share := range uint64(shares) {
 		t.Run(fmt.Sprintf("share %d of %d", share+1, shares), func(t *testing.T) {
 			t.Parallel()
+			ends := search.Part()
 			found, shortest := map[string]int{}, map[string][]string{}
 			for i := range plays {
 				synctest.Test(t, func(t *testing.T) {
-					wrong, how, trace := playLateOrder(t, i*shares+share)
+					wrong, how, trace := playLateOrder(search.Listens(t, fmt.Sprintf("order %d", i*shares+share)), i*shares+share)
 					if wrong == "" {
 						return
 					}
@@ -559,9 +568,11 @@ func TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord(t *testing.T) {
 					}
 				})
 			}
+			search.Plays.Add(int64(plays))
 			for wrong, n := range found {
-				t.Errorf("%s, in %d of %d orders, such as:\n%s", wrong, n, plays, strings.Join(shortest[wrong], "\n"))
+				search.Complains(t, n, wrong, strings.Join(shortest[wrong], "\n"))
 			}
+			ends()
 		})
 	}
 }

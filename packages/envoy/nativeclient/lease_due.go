@@ -145,7 +145,7 @@ type leaseTurn struct {
 	is     bool
 	passes bool
 
-	isForForce bool
+	isForForce, isSettling bool
 }
 
 func (l *lease) releaseTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
@@ -225,6 +225,9 @@ func (l *lease) claimTurn(now time.Time) (turn leaseTurn) {
 	}
 	if l.isWishOpen() {
 		if wish := l.wishTurn(turn); wish.is || !l.isForcing() || !l.isRenewing() && !l.isDoubted() {
+			if since, isUnsure := l.settlingLook(now); isUnsure {
+				wish.at = later(wish.at, since.at)
+			}
 			return wish
 		}
 	}
@@ -290,7 +293,7 @@ func (l *lease) asksWho() bool { return l.known.who == leaseUnknown && l.isAskin
 
 func (l *lease) isAsking() bool {
 	o := l.ousted
-	return o.order != 0 && o.epoch == l.known.epoch && l.looked.order < o.order && !l.isBarred() && !l.barred.byRead
+	return o.order != 0 && o.epoch == l.known.epoch && l.looked.order < o.order && !l.barred.byRead
 }
 
 func (l *lease) isRenewing() bool {
@@ -456,6 +459,14 @@ func (l *lease) lookTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 		}
 		asks(q)
 	}
+	if since, is := l.settlingLook(now); is {
+		q := l.asks(l.word.newest(l.known.moment))
+		if r := l.latest(native.RoleCallVerbRead); r != nil && l.isPresent(r) && r.isOpen() {
+			q.at = later(q.at, l.again(r))
+		}
+		q.at, turn.isSettling = later(q.at, since.at), true
+		asks(q)
+	}
 	isAway, live := !l.isWanted() || l.isBarred(), l.epoch() != 0
 	if l.isBarred() && !l.barred.byRead && l.looked.order < l.barred.order {
 		q := l.asks(l.barred.moment)
@@ -474,7 +485,7 @@ func (l *lease) lookTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 func (l *lease) turns(now time.Time, mail leaseMail) []leaseTurn {
 	look, release, claim := l.lookTurn(now, mail), l.releaseTurn(now, mail), l.claimTurn(now)
 	switch {
-	case look.passes && l.ending.order == 0 && !l.isBarred(), look.isForForce:
+	case look.passes && l.ending.order == 0 && !l.isBarred(), look.isForForce, look.isSettling:
 		return []leaseTurn{look, release, claim}
 	case l.isWishOpen() && !l.isToldPending():
 		return []leaseTurn{release, claim, look}

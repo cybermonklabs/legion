@@ -2,7 +2,6 @@ package nativeclient_test
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -93,7 +92,21 @@ type said struct {
 	top, nobodyAt    uint64
 	mine, over       map[uint64]bool
 	wishes, answered bool
+	granted, kept    bool
+	isOver           bool
 	since, claims    int
+	turns            int
+	out              []openClaim
+}
+
+type openClaim struct {
+	number, told int
+	went         time.Time
+}
+
+type sentCall struct {
+	turn int
+	at   time.Time
 }
 
 func (o *ordered) hears(w nativeclient.Word) {
@@ -109,6 +122,7 @@ func (o *ordered) hears(w nativeclient.Word) {
 			}
 		case nativeclient.WordLost:
 			maps.Copy(k.over, k.mine)
+			k.isOver = k.isOver || k.answered && (k.granted || len(k.out) == 0)
 		}
 		o.said.words = append(o.said.words, w.Kind)
 	})
@@ -126,32 +140,55 @@ func (k *said) asks(q request) {
 	}
 	k.claims++
 	if k.wishes {
-		k.wishes, k.answered, k.since = false, false, len(k.words)
+		k.wishes, k.answered, k.granted, k.kept, k.isOver, k.since = false, false, false, false, false, len(k.words)
 	}
-	if k.answered && slices.Contains(k.words[k.since:], nativeclient.WordLost) {
+	if k.isOver {
 		k.faults("the library claims by itself after a loss")
 	}
+	k.out = append(k.out, openClaim{number: k.claims, went: time.Now()})
 	if q.claim.Mode == native.RoleClaimModeHard && q.claim.IfEpoch == nil && k.nobodyAt != k.top {
 		k.faults("a claim by force names no epoch, and the library knows of a holder")
 	}
 }
 
-func (k *said) learns(q request, knew uint64, number int, raw []byte) {
+func (k *said) settles(by sentCall) {
+	k.out = slices.DeleteFunc(k.out, func(c openClaim) bool {
+		return !by.at.Before(c.went.Add(5*time.Second)) || c.told != 0 && c.told < by.turn
+	})
+}
+
+func (k *said) learns(q request, knew uint64, number int, went sentCall, raw []byte) {
+	k.turns++
+	defer func() {
+		isTold := slices.Contains(k.words[k.since:], nativeclient.WordLost)
+		k.isOver = k.isOver || isTold && k.answered && k.kept && len(k.out) == 0
+	}()
 	switch q.Verb {
 	case native.RoleCallVerbClaim:
 		a, err := native.DecodeRoleClaimAnswer(raw)
 		if err != nil || a.Result == native.RoleClaimResultUnavailable {
+			if at := slices.IndexFunc(k.out, func(c openClaim) bool { return c.number == number }); at >= 0 {
+				k.out[at].told = k.turns
+			}
 			return
 		}
-		k.answered = k.answered || number == k.claims
+		k.out = slices.DeleteFunc(k.out, func(c openClaim) bool { return c.number == number })
+		if number == k.claims {
+			k.answered, k.kept = true, a.Holder != nil && a.Holder.Session == otherSession && !a.Holder.HandedBack
+			k.settles(went)
+		}
 		if a.Result == native.RoleClaimResultHeld {
 			if number == k.claims && a.HolderEpoch > k.top {
-				k.since = len(k.words)
+				k.since, k.granted, k.isOver = len(k.words), true, false
 			}
 			k.mine[a.HolderEpoch], k.top = true, max(k.top, a.HolderEpoch)
 		}
 	case native.RoleCallVerbRead:
 		a, err := native.DecodeRoleLeaseRead(raw)
+		if err == nil && a.Result != native.LeaseResultUnavailable {
+			k.settles(went)
+			k.kept = a.Holder != nil && a.Holder.Session == otherSession && !a.Holder.HandedBack
+		}
 		switch {
 		case err != nil:
 		case a.Result == native.LeaseResultNoLease:
@@ -176,12 +213,13 @@ type orderedAnswer struct {
 	q      request
 	knew   uint64
 	number int
+	went   sentCall
 }
 
 func (a orderedAnswer) Answer(ctx context.Context) ([]byte, error) {
 	raw, err := a.Pending.Answer(ctx)
 	if err == nil {
-		a.o.with(func() { a.o.said.learns(a.q, a.knew, a.number, raw) })
+		a.o.with(func() { a.o.said.learns(a.q, a.knew, a.number, a.went, raw) })
 	}
 	return raw, err
 }
@@ -194,15 +232,17 @@ func (c orderedConnection) Send(subject string, header nats.Header, body []byte,
 	if err != nil || c.o.last.Verb == "" {
 		return p, err
 	}
+	c.o.said.turns++
+	went := sentCall{c.o.said.turns, time.Now()}
 	c.o.said.asks(c.o.last)
 	if c.o.how == lateAnswered || c.o.how == slowOnItsWay {
 		a := &lateAnswer{raw: c.o.raw, arrives: make(chan struct{}), asks: c.o.last, isSlow: c.o.how == slowOnItsWay}
 		c.o.late, p = append(c.o.late, a), a
 	}
-	return orderedAnswer{p, c.o, c.o.last, c.o.said.top, c.o.said.claims}, nil
+	return orderedAnswer{p, c.o, c.o.last, c.o.said.top, c.o.said.claims, went}, nil
 }
 
-func (o *ordered) serves(t *testing.T, s *service, q request) []byte {
+func (o *ordered) serves(t testing.TB, s *service, q request) []byte {
 	raw := s.serve(q)
 	if q.Verb == native.RoleCallVerbClaim {
 		a, err := native.DecodeRoleClaimAnswer(raw)
@@ -214,7 +254,7 @@ func (o *ordered) serves(t *testing.T, s *service, q request) []byte {
 	return raw
 }
 
-func (o *ordered) treats(t *testing.T, s *service) func(q request, _ int) *treatment {
+func (o *ordered) treats(t testing.TB, s *service) func(q request, _ int) *treatment {
 	return func(q request, _ int) *treatment {
 		if q.Verb == native.HeartbeatVerb {
 			return nil
@@ -234,7 +274,7 @@ func (o *ordered) treats(t *testing.T, s *service) func(q request, _ int) *treat
 	}
 }
 
-func (o *ordered) arrives(t *testing.T, s *service) (one bool) {
+func (o *ordered) arrives(t testing.TB, s *service) (one bool) {
 	o.with(func() {
 		at := slices.IndexFunc(o.late, func(a *lateAnswer) bool { return a.isSlow && !a.over.Load() })
 		if one = at >= 0; !one {
@@ -272,7 +312,7 @@ func (o *ordered) ends(event string) (one bool) {
 	return one
 }
 
-func playOrder(t *testing.T, start string, order []string, mail bool) (wrong string, played bool) {
+func playOrder(t testing.TB, start string, order []string, mail bool) (wrong string, played bool) {
 	var roles []nativeclient.Role
 	if start != startFree && start != startOther {
 		roles = append(roles, reviewer)
@@ -514,6 +554,7 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 	if *everyCall {
 		sets[0].most, sets[1].most, sets[2].most, sets[3].most, sets[4].most = 5, 4, 4, 6, 6
 	}
+	search := nativeclient.NewSearch(t, "orders of up to %d events, %d with mail, %d with losses, and %d and %d with slow requests", sets[0].most, sets[1].most, sets[2].most, sets[3].most, sets[4].most)
 	for _, set := range sets {
 		var orders [][]string
 		var grow func(order []string)
@@ -531,10 +572,11 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 		for _, start := range set.starts {
 			t.Run(set.name+", "+start, func(t *testing.T) {
 				t.Parallel()
+				ends := search.Part()
 				count, plays, first := 0, map[string]int{}, map[string]string{}
 				for _, order := range orders {
 					synctest.Test(t, func(t *testing.T) {
-						wrong, played := playOrder(t, start, order, set.mail)
+						wrong, played := playOrder(search.Listens(t, start+": "+strings.Join(order, "; ")), start, order, set.mail)
 						if played {
 							count++
 						}
@@ -545,12 +587,14 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 						}
 					})
 				}
+				search.Plays.Add(int64(count))
 				for wrong, n := range plays {
-					t.Error(fmt.Sprintf("%s, in %d of %d orders, such as: %s", wrong, n, count, first[wrong]))
+					search.Complains(t, n, wrong, start+": "+first[wrong])
 				}
 				if t.Logf("%d of %d orders played; in the others an answer comes and no call is open", count, len(orders)); count == 0 {
 					t.Error("no order is played")
 				}
+				ends()
 			})
 		}
 	}
