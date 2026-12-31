@@ -2436,6 +2436,9 @@ A cause marked fault-only is one no listener process makes without a fault: a te
   At a listener that is not an edge, a registration of any caller but Dispatch that carries no broker token is refused so too where the session's stored entry was written with one (`unboundRegistrationAuthority`), whatever the known-session record says, while the known-session store answers.
   Where no known-session record names the session's key, a registration of any caller that carries no broker token is refused so too where the session's stored entry, still within its lifetime, names another key, or was written with a broker token of another person and names no key (`entryRule`), also while the known-session store is away.
 
+- `registration_move_refused` (`subscribeHandler`): a registration whose broker token names a registration to replace (`prior_registration`) may not replace it, answered 403.
+  Either the token does not attest the Sandbox and the session of a person's pod, or the registration holds no key or still holds the replaced one, and nothing is read; or the session's known-session record does not hold the principal and the key that the token names, or already names another Sandbox's move (`session.ErrRegistrationMoveMismatch`).
+
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 
 - `edge_release_failed` (`writeEdgeReleaseRefusal`): the bus answered an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), with a failure, such as a claim record no read decodes, answered 503.
@@ -2463,7 +2466,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `answer_unrecorded` (`answerRegistration`): the known-session record's write lost to a record written since the admission, or the bucket's leader names another principal, or this principal with other projects or none recorded under it (`session.ErrPrincipalUnrecorded`), answered 503; fault-only
 
-- `answer_store_error` (`answerRegistration`): the known-session record's write failed otherwise, answered with the store's error; fault-only
+- `answer_store_error` (`answerRegistration`): the known-session record's write failed otherwise, or a move's (`session.Admission.Moving`) found the store no longer open, answered with the store's error; fault-only
 
 - `other` (`registrationRefusals.countUncaused`): an answer of status 400 or above the route wrote before it counted a cause, or the zero `refusal.Cause`, the one value outside this list; no site names it, and a test holds it at 0 for every refusal it drives.
 <!-- registration-refusal-causes:end -->

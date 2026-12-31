@@ -63,6 +63,7 @@ var (
 	PrivateProjectsUnknown    = newCause("private_projects_unknown", true)
 	KnownRecordUnreadable     = newCause("known_record_unreadable", false)
 	RegistrationContinuity    = newCause("registration_continuity", false)
+	RegistrationMoveRefused   = newCause("registration_move_refused", false)
 	EdgeBusUnavailable        = newCause("edge_bus_unavailable", true)
 	EdgeReleaseFailed         = newCause("edge_release_failed", false)
 	RegistrationRepairFailed  = newCause("registration_repair_failed", true)

@@ -3541,7 +3541,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if prior := caller.PriorRegistration; brokerToken && prior != nil {
 			if !caller.PersonPod || caller.Person == "" || caller.SandboxUID == "" || caller.Session != body.SessionID ||
 				keyThumbprint == "" || keyThumbprint == prior.KeyThumbprint {
-				writeJSONError(w, http.StatusForbidden, "a registration move requires the attested destination Sandbox and session")
+				refusals.writeError(w, r, refusal.RegistrationMoveRefused, http.StatusForbidden, "a registration move requires the attested destination Sandbox and session")
 				return
 			}
 			moves = []session.RegistrationMove{{
@@ -3574,7 +3574,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			if errors.Is(err, session.ErrRegistrationMoveMismatch) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
+				refusals.writeError(w, r, refusal.RegistrationMoveRefused, http.StatusForbidden, err.Error())
 				return
 			}
 			if errors.Is(err, errSessionEntryUnread) {
@@ -4186,7 +4186,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 			}
 		}
 	case errors.Is(err, session.ErrKnownSessionsUnavailable) && admission.Moving():
-		writeBusUnavailable(w, err)
+		d.registrationRefusals.writeBusUnavailable(w, r, refusal.AnswerStoreError, err)
 		return false, landed
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
