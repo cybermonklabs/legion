@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -372,6 +375,435 @@ func TestTheDaysWritesAreReadInAFixedNumberOfPasses(t *testing.T) {
 				if len(target.picks) != 16 {
 					t.Errorf("%s name %d picks of %s of the kind %q, want 16", read.name, len(target.picks), target.id, kind.name)
 				}
+			}
+		}
+	}
+}
+
+func (l *mixWeighedLoad) commentsBefore(ctx context.Context) (mixKindDraw, error) {
+	kinds, texts, err := l.dayCommentsBefore(ctx, evCommentCreated, `case when c.suggestion is not null then '`+mixKindSuggestion+`'
+		when c.ask_id is not null then '`+mixKindAskReply+`' when c.reply_to is not null then '`+mixKindReply+`'
+		when c.anchor is not null then '`+mixKindAnchored+`' else '`+mixKindComment+`' end`)
+	if err != nil {
+		return nil, err
+	}
+	l.weights.commentTexts = texts
+	made := `public.events e join public.comments c on c.id = (e.payload->>'id')::uuid`
+	when := `e.type = '` + evCommentCreated + `' and ` + l.day("e.created_at")
+	for _, kind := range kinds {
+		var named string
+		switch kind.name {
+		case mixKindReply:
+			named = `select distinct c.issue_key as key, root.id::text as pick, root.created_at as at from ` + made + `
+				join public.comments root on root.id = coalesce(c.reply_to, c.id) and root.issue_key = c.issue_key
+				where ` + when + ` and c.ask_id is null and root.ask_id is null and root.deleted_at is null`
+		case mixKindAskReply:
+			named = `select distinct c.issue_key as key, k.id::text as pick, k.created_at as at from ` + made + `
+				join public.asks k on k.id = c.ask_id and k.issue_key = c.issue_key where ` + when
+		case mixKindAnchored:
+			named = `select distinct a.issue_key as key, a.id::text as pick, a.created_at as at from ` + made + `
+				join public.artifacts a on a.id = (c.anchor->>'artifact_id')::uuid and a.issue_key = c.issue_key
+				where ` + when + ` and ` + mixLiveDocument
+		case mixKindSuggestion:
+			kind.notSent = mixNoSuggestion
+			continue
+		default:
+			continue
+		}
+		if err := l.targets(ctx, kind, mixTargetSpec{hole: "key", decode: decodePicks, held: `select q.key, '', '', ` + mixPicksOf + ` from (` + named + `) q
+			join public.issues i on i.key = q.key where ` + mixSharedTokenIssue + ` group by q.key`}); err != nil {
+			return nil, err
+		}
+	}
+	return kinds, nil
+}
+
+func (l *mixWeighedLoad) commentEditsBefore(ctx context.Context) (mixKindDraw, error) {
+	kinds, _, err := l.dayCommentsBefore(ctx, evCommentEdited, `'`+mixKindCommentEdit+`'`)
+	return kinds, err
+}
+
+func (l *mixWeighedLoad) dayCommentsBefore(ctx context.Context, event, kindOf string) (kinds mixKindDraw, held int, err error) {
+	rows, err := l.conn.Query(ctx, `with day as materialized (
+			select distinct c.id, `+kindOf+` as kind from public.events e join public.comments c on c.id = (e.payload->>'id')::uuid
+			where e.type = '`+event+`' and `+l.day("e.created_at")+` and c.deleted_at is null and c.issue_key is not null),
+		drawn as (select id, kind, count(*) over (partition by kind) as n, row_number() over (partition by kind order by md5(id::text)) as o from day)
+		select d.kind, d.n, c.body, coalesce((select jsonb_agg(m.target order by m.target) from public.comment_mentions m where m.comment_id = c.id), '[]')::text,
+			coalesce((select min(m.delivery) from public.comment_mentions m where m.comment_id = c.id), '')
+		from drawn d join public.comments c on c.id = d.id where d.o <= $1 order by d.o, d.kind`, mixKindRowLimit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("the day's comments: %w", err)
+	}
+	texts := map[string][]mixDayComment{}
+	days := map[string]int64{}
+	size := 0
+	var kind, body, mentions, delivery string
+	var n int64
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &n, &body, &mentions, &delivery}, func() error {
+		days[kind] = n
+		if size+len(body) > mixKindTextBytes {
+			return nil
+		}
+		size += len(body)
+		held++
+		var targets []string
+		if err := json.Unmarshal([]byte(mentions), &targets); err != nil {
+			return fmt.Errorf("the targets %.200q of a comment: %w", mentions, err)
+		}
+		texts[kind] = append(texts[kind], mixDayComment{body: body, targets: mixTargetsBesideLinks(body, targets), delivery: delivery})
+		return nil
+	}); err != nil {
+		return nil, 0, fmt.Errorf("the day's comments: %w", err)
+	}
+	for _, name := range sortedKeys(days) {
+		drawn := texts[name]
+		k := &mixWeighedKind{name: name, day: days[name], write: func(d *mixDrawer, r *rand.Rand, in mixBodyIn, t mixTarget) any {
+			return d.commentOf(r, in, name, drawn[r.IntN(len(drawn))], t)
+		}}
+		if len(drawn) == 0 {
+			k.notSent = mixNoDayText
+		}
+		kinds = append(kinds, k)
+	}
+	return kinds, held, nil
+}
+
+func (l *mixWeighedLoad) answersBefore(ctx context.Context) (mixKindDraw, error) {
+	rows, err := l.conn.Query(ctx, `select case when k.kind = 'approval' then `+mixApprovalAnswer+`
+			when jsonb_typeof(k.answer->'selected') = 'array' and k.answer->'selected' <> '[]' then '`+mixKindOption+`' else '`+mixKindText+`' end, count(*)
+		from public.events e join public.asks k on k.id = (e.payload->>'id')::uuid
+		where e.type = '`+evAskAnswered+`' and `+l.day("e.created_at")+` and k.answer is not null group by 1 order by 1`)
+	if err != nil {
+		return nil, fmt.Errorf("the day's answers: %w", err)
+	}
+	pool := l.pools.targets[mixAnswerRoute]
+	var kinds mixKindDraw
+	var name string
+	var n int64
+	if _, err := pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+		kind := &mixWeighedKind{name: name, day: n, byPerson: name == mixKindApproval || name == mixKindChanges}
+		kind.spec.fit = map[string]func(mixTarget) bool{mixKindOption: mixAsksOption, mixKindText: mixAsksQuestion,
+			mixKindApproval: mixAsksApproval, mixKindChanges: mixAsksApproval}[name]
+		if pool == nil || !slices.ContainsFunc(pool.held, kind.spec.fit) {
+			kind.notSent = mixNoTargetHeld
+		}
+		answered := name
+		kind.write = func(d *mixDrawer, r *rand.Rand, in mixBodyIn, t mixTarget) any {
+			body := map[string]any{"expected_edited_at": nil, "text": in.marker}
+			switch answered {
+			case mixKindOption:
+				labels := mixLabels(t)
+				body["selected"] = []any{labels[r.IntN(len(labels))]}
+			case mixKindApproval:
+				body["selected"] = []any{docs.ApprovalOptionApprove}
+			case mixKindChanges:
+				body["selected"] = []any{docs.ApprovalOptionRequestChanges}
+				body["text"] = d.s.text(r, in.marker, answerSize(l.entry, r))
+			default:
+				body["text"] = d.s.text(r, in.marker, answerSize(l.entry, r))
+			}
+			return mixActor(body, in.session)
+		}
+		kinds = append(kinds, kind)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("the day's answers: %w", err)
+	}
+	return kinds, nil
+}
+
+func (l *mixWeighedLoad) uploadsBefore(ctx context.Context, project bool) (mixKindDraw, error) {
+	var newDocuments, newFiles, documentVersions, fileVersions int64
+	if err := l.conn.QueryRow(ctx, `select count(*) filter (where a.kind = 'doc' and not a.is_primary), count(*) filter (where a.kind <> 'doc')
+		from public.artifacts a where a.session_id is null and (a.issue_key is null) = $1 and `+l.day("a.created_at"), project).Scan(&newDocuments, &newFiles); err != nil {
+		return nil, fmt.Errorf("the day's new documents and files: %w", err)
+	}
+	if err := l.conn.QueryRow(ctx, `select count(*) filter (where a.kind = 'doc'), count(*) filter (where a.kind <> 'doc')
+		from public.events e join public.artifacts a on a.id = (e.payload->>'artifact_id')::uuid
+		where e.type = '`+evArtifactVersion+`' and `+l.day("e.created_at")+` and (e.payload->'version'->>'number')::bigint > 1
+			and a.session_id is null and (a.issue_key is null) = $1`, project).Scan(&documentVersions, &fileVersions); err != nil {
+		return nil, fmt.Errorf("the day's new versions: %w", err)
+	}
+	files := newFiles + fileVersions
+	kinds := mixKindDraw{
+		{name: mixKindFile, day: files, write: func(d *mixDrawer, r *rand.Rand, in mixBodyIn, _ mixTarget) any { return d.s.fileUpload(r, in) }},
+		{name: mixKindNewDocument, day: newDocuments},
+		{name: mixKindNewVersion, day: mixUploadedVersions(documentVersions, files+newDocuments, l.setup.editsPerUpload())},
+	}
+	if len(l.pools.uploadSizes) == 0 {
+		kinds[0].notSent = "the copy holds no file version of that day"
+	}
+	if err := l.newDocuments(ctx, kinds[1], project); err != nil {
+		return nil, err
+	}
+	return kinds, l.newVersionsBefore(ctx, kinds[2], project)
+}
+
+func (l *mixWeighedLoad) newVersionsBefore(ctx context.Context, kind *mixWeighedKind, project bool) error {
+	if kind.day == 0 {
+		return nil
+	}
+	const pick = `a.id::text || ' ' || case when exists (select 1 from public.artifacts o where o.id <> a.id and o.name = a.name
+			and o.issue_key is not distinct from a.issue_key and o.project_key is not distinct from a.project_key) then a.slug else a.name end`
+	owner, owned := `a.issue_key`, mixOpenIssueDocument
+	if project {
+		owner, owned = `a.project_key`, `a.issue_key is null`
+	}
+	if err := l.targets(ctx, kind, mixTargetSpec{hole: "key", project: project, decode: decodePicks,
+		held: `select q.key, '', '', ` + mixPicksOf + ` from (
+			select distinct ` + owner + ` as key, ` + pick + ` as pick, a.created_at as at
+			from public.events e join public.artifacts a on a.id = (e.payload->>'artifact_id')::uuid
+			where e.type = '` + evArtifactVersion + `' and ` + l.day("e.created_at") + ` and (e.payload->'version'->>'number')::bigint > 1
+				and not a.is_primary and ` + mixUnmarkedArtifactName + ` and ` + owned + ` and ` + mixLiveDocument + `) q group by q.key`}); err != nil {
+		return err
+	}
+	kind.write = func(d *mixDrawer, r *rand.Rand, in mixBodyIn, t mixTarget) any {
+		if d.s.edits == nil {
+			return nil
+		}
+		id, name, _ := strings.Cut(t.picked(r), " ")
+		v := &mixNewVersion{walks: d.s.edits, id: id, upload: mixUpload{Name: name, Type: mixMarkdownType, Summary: in.marker}, unsent: func() { kind.unsent.Add(1) }}
+		if in.session != "" {
+			v.upload.Actor = sessionActor(in.session)
+		}
+		return v
+	}
+	return nil
+}
+
+func readMixTargetsBefore(ctx context.Context, conn *pgx.Conn, held, needsProof string, decode func(t *mixTarget, extra string) error,
+	top []string, sources int, f mixReplicaForm) ([]mixTarget, error) {
+	args := []any{top, max(1, sources), f.multiple}
+	families := `select h.*, h.id as source, r.k as replica from h cross join generate_series(0, $3::integer - 1) r(k)`
+	switch {
+	case f.key:
+		families = `select h.*, split_part(h.id, '-', 1) || '-' || (1 + (split_part(h.id, '-', 2)::bigint - 1) % span.n) as source,
+			(split_part(h.id, '-', 2)::bigint - 1) / span.n as replica
+			from h cross join lateral (select ($4::jsonb ->> split_part(h.id, '-', 1))::bigint n) span
+			where split_part(h.id, '-', 2) ~ '^[0-9]+$' and span.n > 0
+				and split_part(h.id, '-', 2)::bigint between 1 and span.n * $3::integer`
+		args = append(args, f.spans)
+	case f.project:
+		families += ` where ($4::jsonb ->> h.id)::bigint > 0`
+		args = append(args, f.spans)
+	case f.replicated && f.multiple > 1:
+		ids := `select distinct ` + quoteIdent(f.table.Column) + `::text as id from public.` + quoteIdent(f.table.Table)
+		families = `with ids as materialized (` + ids + `),
+			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text)
+			select h.*, source.id as source, r.k as replica from originals source cross join generate_series(0, $3::integer - 1) r(k)
+			join h on h.id = case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end`
+	}
+	args = append(args, f.closes.ids(), f.owner)
+	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
+			from (`+held+`) t(id, person, session, extra)
+			where not exists (select 1 from unnest($`+strconv.Itoa(len(args)-1)+`::text[]) closing(id) where closing.id = t.id)),
+		f as materialized (`+families+`),
+		s as (select source, row_number() over (order by (source = any($1)) desc, md5(source)) o
+			from (select distinct source from f) sources order by o limit $2)
+		select f.id, f.person, f.session, f.extra, f.proven, exists (select 1 from (select login from public.session_owners
+			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`), s.source, f.replica from s
+		join f on f.source = s.source order by s.o, f.replica, f.person`, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []mixTarget
+	var row mixTarget
+	var extra string
+	_, err = pgx.ForEachRow(rows, []any{&row.id, &row.person, &row.session, &extra, &row.proven, &row.others, &row.source, &row.replica}, func() error {
+		t := row
+		if decode != nil {
+			if err := decode(&t, extra); err != nil {
+				return fmt.Errorf("%s holds %.200q: %w", t.id, extra, err)
+			}
+		}
+		line := f.closes.without(t.line)
+		if f.closes.holds(t) || len(line) == 0 && len(t.line) > 0 {
+			return nil
+		}
+		t.line = line
+		out = append(out, t)
+		return nil
+	})
+	return out, err
+}
+
+const openApprovalAskBefore = `exists (select 1 from (select a.id::text as artifact) document, public.asks a
+		where a.kind = 'approval' and a.state = 'open' and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ? document.artifact)`
+
+func shownKinds(kinds mixKindDraw) []string {
+	var out []string
+	for _, kind := range kinds {
+		line := fmt.Sprintf("%s day %d not sent %q by person %t", kind.name, kind.day, kind.notSent, kind.byPerson)
+		if kind.pool != nil {
+			for _, target := range kind.pool.held {
+				line += fmt.Sprintf("; %s %s %s %s %d %t %t %v", target.id, target.key, target.person, target.source, target.replica, target.proven, target.others, target.picks)
+			}
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func TestTheReadsHoldWhatTheyHeldBefore(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeWorkflowCopy(t, c)
+	for _, key := range []string{"ED-1", "ED-2"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.specOf(t, key)+"/approval-requests", "", map[string]any{
+			"summary": "Approve the spec.", "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
+	}
+	_, d := c.weighed(t, accesslog.KindSharedToken, mixCommentRoute)
+	c.exec(t, `
+		insert into issues (key, project_key, number, title, status, created_by, rank, closed_at)
+			select 'ED-' || (1000 + n), 'ED', 1000 + n, 'Bulk issue ' || n, case when n % 5 = 0 then 'done' else 'triage' end, '{"kind":"user","id":"alice"}', 'm' || (1000 + n),
+				case when n % 5 = 0 then now() end from generate_series(1, 40) n;
+		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select made.kind, md5(made.kind || n)::uuid::text, replace(w.supertag, w.kind, made.kind), w.visibility, w.state,
+				w.attributes || jsonb_build_object('issue', 'ED-' || (1000 + n % 50), 'task', 'bulk', 'generation', n), w.made_at, w.made_by, w.source_event
+			from (values ('plan', '`+workflowDefaultPlan+`'), ('step', '`+workflowEndedStep+`'), ('step', '`+workflowRetro+`'), ('attestation', '`+workflowDefaultPlan+`')) made(kind, like_id)
+			join workflow_nodes w on w.id = made.like_id cross join generate_series(1, 120) n where made.like_id <> '`+workflowRetro+`' or n > 120;
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select case when n % 3 > 0 then 'ED-' || (1001 + n % 40) end, 'ED', 'bulk-' || n, 'bulk-' || (n % 70) || case when n % 4 = 0 then '.bin' else '.md' end, case when n % 4 = 0 then 'file' else 'doc' end, '{"kind":"user","id":"alice"}'
+			from generate_series(1, 400) n;
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, 'Bulk text.', '[]' from artifacts a where a.slug like 'bulk-%' and a.kind = 'doc';
+		insert into asks (issue_key, author, question, options, kind, approval)
+			select a.issue_key, k.author, 'Bulk request.', k.options, k.kind, k.approval || jsonb_build_object('artifact_id', a.id,
+				'documents', jsonb_build_array(k.approval->'documents'->0 || jsonb_build_object('artifact_id', a.id)))
+			from (select * from asks where kind = 'approval' limit 1) k join artifacts a on a.slug like 'bulk-%' and a.kind = 'doc' and a.issue_key is not null and split_part(a.slug, '-', 2)::integer > 200;
+		insert into asks (issue_key, author, question, state, answer)
+			select 'ED-' || (1001 + n % 40), '{"kind":"session","id":"ses-writer"}', 'Bulk question ' || n, 'answered',
+				case when n % 3 = 0 then '{"selected":["a"],"text":""}' else '{"selected":[],"text":"Yes."}' end::jsonb from generate_series(1, 200) n;
+		insert into comments (issue_key, author, body, anchor, deleted_at)
+			select a.issue_key, '{"kind":"session","id":"ses-writer"}', 'Bulk anchored ' || a.slug, jsonb_build_object('artifact_id', a.id, 'quote', 'x'), case when split_part(a.slug, '-', 2)::integer % 7 = 0 then now() end
+			from artifacts a where a.slug like 'bulk-%' and a.kind = 'doc' and a.issue_key is not null;
+		insert into comments (issue_key, author, body, ask_id)
+			select k.issue_key, k.author, 'Bulk answer.', k.id from asks k where k.question like 'Bulk question %';
+		insert into comments (issue_key, author, body, reply_to)
+			select c.issue_key, c.author, 'Bulk reply.', c.id from comments c where c.body like 'Bulk a%';
+		insert into events (seq, type, actor, payload, notify, created_at)
+			select row_number() over (), made.type, '{}', jsonb_build_object('id', c.id), false, now() - case when again = 3 then interval '3 hours' else interval '0' end
+			from comments c cross join (values ('comment.created'), ('comment.edited')) made(type) cross join generate_series(1, 3) again
+			where c.body like 'Bulk %' and hashtext(c.id::text || again) % 2 = 0;
+		insert into events (seq, type, actor, payload, notify)
+			select row_number() over (), 'ask.answered', '{}', jsonb_build_object('id', k.id), false from asks k cross join generate_series(1, 2) again
+			where k.question like 'Bulk question %' and hashtext(k.id::text || again) % 2 = 0;
+		insert into events (seq, type, actor, payload, notify)
+			select row_number() over (), 'artifact.version', '{}', jsonb_build_object('artifact_id', a.id, 'version', jsonb_build_object('number', again)), false
+			from artifacts a cross join generate_series(1, 3) again where a.slug like 'bulk-%' and hashtext(a.id::text || again) % 2 = 0;
+		insert into comments (id, issue_key, author, body)
+			select md5(c.id::text || ':' || k)::uuid, c.issue_key, c.author, 'Replica.' from comments c cross join generate_series(1, 2) k where c.body like 'Bulk anchored %';
+		insert into asks (id, issue_key, author, question)
+			select md5(a.id::text || ':' || k)::uuid, a.issue_key, a.author, 'Replica.' from asks a cross join generate_series(1, 2) k where a.question like 'Bulk question %';
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			select md5(a.id::text || ':' || k)::uuid, a.issue_key, a.project_key, a.slug || '-r' || k, a.name, a.kind, a.created_by from artifacts a cross join generate_series(1, 2) k where a.slug like 'bulk-%';
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, 'Bulk text.', '[]' from artifacts a where a.slug like 'bulk-%-r%' and a.kind = 'doc';
+		analyze`)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var seen []string
+	defer func() {
+		slices.Sort(seen)
+		for _, line := range seen {
+			t.Logf("EQUAL %s", line)
+		}
+		t.Errorf("%d reads that hold rows are equal; this failure only prints them", len(seen))
+	}()
+	pools := d.s.pools
+	l := &mixWeighedLoad{conn: conn, pools: &pools, weights: &mixWriteWeights{}, setup: d.s, entry: d.s.entries[0], from: time.Now().Add(-time.Hour), to: time.Now().Add(time.Hour)}
+	for name, reads := range map[string][2]func(ctx context.Context) (mixKindDraw, error){
+		"comments":           {l.commentsBefore, l.comments},
+		"edits":              {l.commentEditsBefore, l.commentEdits},
+		"answers":            {l.answersBefore, l.answers},
+		"uploads to issues":  {func(ctx context.Context) (mixKindDraw, error) { return l.uploadsBefore(ctx, false) }, func(ctx context.Context) (mixKindDraw, error) { return l.uploads(ctx, false) }},
+		"uploads to project": {func(ctx context.Context) (mixKindDraw, error) { return l.uploadsBefore(ctx, true) }, func(ctx context.Context) (mixKindDraw, error) { return l.uploads(ctx, true) }},
+	} {
+		before, err := reads[0](ctx)
+		if err != nil {
+			t.Fatalf("%s before: %v", name, err)
+		}
+		after, err := reads[1](ctx)
+		if err != nil {
+			t.Fatalf("%s after: %v", name, err)
+		}
+		if was, is := shownKinds(before), shownKinds(after); !slices.Equal(was, is) {
+			t.Errorf("%s: before %.3000q, after %.3000q", name, was, is)
+		} else {
+			for _, line := range is {
+				seen = append(seen, fmt.Sprintf("%s: %d bytes: %.90s", name, len(line), line))
+			}
+		}
+	}
+	joined := "join public.issues i on i.key = n.attributes->>'issue' and i.closed_at is null and " + mixSharedTokenIssue
+	for mount, spec := range mixTargetSpecs {
+		if spec.held == "" {
+			continue
+		}
+		heldBefore := strings.ReplaceAll(strings.ReplaceAll(spec.held, mixNodesOpenIssue, " "+joined), mixOpenApprovalAsk, openApprovalAskBefore)
+		forms := map[string]mixReplicaForm{"one": {multiple: 1, replicated: true}, "keys": {multiple: 3, key: true, spans: map[string]int{"ED": 400}}}
+		for _, table := range []string{"comments", "asks", "artifacts"} {
+			forms["three of "+table] = mixReplicaForm{multiple: 3, replicated: true, table: mixIDTable{Table: table, Column: "id"}}
+		}
+		for form, f := range forms {
+			for _, sources := range []int{7, mixPoolLimit} {
+				before, err := readMixTargetsBefore(ctx, conn, heldBefore, spec.needsProof, nil, []string{"ED-1", "ED-1004"}, sources, f)
+				if err != nil {
+					t.Fatalf("%s %s before: %v", mount, form, err)
+				}
+				after, err := readMixTargets(ctx, conn, spec.held, spec.needsProof, nil, []string{"ED-1", "ED-1004"}, sources, f)
+				if err != nil {
+					t.Fatalf("%s %s after: %v", mount, form, err)
+				}
+				if was, is := fmt.Sprintf("%+v", before), fmt.Sprintf("%+v", after); was != is {
+					t.Errorf("%s %s of %d sources: before %d rows %.1500s, after %d rows %.1500s", mount, form, sources, len(before), was, len(after), is)
+				} else if len(after) > 0 {
+					seen = append(seen, fmt.Sprintf("%s, %s, %d sources: %d rows, text replaced %t", mount, form, sources, len(after), heldBefore != spec.held))
+				}
+			}
+		}
+	}
+}
+
+func TestRedTheReplicasOfATargetAreFoundInAFixedNumberOfPasses(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	c.exec(t, `
+		insert into comments (issue_key, author, body) select 'ED-1', '{"kind":"session","id":"ses-writer"}', 'Bulk source.' from generate_series(1, 700);
+		insert into comments (id, issue_key, author, body)
+			select md5(c.id::text || ':' || k)::uuid, c.issue_key, c.author, 'Bulk replica.' from comments c cross join generate_series(1, 2) k where c.body = 'Bulk source.';
+		analyze comments`)
+	const (
+		written = 3 * 700
+		held    = `select c.id::text, '', '', '' from public.comments c where left(c.body, 4) = 'Bulk' and left(c.body, 5) = 'Bulk '`
+	)
+	for name, form := range map[string]mixReplicaForm{
+		"a copy at one times":   {multiple: 1, replicated: true, table: mixIDTable{Table: "comments", Column: "id"}},
+		"a copy at three times": {multiple: 3, replicated: true, table: mixIDTable{Table: "comments", Column: "id"}, closes: &mixCloseHold{}},
+	} {
+		var rows []mixTarget
+		c.readsAtMost(t, name, 60*written, func(conn *pgx.Conn) (err error) {
+			rows, err = readMixTargetsBefore(context.Background(), conn, held, "", nil, nil, mixPoolLimit, form)
+			return err
+		})
+		families := map[string][]int{}
+		for _, row := range rows {
+			families[row.source] = append(families[row.source], row.replica)
+		}
+		sources := c.value(t, `select count(*)::text from comments where body like 'Bulk %'`)
+		if form.multiple > 1 {
+			sources = c.value(t, `select count(*)::text from comments where body = 'Bulk source.'`)
+		}
+		if got := strconv.Itoa(len(families)); got != sources {
+			t.Errorf("%s holds comments of %s sources, want %s", name, got, sources)
+		}
+		for source, replicas := range families {
+			if want := []int{0, 1, 2}[:form.multiple]; !slices.Equal(replicas, want) {
+				t.Errorf("%s holds the replicas %v of %s, want %v", name, replicas, source, want)
 			}
 		}
 	}

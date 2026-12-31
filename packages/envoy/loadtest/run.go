@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1157,6 +1159,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		lg.Printf("loop seed %s: %d proposals of project %s, plan %s", cfg.loopSeedPath, len(cfg.loop.Proposals), cfg.loop.Project, cfg.loop.PlanID)
 	}
 
+	if os.Getenv("LOADGEN_PREPARE_ONLY") != "" {
+		return prepareOnly(ctx, cfg, sf, lg, nonce)
+	}
 	if err := checkStack(ctx, cfg.ep); err != nil {
 		return err
 	}
@@ -3216,4 +3221,66 @@ func postgresVersion(ctx context.Context, url string) (string, error) {
 	var v string
 	err = conn.QueryRow(ctx, "select version()").Scan(&v)
 	return v, err
+}
+
+func prepareOnly(ctx context.Context, cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) error {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) }))
+	defer server.Close()
+	st := newStep(cfg, sf, lg, nonce)
+	a := newAPI(server.URL, cfg.ep.token, driverIdleConns)
+	defer a.client.CloseIdleConnections()
+	start := time.Now()
+	if err := st.prepareCloses(ctx, a); err != nil {
+		return err
+	}
+	closes := time.Since(start)
+	pools, err := loadMixPools(ctx, cfg.ep.pg, cfg.mixReplay)
+	if err != nil {
+		return err
+	}
+	read := time.Since(start)
+	out, err := os.Create(filepath.Join(cfg.out, "pools.txt"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Close() }()
+	digest := func(name string, pool *mixTargetPool) {
+		if pool == nil {
+			_, _ = fmt.Fprintf(out, "%s: none\n", name)
+			return
+		}
+		sum := sha256.New()
+		for _, t := range pool.held {
+			_, _ = fmt.Fprintf(sum, "%s|%s|%s|%s|%s|%d|%t|%t|%d|%v|%v|%v|%v|%v\n", t.id, t.key, t.person, t.session, t.source, t.replica, t.proven, t.others, t.version, t.versions, t.attributes, t.checks, t.records, t.picks)
+		}
+		_, _ = fmt.Fprintf(out, "%s: %d targets %x\n", name, len(pool.held), sum.Sum(nil)[:8])
+	}
+	for _, mount := range sortedKeys(pools.targets) {
+		digest(mount, pools.targets[mount])
+	}
+	if pools.weights != nil {
+		for _, mount := range sortedKeys(pools.weights.kinds) {
+			for _, kind := range pools.weights.kinds[mount] {
+				digest(fmt.Sprintf("%s, kind %q, day %d, not sent %q", mount, kind.name, kind.day, kind.notSent), kind.pool)
+			}
+		}
+	}
+	s := cfg.mixReplay
+	if _, err := planMixSetup(s.opt, s.doc, s.mixSHA, s.copy, s.copySHA, pools); err != nil {
+		lg.Printf("the plan of the mix refuses this copy: %v", err)
+	}
+	edits := newMixEditWalks(cfg.ep.pg)
+	defer edits.close()
+	var ids []string
+	if pool := pools.targets[mixDocumentEditRoute]; pool != nil {
+		for _, target := range pool.held {
+			ids = append(ids, target.id)
+		}
+	}
+	edits.movesAmong(ids)
+	if err := edits.prepare(ctx, ids); err != nil {
+		return err
+	}
+	lg.Printf("prepared: the closes %.1f s, the pools %.1f s, everything %.1f s", closes.Seconds(), (read - closes).Seconds(), time.Since(start).Seconds())
+	return nil
 }
