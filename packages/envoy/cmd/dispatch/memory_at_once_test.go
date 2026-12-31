@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,6 +60,10 @@ func (g *memoryWindowGroup) start(windows ...*memoryWindow) {
 		var env []string
 		if w.kind == liveHeapWindow {
 			env = liveHeapServerEnv
+		}
+		if w.name == "full-margin edit" {
+			// INFRA-9347 plant (scratch only): the full-margin edit server retains 200 MiB.
+			env = append(slices.Clone(env), "LEGION_FULL_MARGIN_HEAP_CONTROL=1")
 		}
 		w.server = w.harness.launch(g.t, env...)
 		w.done = make(chan struct{})
