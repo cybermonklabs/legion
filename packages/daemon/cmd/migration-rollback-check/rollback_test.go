@@ -263,6 +263,11 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"column with no default of a type without a schema that PostgreSQL does not define", "alter table issues add column x positive_int;", "adds public.issues.x of type positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
 		{"column of a built-in type name after a domain of that name in pg_temp", "create domain pg_temp.int8 as bigint check (value > 0); alter table claims add column n int8 default 0;", "adds public.claims.n of type int8, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
 		{"two columns of such types in one statement", "alter table issues add column x positive_int, add column y retained_progress;", "adds public.issues.x of type positive_int, public.issues.y of type retained_progress, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"a type whose quoted name holds a dot proves no type of a schema", `create type "public.probe" as enum ('ok'); alter table issues add column x public.probe;`, "adds public.issues.x of type public.probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"an enum of the migration after a domain of its name in pg_temp", "create type probe as enum ('ok'); create domain pg_temp.probe as integer check (value > 0); alter table issues add column x probe;", "adds public.issues.x of type probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"a domain in pg_temp before an enum of the migration of its name", "create domain pg_temp.probe as integer check (value > 0); create type probe as enum ('ok'); alter table issues add column x probe;", "adds public.issues.x of type probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"an enum of the migration renamed, and a domain created under its old name", "create type public.probe as enum ('ok'); alter type public.probe rename to renamed_probe; create domain public.probe as integer check (value > 0); alter table issues add column x public.probe;", "adds public.issues.x of type public.probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"control: an enum the migration creates, by its schema and name", "create type public.probe_mood as enum ('a'); alter table issues add column x public.probe_mood default 'a';", ""},
 		{"control: columns of built-in types, arrays and a composite type the migration creates", "create type probe_pair as (a integer, b integer); alter table issues add column x jsonb default '{}', add column y uuid, add column z text[] default '{}', add column w pg_catalog.varchar(5) default 'abc', add column v probe_pair, add column u positive_int[];", ""},
 		{"control: serial columns, which PostgreSQL makes integer columns before it looks up a type", "alter table issues add column s bigserial, add column t serial, add column u smallserial, add column v serial8;", ""},
 		{"add-only migration", "alter table outbox add column refusals integer not null default 0; alter table answer_questions add column forward_refusals integer not null default 0;", ""},
@@ -2349,6 +2354,11 @@ func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding
 func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *testing.T) {
 	const domain = "alter table issues add column links_seq public.positive_int default 0;"
 	const narrow = "alter table issues alter column links_seq type varchar(2);"
+	const doBlock = "do $$ begin end $$;"
+	const mixed = "alter table issues add column ok bigint default 0 check (ok >= 0), add column x public.positive_int;"
+	const refused = "alter table issues add column x public.positive_int, enable row level security;"
+	const two = "alter table issues add column x positive_int, add column y public.positive_int;"
+	const risk = "adds public.issues.x of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"
 	for _, tc := range []struct {
 		name, sql string
 		findings  []string
@@ -2359,6 +2369,17 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 		{"a column of a type that can be a domain, under a record of its finding", domain, []string{"ALTER TABLE sha256:" + fileSum(domain)}, ""},
 		{"a type change of a column the candidate adds, which makes its default too long", "alter table issues add column links_seq varchar(5) default 'abc';\n" + narrow, []string{"ALTER TABLE sha256:" + fileSum(narrow)},
 			"changes the type of public.issues.links_seq"},
+		{"a column of a type that can be a domain beside a CHECK after a refused statement, with no record", doBlock + "\n" + mixed, nil,
+			", which can change how PostgreSQL reads the CHECK; the statement also " + risk + "\nrecord finding: ALTER TABLE sha256:" + fileSum(mixed)},
+		{"a column of a type that can be a domain beside a CHECK after a refused statement, under a record of both findings", doBlock + "\n" + mixed,
+			[]string{"DO sha256:" + fileSum(doBlock), "ALTER TABLE sha256:" + fileSum(mixed)}, ""},
+		{"a column of a type that can be a domain in a statement refused for another reason, with no record", refused, nil,
+			"cannot classify migration statement; the statement also " + risk + ": " + refused + "\nrecord finding: ALTER TABLE sha256:" + fileSum(refused)},
+		{"a column of a type that can be a domain in a statement refused for another reason, under a record of its finding", refused,
+			[]string{"ALTER TABLE sha256:" + fileSum(refused)}, ""},
+		{"two columns of types that can be domains, with no record", two, nil,
+			"adds public.issues.x of type positive_int, public.issues.y of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it\nrecord finding: ALTER TABLE sha256:" + fileSum(two)},
+		{"two columns of types that can be domains, under one record of their statement's finding", two, []string{"ALTER TABLE sha256:" + fileSum(two)}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
