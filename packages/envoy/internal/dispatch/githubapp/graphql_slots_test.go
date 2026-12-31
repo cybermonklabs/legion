@@ -185,10 +185,7 @@ func awaitFullLane[A any](t *testing.T, logs *logtest.Buffer, call string, answe
 	testwait.UntilBeforeAnswer(t, "it waited for a connection of its full lane", call, answered, func() (string, bool) {
 		logged := logs.String()
 		return logged, strings.Contains(logged, "dispatch: GitHub GraphQL lane is full") &&
-			slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-				header, stack, _ := strings.Cut(trace, "\n")
-				return strings.Contains(header, "[select") && strings.Contains(stack, "pgxpool.(*Pool).Acquire(") && strings.Contains(stack, takeSlotFrame)
-			})
+			len(goroutinetest.ParkedIn("select", "pgxpool.(*Pool).Acquire(", takeSlotFrame)) > 0
 	})
 }
 
@@ -207,7 +204,8 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			short, cancel := context.WithCancel(ctx)
+			fake := clocktest.New(time.Now())
+			short, cancel := fake.WithTimeout(ctx, time.Hour)
 			defer cancel()
 			type answer struct {
 				sent bool
@@ -219,9 +217,9 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 				answered <- answer{times.Sent, err}
 			}()
 			awaitFullLane(t, &logs, "the fifth installation's read", answered)
-			cancel()
-			if got := testwait.Receive(t, "the canceled read ending", answered); !errors.Is(got.err, context.Canceled) || got.sent {
-				t.Fatalf("fifth installation: sent=%t, error=%v; want a local wait until its context ended", got.sent, got.err)
+			fake.Advance(time.Hour)
+			if got := testwait.Receive(t, "the read ending at its deadline", answered); !errors.Is(got.err, context.DeadlineExceeded) || got.sent {
+				t.Fatalf("fifth installation: sent=%t, error=%v; want a local wait ending at the deadline", got.sent, got.err)
 			}
 			finish()
 			if _, status, _, _, err := client.GraphQLTimed(ctx, token, "query Other { viewer { login } }", nil, row.lane); err != nil || status != http.StatusOK {
@@ -283,7 +281,8 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	}()
 	testwait.Receive(t, "the fourth connection waiting to send its unlock", unlocking)
 
-	short, cancel := context.WithCancel(ctx)
+	fake := clocktest.New(time.Now())
+	short, cancel := fake.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	taken := make(chan error, 1)
 	go func() {
@@ -294,8 +293,8 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 		taken <- err
 	}()
 	awaitFullLane(t, &logs, "the fifth installation's take while the fourth connection is unlocking", taken)
-	cancel()
-	if err := testwait.Receive(t, "the canceled take ending", taken); !errors.Is(err, context.Canceled) {
+	fake.Advance(time.Hour)
+	if err := testwait.Receive(t, "the take ending at its deadline", taken); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("fifth installation while the fourth connection is unlocking: %v; want a local wait", err)
 	}
 	resumeUnlock()

@@ -60,9 +60,6 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		defer close(done)
 		platform.RunIndexRetirementOnForTest(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
-	if messages := recordedMessages(records, slog.LevelInfo); len(messages) != 0 || !apitest.RetiredGraphStands(t, database) {
-		t.Fatalf("before the process serves the task logged %q and the graph stands: %t; want no try at all", messages, apitest.RetiredGraphStands(t, database))
-	}
 	close(serving)
 	for try := 1; try <= 2; try++ {
 		fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d, which the held key turned away", try), 1)

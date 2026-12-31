@@ -180,6 +180,12 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		schedule := api.SuggestionOutcomeScheduleForTest
 		(*api.SuggestionScheduleSettleForTest(&schedule)) = 0
+		rested := make(chan int64, 8)
+		(*api.SuggestionScheduleWaitingForTest(&schedule)) = func(_ time.Time, armed bool) {
+			if !armed {
+				rested <- int64(counter.Count())
+			}
+		}
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		wake, ended := make(chan struct{}, 1), make(chan struct{})
@@ -187,13 +193,9 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 			defer close(ended)
 			api.RunSuggestionOutcomeSweepForTest(ctx, counted, events.NewHorizon(sweep.database.Pool), wake, schedule)
 		}()
-		const pastEveryGap = "the sweep holds a pass back by its minimum gap at most, a minute, so a pass that is owed has run"
-		rest := 10 * api.SuggestionScheduleMinGapForTest(&schedule)
-		testwait.Idle(t, rest, pastEveryGap)
-		booted := counter.Count()
+		booted := testwait.Receive(t, "the boot pass to end in a rest", rested)
 		wake <- struct{}{}
-		testwait.Idle(t, rest, pastEveryGap)
-		woken := counter.Count()
+		woken := testwait.Receive(t, "the woken pass to end in a rest", rested)
 		if booted == before || woken == booted {
 			t.Fatalf("the sweep made %d statements at its boot and %d on a wake, want both passes counted", booted-before, woken-booted)
 		}

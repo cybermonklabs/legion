@@ -48,10 +48,19 @@ func Trace(id uint64) (string, bool) {
 }
 
 func Labelled(key, value, frame string) []string {
-	label := key + ": " + strconv.Quote(value)
+	label := key + ": " + value
 	return slices.DeleteFunc(Traces(), func(trace string) bool {
 		header, frames, _ := strings.Cut(trace, "\n")
-		return !strings.Contains(header, label) || !strings.Contains(frames, frame)
+		header = strings.ReplaceAll(header, "\"", "")
+		labelled := strings.Contains(header, label+"}") || strings.Contains(header, label+",")
+		return !labelled || !strings.Contains(frames, frame)
+	})
+}
+
+func ParkedIn(state string, frames ...string) []string {
+	return slices.DeleteFunc(Traces(), func(trace string) bool {
+		header, calls, _ := strings.Cut(trace, "\n")
+		return !strings.Contains(header, "["+state) || slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(calls, frame) })
 	})
 }
 

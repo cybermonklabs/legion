@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -79,7 +79,7 @@ func TestFirstOfReturnsOnceEveryCallHasReturned(t *testing.T) {
 			answered <- err
 		}()
 		testwait.Receive(t, "FirstOf to end the call that had not answered", ended)
-		synctest.Wait()
+		testwait.Idle(t, time.Minute, "a FirstOf that gave up on the call it ended after some time would have answered by then")
 		select {
 		case err := <-answered:
 			t.Fatalf("FirstOf answered %v while the call it ended was still running", err)

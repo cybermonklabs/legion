@@ -97,7 +97,6 @@ go_test(
         "token_expires_header_test.go",
         "user_agent_pin_test.go",
         "visible_people_payload_test.go",
-        "waits_test.go",
         "who_waits_test.go",
         "whoami_origins_test.go",
         "workflow_changes_hooks_test.go",

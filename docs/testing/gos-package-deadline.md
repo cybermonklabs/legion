@@ -69,30 +69,25 @@ the hand-back it fires is redelivered while the move still runs, and a reading t
 That budget bounds the moves `runUntil` makes, not what wall time made due:
 a hand-back armed past the budget by less than the wall time since it was armed still comes back within it.
 So a test whose assertion is the length of a hand-back checks the delay the hand-back's line names (`heldLine`).
-`rig.waitFor` and `rig.runUntil` ask their condition through `testwait.HoldsOnChange` with the rig's source of changes (`rigChanges`), whose channel `HoldsOnChange` takes before each question, so a change that lands while the condition reads the rig wakes the next question at once.
+`rig.waitFor` and `rig.runUntil` ask their condition through `testwait.UntilChanged` with the rig's source of changes (`rigChanges`), whose channel they take before each question, so a change that lands while the condition reads the rig wakes the next question at once.
 The rig signals each change of its own state that a condition reads: a line its intakes log, a call deferred on its clock or made, a hand-back parked, handed back, released or dropped at a stop, a wake sent or handled, and the stream sequence of a publish.
-The rig has no signal for the durable's counts in NATS, the rows in Postgres, the intake's own state or the fake daemons' reads, so a wait still polls for those: every 25 ms in `rig.waitFor` and every `testwait.Poll` in `rig.runUntil`.
+The rig has no signal for the durable's counts in NATS, the rows in Postgres, the intake's own state or the fake daemons' reads, so both waits ask again `testwait.Poll` after their last question where no change comes.
 
 These waits pass a span of real time, and stay:
 
 - `TestAFailedWholeReadSetsNoRun` is the one test that keeps production's hand-back (`rig.startHandingBackOnNATS`), so it waits for NATS's own redelivery a `holdAtLeast`, one second, after `NakWithDelay`, and that redelivery stays proven end to end in this package.
 
-- The read rule's seeds (`read_rule_model_test.go`) keep the fallback waits they had at the merge base:
-  `settle` waits up to 10 s for every message to reach the intake, and `burstStep` up to 3 s for the burst's read to be decided, up to 5 s for the messages that fill the runner to wait behind it, and up to 5 s for the messages past the cap to reach the intake.
-  Each ends at its condition, and passes its whole span where its condition does not come.
-  The take-over of a burst whose message past a gap holds the read waits up to 3 s for that message to be judged:
-  parked, its read at the daemon, or acknowledged with the intake idle (no whole read in flight, no call that `callRead` queued and no message waiting on INFRA's runner), which ends the wait where the message holds no read and calls for none.
-  A message of a store the cursor drops is acknowledged before the read it calls for (`callRead`), queued on INFRA's runner behind it, reaches the daemon, so that wait ends at the read, or once the call has ended with no read.
-  A take-over that finds the burst's read held at its daemon waits for the client's window (`readRuleWindow`, 3 s) to end that read;
-  no seed of `readRuleRows` does.
-  Three `rig.runUntil` waits of the seeds go on where they answer false, whether their deadline passed or the rig was quiet with nothing armed within their moves:
-  `stopsAnsweringStep` waits up to (reads+2) times 1.5 s for the daemon to be read that many times, and goes on to the checks either way;
-  `finish` waits up to `readRuleSettle` (2 s) for the durable's ack floor to reach the last message, and where it does not, takes the durable over and waits up to `readRuleFloor` (135 s), whose end fails the seed;
-  and `awaitCaughtUp` waits up to `readRuleCatchUp` (75 s) for the cursor to catch up, and where the rig is then quiet with nothing armed and the cursor owes a failed read that no message holds, has the daemon publish its next message and waits again, up to three times, and fails the seed otherwise.
+- The read rule's seeds (`read_rule_model_test.go`) end the client's window after `readRuleWindow`, 3 s:
+  a take-over that finds the burst's read held at its daemon waits for that window to end the read.
+  No seed of `readRuleRows` does.
 
 - `TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute`'s daemon answers each read 200 ms late in real time (`fakeDaemon.slows`).
 
-Every other bounded wait here whose end fails the test (`rig.waitFor`, the deadline of a `rig.runUntil` whose false the test fails on, a `testwait.Holds` before a check) ends at its condition, and its bound is the moment the test fails.
+Every other wait here ends at its condition, or fails the test at the binary's own deadline (`testwait.Until`).
+`rig.runUntil` also ends, and answers false, once the rig is quiet and nothing is due within its budget of moves.
+A seed goes on from that answer where the condition need not come:
+`stopsAnsweringStep` goes on to its checks, `finish` takes the durable over and waits again, and `awaitCaughtUp` has the daemon publish its next message where the cursor owes a failed read that no message holds.
+Where a test's assertion is that something comes in time, it compares the time that passed once the condition holds.
 
 A test that runs an intake holds a rig of its own:
 its own database (`storetest.Open`), its own NATS server (`testnats.URL`), its own fake daemons and its own intake, whose clock, logger (`Intake.log`) and client window (`Intake.stateOptions`, `rig.windowed`) are the rig's.

@@ -418,8 +418,8 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-	const label, intake = "gap check", "the intake"
-	pprof.Do(t.Context(), pprof.Labels(label, intake), func(context.Context) { r.start() })
+	const label = "test"
+	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
 	release, reached := r.blockCommits(nil)
 	t.Cleanup(release)
@@ -430,7 +430,7 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, blocked)
 		return err, errors.Is(err, natsgo.ErrMsgNotFound)
 	})
-	running := goroutinetest.Labelled(label, intake, "delivery.(*CIIntake).")
+	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
 	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
 	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })
 	if len(running) != 2 || !held || !watching {

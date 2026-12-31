@@ -414,14 +414,14 @@ func requireNoScanWhileIdle(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Bubble(t, func(t testing.TB) {
 		outbox := New(Deps{
-			Store: storetest.SecondProcess(t, database), Publisher: &recordingPublisher{}, Broker: events.NewBroker(), Listen: dialSilentListen,
+			Store: storetest.SecondProcess(t, database), Publisher: &replacedConnection{replaced: make(chan struct{})}, Broker: events.NewBroker(), Listen: dialSilentListen,
 		})
 		atRest := restReading(t, outbox)
 		t.Cleanup(runOn(t, outbox))
 		waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
 		atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 		idleFrom := outbox.claims.Load()
-		testwait.Idle(t, 2*time.Minute, "every periodic timer of the outbox, its hold, its pool and its LISTEN connection; the client is a stand-in, as a client wakes the outbox only when its connection changes")
+		testwait.Idle(t, 2*time.Minute, "every periodic timer of the outbox, its hold, its pool and its LISTEN connection; the connection of its client never changes")
 		if claims := outbox.claims.Load() - idleFrom; claims != 0 {
 			t.Fatalf("an idle outbox ran %d claims in two minutes, want 0", claims)
 		}

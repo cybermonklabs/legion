@@ -260,9 +260,7 @@ func requireStopWaitsForMarking(t *testing.T, ctx context.Context, pool *store.P
 		if closedChannel(stopped) {
 			t.Fatal("the intake's Run returned while a marking of its bind still ran")
 		}
-		return struct{}{}, slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-			return strings.Contains(trace, waiting) && strings.Contains(trace, "Intake).Run(")
-		})
+		return struct{}{}, len(goroutinetest.ParkedIn("sync.WaitGroup.Wait", waiting, "Intake).Run(")) > 0
 	})
 	end()
 	testwait.Receive(t, "the intake's Run to return once the marking ended", stopped)

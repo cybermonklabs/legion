@@ -198,16 +198,16 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 				awaiting <- goroutinetest.ID()
 				await(switches, ctx, document)
 			}()
-			parked := fmt.Sprintf("goroutine %d [select", <-awaiting)
+			waiter := <-awaiting
 			return testwait.Until(t, "the pause of the document to hold its waiter or to let it go", func() (bool, bool) {
 				select {
 				case <-returned:
 					return false, true
 				default:
 				}
-				held := slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-					return strings.HasPrefix(trace, parked) && strings.Contains(trace, "(*Switches).awaitUnnamed(")
-				})
+				trace, _ := goroutinetest.Trace(waiter)
+				header, calls, _ := strings.Cut(trace, "\n")
+				held := strings.Contains(header, " [select") && strings.Contains(calls, "(*Switches).awaitUnnamed(")
 				return held, held
 			})
 		}

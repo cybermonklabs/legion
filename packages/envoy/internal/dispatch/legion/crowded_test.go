@@ -171,6 +171,7 @@ func (g *goodReadPastTheCap) awaitWindow() {
 func (g *goodReadPastTheCap) finish() {
 	g.t.Helper()
 	t, rig := g.t, g.rig
+	const usual = pastTheCapLeft + 15*time.Second
 	g.release()
 	read := time.Now()
 	if !rig.runUntil(func() bool {
@@ -178,6 +179,9 @@ func (g *goodReadPastTheCap) finish() {
 	}, pastTheCapLeft) {
 		t.Fatalf("%s after the read at 30, with INFRA quiet, INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
 			time.Since(read).Round(time.Second), currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
+	}
+	if took := time.Since(read); took > usual {
+		t.Errorf("the events past the cap were read %s after the read at 30, with INFRA quiet, want within %s", took, usual)
 	}
 	rig.awaitWholeReads(3)
 	reads := wholeReadsOf(t, rig.database, "INFRA")

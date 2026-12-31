@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -451,9 +450,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			return last, last == 50
 		})
 		testwait.UntilBeforeAnswer(t, "it paused after the refused publish", "PublishRead", done, func() (struct{}, bool) {
-			return struct{}{}, slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-				return strings.Contains(trace, "clock.realClock.Sleep(") && strings.Contains(trace, "lanerepair.(*Publisher).PublishIDs(")
-			})
+			return struct{}{}, len(goroutinetest.ParkedIn("select", "clock.realClock.Sleep(", "lanerepair.(*Publisher).PublishIDs(")) > 0
 		})
 		config := ciEventsConfig(t)
 		config.MaxMsgs, config.Discard = -1, nats.DiscardNew

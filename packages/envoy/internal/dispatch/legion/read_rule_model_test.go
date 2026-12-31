@@ -922,10 +922,14 @@ func (m *readRuleModel) awaitCaughtUp(index int) {
 	d, s := m.setting, m.setting.store
 	nexts := 0
 	for {
+		began := time.Now()
 		if m.rig.runUntil(func() bool {
 			c := cursorOf(m.t, m.rig.database, "INFRA")
 			return c.stateID != nil && *c.stateID == s.id && c.lastSeq != nil && *c.lastSeq == int64(s.seq)
 		}, readRuleCatchUp) {
+			if took := time.Since(began); took > readRuleCatchUp {
+				m.fail(index, 2, "INFRA's cursor reached %s's store %s at %d after %s, want within %s", d.name, s.name, s.seq, took, readRuleCatchUp)
+			}
 			want, _ := json.Marshal(s.phase)
 			if got := currentValues(m.t, m.rig.database, "INFRA")["INFRA-1/phase"]; got != string(want) {
 				m.fail(index, 1, "INFRA's cursor reached %s's store %s at %d, and INFRA-1's phase is %s, want %s, the daemon's latest", d.name, s.name, s.seq, got, want)

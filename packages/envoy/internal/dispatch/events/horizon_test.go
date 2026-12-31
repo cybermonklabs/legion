@@ -1599,7 +1599,8 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 		return horizon.recorded
 	}
 	before := recorded()
-	awaiting, leave := context.WithCancel(ctx)
+	deadline := clocktest.New(time.Now())
+	awaiting, leave := deadline.WithTimeout(ctx, time.Hour)
 	defer leave()
 	answered := make(chan observationAnswer, 1)
 	go func() {
@@ -1618,8 +1619,8 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 		made := recorded() - before
 		return made, made >= 5
 	})
-	leave()
-	if got := testwait.Receive(t, "Await to return once its context ended", answered); !errors.Is(got.err, context.Canceled) {
+	deadline.Advance(time.Hour)
+	if got := testwait.Receive(t, "Await to return at its deadline", answered); !errors.Is(got.err, context.DeadlineExceeded) {
 		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, got.safe, got.err)
 	}
 }

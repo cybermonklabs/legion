@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -87,19 +88,19 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	}
 
 	before := responder.replies.Load()
-	inbox := dispatch.NewInbox()
+	inbox := dispatch.NewRespInbox()
 	answers, err := dispatch.SubscribeSync(inbox)
 	if err != nil {
-		t.Fatalf("subscribe nats.go's own inbox: %v", err)
+		t.Fatalf("subscribe nats.go's own request inbox: %v", err)
 	}
 	requireUnanswered := func() {
 		t.Helper()
 		if pending, _, err := answers.Pending(); err != nil || pending != 0 {
-			t.Fatalf("the request on nats.go's own inbox holds %d answers, %v; want none, the session's answer refused", pending, err)
+			t.Fatalf("the request on nats.go's own request inbox holds %d answers, %v; want none, the session's answer refused", pending, err)
 		}
 	}
 	if err := dispatch.PublishRequest(contracts.AgentStreamControlSubject(sessionID), inbox, []byte(`{"v":1,"type":"replay"}`)); err != nil {
-		t.Fatalf("send the request on nats.go's own inbox: %v", err)
+		t.Fatalf("send the request on nats.go's own request inbox: %v", err)
 	}
 	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
 		requireUnanswered()

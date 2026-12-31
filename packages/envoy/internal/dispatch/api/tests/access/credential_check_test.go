@@ -509,7 +509,7 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 }
 
 func socketCheckWaitsOnAFlight() bool {
-	return goroutinesParkedIn("select", "ciphertoken.(*Verifier).LiveKeptUntil(", "core.(*Server).CallerStillResolves(") > 0
+	return len(goroutinetest.ParkedIn("select", "ciphertoken.(*Verifier).LiveKeptUntil(", "core.(*Server).CallerStillResolves(")) > 0
 }
 
 //nolint:paralleltest // the row reads every goroutine of the process (socketCheckWaitsOnAFlight), and another test's socket check waiting on a flight would read as this one's.
