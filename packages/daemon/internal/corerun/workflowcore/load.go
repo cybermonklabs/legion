@@ -256,7 +256,7 @@ func CompletedStepSince(ctx context.Context, tx pgx.Tx, issue string, token clai
 		and e.at >= floor(extract(epoch from r.started_at) * 1000)
 		and ended.effect #>> '{Workflow,Kind}' = any($6) and ended.effect #>> '{Workflow,Step,Record}' <> '')`,
 		Name, issue, string(token), since, record.PlaceStep,
-		[]string{string(workflow.EffectEndStep), string(workflow.EffectReportStep)}).Scan(&completed); err != nil {
+		[]string{string(workflow.EffectEndStep)}).Scan(&completed); err != nil {
 		return false, fmt.Errorf("read whether %s completed a step of %s that started since %s: %w", token, issue, since.UTC().Format(time.RFC3339), err)
 	}
 	return completed, nil
