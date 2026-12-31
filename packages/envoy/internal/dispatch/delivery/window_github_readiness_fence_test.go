@@ -312,6 +312,86 @@ func settleRulesetWake(t *testing.T, r *WindowReconcile) {
 	}
 }
 
+// releaseBeforePolicy is a row of merge_window_readiness_policy_fences as the release before this
+// reader, legion-envoy-v67.4.1, decodes it: each row is a delivered ruleset policy
+// (readReadinessPolicies there), its witness a windowReadinessPolicy of action and ruleset.
+type releaseBeforePolicy struct {
+	Action      string            `json:"action"`
+	ID          int64             `json:"id"`
+	Enforcement string            `json:"enforcement"`
+	Rules       []json.RawMessage `json:"rules"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+// acceptedByReleaseBefore is legion-envoy-v67.4.1's check of a policy row against the branch's
+// effective rules of that ruleset (windowReadinessPolicy.matches and verifyReadinessPolicies
+// there), copied: a row with no positive ruleset id never matches, a deleted, disabled or evaluate
+// ruleset matches while GitHub applies no rule of it. The copy is stricter for an active ruleset,
+// which here never matches, as a wake's fence holds no rules to compare; the release re-reads from
+// GitHub only a positive, not deleted ruleset with no rules and an update time. The two-build case
+// TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence runs the release itself.
+func acceptedByReleaseBefore(p releaseBeforePolicy, effective int) bool {
+	if p.ID <= 0 {
+		return false
+	}
+	if p.Action == "deleted" || p.Enforcement == "disabled" || p.Enforcement == "evaluate" {
+		return effective == 0
+	}
+	return false
+}
+
+// A ruleset wake's fence is a row of a table the release before this reader also reads, as a
+// delivered ruleset policy that the branch's effective rules must show. Rolled back to that
+// release, a row it cannot accept fails each of its rules reads, so every pull request's rules stay
+// unread. The fence is the policy of a deleted ruleset no rule of GitHub's carries, which that
+// release accepts, and a later wake keeps it so.
+//
+// Fails where the wake's fence is a row the release before rejects, as a ruleset id of 0 is.
+func TestARulesetWakesFenceIsAPolicyTheReleaseBeforeAccepts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	effective := func(id int64) int {
+		n := 0
+		for _, rule := range fake.readinessBranchRules {
+			if ruleset, _ := rule.(map[string]any)["ruleset_id"].(int); int64(ruleset) == id {
+				n++
+			}
+		}
+		return n
+	}
+	for wake := range 2 {
+		deliverRulesetWake(t, r)
+		rows, err := r.pool.Query(ctx, `select ruleset_id, witness from merge_window_readiness_policy_fences
+			where repo = 'acme/widgets' order by ruleset_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type fence struct {
+			id      int64
+			witness releaseBeforePolicy
+		}
+		fences, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fence, error) {
+			var f fence
+			err := row.Scan(&f.id, &f.witness)
+			return f, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fences) != 1 {
+			t.Fatalf("after wake %d the repository holds %d fence rows, want the wake's one: %+v", wake+1, len(fences), fences)
+		}
+		f := fences[0]
+		if f.witness.ID != f.id || !acceptedByReleaseBefore(f.witness, effective(f.witness.ID)) {
+			t.Fatalf("after wake %d the release before rejects the wake's fence of ruleset %d, witness %+v: "+
+				"it would fail each rules read with \"effective branch rules do not show the delivered policy of ruleset %d\"",
+				wake+1, f.id, f.witness, f.witness.ID)
+		}
+	}
+}
+
 // readinessRequired is the required checks of the rules #7's stored GitHub facts were read under,
 // none where they hold no rules.
 func readinessRequired(t *testing.T, r *WindowReconcile) []string {

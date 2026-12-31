@@ -149,6 +149,65 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 	}
 }
 
+// A replica whose bot holds a judgment of the window's input starts the group after another
+// replica judged the same input again and left. The store starts a group only for a bot that holds
+// the current judgment (TestMergeBotStartsAReusedGroupOnlyUnderTheCurrentJudgement), so the
+// replica's window judges the unchanged input again once the recorded judgment is not the one it
+// gave its bot; its bot then holds the current judgment and starts the staging. The replica judges
+// it once: its next pass of the same input finds its own judgment recorded.
+//
+// Fails where a replica judges again only an input that changed: its bot then holds a judgment the
+// store no longer answers to, and starts nothing for as long as the input stays the same.
+func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newBotWindow(t, mergebot.ModeStage)
+	builder := &stagingBuilder{runs: &stagingPushRuns{}}
+	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
+	// The bot records the group of its judgment and, with no builder yet, starts no staging.
+	w.bot.Stagings, w.bot.StagingGitHub, w.bot.Tokens = w.store, reads, &stagingTokens{}
+	owner := w.h.Evaluator
+	w.h.Pass()
+	w.bot.Step(ctx)
+	w.requireHooked(t, "owner judgement", 1)
+	held, err := w.store.LatestJudgement(ctx, mergewindowtest.Repo)
+	if err != nil || held <= 0 {
+		t.Fatalf("setup: the owner's bot recorded the judgement %d, %v", held, err)
+	}
+	if _, _, active, err := w.store.InFlightStaging(ctx, mergewindowtest.Repo); err != nil || active {
+		t.Fatalf("setup: with no builder the owner's bot started a staging (%t, %v)", active, err)
+	}
+	// Another replica, new to the repository, judges the same input, records the same group under
+	// its later judgment, and leaves.
+	peerBot := &mergebot.Bot{Modes: w.bot.Modes, GroupSizes: w.bot.GroupSizes, Store: w.store, GitHub: w.gh, Now: w.h.Clock.Now,
+		Results: w.bot.Results, Stagings: w.store, StagingGitHub: reads, Tokens: &stagingTokens{}}
+	w.h.Evaluator = &mergewindow.Evaluator{Pool: owner.Pool, Load: owner.Load, GitHub: owner.GitHub, Worker: owner.Worker, Repos: owner.Repos,
+		QueueCaps: owner.QueueCaps, Clock: owner.Clock, Log: owner.Log, Build: owner.Build,
+		WantsJudgement: peerBot.WantsJudgement, OnEvaluation: peerBot.OnEvaluation}
+	w.h.Pass()
+	peerBot.Step(ctx)
+	current, err := w.store.LatestJudgement(ctx, mergewindowtest.Repo)
+	if err != nil || current <= held {
+		t.Fatalf("setup: after the peer's judgement the store's latest judgement is %d, %v; want one after the owner's %d", current, err, held)
+	}
+	if groups := w.groups(t); len(groups) != 1 || groups[0].Judgement != held {
+		t.Fatalf("setup: the peer's judgement of the same input recorded the groups %+v; want the owner's one group, kept", groups)
+	}
+	w.h.Evaluator = owner
+	w.bot.Builder = builder
+	w.h.Clock.Advance(time.Second)
+	w.h.Pass()
+	w.bot.Step(ctx)
+	mergebot.StagingStepForTest(ctx, w.bot, mergewindowtest.Repo)
+	if _, _, active, err := w.store.InFlightStaging(ctx, mergewindowtest.Repo); err != nil || !active {
+		t.Fatalf("after another replica judged the same input and left, the owner's bot started no staging (%t, %v): its window judged %d times",
+			active, err, w.hooked.Load())
+	}
+	w.h.Clock.Advance(time.Second)
+	w.h.Pass()
+	w.requireHooked(t, "the owner's pass of an input it judged last", 2)
+}
+
 func TestACompletedStagingKeepsItsRunWhileConflictAnswersArePending(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
