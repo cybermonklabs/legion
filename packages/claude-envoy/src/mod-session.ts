@@ -383,7 +383,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const endRow = (message: OpenMessage, end: RowEnd): void => {
-    if (end !== "given back") close(message, end)
+    if (process.env["LEGION_CONTROL"] === "end-back" || end !== "given back") close(message, end)
     else fail(message, new NoteRefused("Claude Code refused the message's row"))
   }
 

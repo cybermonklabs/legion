@@ -444,11 +444,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
-  const isIdleByItself = (): boolean => turn === undefined && !interrupted
+  const isIdleByItself = (): boolean => turn === undefined && (process.env["LEGION_CONTROL"] === "give-stopped" || !interrupted)
 
   const giveBackHeld = (): void => {
     if (!isIdleByItself()) return
-    const held = [...watched].filter(([, { isHeld, isOpen }]) => isHeld && isOpen)
+    const held = [...watched].filter(([, { isHeld, isOpen }]) => isHeld && (process.env["LEGION_CONTROL"] === "give-open" || isOpen))
     for (const [key] of held) watched.delete(key)
     giveBack(held.map(([, row]) => row))
   }
@@ -459,7 +459,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
-      if (!row.isHeld && row.quote === undefined && !isInDoubt(row)) unread.push(entry)
+      if (!row.isHeld && row.quote === undefined && (process.env["LEGION_CONTROL"] === "pass-over" || !isInDoubt(row))) unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
@@ -501,7 +501,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     if (answer.drop !== undefined) {
       row.drop()
-      stopPrompting()
+      if (process.env["LEGION_CONTROL"] === "quote-behind" && claim.stamp.wrote === "pointer") {
+        prompting = false
+        promptEpoch += 1
+      } else stopPrompting()
       return {
         drop: answer.drop,
         isForeign: session !== sessionsEnded,
@@ -516,9 +519,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const pointAt = (rows: readonly [string, WatchedRow][]): void => {
     const engine = options.engine()
     if (engine === undefined) return
-    for (const [, row] of rows) row.quote = "sent"
+    if (!(process.env["LEGION_CONTROL"] === "quote-late")) for (const [, row] of rows) if (!(process.env["LEGION_CONTROL"] === "quote-person") || row.message.kind === "card") row.quote = "sent"
     const dropped = (): void => {
-      for (const [, row] of rows) row.quote = "dropped"
+      for (const [, row] of rows) row.quote = process.env["LEGION_CONTROL"] === "quote-again" ? undefined : "dropped"
     }
     const pending = submitPrompt(
       engine,
@@ -527,6 +530,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       { stamp: { wrote: "pointer" } },
     ).then(({ drop }) => {
       if (drop !== undefined) dropped()
+      else if (process.env["LEGION_CONTROL"] === "quote-late") for (const [, row] of rows) row.quote = "sent"
     }, dropped)
     pointing = pending
     void pending.then(() => {
@@ -774,7 +778,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     try {
       const result = await writeRow(engine, prompt.message, [], prompt.name, { dropped: prompt })
       if (result.deny !== undefined && result !== ENDED) {
-        if (isIdleByItself() && turnPrompts.delete(prompt)) giveBack([prompt])
+        if (!(process.env["LEGION_CONTROL"] === "give-dropped") && isIdleByItself() && turnPrompts.delete(prompt)) giveBack([prompt])
         return
       }
       turnPrompts.delete(prompt)
@@ -1177,7 +1181,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const leaveTurn = (): Promise<void> => {
       writingHeld = writingHeld
         .then(() => (reason === "aborted" ? keepOrHold(turnId, engine) : askOnceMore(engine)))
-        .then(giveBackHeld)
+        .then(() => (process.env["LEGION_CONTROL"] === "give-held" ? undefined : giveBackHeld()))
       return writingHeld
     }
     if (
@@ -1218,7 +1222,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         row.awaitsAnswer = row.isBelowPrompt === true
         row.isBelowPrompt = false
         row.isCarried = false
-        if (row.quote === "dropped") delete row.quote
+        if (!(process.env["LEGION_CONTROL"] === "quote-never") && row.quote === "dropped") delete row.quote
       }
       for (const prompt of storedPrompts.values()) {
         prompt.turnId ??= turnId

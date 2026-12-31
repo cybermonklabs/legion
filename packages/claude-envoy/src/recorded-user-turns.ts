@@ -504,7 +504,7 @@ export function createRecordedUserTurns<Effort>(
                 }
                 stop = result
               } catch (error) {
-                if (error instanceof NoteRefused && attempted) {
+                if (!(process.env["LEGION_CONTROL"] === "attempt-refused") && error instanceof NoteRefused && attempted) {
                   await runtime.attemptRefused(identity)
                 }
                 if (!(error instanceof ChangedWordsError)) throw error

@@ -894,3 +894,237 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_quote_late",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is quoted once though another turn fails while its quote waits'"],
+    env = {"LEGION_CONTROL": "quote-late", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_person",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'starts one more turn where each turn fails'"],
+    env = {"LEGION_CONTROL": "quote-person", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_behind",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card that comes behind a quote is quoted where'"],
+    env = {"LEGION_CONTROL": "quote-behind", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_again",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card that comes behind a quote is quoted where'"],
+    env = {"LEGION_CONTROL": "quote-again", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_never",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card that comes behind a quote is quoted where'"],
+    env = {"LEGION_CONTROL": "quote-never", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_pass_over",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose lookup fails as the next request begins'"],
+    env = {"LEGION_CONTROL": "pass-over", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_held",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'message whose row Claude Code refuses until a turn ends'"],
+    env = {"LEGION_CONTROL": "give-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_open",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a held card that Envoy no longer keeps'"],
+    env = {"LEGION_CONTROL": "give-open", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_stopped",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card that a second Escape takes out'"],
+    env = {"LEGION_CONTROL": "give-stopped", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_dropped",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'where another plugin drops its prompt and Claude Code refuses'"],
+    env = {"LEGION_CONTROL": "give-dropped", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_end_back",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'that the mod gives back is not handled'"],
+    env = {"LEGION_CONTROL": "end-back", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_attempt_refused",
+    size = "small",
+    srcs = ["tests/claude-record-turns.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is no possible repeat after a restart'"],
+    env = {"LEGION_CONTROL": "attempt-refused", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_late_0",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'each message starts at most one more turn over'"],
+    env = {"LEGION_CONTROL": "quote-late", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_behind_1",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card behind a quote starts a turn where'"],
+    env = {"LEGION_CONTROL": "quote-behind", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_held_2",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose row is refused comes again where only another message'"],
+    env = {"LEGION_CONTROL": "give-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_held_3",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a held card whose row is refused comes again'"],
+    env = {"LEGION_CONTROL": "give-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_held_4",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'aborts the turn of a prompt for an ended session'"],
+    env = {"LEGION_CONTROL": "give-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_give_held_5",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'goes back to Envoy where Claude Code refuses its row'"],
+    env = {"LEGION_CONTROL": "give-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
