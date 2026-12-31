@@ -1528,6 +1528,8 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
+const previousReleaseSettleOpener = "internal/dispatch/docs.(*Service).settleRoomWithin"
+
 // movedOpener is what a move to another package leaves of an opener: its receiver's type and its own
 // name, in lower case. The process may be a release's, which names the packages of its own tree. The
 // tests that open a database in this process compare whole names (storetest).
@@ -1542,6 +1544,7 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	for _, opener := range storetest.OutsideTurn() {
 		listed[movedOpener(opener)] = true
 	}
+	listed[movedOpener(previousReleaseSettleOpener)] = true
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
 		if line.Message == outsideTurnLine && !listed[movedOpener(opener)] {
@@ -2083,16 +2086,7 @@ type streamEnd struct {
 
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := socketDialer(t).Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "events", "view": map[string]string{"kind": "events"}}); err != nil {
 		t.Fatalf("subscribe the live socket to the event feed: %v", err)
