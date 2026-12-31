@@ -520,7 +520,7 @@ func (s *forwardScan) indexFrom(offset int, b byte) int {
 		} else {
 			slot.next = offset + found
 		}
-		renderWork.Add(indexByteWork(len(s.value)-offset, found))
+		countRenderSearch(len(s.value)-offset, found)
 	}
 	if slot.next == len(s.value) {
 		return -1
