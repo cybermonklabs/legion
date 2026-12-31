@@ -2070,7 +2070,7 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 }
 
 // sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
-// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
+// repository's head and the pod's role-init cannot prepare one (the sandbox's
 // reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
@@ -2438,14 +2438,14 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 }
 
 func roundAsks(c supervise.Claim, round string, clock roundClock) bool {
-	return c.Session != "" && c.State != supervise.StateFailed &&
+	return c.Session != "" && !supervise.IsGone(c.State) &&
 		!c.LeftPodRound(round) && !c.PassedOverByRound()
 }
 
 func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range postedClaims(group, round) {
-		if c.State != supervise.StateFailed {
+		if !supervise.IsGone(c.State) {
 			of = append(of, c)
 		}
 	}
