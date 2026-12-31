@@ -586,6 +586,19 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
+export const ISSUE_CHECKS_NOT_PASSING = "ISSUE_CHECKS_NOT_PASSING";
+export const ISSUE_CHECKS_UNREADABLE = "ISSUE_CHECKS_UNREADABLE";
+export const ISSUE_CLOSE_BASIS_CHANGED = "ISSUE_CLOSE_BASIS_CHANGED";
+
+/** Whether Dispatch's status and code identify an attempt that refused to close the issue. */
+export function isIssueCloseRefusal(status: number, code: string | undefined): boolean {
+  return (
+    (status === 409 && (code === ISSUE_CHECKS_NOT_PASSING || code === ISSUE_CLOSE_BASIS_CHANGED)) ||
+    (status === 503 && (code === ISSUE_CHECKS_CHANGED || code === ISSUE_CHECKS_UNREADABLE))
+  );
+}
+
 export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
 export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
 export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";

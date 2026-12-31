@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The Dispatch issues table checks whether the source epic can close before it moves any issues
+  for a merge. If its checks refuse the close, the table shows the server's reason and leaves both
+  epics and their issues unchanged. An unreadable-check refusal appears without an automatic retry.
+time: 2026-12-23T00:14:04Z
+custom:
+  Issue: INFRA-4843

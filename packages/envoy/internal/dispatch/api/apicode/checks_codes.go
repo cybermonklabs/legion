@@ -2,6 +2,8 @@ package apicode
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var (
@@ -21,13 +23,13 @@ var (
 )
 
 var (
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict, "The issue has a merged pull request, and at least one check of its Verification document does not pass for a reason other than a failed read, so the issue does not close.")
+	IssueChecksNotPassing = both(contracts.IssueChecksNotPassing, http.StatusConflict, "The issue has a merged pull request, and at least one check of its Verification document does not pass for a reason other than a failed read, so the issue does not close.")
 	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
-	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable, "The issue has a merged pull request, and every check of its Verification document that does not pass is one whose read failed. Retry the close.")
+	IssueChecksUnreadable = both(contracts.IssueChecksUnreadable, http.StatusServiceUnavailable, "The issue has a merged pull request, and every check of its Verification document that does not pass is one whose read failed. Retry the close.")
 	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
-	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable, "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.")
+	IssueChecksChanged = both(contracts.IssueChecksChanged, http.StatusServiceUnavailable, "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.")
 	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
-	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict, "The write would close the issue and also change the pull requests its Verification checks are compared with. Save the links, repository or parent first, then retry the close.")
+	IssueCloseBasisChanged = both(contracts.IssueCloseBasisChanged, http.StatusConflict, "The write would close the issue and also change the pull requests its Verification checks are compared with. Save the links, repository or parent first, then retry the close.")
 )
 
 var (

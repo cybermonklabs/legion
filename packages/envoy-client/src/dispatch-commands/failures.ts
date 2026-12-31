@@ -1,4 +1,4 @@
-import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
+import { ISSUE_UPDATE_PATCH_FIELDS, isIssueCloseRefusal } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {
@@ -205,15 +205,25 @@ export interface ClosingNote {
 }
 
 export function closeAccount(error: unknown, closingNote: ClosingNote): string {
+  const refusedClose =
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    isIssueCloseRefusal(error.status, error.code);
   const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
   const fix =
     error instanceof DispatchGatewayError && error.transient
       ? ""
       : "fix what refused the close, then ";
-  const uncertain = writeMayHaveLanded(error);
-  const account = uncertain
-    ? `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`
-    : `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+  const uncertain = !refusedClose && writeMayHaveLanded(error);
+  let account: string;
+  if (refusedClose) {
+    const remedy = error.status === 409 ? "fix what refused the close, then " : "";
+    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at message ${closingNote.id} (${closingNote.ref})`;
+  } else if (uncertain) {
+    account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`;
+  } else {
+    account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+  }
   return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
     additional: uncertain ? [undefined] : [],
   }).text;

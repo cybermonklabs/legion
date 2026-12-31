@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The Dispatch command checks a close before posting its reason. If Dispatch refuses the dry run,
+  the command prints the server's code and message and posts nothing. If checks refuse the final
+  write, the command says that the reason was posted and the issue stayed open.
+time: 2026-12-23T00:14:04Z
+custom:
+  Issue: INFRA-4843
