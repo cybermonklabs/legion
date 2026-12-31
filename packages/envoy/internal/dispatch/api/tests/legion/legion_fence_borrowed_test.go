@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -635,7 +636,8 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 		for _, change := range []string{"revoked", "authority narrowed", "unchanged"} {
 			t.Run(version+"/"+change, func(t *testing.T) {
 				t.Parallel()
-				rig := testserver.NewDelegationAPIRig(t)
+				registry := metrics.New()
+				rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Metrics: registry})
 				project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed token rechecked")
 				scene := rig.Scene(t, project)
 				operation := delegationOperations("/api/"+version, scene)[0]
@@ -698,8 +700,12 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 					store.SessionOwnerLock, rig.Person); err != nil {
 					t.Fatal(err)
 				}
-				answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-rechecked"))
+				observed, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
+				request := borrowedRequest(t, rig, operation, "ACME/2", "borrowed-rechecked")
+				sent := time.Now()
+				answered := sentThrough(rig.Handler, request)
 				borrowedWaitForLock(t, rig, hold, holder, answered)
+				waits := time.Now()
 				switch change {
 				case "revoked":
 					form := url.Values{"token": {rig.Token}, "client_id": {ciphertoken.ExchangeClientID}}
@@ -724,6 +730,8 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 					narrow.Store(true)
 				}
 				fake.Set(fake.Now().Add(9 * time.Second))
+				testwait.Span(t, waits.Sub(sent), "authTime reads the real clock, which no fake clock moves, so the session's record waits longer than all that the request did before it")
+				held := time.Since(waits)
 				if err := hold.Rollback(t.Context()); err != nil {
 					t.Fatal(err)
 				}
@@ -735,6 +743,13 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 					borrowedUnchanged(t, rig, before, "agent_sessions", "session_owners")
 				}
 				borrowedTie(t, rig, true)
+				testserver.RequireAuthMoved(t, "the rechecked borrowed write", observed, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthBrokerTokenForTest: 1})
+				if timed := testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest) - spent; timed < held.Seconds() {
+					t.Errorf("the borrowed write was observed with %.3f s on authentication, want at least the %s that its session's record and the broker's fresh answer took", timed, held)
+				}
+				if names := response.Header().Values("Dispatch-Caller"); (len(names) == 1) != (change == "unchanged") {
+					t.Errorf("the borrowed write whose token is %s at its later check names the callers %q, want one only where the token still stands", change, names)
+				}
 				switch change {
 				case "revoked":
 					requireFenceRefusal(t, "the token revoked during its tie", response, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "")

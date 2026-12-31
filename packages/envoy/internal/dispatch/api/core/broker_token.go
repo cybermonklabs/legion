@@ -37,7 +37,8 @@ func WithBorrowedToken(r *http.Request) *http.Request {
 
 // RecordBorrowedSession records, before handler runs, whose session the token that a Legion daemon
 // borrowed for this write proves. It runs once the daemon's fence has let the write through, on
-// the context whose transactions check that fence again.
+// the context whose transactions check that fence again. The answer to a token that it refuses
+// names no caller.
 func (s *Server) RecordBorrowedSession(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		borrowed, _ := r.Context().Value(borrowedTokenKey{}).(*borrowedToken)
@@ -45,11 +46,15 @@ func (s *Server) RecordBorrowedSession(handler http.HandlerFunc) http.HandlerFun
 			handler(w, r)
 			return
 		}
+		stop := AuthTimeOf(r.Context()).Span()
 		actor, err := s.recordBrokerSession(r, *borrowed.verified)
 		if err == nil {
 			judged, _ := resolvedActor(r.Context())
-			err = CheckBrokerAuthority(actor, judged)
+			if err = CheckBrokerAuthority(actor, judged); err != nil {
+				ForgetCaller(r.Context())
+			}
 		}
+		stop()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -151,6 +156,7 @@ func (s *Server) recordBrokerSession(r *http.Request, verified ciphertoken.Verif
 	}
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
+		ForgetCaller(r.Context())
 		return model.Actor{}, s.VerifyRefusal(r, err)
 	}
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
