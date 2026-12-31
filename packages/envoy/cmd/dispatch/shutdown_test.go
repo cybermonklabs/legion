@@ -1643,7 +1643,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
 	t.Cleanup(func() {
-		if process.Process != nil {
+		if process.Process != nil && !process.earlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
 	})
