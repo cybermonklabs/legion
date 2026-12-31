@@ -35,14 +35,21 @@ func conversationMadeAt(kind, id string) string {
 		(select n.made_at from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `))`
 }
 
-var conversationSupersessions = `with recursive marks as materialized (
+// conversationSupersessions reads every mark of the issue that is not gone. A mark on an answer
+// takes the rows from the first answer given after the mark before it on the same ask. A mark
+// that is gone counts there too where an answer was given after it, so taking back the first of
+// two marks gives its answer's rows back and leaves the second the rows it had; one taken back
+// with no answer after it bounds nothing, so the answer marked again has its rows back.
+var conversationSupersessions = `with recursive every_mark as materialized (
 	select n.id, n.state, n.made_by, n.made_at, head.to_kind as head_kind, head.to_id as head_id, head.seq,
 		exists (select from graph_tuples f where f.from_kind = n.kind and f.from_id = n.id and f.kind = '` + graphstore.AttributeOf + `') as of_answer
 	from graph_tuples s
-	join graph_nodes n on n.kind = s.from_kind and n.id = s.from_id and n.state <> '` + graphstore.StateGone + `'
+	join graph_nodes n on n.kind = s.from_kind and n.id = s.from_id
 	join graph_tuples head on head.from_kind = n.kind and head.from_id = n.id and head.kind = '` + graphstore.TuplePartOf + `'
 	where s.to_kind = '` + graphstore.KindIssue + `' and s.to_id = $1 and s.kind = '` + graphstore.TupleOfIssue + `'
 		and s.from_kind = '` + graphstore.KindSupersession + `'
+), marks as materialized (
+	select * from every_mark where state <> '` + graphstore.StateGone + `'
 ), runs as materialized (
 	select m.id, m.head_id, first.at as first_at, last.at as last_at, next.at as replaced_at,
 		coalesce((select t.to_id ` + answerTuple("m.head_id", graphstore.TupleSelected, "t.seq < m.seq order by t.seq desc limit 1") + `), '[]') as selected,
@@ -51,7 +58,8 @@ var conversationSupersessions = `with recursive marks as materialized (
 	from marks m
 	cross join lateral (
 		select greatest(
-			(select max(p.seq) from marks p where p.of_answer and p.head_id = m.head_id and p.seq < m.seq),
+			(select max(p.seq) from every_mark p where p.of_answer and p.head_id = m.head_id and p.seq < m.seq
+				and (p.state <> '` + graphstore.StateGone + `' or exists (select ` + answerTuple("m.head_id", graphstore.TupleAnsweredAt, "t.asserted and t.seq > p.seq and t.seq < m.seq") + `))),
 			(select max(t.seq) ` + answerTuple("m.head_id", graphstore.TupleAnsweredAt, "not t.asserted and t.seq < m.seq") + `), 0) as seq
 	) since
 	cross join lateral (

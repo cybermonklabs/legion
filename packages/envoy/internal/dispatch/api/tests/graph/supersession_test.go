@@ -5,6 +5,7 @@ package graph_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -418,6 +419,75 @@ func TestAnAnswerGivenAfterItsAskOpenedAgainHasABranchOfItsOwn(t *testing.T) {
 	node := rig.read("bob").nodes[question]
 	if len(node.SupersededAnswers) != 1 || !node.SupersededAnswers[0].FirstAt.Equal(anew) || *node.SupersededAnswers[0].Text != "One for each day." {
 		t.Errorf("the question reads the superseded answers %+v, want the one given at %s after the ask opened again, and %s outside its branch", node.SupersededAnswers, anew, early.Address)
+	}
+}
+
+// A mark on an answer takes the rows from the first answer given after the mark before it, a mark
+// that is gone counted: taking back the first of two marks makes its answer's rows current again,
+// and the second keeps the rows it had. A mark taken back with no answer after it bounds nothing,
+// so the answer marked again has its rows back.
+func TestTakingBackAnAnswersMarkLeavesEveryOtherMarkItsOwnRows(t *testing.T) {
+	t.Parallel()
+	for _, takenBack := range []int{0, 1} {
+		t.Run(fmt.Sprintf("mark %d of 2 taken back", takenBack+1), func(t *testing.T) {
+			rig := newSupersessionRig(t)
+			question := rig.ask("One file for each part?", rig.top, "")
+			first := rig.answer(question, "Yes, one for each part.", nil)
+			underFirst := rig.requirement("alice", question)
+			marks := []nodeOperationAnswer{rig.mark("alice marks the first answer", "alice", question, "of", "answer")}
+			second := rig.answer(question, "No, one file.", &first)
+			underSecond := rig.requirement("alice", question)
+			marks = append(marks, rig.mark("alice marks the second answer", "alice", question, "of", "answer"))
+			want := map[string]string{underFirst.Address: marks[0].Address, underSecond.Address: marks[1].Address}
+			rig.supersededBy("with both marks", want)
+
+			rig.write("alice takes a mark back", "alice", nodeOp("delete", marks[takenBack]))
+			for row, mark := range want {
+				if mark == marks[takenBack].Address {
+					delete(want, row)
+				}
+			}
+			rig.supersededBy("with one mark taken back", want)
+			kept, given := marks[1-takenBack], []time.Time{first, second}[1-takenBack]
+			answers := rig.read("bob").nodes[question].SupersededAnswers
+			if len(answers) != 1 || answers[0].Supersession.ID != idOf(kept.Address) || !answers[0].FirstAt.Equal(given) {
+				t.Errorf("with one mark taken back the question reads the superseded answers %+v, want one, of %s, first given at %s", answers, kept.Address, given)
+			}
+		})
+	}
+	t.Run("an answer marked, taken back and marked again", func(t *testing.T) {
+		rig := newSupersessionRig(t)
+		question := rig.ask("One file for each part?", rig.top, "")
+		first := rig.answer(question, "Yes, one for each part.", nil)
+		underFirst := rig.requirement("alice", question)
+		taken := rig.mark("alice marks the answer", "alice", question, "of", "answer")
+		rig.write("alice takes the mark back", "alice", nodeOp("delete", taken))
+		again := rig.mark("alice marks the answer again", "alice", question, "of", "answer")
+		rig.supersededBy("with the answer marked again", map[string]string{underFirst.Address: again.Address})
+
+		rig.answer(question, "No, one file.", &first)
+		rig.requirement("alice", question)
+		rig.supersededBy("after a new answer", map[string]string{underFirst.Address: again.Address})
+	})
+}
+
+// supersededBy holds each row of want to its mark, and every other row of the read to none.
+func (r supersessionRig) supersededBy(when string, want map[string]string) {
+	r.t.Helper()
+	nodes := r.read("bob").nodes
+	for row := range want {
+		if _, listed := nodes[row]; !listed {
+			r.t.Fatalf("%s: the read lists no %s", when, row)
+		}
+	}
+	for address, node := range nodes {
+		mark, marked := want[address]
+		switch {
+		case marked && (node.Superseded == nil || node.Superseded.By != idOf(mark)):
+			r.t.Errorf("%s: %s reads superseded %+v, want by %s", when, address, node.Superseded, idOf(mark))
+		case !marked && node.Superseded != nil:
+			r.t.Errorf("%s: %s reads superseded %+v, want none", when, address, *node.Superseded)
+		}
 	}
 }
 
