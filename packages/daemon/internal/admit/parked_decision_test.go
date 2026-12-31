@@ -217,12 +217,24 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	}
 	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
 		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
-	tasks := architectStartTasks(t, pool)
-	if len(tasks) != 1 || tasks[0] != architectStart(t, pool, admission, "LEGION-ROOT",
-		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
-			"dispatch://LEGION-ROOT/comment/c-1 (ask-reply by user:alice). Read each before you continue.") {
-		t.Fatalf("architect starts' tasks %q, want one naming dispatch://LEGION-ROOT/comment/c-1", tasks)
+	want := "While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: " +
+		"dispatch://LEGION-ROOT/comment/c-1 (ask-reply by user:alice). Read each before you continue.\n\n" + readmittedRootTask(true)
+	if tasks := architectStartTasks(t, pool); len(tasks) != 1 || tasks[0] != want {
+		t.Fatalf("architect starts' tasks %q, want one: %q", tasks, want)
 	}
+}
+
+// readmittedRootTask is the first task of LEGION-ROOT's architect once a person's todo re-admits the
+// parked root at generation 2 with no gate row left; gated says whether the deployment gates its spec.
+func readmittedRootTask(gated bool) string {
+	ask := "request approval of its primary document and register that step of its design gate."
+	if !gated {
+		ask = "register that spec at its current version, which opens the design gate with no approval."
+	}
+	return "LEGION-ROOT is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
+		"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided " +
+		"into tasks or necessary independent children, then " + ask + " Nothing else starts this tree, and no message is coming. " +
+		"Read the tree's questions, answers and approvals in Dispatch before continuing."
 }
 
 const tokenRoot = "LEGION-901"
@@ -443,8 +455,8 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 				wantApproved, wantLatest = 0, 0
 			}
 			assertStartApproval(t, starts, record.DesignStepSpec, wantApproved, wantLatest)
-			if !strings.HasSuffix(starts[0].Task, architectStart(t, pool, admission, "LEGION-ROOT", "")) {
-				t.Fatalf("start task lost the root's first task: %q", starts[0].Task)
+			if want := readmittedRootTask(tc.gate != config.DesignGateOff); !strings.HasSuffix(starts[0].Task, want) {
+				t.Fatalf("start task %q does not end with the root's first task %q", starts[0].Task, want)
 			}
 			if strings.Contains(starts[0].Task, "dispatch://LEGION-ROOT/spec (design-approved by user:alice)") != tc.decision {
 				t.Fatalf("start task %q: want the relayed approval = %t", starts[0].Task, tc.decision)
