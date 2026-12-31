@@ -64,6 +64,12 @@ type Claude struct {
 	spent   float64
 	jobs    []agentrun.Job
 
+	// An idle names no turn. That of a result can come after the first output of the next turn, and then it ends
+	// nothing. While a subagent runs, a result has no idle of its own.
+	owed      bool // the idle of the last result is still to come
+	worked    bool // the agent itself worked after the last result
+	subagents bool
+
 	reading sync.Mutex
 	kept    conversation
 }

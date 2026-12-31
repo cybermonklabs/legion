@@ -214,6 +214,43 @@ func TestEachRunOfASubagentIsAJobOfItsOwn(t *testing.T) {
 	})
 }
 
+// An idle names no turn. The one of a result can come after the first output of the next turn that Claude Code
+// starts itself. While a subagent runs, Claude Code is not idle after a result, and says so once after the last one.
+func TestTheIdleOfAnEarlierResultEndsNoLaterTurn(t *testing.T) {
+	t.Parallel()
+	const (
+		idle      = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
+		result    = `{"type":"result","subtype":"success"}`
+		subagents = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Read"}]}`
+		output    = "output"
+	)
+	for name, tc := range map[string]struct {
+		messages []string
+		ends     []bool // for each idle, whether it ends the turn that runs
+	}{
+		"in its time":      {[]string{result, idle}, []bool{true}},
+		"in the next turn": {[]string{result, output, idle, output, result, idle}, []bool{false, true}},
+		"in a next turn that never gets a result":  {[]string{result, output, idle, output, idle}, []bool{false, true}},
+		"while a subagent runs, for the next turn": {[]string{subagents, result, output, idle}, []bool{true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			var ends []bool
+			for _, message := range tc.messages {
+				if message == output {
+					claude.Update(acpclient.Update{SessionID: conversation, Kind: "agent_message_chunk", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"agent_message_chunk"}}`)})
+				} else if signal := raw(claude, message); message == idle {
+					ends = append(ends, signal.Idle)
+				}
+			}
+			if !slices.Equal(ends, tc.ends) {
+				t.Errorf("the idles end the turn that runs: %t, want %t", ends, tc.ends)
+			}
+		})
+	}
+}
+
 func TestMessagesOfClaudeCode(t *testing.T) {
 	t.Parallel()
 	for message, want := range map[string]agentrun.Signal{

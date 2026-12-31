@@ -75,6 +75,7 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 			c.turn.model = params.Update.Meta.Model
 		}
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call":
+		c.worked = true
 		return agentrun.Signal{Working: true}
 	}
 	return agentrun.Signal{}
@@ -122,6 +123,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			Description string `json:"description"`
 			Parent      string `json:"parent_task_id"`
 			Ambient     bool   `json:"ambient"`
+			Type        string `json:"task_type"`
 		} `json:"tasks"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
@@ -134,15 +136,18 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if message.State == "running" {
 			c.turn = turn{}
 		}
-		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
+		late := c.owed && c.worked
+		c.owed = false
+		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle" && !late}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
 	case message.Subtype == "background_tasks_changed":
 		before := c.jobs
-		c.jobs = nil
+		c.jobs, c.subagents = nil, false
 		for _, task := range message.Tasks {
+			c.subagents = c.subagents || task.Type == "local_agent"
 			if task.Parent != "" || task.Ambient { // A subagent's own jobs are not the agent's.
 				continue
 			}
@@ -163,6 +168,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.spent = max(c.spent, ended.Cost)
 		c.over = append(c.over, c.turn)
 		c.turn = turn{}
+		c.owed, c.worked = !c.subagents, false
 		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}
