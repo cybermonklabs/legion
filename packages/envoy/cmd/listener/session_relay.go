@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -277,6 +278,7 @@ type sessionRelays struct {
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	listAsked         time.Time
+	termLook          *sessionpath.Look
 	gain              *bindEvidence
 	gaining           bool
 	passOwned         bool
@@ -556,6 +558,7 @@ const (
 	relayCancelNewEpoch
 	relayCancelListenerStopping
 	relayCancelTermEnded
+	relayCancelPathElsewhere
 )
 
 func (r relayCancelReason) String() string {
@@ -570,6 +573,8 @@ func (r relayCancelReason) String() string {
 		return "listener_stopping"
 	case relayCancelTermEnded:
 		return "term_ended"
+	case relayCancelPathElsewhere:
+		return "path_elsewhere"
 	default:
 		return "unknown"
 	}
@@ -621,6 +626,7 @@ type relayRun struct {
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
 	listAsked         time.Time
+	termLook          *sessionpath.Look
 	gain              *bindEvidence
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
@@ -990,6 +996,10 @@ func (m *sessionRelays) onChange(change session.Change) {
 	}
 }
 
+func (m *sessionRelays) pathChanged(sessionID string) {
+	m.enqueue(sessionID, relayCheck, 0, relayConsumerFloor{})
+}
+
 func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64, floor relayConsumerFloor) {
 	m.eventsMu.Lock()
 	if m.events == nil {
@@ -1145,6 +1155,7 @@ func (m *sessionRelays) loop() {
 					events[entry.SessionID] = relayNotice{}
 				}
 			}
+			m.termLook = m.delivery.lookAtMoves()
 			m.listedAt, m.listAsked = m.delivery.mark(), m.clk().Now()
 			var complete bool
 			m.listed, complete = m.listConsumers()
@@ -1162,7 +1173,7 @@ func (m *sessionRelays) loop() {
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
-		m.listed, m.gain, m.gaining = nil, nil, false
+		m.listed, m.termLook, m.gain, m.gaining = nil, nil, nil, false
 		observeLoopPass(m.passOwned && m.owned.Load())
 	}
 }
@@ -1308,6 +1319,9 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint6
 	if entry.Delivery != session.DeliveryConsumer || entry.MachineID != m.machineID {
 		return false, relayCancelNotOurs, revision
 	}
+	if m.delivery.lastSide(sessionID, nil).Side == sessionpath.NotOld {
+		return false, relayCancelPathElsewhere, revision
+	}
 	return true, relayCancelUnknown, revision
 }
 
@@ -1435,7 +1449,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], termLook: m.termLook, listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1655,7 +1669,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well.
+// as well. It asks which path serves the session of one look at the records of moves that all runs of
+// the burst share (relayRun.termLook), since a read for each session at once would fill the server's
+// queue of API calls. It waits for the look before it takes the session's lock.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1670,6 +1686,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	listed := run.listed
 	run.listed = nil
 	if listed != nil && !run.listAsked.Before(run.requestLeft) {
+		if m.delivery.sideAtTerm(ctx, run.termLook, sessionID) == sessionpath.NotOld {
+			return bus.SessionConsumerStart{}, nil, relayEnded
+		}
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
@@ -1733,6 +1752,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
+	side := m.delivery.askSide(locked, sessionID, nil).Side
+	if side == sessionpath.NotOld {
+		unlock()
+		return bus.SessionConsumerStart{}, nil, relayEnded
+	}
 	filter, revision, read, err := m.storedFilter(locked, sessionID)
 	if err != nil || read != rebuildStored {
 		unlock()
@@ -1740,6 +1764,8 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	var start bus.SessionConsumerStart
 	switch {
+	case side == sessionpath.NotKnown:
+		start, _, err = m.delivery.consumers.Standing(locked, sessionID, filter)
 	case run.unfollowed:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
 	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
@@ -1755,7 +1781,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	var holds bool
 	var settleLost error
-	if err == nil || !consumerCallAnswered(err) {
+	if side == sessionpath.Old && (err == nil || !consumerCallAnswered(err)) {
 		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
 	var publish func()

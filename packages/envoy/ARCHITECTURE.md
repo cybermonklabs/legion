@@ -2054,6 +2054,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 
+- A listener serves a session only while the record of its moves permits it (`internal/sessionpath`), and it asks the bucket's leader before each act: a registration, a repair, a relay's restart and a socket.
+  Two paths that serve one session deliver each message twice, so the record comes before what the session's token says of its path, and an answer about a token is never kept for a later act.
+  Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.
+  A side that is not the old one stays so until another answer is known, since the outage would else start what the listener has stopped.
+  At the start of a term one look at all records answers for every session, since a read for each session at once would fill the server's queue of API calls; the look begins after the term does, because a record that is older than the term counts.
+  The old consumer is deleted only where the open record permits it, after another read of the leader, and also while the registration stands.
+  A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
+
 - The mark store `envoy_session_marks` sits in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No layout step creates it, and `topology.Declared` does not hold its row, `topology.SessionMarks`, since the caller gives that row the store's identity and the owners.

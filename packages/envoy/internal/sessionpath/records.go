@@ -20,6 +20,7 @@ const (
 	reader        = "session-path"
 
 	askLimit       = 2 * time.Second
+	silentLimit    = 200 * time.Millisecond
 	elsewhereLimit = 24 * time.Hour
 )
 
@@ -60,6 +61,9 @@ type Records struct {
 	unlisted        Found
 	complete        time.Time
 	noBucket        bool
+	silent          bool
+	awaited         *Look
+	awaits          chan struct{}
 }
 
 type known struct {
@@ -82,29 +86,37 @@ func New(o Options) *Records {
 	return &Records{
 		api: o.API, clock: o.Clock, logger: o.Logger, started: o.Clock.Now(),
 		scan: scan{next: 1, missing: map[string]struct{}{}}, sessions: map[string]*known{},
+		awaits: make(chan struct{}, 1),
 	}
 }
 
 // Ask reads the session's record at the leader of its stream. It waits for two seconds at most, so that an
-// act with a budget of five can go on by the rule for a record that cannot be read.
+// act with a budget of five can go on by the rule for a record that cannot be read. Once a read got no
+// answer, it waits for 200 ms at most until the hub answers any read again, since restarts take turns and
+// each would hold its turn for the whole wait.
 func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer {
 	if _, err := native.TransferKey(sessionID); err != nil {
 		return Answer{Side: Decide(Read{Found: NoRecord}, told, Seen{})}
 	}
 	r.mu.Lock()
-	learned, pass := r.learned, r.pass
+	learned, pass, limit := r.learned, r.pass, askLimit
+	if r.silent {
+		limit = silentLimit
+	}
 	r.mu.Unlock()
 
-	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, askLimit)
+	read, cancel := clock.WithShownTimeout(r.clock, ctx, limit)
 	defer cancel()
-	got, err := r.readOne(ctx, sessionID)
+	got, err := r.readOne(read, sessionID)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err != nil {
-		return r.answer(sessionID, told, Read{Found: failure(err)})
+		found := failure(err)
+		r.silent = found == Unread && (r.silent || ctx.Err() == nil)
+		return r.answer(sessionID, told, Read{Found: found})
 	}
-	r.answered = true
+	r.answered, r.silent = true, false
 	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {
 		return r.answer(sessionID, told, held.read)
 	}
@@ -178,7 +190,7 @@ func (r *Records) take(sessionID string, got found) {
 	}
 }
 
-func (f found) notReturned() bool { return f.record && f.seq == 0 }
+func (f found) notReturned() bool { return f.record && f.seq == 0 && f.read.Found == Unread }
 
 func (f found) unsettled() (state string, yes bool) {
 	switch {

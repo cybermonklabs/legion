@@ -128,6 +128,10 @@ type Admission struct {
 
 func (a Admission) Revision() uint64 { return a.revision }
 
+// KnewSession says whether the bucket held a record of the session before this registration. It is also
+// true where the bucket is not open, so that nobody can tell.
+func (a Admission) KnewSession() bool { return a.notOpen || len(a.head.Value) > 0 }
+
 func (a *Admission) standsOn(prior knownPrior) bool {
 	if a.prior == nil || prior.revision <= a.revision || prior.origin != a.prior.origin {
 		return false

@@ -183,6 +183,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Replay:              proofs,
 		ServesDelegation:    true,
 		AsksCurrentProjects: true,
+		AsksStoredPath:      true,
 		Address:             listenerSourceAddress,
 		Logger:              b.logger,
 	})

@@ -54,6 +54,9 @@ const (
 	refusedNoGrant                   registrationRefusal = listenerwire.CodeNoGrant
 	refusedTooLarge                  registrationRefusal = "too_large"
 	refusedConsumerLimit             registrationRefusal = listenerwire.CodeConsumerLimit
+	refusedPathTooOld                registrationRefusal = "path_too_old"
+	refusedPathElsewhere             registrationRefusal = listenerwire.CodePathElsewhere
+	refusedPathUnknown               registrationRefusal = listenerwire.CodePathUnknown
 
 	refusedRegistryUnavailable  registrationRefusal = "registry_unavailable"
 	refusedStoreUnavailable     registrationRefusal = "store_unavailable"
@@ -104,6 +107,9 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedNoGrant,
 	refusedTooLarge,
 	refusedConsumerLimit,
+	refusedPathTooOld,
+	refusedPathElsewhere,
+	refusedPathUnknown,
 	refusedRegistryUnavailable,
 	refusedStoreUnavailable,
 	refusedInterestPlanConflict,
@@ -118,6 +124,7 @@ var faultOnlyRefusals = []registrationRefusal{
 	refusedRegistrationRepairFailed,
 	refusedConsumerError,
 	refusedConsumerLimit,
+	refusedPathUnknown,
 	refusedRegistryUnavailable,
 	refusedStoreUnavailable,
 	refusedInterestPlanConflict,

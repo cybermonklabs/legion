@@ -3037,6 +3037,7 @@ func (d *listenerDeps) registerSession(
 	move *registrationMove,
 	logger *logging.Logger,
 	admissionPrincipal, admissionKey string,
+	asked sessionAsked,
 ) (registeredSession, *deliveryRefusal, error) {
 	gap, wasStopped, made := false, false, false
 	var deliveryWarnings []string
@@ -3095,7 +3096,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move, admissionPrincipal, admissionKey)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move, admissionPrincipal, admissionKey, asked)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3171,12 +3172,13 @@ func (d *listenerDeps) registerPass(
 	notice *registrationGap,
 	move *registrationMove,
 	admissionPrincipal, admissionKey string,
+	asked sessionAsked,
 ) (registeredSession, bool, *deliveryRefusal, error) {
 	var told *session.ToldResumePoint
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
 		told = previous.ToldResumeGap
 	}
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told, asked)
 	defer func() { unlock() }()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -3636,6 +3638,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		defer d.consumers.admitHeld(r, body.SessionID)()
+		asked := askedBy(caller, brokerToken, body.SessionID)
+		asked.knownBefore = admission.KnewSession()
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		notice := d.consumers.registrationGap(body.SessionID)
 		defer notice.refused(logger)
@@ -3668,13 +3672,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
-			answer := listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)}
-			if refusal.status == http.StatusServiceUnavailable {
-				answer.Code = string(refusal.Reason)
-			}
-			refusals.writeJSON(w, r, refusal.Reason, refusal.status, answer)
+			refusals.writeJSON(w, r, refusal.Reason, refusal.status, refusal.answer())
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
+		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice, asked)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3721,7 +3721,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
 		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(admission.KeyPrincipal()))
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger, principal, recordedKey)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger, principal, recordedKey, asked)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)

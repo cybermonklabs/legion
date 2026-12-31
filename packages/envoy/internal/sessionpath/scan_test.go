@@ -304,3 +304,87 @@ func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {
 	h.lookAfter(2 * time.Hour)
 	h.sides(map[string]sessionpath.Side{session: sessionpath.Old})
 }
+
+func (h *hub) lookNow() *sessionpath.Look {
+	h.t.Helper()
+	look := h.LookNow()
+	h.clock.AwaitArmedAt(h.t, "the end of the look that was asked for", h.clock.Now().Add(sessionpath.LookEvery))
+	return look
+}
+
+func TestALookThatIsAskedForBeginsAtOnceAndAnswersForAll(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning), kept)
+	h.run()
+	h.clock.Advance(time.Second)
+	h.putRecord("ses_moves")
+	h.requests()
+
+	look := h.lookNow()
+	require.Contains(t, h.changed(), "ses_moves")
+	asked := len(h.requests())
+	for sessionID, want := range map[string]sessionpath.Side{"ses_moves": sessionpath.NotOld, "ses_back": sessionpath.Old, "ses_without": sessionpath.Old} {
+		require.Equal(t, want, look.Last(h.ctx, sessionID).Side, sessionID)
+	}
+	require.Empty(t, h.requests(), "one look answers for every session")
+	require.LessOrEqual(t, asked, 4)
+}
+
+func TestALookThatFailsOrIsLateLeavesTheSideNotKnown(t *testing.T) {
+	for name, fails := range map[string]func(context.Context, string) error{"no answer": down, "late": hangs} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.putRecord("ses_back", closed, went(native.SideLegacy, morning), kept)
+			h.putRecord("ses_moves")
+			h.run()
+			h.fails(fails)
+			look := h.LookNow()
+			for sessionID, want := range map[string]sessionpath.Side{"ses_moves": sessionpath.NotOld, "ses_back": sessionpath.NotKnown, "ses_without": sessionpath.NotKnown} {
+				answered := make(chan sessionpath.Answer, 1)
+				limit := h.clock.Now().Add(2 * time.Second)
+				go func() { answered <- look.Last(h.ctx, sessionID) }()
+				if name == "late" {
+					h.clock.AwaitArmedAt(t, "the wait for the look", limit)
+					h.clock.Advance(2 * time.Second)
+				}
+				require.Equal(t, want, (<-answered).Side, sessionID)
+			}
+		})
+	}
+}
+
+func TestARecordThatIsGoneAfterARestoreIsNotLoggedAsHeldBack(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord(session, closed, kept)
+	h.run()
+	h.makeBucket("two")
+	h.look()
+	require.Equal(t, sessionpath.Old, h.Last(session, nil).Side)
+	require.Zero(t, h.lines("holds the session back"), h.log.String())
+}
+
+func TestALookThatIsAlreadyRunningIsNotTheOneThatIsAskedFor(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning), kept)
+	h.run()
+	reading, readOn := make(chan struct{}), make(chan struct{})
+	h.set(func() {
+		h.answered = func(subject string) {
+			if subject == readsValue {
+				h.set(func() { h.answered = nil })
+				close(reading)
+				<-readOn
+			}
+		}
+	})
+	h.clock.Advance(sessionpath.LookEvery)
+	<-reading
+	h.putRecord("ses_moves")
+	look := h.LookNow()
+	close(readOn)
+	require.Equal(t, sessionpath.NotOld, look.Last(h.ctx, "ses_moves").Side)
+}

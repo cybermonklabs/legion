@@ -231,6 +231,12 @@ const (
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
+	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
+	// nothing and stops what it ran for it.
+	CodePathElsewhere = "path_elsewhere"
+	// CodePathUnknown: the record of the session's moves cannot be read now, so the listener keeps what
+	// stands for the session and makes nothing new.
+	CodePathUnknown = "path_unknown"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -278,6 +284,8 @@ var codes = map[string]struct{}{
 	CodeRolePassBusy:              {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
+	CodePathElsewhere:             {},
+	CodePathUnknown:               {},
 }
 
 const (

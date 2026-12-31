@@ -45,7 +45,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil, sessionAsked{})
 		unlock()
 		return refusal, outcome
 	}

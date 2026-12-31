@@ -201,3 +201,34 @@ func TestARecordThatHoldsASessionBackIsLoggedOnce(t *testing.T) {
 	}
 	require.Equal(t, 1, strings.Count(h.log.String(), "every record"))
 }
+
+func (h *hub) askUntil(limit time.Duration) sessionpath.Answer {
+	h.t.Helper()
+	answered := make(chan sessionpath.Answer, 1)
+	at := h.clock.Now().Add(limit)
+	go func() { answered <- h.Ask(h.ctx, "ses_asks", nil) }()
+	h.clock.AwaitArmedAt(h.t, "the end of the read", at)
+	h.clock.Advance(limit)
+	return <-answered
+}
+
+func TestASilentStoreIsWaitedForBrieflyUntilItAnswersAgain(t *testing.T) {
+	for name, answers := range map[string]func(*hub){
+		"a single read": func(h *hub) { h.Ask(h.ctx, "ses_other", nil) },
+		"the scan":      func(h *hub) { h.lookNow() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.run()
+			h.fails(hangs)
+			for _, limit := range []time.Duration{2 * time.Second, 200 * time.Millisecond, 200 * time.Millisecond} {
+				require.Equal(t, sessionpath.NotKnown, h.askUntil(limit).Side)
+			}
+			h.fails(nil)
+			answers(h)
+			h.fails(hangs)
+			require.Equal(t, sessionpath.NotKnown, h.askUntil(2*time.Second).Side)
+		})
+	}
+}

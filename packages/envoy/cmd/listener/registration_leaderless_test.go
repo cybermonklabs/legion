@@ -88,7 +88,7 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 		if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1")), &registration); err != nil {
 			t.Fatalf("decode the registration: %v", err)
 		}
-		outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil, sessionAsked{})
 		unlock()
 		if refusal == nil || outcome.answer != nil {
 			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refusal)
@@ -186,7 +186,7 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			}
 			refused := make(chan *deliveryRefusal, 1)
 			go func() {
-				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false, nil)
+				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false, nil, sessionAsked{})
 				unlock()
 				if outcome.answer != nil {
 					refusal = nil

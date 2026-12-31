@@ -34,6 +34,7 @@ type scan struct {
 // it has no further record proves less: it is also its answer where it cannot open one, for all behind it.
 func (r *Records) Run(ctx context.Context, changed func(sessionID string)) error {
 	for {
+		awaited := r.beginAwaited()
 		complete, err := r.look(ctx, changed)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -41,10 +42,83 @@ func (r *Records) Run(ctx context.Context, changed func(sessionID string)) error
 		for _, sessionID := range r.settle(complete, err) {
 			changed(sessionID)
 		}
-		if err := r.clock.Sleep(ctx, LookEvery); err != nil {
+		awaited.end(complete)
+		if err := r.rest(ctx); err != nil {
 			return err
 		}
 	}
+}
+
+func (r *Records) rest(ctx context.Context) error {
+	next := r.clock.NewTimer(LookEvery)
+	defer next.Stop()
+	select {
+	case <-next.C():
+	case <-r.awaits:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
+}
+
+// Look is a look at the records that began after LookNow was called.
+type Look struct {
+	records  *Records
+	ended    chan struct{}
+	complete bool
+}
+
+// LookNow has Run look at once, and answers that look, which many sessions can share. Run must be running,
+// or the look never ends.
+func (r *Records) LookNow() *Look {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.awaited == nil {
+		r.awaited = &Look{records: r, ended: make(chan struct{})}
+	}
+	select {
+	case r.awaits <- struct{}{}:
+	default:
+	}
+	return r.awaited
+}
+
+func (r *Records) beginAwaited() *Look {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	awaited := r.awaited
+	r.awaited = nil
+	select {
+	case <-r.awaits:
+	default:
+	}
+	return awaited
+}
+
+func (l *Look) end(complete bool) {
+	if l != nil {
+		l.complete = complete
+		close(l.ended)
+	}
+}
+
+// Last waits for the look, for two seconds at most, and then answers as Records.Last does for an act without
+// a request at hand. Where the look is late or not complete, a record newer than those in memory can exist,
+// so what would be Old is NotKnown.
+func (l *Look) Last(ctx context.Context, sessionID string) Answer {
+	late := l.records.clock.NewTimer(askLimit)
+	defer late.Stop()
+	looked := false
+	select {
+	case <-l.ended:
+		looked = l.complete
+	case <-late.C():
+	case <-ctx.Done():
+	}
+	answer := l.records.Last(sessionID, nil)
+	if !looked && answer.Side == Old {
+		return Answer{Side: NotKnown}
+	}
+	return answer
 }
 
 func (r *Records) look(ctx context.Context, changed func(string)) (complete bool, err error) {
@@ -52,6 +126,7 @@ func (r *Records) look(ctx context.Context, changed func(string)) (complete bool
 	if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
 		return false, err
 	}
+	r.heard()
 	s := &r.scan
 	if info.ID != s.bucket {
 		s.highest = 0
@@ -153,6 +228,12 @@ func (r *Records) beginPass() {
 	r.pass++
 }
 
+func (r *Records) heard() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.silent = false
+}
+
 func (r *Records) hubAnswered() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -189,6 +270,7 @@ func (r *Records) settle(complete bool, err error) (deletes []string) {
 		r.unlisted, r.whole, r.complete = NoRecord, true, now
 	case err != nil:
 		r.unlisted = failure(err)
+		r.silent = r.unlisted == Unread
 	}
 	for sessionID, held := range r.sessions {
 		switch {

@@ -1,0 +1,250 @@
+package bus
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type namingMode struct {
+	name string
+	open func(t *testing.T) (*Client, *SessionConsumers)
+}
+
+var namingModes = []namingMode{
+	{"fixed names", sessionConsumersOnStream},
+	{"fresh names", func(t *testing.T) (*Client, *SessionConsumers) {
+		owner, consumers, _ := freshSessionConsumersOnStream(t)
+		return owner, consumers
+	}},
+}
+
+func inEachNamingMode(t *testing.T, check func(t *testing.T, owner *Client, consumers *SessionConsumers)) {
+	t.Helper()
+	for _, mode := range namingModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := mode.open(t)
+			check(t, owner, consumers)
+		})
+	}
+}
+
+func prepareAt(t *testing.T, consumers *SessionConsumers, sessionID string, startSeq, kept uint64, unplaced Unplaced) (SessionConsumerStart, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	start, create, err := consumers.PrepareAt(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, startSeq, kept, false, unplaced)
+	if err != nil || create == nil {
+		return start, err
+	}
+	planned := create.Start
+	start, err = create.Send(ctx)
+	if err == nil && start.StartSeq != planned.StartSeq {
+		t.Fatalf("the create landed at %d, planned at %d", start.StartSeq, planned.StartSeq)
+	}
+	start.Unplaced = planned.Unplaced
+	return start, err
+}
+
+func requireNoConsumer(t *testing.T, consumers *SessionConsumers, sessionID string) {
+	t.Helper()
+	if _, err := consumers.Info(testwait.Context(t), sessionID); !errors.Is(err, ErrSessionConsumerNotFound) {
+		t.Fatalf("the read of the session's consumer = %v, want %v", err, ErrSessionConsumerNotFound)
+	}
+}
+
+func TestASessionWithoutAPlaceGetsNoConsumerWhereTheCallerAllowsNone(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_unplaced_none"
+	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
+		publishStored(t, owner, contracts.LegacyAgentSubject(session), "before")
+		for _, asked := range []uint64{0, 1} {
+			if _, err := prepareAt(t, consumers, session, asked, 0, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
+				t.Fatalf("a create asked at %d = %v, want %v", asked, err, ErrPlaceUnknown)
+			}
+			requireNoConsumer(t, consumers, session)
+		}
+	})
+}
+
+func TestASessionWithoutAPlaceStartsAtTheOldestKeptMessage(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_unplaced_oldest"
+	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
+		publishStored(t, owner, contracts.LegacyAgentSubject("ses_move_other"), "another session's")
+		newest := publishStored(t, owner, contracts.LegacyAgentSubject(session), "its own")
+		start, err := prepareAt(t, consumers, session, newest, 0, AtOldestKept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start.StartSeq != 1 || !start.Unplaced {
+			t.Fatalf("start %d, unplaced %t; want the stream's first sequence 1, unplaced", start.StartSeq, start.Unplaced)
+		}
+	})
+}
+
+func TestAPlaceThatIsKnownWinsOverTheRuleForNone(t *testing.T) {
+	t.Parallel()
+	for _, unplaced := range []Unplaced{AtOldestKept, NotCreated} {
+		session := fmt.Sprintf("ses_move_placed_%d", unplaced)
+		owner, consumers := sessionConsumersOnStream(t)
+		subject := contracts.LegacyAgentSubject(session)
+		publishStored(t, owner, subject, "read")
+		second := publishStored(t, owner, subject, "not read")
+		if _, err := consumers.recordResumeFloorAt(testwait.Context(t), session, second-1); err != nil {
+			t.Fatal(err)
+		}
+		start, err := prepareAt(t, consumers, session, 0, 0, unplaced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start.StartSeq != second || start.Unplaced {
+			t.Fatalf("rule %d: from its note, start %d, unplaced %t; want %d, placed", unplaced, start.StartSeq, start.Unplaced, second)
+		}
+
+		keptSession := session + "_kept"
+		start, err = prepareAt(t, consumers, keptSession, 0, second, unplaced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start.StartSeq != second || start.Unplaced {
+			t.Fatalf("rule %d: from the kept start, start %d, unplaced %t; want %d, placed", unplaced, start.StartSeq, start.Unplaced, second)
+		}
+	}
+}
+
+func TestStandingAnswersTheConsumerAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_standing"
+	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
+		ctx := testwait.Context(t)
+		own := []string{contracts.LegacyAgentSubject(session)}
+		if _, _, err := consumers.Standing(ctx, session, own); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("Standing of a session without a consumer = %v, want %v", err, ErrSessionConsumerNotFound)
+		}
+		publishStored(t, owner, own[0], "one")
+		if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
+			t.Fatal(err)
+		}
+		before := consumerInfo(t, consumers, session)
+		for _, c := range []struct {
+			subjects []string
+			serves   bool
+		}{{own, true}, {[]string{own[0], "notifications.slack.C1"}, false}} {
+			start, serves, err := consumers.Standing(ctx, session, c.subjects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if serves != c.serves || start.Name != before.Name || start.Created {
+				t.Fatalf("Standing(%v) = %+v, serves %t; want the consumer %s, serves %t", c.subjects, start, serves, before.Name, c.serves)
+			}
+		}
+		requireSameConsumer(t, before, consumerInfo(t, consumers, session))
+	})
+}
+
+func requireSameConsumer(t *testing.T, before, after *jetstream.ConsumerInfo) {
+	t.Helper()
+	if after.Name != before.Name || !after.Created.Equal(before.Created) || after.Config.FilterSubject != before.Config.FilterSubject ||
+		len(after.Config.FilterSubjects) != len(before.Config.FilterSubjects) || after.Config.AckWait != before.Config.AckWait {
+		t.Fatalf("the consumer after the read %+v, want it as it stood %+v", after.Config, before.Config)
+	}
+}
+
+func TestTheDeleteAfterAMoveWritesNoNote(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_delete"
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	publishStored(t, owner, contracts.LegacyAgentSubject(session), "one")
+	if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
+		t.Fatal(err)
+	}
+	consumers.setPendingStart(fixedName(t, session), 1)
+	deleted, err := consumers.DeleteHandedOver(ctx, session)
+	if err != nil || !deleted {
+		t.Fatalf("DeleteHandedOver = %t, %v; want the consumer deleted", deleted, err)
+	}
+	requireNoConsumer(t, consumers, session)
+	if consumers.HoldsStart(session) {
+		t.Fatal("this process still holds a start for the session's next consumer")
+	}
+	if floor, recorded, err := consumers.resumeFloor(ctx, session, streamIDOf(t, consumers)); err != nil || recorded {
+		t.Fatalf("the session's note = %d, recorded %t, %v; want none", floor, recorded, err)
+	}
+	if deleted, err = consumers.DeleteHandedOver(ctx, session); err != nil || deleted {
+		t.Fatalf("a second DeleteHandedOver = %t, %v; want nothing left to delete", deleted, err)
+	}
+}
+
+func TestTheDeleteAfterAMoveTakesAFreshlyNamedConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_delete_fresh"
+	_, consumers, _ := freshSessionConsumersOnStream(t)
+	if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := consumers.DeleteHandedOver(testwait.Context(t), session); err != nil || !deleted {
+		t.Fatalf("DeleteHandedOver = %t, %v; want the consumer deleted", deleted, err)
+	}
+	requireNoConsumer(t, consumers, session)
+}
+
+func TestAStartThatOnlyTheProcessHoldsBecomesTheNote(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name          string
+		pending, kept uint64
+		want          uint64
+		noted         bool
+	}{
+		{"none", 0, 0, 0, false},
+		{"of a failed create", 0, 2, 2, true},
+		{"of a restart", 3, 0, 3, true},
+		{"the lower of the two is the restart's", 1, 3, 1, true},
+		{"the lower of the two is the create's", 3, 2, 2, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_move_note"
+			owner, consumers := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			for range 4 {
+				publishStored(t, owner, contracts.LegacyAgentSubject(session), "message")
+			}
+			consumers.setPendingStart(fixedName(t, session), c.pending)
+			noted, err := consumers.NoteStart(ctx, session, c.kept)
+			if err != nil || noted != c.noted {
+				t.Fatalf("NoteStart = %t, %v; want %t", noted, err, c.noted)
+			}
+			floor, recorded, err := consumers.resumeFloor(ctx, session, streamIDOf(t, consumers))
+			if err != nil || recorded != c.noted || recorded && floor+1 != c.want {
+				t.Fatalf("the note = %d, recorded %t, %v; want the start %d", floor, recorded, err, c.want)
+			}
+			if consumers.HoldsStart(session) {
+				t.Fatal("this process still holds the start that it wrote down")
+			}
+		})
+	}
+}
+
+func TestANoteThatWasNotWrittenLeavesTheStartHeld(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_note_failed"
+	_, consumers := sessionConsumersOnStream(t)
+	consumers.setPendingStart(fixedName(t, session), 1)
+	lost := errors.New("the write was lost")
+	consumers.pendingMu.Lock()
+	consumers.recordFault = func(string) error { return lost }
+	consumers.pendingMu.Unlock()
+	if noted, err := consumers.NoteStart(testwait.Context(t), session, 0); noted || !errors.Is(err, lost) {
+		t.Fatalf("NoteStart = %t, %v; want the lost write", noted, err)
+	}
+	if !consumers.HoldsStart(session) {
+		t.Fatal("the start is gone, and no note holds it")
+	}
+}

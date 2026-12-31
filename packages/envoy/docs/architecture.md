@@ -513,6 +513,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `repositories_unknown` | 503 | An edge listener's read of its projects' repositories gave no whole answer |
 | `registration_repair_failed` | 503 | A registration could not hold the session's stored interests to the private rule |
 | `consumer_error`, `no_grant`, `consumer_limit` | 503 | The registration's session consumer could not be made, as the registration refusal of that name says |
+| `path_elsewhere`, `path_unknown` | 503 | The session moves to another path or is on one, or the record of its moves cannot be read, as the registration refusal of that name says |
 | `registration_lock_held` | 503 | Another registration of the same session held the listener's lock on it until this request's wait ended; the bus was not asked |
 | `known_record_unreadable` | 503 | The session's known-session record could not be read or cleared before the registration |
 | `answer_unrecorded` | 503 | The registration's known-session record was not written, because a record was written since its admission or the store refused the write, so the record may name another principal |
@@ -1168,6 +1169,11 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing for its relay on this listener | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
+| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or does not decode has been so, 0 where none is | minimum of those above 0 |
+| `envoy_session_moves_last_way_back_timestamp_seconds` | listener | gauge | none | when a session last went back from the new path to the old one, 0 where none did | maximum |
+| `envoy_session_moves_last_complete_scan_timestamp_seconds` | listener | gauge | none | when the listener last read the records of sessions' moves completely, 0 before the first time | minimum of those above 0 |
+| `envoy_session_moves_listener_start_timestamp_seconds` | listener | gauge | none | when the listener began to read those records | none: it stands in for the last complete read where that is 0 |
+| `envoy_session_moves_bucket_missing` | listener | gauge | none | 1 while the hub answers that it has no bucket for those records | maximum |
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy does not fit the max payload, on `lane` and `relay` only where it would fit without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
@@ -1983,6 +1989,12 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `too_large` (`sessionDelivery.consumerFor`): the consumer's filter is too large for the bus, answered 413.
 
 - `consumer_limit` (`sessionDelivery.consumerFor`): the stream holds as many consumers as its `max_consumers` allows, answered 503; fault-only
+
+- `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install.
+
+- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again.
+
+- `path_unknown` (`sessionDelivery.consumerFor`): the record of the session's moves cannot be read, and the registration asks for something that does not stand yet, answered 503.
 
 - `registry_unavailable` (`subscribeHandler`): the write of the session's entry failed, answered 503; fault-only
 

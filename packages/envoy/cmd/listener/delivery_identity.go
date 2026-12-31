@@ -160,7 +160,7 @@ func (r *seqRanges) dropThrough(floor uint64) {
 
 func relayEndedBy(cause relayCancelReason) bool {
 	switch cause {
-	case relayCancelNotOurs, relayCancelSessionGone, relayCancelListenerStopping, relayCancelTermEnded:
+	case relayCancelNotOurs, relayCancelSessionGone, relayCancelListenerStopping, relayCancelTermEnded, relayCancelPathElsewhere:
 		return true
 	}
 	return false

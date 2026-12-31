@@ -351,6 +351,7 @@ type SessionConsumerStart struct {
 	PriorCreated   time.Time
 	PriorSent      uint64
 	Position       SessionPosition
+	Unplaced       bool
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
@@ -369,7 +370,7 @@ func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string
 
 func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped, AtOwnStart)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -413,8 +414,13 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 }
 
 func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+	return s.PrepareAt(ctx, sessionID, subjects, startSeq, kept, wasStopped, AtOwnStart)
+}
+
+// PrepareAt is Prepare with the caller's rule for a session that has no consumer and no place.
+func (s *SessionConsumers) PrepareAt(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool, unplaced Unplaced) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
-		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped, unplaced)
 		return start, nil, err
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
@@ -423,7 +429,9 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
+		start := s.startFor(name, startSeq, kept, wasStopped)
+		start.unplaced = unplaced
+		create, err := s.planCreate(ctx, sessionID, name, filters, start)
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
@@ -1431,6 +1439,7 @@ type consumerStart struct {
 	afterStop bool
 	judged    *judgedEnd
 	pastEnd   bool
+	unplaced  Unplaced
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1548,7 +1557,12 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		}
 	}
 	asked, lowered := startSeq, false
+	noPlace := start.unplaced != AtOwnStart && !recorded && (startSeq == 0 || start.caller)
 	switch {
+	case noPlace && start.unplaced == NotCreated:
+		return nil, fmt.Errorf("%w: %s", ErrPlaceUnknown, name)
+	case noPlace:
+		startSeq = state.firstStart()
 	case startSeq > 0:
 		if recorded && floor+1 < startSeq {
 			startSeq, lowered = floor+1, true
@@ -1578,7 +1592,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		OptStartSeq:   startSeq,
 	}
 	s.applySettings(&config, filters)
-	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq, Unplaced: noPlace}
 	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
