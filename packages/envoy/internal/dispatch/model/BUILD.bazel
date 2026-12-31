@@ -30,7 +30,6 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "model_test",
-    size = "small",
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",
@@ -49,7 +48,6 @@ go_test(
         "node_changed_payload_test.go",
         "person_words_test.go",
         "reference_changes_test.go",
-        "second_issue_test.go",
         "stand_in_test.go",
         "units16_cases_test.go",
         "work_event_payloads_test.go",
@@ -60,13 +58,13 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_test.tsv",
     data = [
         "testdata/cases/ask-answer-lines.json",
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/node-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
-        "//packages/envoy/internal/dispatch/asof:testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ] + glob(["testdata/event_payloads/*.json"]),  # keep
     embed = [":model"],
@@ -107,6 +105,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_check_states_test.tsv",
     data = ["//packages/contracts:check_state_contract"],
 )
 

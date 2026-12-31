@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Sight: core.SightUntilPrivateForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The number of open asks waiting on the caller (the person scope), by the rule the web app " +
 			"applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue " +

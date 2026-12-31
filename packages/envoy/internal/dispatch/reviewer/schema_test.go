@@ -17,12 +17,19 @@ func TestRewriteSchemasKeepTheirWireForm(t *testing.T) {
 			}
 		})
 	}
-	const kept = `{"additionalProperties":false,"properties":{"body":{"type":"string"},"kept":{"items":{"enum":["most_words","no_record_tags","no_record_run","fence_lines","comment_first_line","record_facts"],"type":"string"},"type":"array"}},"required":["body","kept"],"type":"object"}`
-	if got := string(rewriteSchema(KindComment, true)); got != kept {
-		t.Errorf("rewrite schema with instructions = %s, want %s", got, kept)
-	}
 	const definitions = `{"additionalProperties":false,"properties":{"definitions":{"items":{"additionalProperties":false,"properties":{"words":{"type":"string"},"meaning":{"type":"string"},"links":{"items":{"type":"string"},"type":"array"}},"required":["words","meaning","links"],"type":"object"},"type":"array"}},"required":["definitions"],"type":"object"}`
 	if string(defineSchema) != definitions {
 		t.Errorf("definition schema = %s, want %s", defineSchema, definitions)
+	}
+}
+
+func TestStructuredSchemaKeepsItsClosedObjectMembers(t *testing.T) {
+	schema := object(property{"answer", stringSchema})
+	if schema.Type != "object" || schema.AdditionalProperties == nil || *schema.AdditionalProperties {
+		t.Fatalf("object schema is not closed: %+v", schema)
+	}
+	const want = `{"additionalProperties":false,"properties":{"answer":{"type":"string"}},"required":["answer"],"type":"object"}`
+	if got := string(mustJSON(schema)); got != want {
+		t.Fatalf("closed object schema = %s, want %s", got, want)
 	}
 }

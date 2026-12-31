@@ -62,9 +62,6 @@ The side that defines a shape holds its source; the other side is generated from
   At sequence zero, the consumption receipt can carry the exact observed wait from the current generation.
   The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
 
-- An issue's statuses and an ask's urgencies are written twice by hand: `ISSUE_STATUSES` and `ASK_URGENCIES` in `src/dispatch-tools-constants.ts`, and `model.IssueStatuses` and `pmdoc.AskUrgencyChoices` in the Dispatch server.
-  `scripts/gen-go-value-lists.ts` names the pairs, so the generated Go tools take Go's list in place of a third copy, and `src/dispatch-tools.test.ts` holds each pair to the same values in the same order.
-
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
 - The command with which a Legion pane starts Claude Code is written in Go (`Argv` in `packages/daemon/internal/claudelaunch`).

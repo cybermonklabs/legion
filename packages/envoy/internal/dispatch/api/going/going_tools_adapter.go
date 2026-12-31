@@ -60,7 +60,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
 	}
 	args, err := goingtools.DecodeArguments(raw)
-	if err != nil || json.Unmarshal(raw, new(any)) != nil {
+	if err != nil || !goingtools.NumbersFitFloat64(raw) {
 		return refuse("arguments must be an object")
 	}
 	if reason := core.CheckGoingArguments(tool.Spec.Arguments, args); reason != "" {

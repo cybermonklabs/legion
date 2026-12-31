@@ -76,7 +76,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if changed {
-		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: proof.Task}))
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event("", writer.Actor, nil), writer.Actor, report.TaskChanged{Task: proof.Task}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

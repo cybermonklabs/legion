@@ -223,11 +223,6 @@ func SeesEveryRow(viewer model.Viewer) bool {
 	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
-// EveryRowSeen is SeesEveryRow of the viewer that viewerParam binds.
-func EveryRowSeen(viewerParam string) string {
-	return `(` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "open") + ` and not ` + ViewerFlag(viewerParam, "private") + `)`
-}
-
 // ProjectClause passes a row of the project projectExpr names when the viewer sees that project.
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,

@@ -88,7 +88,6 @@ go_test(
         "session_use_test.go",
         "sight_fixture_test.go",
         "sight_named_rows_test.go",
-        "sight_own_rows_test.go",
         "sight_seeds_test.go",
         "sight_snippet_source_test.go",
         "sight_test.go",

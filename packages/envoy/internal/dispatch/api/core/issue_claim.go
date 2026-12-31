@@ -214,7 +214,7 @@ func ClaimEvent(
 	kind model.EventPayload[model.IssueClaimEventPayload], key string, actor model.Actor, after model.Issue,
 	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
-	return kind.New(IssueOwner(key).Event(actor), actor, model.IssueClaimEventPayload{
+	return kind.New(IssueOwner(key).Event("", actor, nil), actor, model.IssueClaimEventPayload{
 		Key:          key,
 		Status:       after.Status,
 		Repo:         after.Repo,

@@ -347,11 +347,12 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	case !viewer.Open && slices.Contains(personalEventTypes, event.Type):
 		return seenIf(markOf(viewer.Person, event))
 	}
-	if contracts.DispatchSecondIssueField(event.Type) == "" {
+	field := contracts.DispatchSecondIssueField(event.Type)
+	if field == "" {
 		return eventSeen
 	}
-	decoded, _ := decodedEvent(event)
-	key, _ := model.SecondIssue(decoded)
+	payload, _ := storedPayload[map[string]any](event)
+	key, _ := payload[field].(string)
 	second, named := contracts.IssueProject(key)
 	if !named {
 		return eventAsked
@@ -367,41 +368,19 @@ func seenIf(sees bool) eventSight {
 }
 
 func markOf(person string, event model.Event) bool {
-	var login string
-	decoded, _ := decodedEvent(event)
-	switch mark := model.DecodedEventPayload(decoded).(type) {
-	case model.UserStateEventPayload:
-		login = mark.Login
-	case model.UserThreadStateEventPayload:
-		login = mark.Login
-	case model.UserAgentStateEventPayload:
-		login = mark.Login
-	case model.UndecodedEventPayload:
-		login = model.StoredPayloadString(mark, "login")
-	}
-	return person != "" && model.CanonicalLogin(login) == person
+	mark, read := storedPayload[struct {
+		Login string `json:"login"`
+	}](event)
+	return read && person != "" && model.CanonicalLogin(mark.Login) == person
 }
 
-func storedPayload[T any](declared model.EventPayload[T], event model.Event) (T, error) {
-	decoded, err := decodedEvent(event)
-	if err != nil {
-		var none T
-		return none, err
+func storedPayload[T any](event model.Event) (T, bool) {
+	var none, payload T
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok || json.Unmarshal(stored, &payload) != nil {
+		return none, false
 	}
-	return declared.Payload(decoded)
-}
-
-func decodedEvent(event model.Event) (model.Event, error) {
-	stored, raw := event.Payload.(json.RawMessage)
-	if !raw {
-		return event, nil
-	}
-	payload, err := model.DecodeEventPayload(event.Type, stored)
-	if err != nil {
-		payload = model.UndecodedEventPayload(stored)
-	}
-	event.Payload = payload
-	return event, err
+	return payload, true
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {

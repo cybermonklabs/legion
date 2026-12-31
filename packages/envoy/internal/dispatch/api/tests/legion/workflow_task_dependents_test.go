@@ -37,33 +37,23 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	apitest.SeedExec(t, database, "the upstream issues in todo", `update issues set status = 'todo' where key = any($1)`, owner)
 	apitest.PatchRankOrderIssue(t, handler, middle, map[string]any{"needs_add": []string{owner[1]}})
 	apitest.PatchRankOrderIssue(t, handler, lender, map[string]any{"needs_add": []string{middle}})
-	contract, rankOrder := testserver.NewTourContract(t), tour.RequireMounted(t, http.MethodGet, "/projects/{key}/rank-order")
-	order := func() issues.ProjectRankOrderAnswerForTest {
-		t.Helper()
-		response := apitest.WantStatus(t, "the upstream order",
-			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice"), http.StatusOK)
-		contract.Hold(t, rankOrder, response)
-		return apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, response)
-	}
-	requireOrder := func(count int, what string, expected ...string) {
-		t.Helper()
-		testserver.RequirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
-		if read := order(); read.Project != "CORE" || !slices.Equal(read.Keys, expected) {
-			t.Errorf("after %s, the upstream order reads %+v, want CORE's keys %v", what, read, expected)
-		}
-	}
-	requireOrder(1, "the transitive dependency", owner[1], owner[0])
+	testserver.RequirePublishedOrder(t, handler, database, "the transitive dependency", "CORE", 1, owner[1], owner[0])
 	apitest.EnablePlannedBlockerDelivery(t, database)
 	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: middle}, Daemon: testserver.OutageByItsDaemon(t, tour, "MID", nil).As}
 	rig.ServeTaskPullIdentity(apitest.CloseRepo, 71)
 	testserver.SetDefaultRepository(t, handler, "MID", apitest.CloseRepo)
 	one := map[string]any{"id": "one", "role": "implementer", "merges": true}
 	rig.SetPlan(t, one)
-	before := order().Revision
+	revision := func() int64 {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+		return apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, apitest.WantStatus(t, "the upstream order", response, http.StatusOK)).Revision
+	}
+	before := revision()
 	apitest.SeedExec(t, database, "bind the selected first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
 		select $1, 71, issue_key, task_key from workflow_task_slots
 		where issue_key = $2 and task_key = 'default/one' and merges and not cancelled`, apitest.CloseRepo, middle)
-	if after := order().Revision; after <= before {
+	if after := revision(); after <= before {
 		t.Fatalf("the binding changed the upstream revision from %d to %d, want it advanced", before, after)
 	}
 	now := time.Now().UTC()
@@ -98,7 +88,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 			}
 			return seen >= count, seen >= count
 		})
-		requireOrder(count, what, expected...)
+		testserver.RequirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
 	}
 	wait(2, "the protected merge", owner[0], owner[1])
 	two := map[string]any{"id": "two", "role": "implementer", "merges": true}

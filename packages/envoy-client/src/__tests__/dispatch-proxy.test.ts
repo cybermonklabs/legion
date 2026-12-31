@@ -2300,7 +2300,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2370,16 +2370,16 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
-  acceptCommentDelivery: "api",
+  acceptCommentDelivery: null,
   nameArtifactVersion: "api",
-  reportWorkflowRun: "api",
-  writePersonWait: "api",
+  reportWorkflowRun: null,
+  writePersonWait: null,
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2406,7 +2406,12 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
+      commands:
+        call === "applyConversationNodes"
+          ? ["requirement", "check"]
+          : command === null
+            ? []
+            : [command ?? ""],
       methodNamed: true,
     });
   }

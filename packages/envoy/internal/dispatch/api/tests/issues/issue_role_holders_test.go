@@ -95,8 +95,14 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 }
 
 type roleHolderEvent struct {
-	core.ScopedEvent
-	Payload model.IssueRoleHoldersChangedEventPayload
+	Seq   int `json:"seq"`
+	Actor struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"actor"`
+	Notify    bool                                      `json:"notify"`
+	CreatedAt time.Time                                 `json:"created_at"`
+	Payload   model.IssueRoleHoldersChangedEventPayload `json:"payload"`
 }
 
 func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []roleHolderEvent {
@@ -106,17 +112,19 @@ func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []rol
 		t.Fatalf("read the events of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
 	}
 	var changes []roleHolderEvent
-	for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, response) {
-		if event.Type != "issue.role_holders_changed" {
+	for _, raw := range apitest.DecodeBody[[]json.RawMessage](t, response) {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			t.Fatalf("decode an event of %s: %v", issueKey, err)
+		}
+		if head.Type != "issue.role_holders_changed" {
 			continue
 		}
-		served, err := json.Marshal(event.Payload)
-		if err != nil {
-			t.Fatalf("encode the served %s payload of %s: %v", event.Type, issueKey, err)
-		}
-		change := roleHolderEvent{ScopedEvent: event}
-		if err := json.Unmarshal(served, &change.Payload); err != nil {
-			t.Fatalf("decode a role-holder event of %s: %v (%s)", issueKey, err, served)
+		var change roleHolderEvent
+		if err := json.Unmarshal(raw, &change); err != nil {
+			t.Fatalf("decode a role-holder event of %s: %v (%s)", issueKey, err, raw)
 		}
 		changes = append(changes, change)
 	}

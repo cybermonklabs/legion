@@ -79,7 +79,6 @@ func TestRouteDeclarationsMarksTheRoutesThatTakeNoRequestKeyAndTheCallerIntrospe
 		"POST /api/v2/projects/{key}/delivery-rank": {noRequestKey: true},
 		"POST /api/v2/me/capability-checks":         {noRequestKey: true, callerIntrospection: true},
 		"GET /api/v2/openapi":                       {callerIntrospection: true},
-		"GET /api/v2/me/invocations/{id}":           {callerIntrospection: true},
 		"POST /api/v2/issues":                       {},
 	} {
 		have, listed := got[name]

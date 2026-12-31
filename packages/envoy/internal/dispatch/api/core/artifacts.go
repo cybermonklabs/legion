@@ -781,7 +781,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	written := OwnerForArtifact(artifact).Event(actor)
+	written := OwnerForArtifact(artifact).Event("", actor, nil)
 	if created {
 		artifact.Versions = []model.Version{version}
 		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
@@ -1514,7 +1514,7 @@ func (s *Server) CommitArtifactVersionEvent(
 	diff *string,
 ) (*model.Event, error) {
 	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
-		eventOwner.Event(actor), actor,
+		eventOwner.Event("", actor, nil), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -21,23 +20,24 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		return err
 	}
 	var keys []string
-	name := func(key string) {
-		if text.IsIssueKey(key) {
+	name := func(value any) {
+		if key, ok := value.(string); ok && text.IsIssueKey(key) {
 			keys = append(keys, key)
 		}
 	}
 	for _, row := range plan.Rows {
 		name(row.Issue)
 		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
-			var fields goingtools.Arguments
+			var fields map[string]any
 			if json.Unmarshal(written, &fields) != nil {
 				continue
 			}
 			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
-				name(goingtools.ArgumentText(fields[field]))
-				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
-				for _, one := range several {
-					name(goingtools.ArgumentText(one))
+				name(fields[field])
+				if several, ok := fields[field].([]any); ok {
+					for _, one := range several {
+						name(one)
+					}
 				}
 			}
 		}

@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -56,11 +57,14 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 	}
 	checkRead("approved", 1, h1)
 	found := false
-	for _, event := range readIssueEvents(t, handler, issue.Key) {
+	for _, event := range apitest.IssueEvents(t, handler, issue.Key) {
 		if event.Type != "artifact.approved" {
 			continue
 		}
-		payload := servedPayload[model.ArtifactReviewEventPayload](t, event)
+		var payload model.ArtifactReviewEventPayload
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
 		if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != h1 || source == nil || *source != "insert" {
 			t.Fatalf("event = %#v", payload)
 		}
@@ -79,11 +83,14 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 	if requested.ContentSHA256 == nil || *requested.ContentSHA256 != h2 {
 		t.Fatalf("changes request = %#v", requested)
 	}
-	for _, event := range readIssueEvents(t, handler, issue.Key) {
+	for _, event := range apitest.IssueEvents(t, handler, issue.Key) {
 		if event.Type != "artifact.changes_requested" {
 			continue
 		}
-		payload := servedPayload[model.ArtifactReviewEventPayload](t, event)
+		var payload model.ArtifactReviewEventPayload
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
 		if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != h2 || source == nil || *source != "insert" {
 			t.Fatalf("changes event = %#v", payload)
 		}

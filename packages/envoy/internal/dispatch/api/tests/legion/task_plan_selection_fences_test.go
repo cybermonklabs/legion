@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -118,6 +119,7 @@ func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
 }
 
 func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	for _, group := range []string{"default", "owner-alone"} {
 		t.Run(group, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)

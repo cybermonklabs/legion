@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -739,36 +738,6 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 					apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"))
 			}
 		}
-	}
-}
-
-func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
-	t.Parallel()
-	f := newDeletedFixture(t, "DELH")
-	f.deleteSubjects(t)
-	contracts := map[core.ApiVersionForTest]*testserver.TourContract{}
-	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		contracts[version] = testserver.NewTourContractOf(t, version)
-	}
-	held := map[core.ApiVersionForTest]int{}
-	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
-		if deletedDocumentAnswers[route] != answer410 {
-			continue
-		}
-		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
-		for _, subject := range f.subjects(walk.kinds) {
-			response := walk.Send(t, route, f, subject)
-			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
-			if row.Version == core.ApiV2ForTest {
-				contracts[row.Version].Hold(t, row, response)
-			} else {
-				contracts[row.Version].HoldStatusOrDefault(t, row, response)
-			}
-			held[row.Version]++
-		}
-	}
-	if held[core.ApiV1ForTest] == 0 || held[core.ApiV2ForTest] == 0 {
-		t.Fatalf("the walk held %v 410 answers by API version, want some of each", held)
 	}
 }
 

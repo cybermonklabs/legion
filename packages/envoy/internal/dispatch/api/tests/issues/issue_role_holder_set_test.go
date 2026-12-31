@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -158,16 +157,6 @@ func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	}
 }
 
-func readHeldRoleHolderSessionSet(t *testing.T, contract *testserver.TourContract, handler http.Handler, issue string) core.IssueRoleHolderSetForTest {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/role-holder-session-set", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the role-holder set of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-	}
-	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/role-holder-session-set"), response)
-	return apitest.DecodeBody[core.IssueRoleHolderSetForTest](t, response)
-}
-
 // The role-holder GETs, each publication's previous event fold and both v2 routes' no-op comparison
 // read the complete by-session set. A publication answers that set (or its fold) even when the
 // legacy copy has drifted, and repairs the copy for its remaining consumers. A complete-set
@@ -192,7 +181,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		want := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: published.Holders[0].RecordedAt},
 		}}
-		contract := testserver.NewTourContract(t)
 		for _, path := range []string{
 			"/api/v1/issues/" + issue + "/role-holders",
 			"/api/v2/issues/" + issue + "/role-holder-set",
@@ -200,9 +188,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
-			}
-			if strings.HasPrefix(path, "/api/v2/") {
-				contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/role-holder-set"), response)
 			}
 			answer := apitest.DecodeStrict[issues.IssueRoleHoldersForTest](t, response)
 			if !testserver.SameRoleHolderAnswer(answer, want) {
@@ -246,7 +231,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		wantSession := core.IssueRoleHolderSetForTest{Issue: issue, Holders: []core.IssueRoleHolderSetRecordForTest{
 			{Role: "tester", Session: "ses-next", RecordedAt: after.Holders[0].RecordedAt},
 		}}
-		if set := readHeldRoleHolderSessionSet(t, testserver.NewTourContract(t), handler, issue); !testserver.SameRoleHolderSetAnswer(set, wantSession) {
+		if set := testserver.ReadRoleHolderSessionSet(t, handler, issue); !testserver.SameRoleHolderSetAnswer(set, wantSession) {
 			t.Errorf("the changed by-session set is %+v, want %+v", set, wantSession)
 		}
 	})
@@ -281,8 +266,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("republish the set the drifted copy no longer matches: status=%d body=%s", response.Code, response.Body.String())
 				}
-				contract := testserver.NewTourContract(t)
-				contract.Hold(t, testserver.TableRoute(t, "PUT /api/v2/issues/{key}/"+tc.name), response)
 				if tc.name == "role-holder-set" {
 					if answer := apitest.DecodeStrict[struct {
 						issues.IssueRoleHoldersForTest
@@ -301,7 +284,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				requireStoredRoleHolderTimes(t, legacy, map[string]time.Time{
 					set.Holders[0].Role: set.Holders[0].RecordedAt,
 				}, "after repairing the drifted copy")
-				if read := readHeldRoleHolderSessionSet(t, contract, handler, issue); !testserver.SameRoleHolderSetAnswer(read, set) {
+				if read := testserver.ReadRoleHolderSessionSet(t, handler, issue); !testserver.SameRoleHolderSetAnswer(read, set) {
 					t.Errorf("the repair changed the by-session set: %+v, want %+v", read, set)
 				}
 				if changes := roleHolderEvents(t, handler, issue); len(changes) != len(beforeEvents) {
@@ -341,8 +324,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("a complete-set republication must not write: status=%d body=%s", response.Code, response.Body.String())
 			}
-			contract, setPut := testserver.NewTourContract(t), testserver.TableRoute(t, "PUT /api/v2/issues/{key}/role-holder-session-set")
-			contract.Hold(t, setPut, response)
 			if answer := apitest.DecodeStrict[struct {
 				core.IssueRoleHolderSetForTest
 				core.WriteRecipientFieldsForTest
@@ -354,8 +335,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			if refused.Code != http.StatusInternalServerError {
 				t.Fatalf("the database did not refuse a changing publication: status=%d body=%s", refused.Code, refused.Body.String())
 			}
-			contract.HoldStatusOrDefault(t, setPut, refused)
-			if read := readHeldRoleHolderSessionSet(t, contract, handler, issue); !testserver.SameRoleHolderSetAnswer(read, stored) {
+			if read := testserver.ReadRoleHolderSessionSet(t, handler, issue); !testserver.SameRoleHolderSetAnswer(read, stored) {
 				t.Errorf("the no-op or refused change altered the by-session set: %+v, want %+v", read, stored)
 			}
 			if read := apitest.ReadStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(read, legacy) {

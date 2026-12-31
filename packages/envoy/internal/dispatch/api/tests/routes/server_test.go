@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -791,7 +790,9 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	if issueResponse.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
-	issue := apitest.DecodeBody[model.Issue](t, issueResponse)
+	issue := apitest.DecodeBody[struct {
+		Key string `json:"key"`
+	}](t, issueResponse)
 
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -802,8 +803,12 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	broker := events.NewBroker()
 	eventIDs := make(map[int]int64, 249)
 	for wantSeq := 2; wantSeq <= 250; wantSeq++ {
-		event, err := broker.Append(ctx, tx, model.PlanRecorded.New(
-			model.Event{IssueKey: new(issue.Key)}, model.Actor{Kind: "session", ID: "seed-session-0123456789"}, model.PlanRecordedEventPayload{}))
+		event, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: new(issue.Key),
+			Type:     "test.seeded",
+			Actor:    model.Actor{Kind: "session", ID: "seed-session-0123456789"},
+			Payload:  map[string]any{"seq": wantSeq},
+		})
 		if err != nil {
 			t.Fatalf("append event %d: %v", wantSeq, err)
 		}
@@ -816,11 +821,15 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 		t.Fatalf("commit event seed transaction: %v", err)
 	}
 
+	type listedEvent struct {
+		ID  int64 `json:"id"`
+		Seq int   `json:"seq"`
+	}
 	newest := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?order=desc", nil, "alice")
 	if newest.Code != http.StatusOK {
 		t.Fatalf("list newest events: status=%d body=%s", newest.Code, newest.Body.String())
 	}
-	newestLog := apitest.DecodeBody[[]core.ScopedEvent](t, newest)
+	newestLog := apitest.DecodeBody[[]listedEvent](t, newest)
 	if len(newestLog) != 200 {
 		t.Fatalf("newest events: got %d, want 200", len(newestLog))
 	}
@@ -834,7 +843,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	if before.Code != http.StatusOK {
 		t.Fatalf("list events before cursor: status=%d body=%s", before.Code, before.Body.String())
 	}
-	beforeLog := apitest.DecodeBody[[]core.ScopedEvent](t, before)
+	beforeLog := apitest.DecodeBody[[]listedEvent](t, before)
 	if len(beforeLog) != 50 {
 		t.Fatalf("events before cursor: got %d, want 50", len(beforeLog))
 	}
@@ -850,7 +859,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	if ids.Code != http.StatusOK {
 		t.Fatalf("list event IDs: status=%d body=%s", ids.Code, ids.Body.String())
 	}
-	idLog := apitest.DecodeBody[[]core.ScopedEvent](t, ids)
+	idLog := apitest.DecodeBody[[]listedEvent](t, ids)
 	for index, want := range []int{2, 100, 250} {
 		if len(idLog) != 3 || idLog[index].Seq != want {
 			t.Fatalf("events by ID: got %#v, want sequences [2 100 250]", idLog)
@@ -867,7 +876,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 		"/api/v1/issues/" + issue.Key + "/events?before=%20",
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "INVALID_QUERY" {
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_QUERY"`) {
 			t.Fatalf("reject invalid event query %q: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 	}

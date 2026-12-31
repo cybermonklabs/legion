@@ -6,15 +6,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
@@ -31,24 +27,15 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 				}
 				return response
 			}
-			read := func(artifactID string) core.ArtifactTextForTest {
-				t.Helper()
-				text := apitest.DecodeBody[core.ArtifactTextForTest](t, apitest.WantStatus(t, "read the document's text",
-					apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice"), http.StatusOK))
-				if text.Token == "" {
-					t.Fatalf("the text of %s reads no token: %+v", artifactID, text)
-				}
-				return text
-			}
 			refused := func(name, artifactID string, body map[string]any, status int, code string) string {
 				t.Helper()
-				before := read(artifactID).Markdown
+				before := apitest.ReadDocumentPrecondition(t, handler, artifactID).Markdown
 				response := edit(artifactID, body)
 				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 				if response.Code != status || refusal.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), status, code)
 				}
-				if after := read(artifactID).Markdown; after != before {
+				if after := apitest.ReadDocumentPrecondition(t, handler, artifactID).Markdown; after != before {
 					t.Fatalf("%s: document after the refusal = %q, want %q unchanged", name, after, before)
 				}
 				return refusal.Error
@@ -86,21 +73,18 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 
 			list := apitest.CreateInteractionIssue(t, handler, "LIST", "Marker delete guard", "- Parent\n  - Child\n- Other\n")
 			artifact := list.PrimaryArtifactID
-			before := read(artifact)
+			before := apitest.ReadDocumentPrecondition(t, handler, artifact)
 			parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
 			nested := listedBlock(t, handler, artifact, "bullet_list", "- Child")
 			response := edit(artifact, map[string]any{
 				"ops":          []map[string]string{{"op": "delete", "find": "- Parent"}},
 				"precondition": map[string]any{"blocks": []map[string]string{{"id": parent.ID, "token": parent.Token}}},
 			})
-			conflict := apitest.DecodeBody[core.EditPreconditionError](t, response)
-			if response.Code != http.StatusConflict || conflict.Code != "PRECONDITION_FAILED" || conflict.Current.Document != before.Token || len(conflict.Mismatches) != 0 ||
-				!slices.Equal(conflict.UnguardedBlocks, []model.EditBlockPrecondition{{ID: nested.ID, Token: nested.Token}}) ||
-				!strings.Contains(conflict.Error, strconv.Quote(nested.ID)) {
+			if !refusedUnguarded(t, response, before.Token, nested) {
 				t.Fatalf("a marker delete guarded on the item's paragraph alone: status=%d body=%s, want 409 PRECONDITION_FAILED naming the nested list %s at its token %s",
 					response.Code, response.Body.String(), nested.ID, nested.Token)
 			}
-			if after := read(artifact).Markdown; after != before.Markdown {
+			if after := apitest.ReadDocumentPrecondition(t, handler, artifact).Markdown; after != before.Markdown {
 				t.Fatalf("document after the refused delete = %q, want %q unchanged", after, before.Markdown)
 			}
 		})

@@ -36,7 +36,7 @@ export function proxyHelp(): string {
     "To retry before 24 hours have passed since the first request, use the same request, login and Idempotency-Key.",
     "At 24 hours or later, check for the comment before posting again.",
     "For other writes, use the dispatch command named in the refusal.",
-    "For a write under /api/v1 or /api/v2 with no named command, use dispatch api --method.",
+    "For a write under /api/v1 with no named command, use dispatch api --method.",
     "",
     "Use a new socket path, such as one in a directory from mktemp -d.",
     "The proxy refuses any existing path, including a socket left by a killed proxy.",

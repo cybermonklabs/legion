@@ -62,23 +62,24 @@ func MissingRowAtCall(err error, atCall *RuleAtCall) (*RuleAtCall, error) {
 	return nil, err
 }
 
-// RefusedQueryer answers every read with Err. The rule of who may name a session reads through Authority, where
-// it is set.
-type RefusedQueryer struct {
-	Err       error   `json:"-" dispatch:"private"`
+type UnreadTargetQueryer struct {
 	Authority Queryer `json:"-" dispatch:"private"`
 }
 
-func (q RefusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
-	return RefusedRow{Err: q.Err}
+func (q UnreadTargetQueryer) sessionAuthorityQueryer() Queryer {
+	return q.Authority
 }
 
-func (q RefusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, q.Err
+func (UnreadTargetQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return RefusedRow{Err: ErrStepTargetUnreadable}
 }
 
-func (q RefusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	return RefusedBatch{Err: q.Err}
+func (UnreadTargetQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, ErrStepTargetUnreadable
+}
+
+func (UnreadTargetQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return RefusedBatch{Err: ErrStepTargetUnreadable}
 }
 
 type RefusedBatch struct {

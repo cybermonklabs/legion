@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // TestAnIssueFeedExcludesAStopNotice: issue.stopped is a type Dispatch writes, so contracts lists
@@ -30,7 +29,7 @@ func TestAnIssueFeedExcludesAStopNotice(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 		}
-		return apitest.PagedEventsOf(apitest.DecodeBody[[]core.ScopedEvent](t, response))
+		return apitest.DecodeBody[[]apitest.PagedEvent](t, response)
 	}
 	whole := read(feed)
 	notices := slices.DeleteFunc(slices.Clone(whole), func(event apitest.PagedEvent) bool {

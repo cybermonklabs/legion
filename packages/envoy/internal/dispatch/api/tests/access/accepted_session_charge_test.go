@@ -209,8 +209,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		}
 		judged := httptest.NewRecorder()
 		handler.ServeHTTP(judged, check())
-		testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath), judged)
-		if answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, judged); answer.Decision != "allowed" {
+		if answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, judged); answer.Decision != "allowed" {
 			t.Fatalf("the check answered %d %s, want the close allowed", judged.Code, judged.Body)
 		}
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)

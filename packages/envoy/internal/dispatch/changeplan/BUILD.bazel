@@ -15,7 +15,6 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingplan",
-        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
     ],

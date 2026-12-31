@@ -667,7 +667,12 @@ func beginOverlapWrite(t *testing.T, database *store.Store) overlapWrite {
 }
 
 func overlapEvent(key string) model.Event {
-	return model.PlanRecorded.New(model.Event{IssueKey: new(key)}, model.Actor{Kind: "user", ID: "alice"}, model.PlanRecordedEventPayload{})
+	return model.Event{
+		IssueKey: new(key),
+		Type:     "test.overlap",
+		Actor:    model.Actor{Kind: "user", ID: "alice"},
+		Payload:  map[string]any{},
+	}
 }
 
 func (w overlapWrite) append(t *testing.T, broker *events.Broker, key string) model.Event {

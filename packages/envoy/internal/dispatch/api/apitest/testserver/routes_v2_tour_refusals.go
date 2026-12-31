@@ -54,19 +54,19 @@ func (contract *TourContract) HoldRefusal(t *testing.T, route core.ApiRouteForTe
 
 func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
-	refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
-	if refusal.Code != want.Name() || response.Code != want.Status() {
+	code, words := RefusalOf(t, response)
+	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
 	}
 	if want == apicode.ActorSessionMismatch &&
-		(!strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, apitest.BrokerTestSession)) {
-		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", refusal.Error, apitest.BrokerTestSession)
+		(!strings.Contains(words, "/api/v1/whoami") || strings.Contains(words, apitest.BrokerTestSession)) {
+		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", words, apitest.BrokerTestSession)
 	}
 	status := strconv.Itoa(response.Code)
 	listed, _ := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, strings.ToLower(route.Method))["x-refusal-codes"].(map[string]any)
-	if at, held := listed[refusal.Code]; !held || fmt.Sprint(at) != status {
+	if at, held := listed[code]; !held || fmt.Sprint(at) != status {
 		t.Errorf("%s %s answered %s %s, and its x-refusal-codes lists it at %v (absent: %v)",
-			route.Method, route.Pattern, status, refusal.Code, at, !held)
+			route.Method, route.Pattern, status, code, at, !held)
 	}
 	contract.HoldStatusOrDefault(t, route, response)
 }

@@ -670,7 +670,7 @@ func TestAKeptAnswerIsReadWithoutACopyOfItsNestedValues(t *testing.T) {
 		comment = "0b9e1c2e-6f4a-4d6e-9a51-1c3f6a7b8c01"
 		levels  = 90
 	)
-	answer := []byte(strings.Repeat(`{"content":[`, levels) + `{"id":"` + comment + `","text":"` + strings.Repeat("a", core.KeyedAnswerKeptForTest-(4<<10)) + `"}` + strings.Repeat(`]}`, levels))
+	answer := []byte(strings.Repeat(`{"content":[`, levels) + `{"id":"` + comment + `","text":"` + strings.Repeat("a", 4<<20) + `"}` + strings.Repeat(`]}`, levels))
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)

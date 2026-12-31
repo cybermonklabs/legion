@@ -72,13 +72,6 @@ function stubDispatch(
           return Response.json({ routes: ["GET /api/v1/whoami"] });
         case "/api/v1/whoami":
           return Response.json(WHOAMI);
-        case "/api/v2/me":
-          return Response.json(WHOAMI);
-        case "/api/v2/no-such-issue":
-          return Response.json(
-            { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
-            { status: 404, headers: { "Content-Type": "application/problem+json" } }
-          );
         case "/api/v1/signed-out":
           return Response.json(NO_IDENTITY, { status: 401 });
         case "/api/v1/no-such-route":
@@ -622,30 +615,6 @@ describe("a request", () => {
     expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v1"]);
   });
 
-  test("a route of /api/v2 is sent, its answer printed, and its problem document's code and words told", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const env = jobEnvironment(broker.url, server.url, tempDir());
-
-    const read = await dispatch(["api", "--path", "/api/v2/me"], env);
-    expect(read.code, read.stdout).toBe(0);
-    expect(JSON.parse(read.stdout)).toEqual(WHOAMI);
-
-    const refused = await dispatch(["api", "--path", "/api/v2/no-such-issue"], env);
-    expect(refused.code).toBe(1);
-    expect(refused.stdout).toContain("issue not found");
-    expect(refused.stdout).toContain("ISSUE_NOT_FOUND");
-
-    const write = ["api", "--method", "PATCH", "--path", "/api/v2/me", "--body-file", "-"];
-    const written = await dispatch(write, env, COMMENT);
-    expect(written.code, written.stdout).toBe(0);
-    expect(server.sent.map(({ method, url, body }) => [method, url.pathname, body])).toEqual([
-      ["GET", "/api/v2/me", ""],
-      ["GET", "/api/v2/no-such-issue", ""],
-      ["PATCH", "/api/v2/me", COMMENT],
-    ]);
-  });
-
   test("a redirect is not followed", async () => {
     const broker = stubBroker(300);
     const elsewhere = stubDispatch();
@@ -910,12 +879,11 @@ describe("the calls it refuses", () => {
   test.each([
     ["an absolute URL", ["--path", "https://other.example/api/v1/whoami"]],
     ["a URL with no scheme", ["--path", "//other.example/api/v1/whoami"]],
-    ["a path outside /api/v1 and /api/v2", ["--path", "/healthz"]],
+    ["a path outside /api/v1", ["--path", "/healthz"]],
     ["a dot segment", ["--path", "/api/v1/../healthz"]],
     ["an encoded dot segment", ["--path", "/api/v1/%2e%2e/healthz"]],
     ["a path that only begins as /api/v1 does", ["--path", "/api/v1x"]],
-    ["another version's path", ["--path", "/api/v3/me"]],
-    ["a session-move request that only a pod sends", ["--path", "/api/v2/%73ession-moves/consume"]],
+    ["another version's path", ["--path", "/api/v2/whoami"]],
     ["a path in backslashes", ["--path", "\\\\other.example/api/v1/whoami"]],
     ["no path", ["--method", "POST"]],
     ["an unknown method", ["--method", "FETCH", "--path", "/api/v1/whoami"]],
@@ -1291,7 +1259,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route/);
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");
