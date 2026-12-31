@@ -7,8 +7,12 @@ import (
 
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
+	return seedLabelProject(t, openMigratedTestStore(t, latestVersion))
+}
+
+func seedLabelProject(t *testing.T, database *Store) *Store {
+	t.Helper()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
 	for _, statement := range []struct {
 		why string
 		sql string
