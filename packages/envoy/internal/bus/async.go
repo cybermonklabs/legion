@@ -635,9 +635,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		}
 		flushed := make(chan error, 1)
 		go func() {
-			if tick := w.client.beforeRequestFlush; tick != nil {
-				tick()
-			}
+			w.client.beforeRequestFlushForTest()
 			ctx := context.Background()
 			if w.client.windowClock != nil {
 				var cancel context.CancelFunc
@@ -682,18 +680,15 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			(*begins)(replies)
 		}
 		var expired <-chan time.Time
-		var flushSettled func()
-		if expiry := w.client.requestExpiry; expiry != nil {
-			expired, flushSettled = expiry(deadline)
-		}
 		var acknowledgementDue <-chan struct{}
 		if ackWait != nil {
 			acknowledgementDue = ackWait.Done()
-		} else if expired == nil {
+		} else {
 			timer := time.NewTimer(time.Until(deadline))
 			defer timer.Stop()
 			expired = timer.C
 		}
+		expired, flushHook := w.client.requestExpiryForTest(deadline, expired)
 		timedOut := func() error {
 			if settled, err := drained(); settled {
 				return err
@@ -715,9 +710,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			return fmt.Errorf("bus: request to %q: %w", subject, ErrNotAcknowledged)
 		}
 		for {
-			if sleeping := w.client.beforeRequestWait; sleeping != nil {
-				sleeping(ended)
-			}
+			w.client.beforeRequestWaitForTest(ended)
 			select {
 			case <-signal:
 				signal = w.client.refusalSignal()
@@ -728,9 +721,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				if settled := settleFlush(err); settled != nil {
 					return settled
 				}
-				if flushSettled != nil {
-					flushSettled()
-				}
+				flushHook.settledForTest()
 			case reply := <-replies:
 				read = w.client.windowTime().Now()
 				if settled, err := requestOutcome(subject, reply); settled {

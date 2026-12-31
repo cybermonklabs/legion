@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -34,7 +35,7 @@ func TestInboxMarksAreTimedBeforeTheirPostCommitObserver(t *testing.T) {
 					switch form {
 					case "dismiss":
 						method, pattern, path = http.MethodPost, "/api/v1/me/inbox/dismiss", "/api/v1/me/inbox/dismiss"
-						body = testserver.DismissBody(t, database, "alice", []string{api.InboxDismissReplyPrefixForTest + thread})
+						body = testserver.DismissBody(t, database, "alice", []string{inbox.InboxDismissReplyPrefixForTest + thread})
 					case "mixed items":
 						body = map[string]any{"items": []map[string]any{item, {"kind": "issue", "id": key, "pinned": true}}}
 						eventTypes = append(eventTypes, "user_state.updated")
@@ -46,7 +47,7 @@ func TestInboxMarksAreTimedBeforeTheirPostCommitObserver(t *testing.T) {
 							"dismissed_through": testserver.DatabaseNow(t, database.Pool).Format(time.RFC3339Nano),
 						}}
 					case "filter restore":
-						testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+thread)
+						testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissReplyPrefixForTest+thread)
 						body = map[string]any{"filter": map[string]any{"project": []string{"MARK"}}, "set": map[string]any{"dismissed": false}}
 					}
 					committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

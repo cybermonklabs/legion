@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -103,7 +104,7 @@ func holdFirstPageForItsViewer(t *testing.T, rig *timedSocketRig, gate *storetes
 	})
 	testserver.SendEventsSubscribe(t, client, "feed", &since)
 	testwait.Receive(t, "the subscription to read its viewer", reading)
-	return heldFirstPage{client: client, before: before, start: api.LiveEventsStartForTest("feed", since, true), release: func(after model.Event) {
+	return heldFirstPage{client: client, before: before, start: apiMoveAccess.LiveEventsStartForTest("feed", since, true), release: func(after model.Event) {
 		t.Helper()
 		horizontest.PollInProcess(t, "the relay to publish the event committed since the page subscribed", rig.Database, func() bool {
 			return testserver.RelayPublished(relay) >= after.ID
@@ -134,7 +135,7 @@ func holdFirstPageForTheNewLog(t *testing.T, rig *timedSocketRig, _ *storetest.S
 		subscribers := testserver.RelaySubscribers(relay)
 		return subscribers, subscribers == 2
 	})
-	return heldFirstPage{client: client, before: before, start: api.LiveEventsStartForTest("feed", unbroken.ID, false), release: func(model.Event) {
+	return heldFirstPage{client: client, before: before, start: apiMoveAccess.LiveEventsStartForTest("feed", unbroken.ID, false), release: func(model.Event) {
 		reads.Release()
 	}}
 }
