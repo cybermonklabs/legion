@@ -53,7 +53,7 @@ var priorityStoredFaultTerms = `live_priorities as (
 		select i.key, i.project_key, i.updated_at
 		from issues i
 		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+			and (i.status || '') in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 			and ` + priorityProjectFilter + `
 			and not exists (
 				select 1
