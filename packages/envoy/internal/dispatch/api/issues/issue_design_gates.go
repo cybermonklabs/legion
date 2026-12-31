@@ -82,15 +82,26 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stored issueDesignGates
-	stored.PublishedAt, stored.Open, err = core.WriteDesignGates(r.Context(), tx, issue, gates, publication)
+	var moved []string
+	stored.PublishedAt, stored.Open, moved, err = core.WriteDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	appended := make([]model.Event, 0, len(moved))
+	for _, change := range core.DesignGateTaskChanges(issue, moved) {
+		event, err := s.AppendEvent(r.Context(), tx, change)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(r.Context(), appended...)
 	stored.Issue, stored.Gates = issue, gates
 	core.WriteJSON(w, http.StatusOK, stored)
 }

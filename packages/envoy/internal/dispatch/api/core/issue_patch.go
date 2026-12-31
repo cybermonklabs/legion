@@ -1176,13 +1176,22 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, ErrStaleCloseChecks
 			}
 		}
+		var gateEvents []*model.Event
 		if call.Gates != nil {
 			publication := DesignGatePublication{By: actor}
 			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
 				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 			}
-			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, publication); err != nil {
+			_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
+			if err != nil {
 				return IssueWriteResult{}, err
+			}
+			for _, change := range DesignGateTaskChanges(key, moved) {
+				event, err := s.QueueEvent(ledger, change)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				gateEvents = append(gateEvents, event)
 			}
 		}
 		if !changed {
@@ -1193,12 +1202,17 @@ func (s *Server) PrepareIssueWrite(
 					return IssueWriteResult{}, err
 				}
 			}
+			current := before
 			if scope.commits() {
 				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 					return IssueWriteResult{}, err
 				}
+				if len(gateEvents) > 0 {
+					current.LastSeq = appendedIssueLastSeq(key, gateEvents)
+					s.Publish(ctx, AppendedEvents(gateEvents...)...)
+				}
 			}
-			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
+			return IssueWriteResult{Issue: current, Advice: advice, PreviousLastSeq: before.LastSeq, Appended: gateEvents, NeedsChange: needsChange}, nil
 		}
 		owners := []model.Event{IssueOwner(key).Event(actor)}
 		ownerKeys := map[string]bool{key: true}
@@ -1254,6 +1268,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		appended = append(appended, gateEvents...)
 		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err

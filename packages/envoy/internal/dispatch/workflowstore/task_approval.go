@@ -11,11 +11,13 @@ func (task PlanTask) RequiresSourceApproval() bool {
 	return task.ProducesWork()
 }
 
-// TaskDesignReadinessChanged advances the current slots that depend on a change to the issue's design gate.
-func TaskDesignReadinessChanged(ctx context.Context, tx pgx.Tx, issue string) error {
+// TaskDesignReadinessChanged advances the current slots that depend on a change to the issue's design gate. It
+// answers the tasks whose start rests on that approval, whose readiness it moved, or none where the issue has no
+// task-form plan.
+func TaskDesignReadinessChanged(ctx context.Context, tx pgx.Tx, issue string) ([]string, error) {
 	selected, err := NewestPlan(ctx, tx, issue)
 	if err != nil || !selected.TaskForm() {
-		return err
+		return nil, err
 	}
 	plan := *selected
 	plan.Tasks = nil
@@ -26,5 +28,8 @@ func TaskDesignReadinessChanged(ctx context.Context, tx pgx.Tx, issue string) er
 			gated = append(gated, task.ID)
 		}
 	}
-	return TaskReadinessChanged(ctx, tx, &plan, gated)
+	if err := TaskReadinessChanged(ctx, tx, &plan, gated); err != nil {
+		return nil, err
+	}
+	return gated, nil
 }
