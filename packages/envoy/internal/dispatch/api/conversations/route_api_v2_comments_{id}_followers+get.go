@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each session that follows it (how explicit), wrote a comment in it (how writer), or wrote its document " +
 			"(how document), and, while the comment's issue has no route and no session claimant, each session " +
 			"that wrote the issue's spec (how spec), less each session whose leave of it stands (DELETE " +
-			"/api/v1/comments/{id}/followers/{session_id}). {id} is any comment of the thread, its first or a reply. " +
+			"/api/v2/comments/{id}/followers/{session_id}). {id} is any comment of the thread, its first or a reply. " +
 			"The thread's writers come first, its first comment's then each reply's in the order they were written, " +
 			"then the document's credits, then the sessions that follow it and are none of these, then the spec's " +
 			"credits. Each session comes once, at the first place that holds it; its how is explicit where it follows " +
@@ -32,9 +32,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listCommentThreadFollowers,
 		Resource: "followers", Kind: core.KindReportForAPI,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentThreadFollowers{}},
-		IDs:   v2CommentIDs(),
+		IDs:   V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, commentMissingRefusal,
+			core.UndeclaredKeyRefusal, CommentMissingRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

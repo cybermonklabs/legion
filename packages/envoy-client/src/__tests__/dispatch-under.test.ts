@@ -75,7 +75,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
       request
     );
   }
-  if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/asks") {
+  if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/asks") {
     return keyed(
       Response.json(
         {
@@ -547,7 +547,7 @@ describe("dispatch ask --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(`Asked ask-a on DSP-1 under ${under} (urgency med)`);
     const [ask] = created();
-    expect(ask?.path).toBe("/api/v1/issues/DSP-1/asks");
+    expect(ask?.path).toBe("/api/v2/issues/DSP-1/asks");
     expect(ask?.body).toMatchObject({ under });
   });
 
@@ -621,7 +621,7 @@ describe("dispatch ask --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith("Asked ask-a on DSP-1 under dispatch://DSP-1 (urgency med)");
-    expect(created().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/asks"]);
+    expect(created().map((request) => request.path)).toEqual(["/api/v2/issues/DSP-1/asks"]);
     expect(created()[0]?.body).toMatchObject({ responds_to: respondsTo });
     expect(created()[0]?.body).not.toHaveProperty("under");
   });

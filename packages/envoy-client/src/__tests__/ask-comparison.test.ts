@@ -15,7 +15,7 @@ const directory = temporaryDirectory("ask-comparison");
 
 const QUESTION = "The branch is rebased and its tests pass. May I push it?";
 const START = `/api/v2/issues/${ISSUE}/ask-comparisons`;
-const CREATE = `/api/v1/issues/${ISSUE}/asks`;
+const CREATE = `/api/v2/issues/${ISSUE}/asks`;
 const DOCUMENT_ID = "00000000-0000-4000-8000-00000000000d";
 const EARLIER_ASK = "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11";
 
@@ -421,7 +421,7 @@ describe("a question that no earlier answer settles", () => {
       `/api/v2/artifacts/${DOCUMENT_ID}/ask-comparisons`,
     ]);
     expect(asked.creates.map(({ path: target }) => target)).toEqual([
-      `/api/v1/artifacts/${DOCUMENT_ID}/asks`,
+      `/api/v2/artifacts/${DOCUMENT_ID}/asks`,
     ]);
   });
 });
