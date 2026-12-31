@@ -148,12 +148,9 @@ func (k *Keeper) Cut(ctx context.Context, store *stores.Store, at State, first, 
 			return State{}, k.failed(r.Session, "the session's record was not changed", err)
 		}
 	}
-	gap := c.gap
-	if next.MailboxID != r.Mailboxes.Name {
-		var err error
-		if next, gap, err = k.present(c, r, next); err != nil {
-			return State{}, err
-		}
+	next, gap, err := k.counting(c, r, next)
+	if err != nil {
+		return State{}, err
 	}
 	if then != nil {
 		if err := then(&next); err != nil {

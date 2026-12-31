@@ -3,9 +3,9 @@
 # must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
 --- a/packages/envoy/internal/catchup/calls/report.go
 +++ b/packages/envoy/internal/catchup/calls/report.go
-@@ -249,8 +249,8 @@
- 		names = own.Record.Unfinished
- 	}
+@@ -271,8 +271,8 @@
+ 		}
+ 	})
  	readable := own.counts && r.at.ListUnread == nil
 -	for len(names) != 0 && len(r.boxes) <= replacedMax {
 -		next := make([]*reportBox, min(len(names), replacedMax+1-len(r.boxes)))

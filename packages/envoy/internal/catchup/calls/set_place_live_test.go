@@ -152,6 +152,12 @@ func TestSetPlaceLeavesWhatItCannotJudge(t *testing.T) {
 			young(session, func(*native.FanoutRow) {})
 			s.hasHandled(session, s.holds("ses_foreign", nil))
 		}, "not_there"},
+		{"the mailboxes have lost their beginning, and with it a young copy that the row names", func(session string) {
+			s.signIn(session, ownTopic)
+			s.holds(session, nil)
+			young(session, func(*native.FanoutRow) {})
+			s.mailboxesBeginAt(s.holds("ses_foreign", nil).Seq)
+		}, "not_there"},
 		{"the row names a number above the last one", func(session string) {
 			s.signIn(session, ownTopic)
 			s.holds(session, nil)

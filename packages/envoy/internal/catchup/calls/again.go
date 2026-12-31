@@ -23,38 +23,75 @@ type givenCopy struct {
 	out *native.SessionGivenCopy
 }
 
-func (b *mailbox) toGive() []*givenCopy {
+type readOlder func(ctx context.Context, box *mailbox, after uint64) chains.Run
+
+func (b *mailbox) toGive(ctx context.Context, older readOlder) []*givenCopy {
 	var out []*givenCopy
 	for i := range b.numbers.Late {
 		late := &b.numbers.Late[i]
 		out = append(out, &givenCopy{box: b, late: late, seq: late.Position.Seq})
 	}
-	if open := b.replay; open != nil {
-		listed := mailrules.MissingAfter(b.index, open.Next-1)
-		numbers := slices.DeleteFunc(listed.Numbers, func(number uint64) bool { return number > open.To })
-		if listed.Complete && b.index.Newest >= open.To {
-			if len(numbers) == 0 {
-				b.replay = nil
-			}
-			for i, number := range numbers {
-				out = append(out, &givenCopy{box: b, seq: number, last: i == len(numbers)-1})
-			}
-		}
-	}
+	out = append(out, b.stretchToGive(ctx, older)...)
 	slices.SortStableFunc(out, func(a, b *givenCopy) int { return cmp.Compare(a.seq, b.seq) })
 	return out
 }
 
-func readAgain(ctx context.Context, one readOne, boxes []*mailbox, room int) (read []*givenCopy) {
+func (b *mailbox) stretchToGive(ctx context.Context, older readOlder) (out []*givenCopy) {
+	open := b.replay
+	if open == nil || b.index.Newest < open.To {
+		return nil
+	}
+	var last bool
+	if listed := mailrules.MissingAfter(b.index, open.Next-1); listed.Complete {
+		for _, number := range listed.Numbers {
+			out = append(out, &givenCopy{box: b, seq: number})
+		}
+		last = true
+	} else {
+		out, last = b.olderCopies(older(ctx, b, open.Next-1))
+	}
+	if end := slices.IndexFunc(out, func(given *givenCopy) bool { return given.seq > open.To }); end >= 0 {
+		out, last = out[:end], true
+	}
+	if n := len(out); last && n == 0 {
+		b.replay = nil
+	} else if last {
+		out[n-1].last = true
+	}
+	return out
+}
+
+func (b *mailbox) olderCopies(run chains.Run) (out []*givenCopy, all bool) {
+	for _, entry := range run.Entries {
+		out = append(out, &givenCopy{box: b, seq: entry.Seq, single: single{entry: entry, found: chains.Here}})
+	}
+	if gone := min(run.Gone, b.replay.To); gone >= b.replay.Next {
+		ended := &givenCopy{box: b, seq: gone, single: single{found: chains.Below}}
+		if run.Gone >= run.First {
+			ended.found = chains.NoAnswer
+		}
+		out = append(out, ended)
+		slices.SortStableFunc(out, func(a, b *givenCopy) int { return cmp.Compare(a.seq, b.seq) })
+	}
+	return out, run.Stop == chains.Complete
+}
+
+func readAgain(ctx context.Context, one readOne, older readOlder, boxes []*mailbox, room int) (read []*givenCopy) {
+	if room <= 0 {
+		return nil
+	}
 	var wanted []*givenCopy
 	for _, box := range boxes {
-		wanted = append(wanted, box.toGive()...)
+		wanted = append(wanted, box.toGive(ctx, older)...)
 	}
 	ready := 0
 	for len(wanted) != 0 && ready < native.SessionMailPageMaxGivenAgain && room > 0 {
 		next := wanted[:min(len(wanted), againAtOnce)]
 		wanted = wanted[len(next):]
 		found, _ := gather(ctx, next, func(ctx context.Context, given *givenCopy) (single, error) {
+			if given.found != "" {
+				return given.single, nil
+			}
 			return one(ctx, given.box.at.Session, given.seq), nil
 		})
 		for i, given := range next {

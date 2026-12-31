@@ -44,7 +44,7 @@ func upTo(last uint64) (numbers []uint64) {
 
 func (p *paged) holds(entries ...copies.Entry) {
 	for _, entry := range entries {
-		p.stands[entry.Seq] = single{entry, chains.Here}
+		p.stands[entry.Seq] = single{entry: entry, found: chains.Here}
 	}
 }
 
@@ -134,6 +134,40 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 			require.Equal(t, []string{"ses_a 1 of 77"}, givenOf(page))
 			require.Zero(t, page.RetryAfterMs, "it holds up nothing")
 			require.Equal(t, uint64(1), box.numbers.GivenAgain.Next)
+		}
+	})
+
+	t.Run("the_reader_of_old_copies_brings_what_the_row_does_not_list", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name  string
+			older chains.Run
+			given []string
+			next  uint64
+		}{
+			{"a_part_of_it", chains.Run{Entries: []copies.Entry{directTo(replacer, 2, 0), directTo(replacer, 4, 2)}, Stop: chains.More, Lost: chains.Lost{First: 1}}, []string{"ses_a 2 of 77", "ses_a 4 of 77"}, 1},
+			{"all_of_it_and_more", chains.Run{Entries: []copies.Entry{directTo(replacer, 2, 0), directTo(replacer, 9, 2)}, Stop: chains.More, Lost: chains.Lost{First: 1}}, []string{"ses_a 2 of 77"}, 1},
+			{"what_has_ended_is_passed", chains.Run{Entries: []copies.Entry{directTo(replacer, 4, 3)}, Stop: chains.More, Lost: chains.Lost{Gone: 3, First: 4}}, []string{"ses_a 4 of 77"}, 4},
+			{"what_the_store_has_lost_waits", chains.Run{Entries: []copies.Entry{directTo(replacer, 4, 3)}, Stop: chains.More, Lost: chains.Lost{Gone: 3, First: 1}}, nil, 1},
+			{"nothing_is_left_of_it", chains.Run{Stop: chains.Complete, Lost: chains.Lost{Gone: 9, First: 10}}, nil, 0},
+			{"nothing_of_the_session_stands_there", chains.Run{Entries: []copies.Entry{directTo(replacer, 9, 0)}, Stop: chains.Complete}, nil, 0},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				p := newPage(t)
+				p.older = row.older
+				record := recordAt(8)
+				givesAgain(&record, 1, 8)
+				box := p.lists(replacer, record, rowOn(5, 6, 7, 8, 9), chains.Run{Stop: chains.Waits, Why: chains.ForCopy})
+				require.Equal(t, row.given, givenOf(p.reads()))
+				require.Equal(t, []uint64{0}, p.oldAfter)
+				require.Empty(t, p.asked, "the reader has read them")
+				if row.next == 0 {
+					require.Nil(t, box.numbers.GivenAgain)
+				} else {
+					require.Equal(t, row.next, box.numbers.GivenAgain.Next)
+				}
+			})
 		}
 	})
 

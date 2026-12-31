@@ -331,20 +331,33 @@ func (r *reading) after(entry mailrules.ListEntry, program bool) (*mailrules.Who
 	return mark, r.lost(*since, false)
 }
 
-func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {
-	var finished mailrules.ListEntry
-	if r.finished != nil {
-		finished = *r.finished
+func (r *reading) recovers(selected *mailrules.ListEntry) *mailrules.ListEntry {
+	if selected.WriteID == r.finished.WriteID {
+		return nil
 	}
-	var begun *mailrules.ListWrite
+	return selected
+}
+
+type landing struct {
+	mailrules.LandingDecision
+	finished mailrules.ListEntry
+	begun    *mailrules.ListWrite
+	lost     bool
+	nothing  bool
+}
+
+func (k *Keeper) landing(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (out landing, err error) {
+	if r.finished != nil {
+		out.finished = *r.finished
+	}
 	if r.Copy.Writing != nil {
-		var err error
-		if begun, err = forms.Unfinished(r.Copy.Writing); err != nil {
-			return false, k.failed(r.Session, "the copy of the list is not readable", err)
+		if out.begun, err = forms.Unfinished(r.Copy.Writing); err != nil {
+			return out, k.failed(r.Session, "the copy of the list is not readable", err)
 		}
 	}
-	lost := begun != nil && Why(r.Copy.Writing.Why) == Lost
-	if recovered == nil && lost && begun.Entry.WriteID != finished.WriteID {
+	finished, begun := out.finished, out.begun
+	out.lost = begun != nil && Why(r.Copy.Writing.Why) == Lost
+	if recovered == nil && out.lost && begun.Entry.WriteID != finished.WriteID {
 		recovered = &begun.Entry
 	}
 	switch {
@@ -354,21 +367,31 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	case mark != nil:
 		above = &mark.Above
 	}
-	landing := r.highest()
-	if finished.WriteID == "" && recovered == nil && landing == nil {
+	highest := r.highest()
+	if finished.WriteID == "" && recovered == nil && highest == nil {
+		out.nothing = true
+		return out, nil
+	}
+	previous, through, _ := r.Log.Previous()
+	out.LandingDecision, err = k.goesBack(ctx, c, r, mailrules.LandingFacts{
+		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: highest,
+		Fanout: r.fanout, Row: r.row, RowID: r.rowID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
+		PreviousRead: true, PreviousLogID: previous, Through: through,
+	})
+	return out, err
+}
+
+func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {
+	d, err := k.landing(ctx, c, r, recovered, above, mark)
+	if err != nil {
+		return false, err
+	}
+	if d.nothing {
 		next := r.Copy
 		next.LogID, next.Writing, next.WholeWanted = r.Log.Name, nil, storedMark(r.Copy, r.Log.Name, mark)
 		return true, k.copy(ctx, c, r, next)
 	}
-	previous, through, _ := r.Log.Previous()
-	d, err := k.goesBack(ctx, c, r, mailrules.LandingFacts{
-		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: landing,
-		Fanout: r.fanout, Row: r.row, RowID: r.rowID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
-		PreviousRead: true, PreviousLogID: previous, Through: through,
-	})
-	if err != nil {
-		return false, err
-	}
+	finished, begun := d.finished, d.begun
 	if taken := d.Take; taken != nil {
 		return true, k.settleOn(ctx, c, r, *taken, d.Gap, begun, mark)
 	}
@@ -381,7 +404,7 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	if err != nil {
 		return false, k.failed(r.Session, "the list does not fit into the copy", err)
 	}
-	if lost && begun.Entry.WriteID == entry.WriteID && begun.LogID == d.Writing.LogID {
+	if d.lost && begun.Entry.WriteID == entry.WriteID && begun.LogID == d.Writing.LogID {
 		next.Noted, next.TakenUp, next.Since = r.Copy.Writing.Noted, r.Copy.Writing.TakenUp, r.Copy.Writing.Since
 	}
 	stored := r.Copy

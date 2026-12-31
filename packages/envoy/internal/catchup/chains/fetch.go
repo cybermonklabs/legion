@@ -15,6 +15,7 @@ import (
 const (
 	readsAtOnce = 8
 	getWithin   = 3 * time.Second
+	silentAfter = 2 * time.Second
 	missTries   = 20
 	missPause   = 50 * time.Millisecond
 )
@@ -65,16 +66,23 @@ func (l leader) old(seq uint64) bool { return seq+OldBehind < l.at.Info.State.La
 
 type got struct {
 	found    Found
+	cut      bool
 	entry    copies.Entry
 	storedAt time.Time
 	size     int
+}
+
+func (w *Walker) cutShort(ctx context.Context, began time.Time, within time.Duration) bool {
+	return ctx.Err() != nil && w.Clock.Now().Sub(began) < within
 }
 
 func (w *Walker) get(ctx context.Context, from leader, session string, seq uint64) got {
 	if seq < from.at.Info.State.FirstSeq {
 		return got{found: Below}
 	}
+	began := w.Clock.Now()
 	for try := 1; ctx.Err() == nil; try++ {
+		began = w.Clock.Now()
 		value, err := w.once(ctx, from, seq)
 		if err == nil {
 			return readAs(session, value)
@@ -89,7 +97,7 @@ func (w *Walker) get(ctx context.Context, from leader, session string, seq uint6
 			break
 		}
 	}
-	return got{found: NoAnswer}
+	return got{found: NoAnswer, cut: w.cutShort(ctx, began, silentAfter)}
 }
 
 func (w *Walker) once(ctx context.Context, from leader, seq uint64) (bus.StreamValue, error) {
@@ -159,6 +167,16 @@ func (c *chain) put(at int, read got) {
 		c.last = c.numbers[c.fit]
 		c.fit++
 	}
+}
+
+func (c *chain) unanswered() (Why, uint64) {
+	if c.fit == len(c.reads) || c.reads[c.fit].found != NoAnswer {
+		return "", 0
+	}
+	if c.reads[c.fit].cut {
+		return ForTime, c.numbers[c.fit]
+	}
+	return ForCopy, c.numbers[c.fit]
 }
 
 func (w *Walker) readsOn(ctx context.Context, from leader, c *chain) {

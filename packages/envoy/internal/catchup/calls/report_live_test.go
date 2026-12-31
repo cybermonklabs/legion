@@ -208,6 +208,15 @@ func (s *reported) states() []state {
 			s.put(recordsBucket+"session."+session, []byte(`{"v":2}`))
 			return []ReportReason{{Code: "newer_record", Session: session}}
 		}},
+		{name: "the record of its names has a newer form", holdsBack: true, stands: func(session string) []ReportReason {
+			for _, name := range []string{session + "_b", session + "_c"} {
+				s.replaces(session, name)
+				s.isRead(name)
+			}
+			s.isRead(session)
+			s.put(recordsBucket+"replaced."+session, []byte(`{"v":2}`))
+			return []ReportReason{{Code: "newer_record", Session: session}}
+		}},
 		{name: "its list was not compared", ofMailbox: true, holdsBack: true, stands: func(session string) []ReportReason {
 			s.isRead(session)
 			require.NoError(s.t, s.js.PurgeStream(recordsStream, &nats.StreamPurgeRequest{Subject: recordsBucket + "list." + session}))
@@ -379,13 +388,6 @@ func TestEachReasonHasItsSession(t *testing.T) {
 			}
 		}
 		require.Equal(t, want, got.Reasons)
-	})
-}
-
-func TestWhateverHoldsMailBackHasAReason(t *testing.T) {
-	s := startReports(t)
-	s.goesThroughStates(func(t *testing.T, each state, session string, _ []ReportReason) {
-		got := s.report(session, each.stopped)
 		page, err := s.mailOf(s.context(), s.replica, session, nil)
 		require.Equal(t, each.holdsBack, err != nil || page.RetryAfterMs != 0 || page.GapsFull, "%v", err)
 		if each.holdsBack {
@@ -412,32 +414,49 @@ func factsIn(t *testing.T, got Report) []string {
 	return names
 }
 
-func (s *reported) reportsWhile(relay *testnats.UnansweredRelay, p *replica, session string) Report {
+func (s *reported) reportsWhile(silent func() int, p *replica, session string) Report {
 	s.t.Helper()
 	type answer struct {
 		got Report
 		err error
 	}
-	ctx, answers := s.context(), make(chan answer, 1)
+	ctx, cancel := s.clock.WithTimeout(s.context(), reportWithin+500*time.Millisecond)
+	defer cancel()
+	began, before := s.clock.Now(), p.conn.Stats()
+	answers := make(chan answer, 1)
 	go func() {
 		got, err := p.calls.Report(ctx, p.conn, session, "")
 		answers <- answer{got, err}
 	}()
-	for sent := 0; ; {
-		partsEnd := s.clock.Now().Add(partWithin)
+	for {
+		asked, quiet := uint64(0), 0
 		testwait.Until(s.t, "the report, or only reads without an answer", func() (int, bool) {
-			reads, armed := relay.Sent()-sent, s.clock.Armed()
-			readsMail := slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(partsEnd) })
-			return len(armed), len(answers) != 0 || reads != 0 && (readsMail || len(armed) <= reads)
+			now, without := p.conn.Stats(), silent()
+			waits := (now.OutMsgs - before.OutMsgs) - (now.InMsgs - before.InMsgs)
+			quiet++
+			if now.OutMsgs != asked || without == 0 || waits != uint64(without) {
+				asked, quiet = now.OutMsgs, 0
+			}
+			return quiet, len(answers) != 0 || quiet == 5
 		})
 		if len(answers) != 0 {
 			got := <-answers
 			require.NoError(s.t, got.err)
+			s.advance(s.clock.Now().Sub(began))
 			return got.got
 		}
-		sent = relay.Sent()
-		s.advance(3 * time.Second)
+		s.clock.Set(slices.MinFunc(s.clock.Armed(), time.Time.Compare))
 	}
+}
+
+func (s *reported) reportsWithout(session, subject, contains string) (got Report, asked int) {
+	s.t.Helper()
+	network := testnats.StartProxy(s.t, s.cluster.URLs()[0])
+	p := s.listens(s.equips(s.startReplica(network.URL())))
+	p.calls.settings.Walker = &chains.Walker{Clock: s.clock, Old: s}
+	silent := network.Withhold(subject, contains)
+	got = s.reportsWhile(silent.Requests, p, session)
+	return got, silent.Requests()
 }
 
 func TestAnUnreadFactIsAbsent(t *testing.T) {
@@ -465,7 +484,7 @@ func TestAnUnreadFactIsAbsent(t *testing.T) {
 
 	const (
 		atHost   = "at_host at_host_left_out"
-		records  = "refused_above_place gaps given_again late"
+		records  = "refused_above_place refused_left_out gaps given_again late"
 		counts   = "own.newest own.waiting own.waiting_is_least own.oldest"
 		ofRecord = "own.place own.withheld_newest own.passed_unseen"
 		old      = "old.place old.withheld_newest old.passed_unseen old.newest old.waiting old.waiting_is_least old.oldest old.log_may_hold_more"
@@ -474,6 +493,7 @@ func TestAnUnreadFactIsAbsent(t *testing.T) {
 		name, silent, words string
 		absent              []string
 	}{
+		{"the messages of the log", valueRead + bus.Stream, "mailboxes", []string{"own.oldest old.oldest"}},
 		{"the records", valueRead + recordsStream, "record list", []string{
 			atHost, records, ofRecord, "mailboxes_left_out own.waiting own.waiting_is_least own.oldest own.log_may_hold_more", old, "old.session",
 		}},
@@ -487,9 +507,11 @@ func TestAnUnreadFactIsAbsent(t *testing.T) {
 			p := s.listens(s.equips(s.startReplica(relay.URL())))
 			p.calls.settings.Walker = &chains.Walker{Clock: s.clock, Old: s}
 			relay.Arm(1000)
-			got := s.reportsWhile(relay, p, session)
+			got := s.reportsWhile(relay.Sent, p, session)
 			lacks(t, got, row.words, row.absent...)
-			if got.AtHost != nil {
+			if row.silent == valueRead+bus.Stream {
+				require.Equal(t, whole.AtHost, got.AtHost, "what comes after the silent read has its time")
+			} else if got.AtHost != nil {
 				require.Equal(t, []ReportCopy{{Session: session, Seq: own}}, got.AtHost, "a copy that cannot be read has its number alone")
 				require.Equal(t, []string{"copy_unread", "copy_unread"}, codesOf(got))
 				require.Equal(t, []string{"", replaced}, []string{got.Reasons[0].Session, got.Reasons[1].Session})
@@ -498,6 +520,18 @@ func TestAnUnreadFactIsAbsent(t *testing.T) {
 	}
 	s.isRead(session)
 
+	t.Run("the messages of the log and the copies, within the time of one report", func(t *testing.T) {
+		s.putPlace(topology.FanoutSliceOf(session), s.lastNumber()-1)
+		log := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+bus.Stream)
+		copied := testnats.StartUnansweredRelayOn(t, log.URL(), valueRead+native.MailboxStream)
+		p := s.listens(s.equips(s.startReplica(copied.URL())))
+		log.Arm(1000)
+		copied.Arm(1000)
+		got := s.reportsWhile(func() int { return log.Sent() + copied.Sent() }, p, session)
+		require.Equal(t, []string{"fanout", "mailboxes"}, got.Unread)
+		require.Equal(t, []ReportCopy{{Session: session, Seq: own}}, got.AtHost)
+		s.isRead(session)
+	})
 	t.Run("the presence", func(t *testing.T) {
 		s.deaf = errors.New("no answer")
 		defer func() { s.deaf = nil }()
@@ -531,6 +565,135 @@ func TestAnUnreadFactIsAbsent(t *testing.T) {
 		require.Equal(t, []string{"old_copy"}, got.Unread)
 		require.Equal(t, &ReportCopy{Seq: seq}, got.Mailboxes[0].Oldest.Value)
 	})
+}
+
+func TestAReportNamesTheCopyThatHasNoAnswer(t *testing.T) {
+	s := startReports(t)
+	for range 9 {
+		s.holds("ses_foreign", nil)
+	}
+	for _, at := range []int{0, 1, 3} {
+		t.Run(fmt.Sprintf("%d stand before it", at), func(t *testing.T) {
+			session := fmt.Sprintf("ses_%d", at)
+			s.works(session)
+			for range 5 {
+				s.holds(session, nil)
+			}
+			s.isRead(session)
+			unread := s.numbers[session][at]
+			got, asked := s.reportsWithout(session, valueRead+native.MailboxStream, fmt.Sprintf(`"seq":%d`, unread))
+			require.Equal(t, 1, asked, "no second page waits for it again")
+			require.Equal(t, []string{"copy_unread"}, codesOf(got))
+			require.Equal(t, unread, *got.Reasons[0].Seq)
+			require.Equal(t, got.At, *got.Reasons[0].Since)
+			require.Equal(t, []string{"mailboxes"}, got.Unread)
+			oldest := got.Mailboxes[0].Oldest
+			require.Equal(t, at > 1, oldest.Read)
+			if oldest.Read {
+				require.Equal(t, s.numbers[session][0], oldest.Value.Seq)
+			}
+		})
+	}
+	t.Run("an old one behind one that stands", func(t *testing.T) {
+		const session = "ses_old"
+		s.works(session)
+		first, old := s.holds(session, nil).Seq, s.holds(session, damaged).Seq
+		s.isRead(session)
+		got := s.report(session, "")
+		require.Equal(t, []ReportReason{{Code: "old_mail", Seq: &old}}, got.Reasons)
+		require.Equal(t, &ReportCopy{Seq: first}, got.Mailboxes[0].Oldest.Value)
+	})
+}
+
+func TestAnUnreadPartOfAReplacedSessionHasItsWord(t *testing.T) {
+	s := startReports(t)
+	const session, replaced = "ses_a", "ses_b"
+	s.works(session)
+	s.replaces(session, replaced)
+	s.advance(2 * time.Minute)
+	s.holds(session, nil)
+	s.holds(replaced, nil)
+	s.isRead(replaced)
+	s.isRead(session)
+	row, err := native.FanoutRowKey(topology.FanoutSliceOf(replaced), replaced)
+	require.NoError(t, err)
+	for _, part := range []struct{ words, silent, contains string }{
+		{"record list", valueRead + recordsStream, recordsBucket + "session." + replaced},
+		{"list", valueRead + recordsStream, recordsBucket + "list." + replaced},
+		{"fanout", valueRead + "KV_" + native.FanoutBucket, row},
+	} {
+		t.Run(part.words, func(t *testing.T) {
+			got, _ := s.reportsWithout(session, part.silent, part.contains)
+			require.Equal(t, strings.Fields(part.words), got.Unread)
+			require.Equal(t, replaced, got.Mailboxes[1].Session)
+			require.Nil(t, got.Mailboxes[1].Waiting)
+			require.NotNil(t, got.Mailboxes[0].Waiting)
+		})
+	}
+	t.Run("mailboxes", func(t *testing.T) {
+		s.changeCopy(replaced, func(copied *stores.ListCopy) { copied.LogID = "log-before." + lossValue })
+		relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], indexRead+native.MailboxStream)
+		p := s.listens(s.equips(s.startReplica(relay.URL())))
+		relay.PassThenDrop(1, 1000)
+		got := s.reportsWhile(func() int { return max(relay.Sent()-1, 0) }, p, session)
+		require.Equal(t, []string{"mailboxes"}, got.Unread)
+	})
+}
+
+func TestAnAgeThatWasNotReadIsAbsent(t *testing.T) {
+	s := startReports(t)
+	for _, row := range []struct {
+		name    string
+		stands  func(session string, last uint64)
+		codes   []string
+		mayHold *bool
+	}{
+		{"of the message behind fan-out's mark for the session", func(session string, last uint64) {
+			key, err := native.FanoutBehindKey(topology.FanoutSliceOf(session), session)
+			s.putFanout(key, err, native.FanoutBehind{
+				LogID: logIdentity, LogSeq: last - 1, List: []byte("{}"), ListLogSeq: 1, ListLogID: logIdentity, ListWriteID: ownWrite, ListCountFrom: 1,
+				Change: 1, Reason: native.FanoutBehindCopiesInLine,
+			}.Encode)
+		}, []string{"session_behind"}, new(true)},
+		{"of the message behind fan-out's place", func(session string, last uint64) { s.putPlace(topology.FanoutSliceOf(session), last-1) }, []string{}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := "ses_" + newID()
+			s.works(session)
+			s.holds(session, nil)
+			s.fill(10)
+			s.isRead(session)
+			last := s.lastNumber()
+			row.stands(session, last)
+			got, _ := s.reportsWithout(session, valueRead+bus.Stream, fmt.Sprintf(`"seq":%d`, last))
+			require.Equal(t, row.codes, append([]string{}, codesOf(got)...))
+			for _, reason := range got.Reasons {
+				require.Nil(t, reason.LagMS)
+				require.Equal(t, last-1, *reason.LogSeq)
+			}
+			require.Equal(t, []string{"fanout"}, got.Unread)
+			require.Equal(t, row.mayHold, got.Mailboxes[0].LogMayHoldMore)
+			require.Equal(t, row.mayHold == nil, got.Fanout[0].LagMS == nil)
+			s.isRead(session)
+		})
+	}
+}
+
+func TestAHostHasNoCopyThatItsSessionMayNotSee(t *testing.T) {
+	s := startReports(t)
+	const session = "ses_a"
+	s.works(session)
+	s.hasTheChannel("SECRET")
+	s.listsPrivate()
+	s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil)
+	shown := s.holds(session, nil).Seq
+	s.isRead(session)
+	require.Equal(t, map[string][]uint64{session: {shown}}, seqsOf(s.mail(session, nil)))
+	s.hears(session, Heard{Programs: []Program{reads(map[string]uint64{session: shown})}})
+	got := s.report(session, "")
+	require.Len(t, got.AtHost, 1)
+	require.Equal(t, shown, got.AtHost[0].Seq)
+	require.Zero(t, *got.AtHostLeftOut)
 }
 
 func TestAWorkingSessionNeverLooksWrong(t *testing.T) {
@@ -730,6 +893,7 @@ func TestAReportNamesWhatWaitsAndWhatAHostHas(t *testing.T) {
 	}, got.AtHost)
 	require.Zero(t, *got.AtHostLeftOut)
 	require.Equal(t, []ReportRefused{{Seq: own[2].Seq, Notice: notice}}, got.RefusedAbovePlace)
+	require.Zero(t, *got.RefusedLeftOut)
 	require.Equal(t, []ReportGap{{GapID: noted.ID, Kind: noted.Kind, Session: noted.Session, MailboxID: mailIdentity, Since: 6, Noted: true}}, got.Gaps)
 	require.Equal(t, []ReportStretch{{Session: older, Since: 3, GivenAt: 4, Next: handled.Seq, To: handled.Seq}}, got.GivenAgain)
 	require.Equal(t, uint64(1), *got.Late)
@@ -764,8 +928,18 @@ func TestAReportNamesWhatWaitsAndWhatAHostHas(t *testing.T) {
 	}
 	s.keepsNames(crowded, nil, names...)
 	s.changeRecord(crowded, func(record *stores.Session) { record.Unfinished = names })
+	for i, session := range []string{crowded, names[0]} {
+		changes(session, func(numbers *mailrules.MailboxNumbers) {
+			for n := range 200 {
+				numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: uint64(1000 + 2*n + i), Notice: newID(), Told: true})
+			}
+		})
+	}
 	got = s.report(crowded, "")
 	require.Len(t, got.Mailboxes, native.SessionMaxMailboxes, "its own one, and 64 of replaced sessions")
 	require.Equal(t, names[0], got.Mailboxes[1].Session)
 	require.Equal(t, uint64(1), *got.MailboxesLeftOut)
+	require.Len(t, got.RefusedAbovePlace, 256)
+	require.Equal(t, []uint64{1144, 1399}, []uint64{got.RefusedAbovePlace[0].Seq, got.RefusedAbovePlace[255].Seq}, "the newest of both mailboxes")
+	require.Equal(t, uint64(144), *got.RefusedLeftOut)
 }

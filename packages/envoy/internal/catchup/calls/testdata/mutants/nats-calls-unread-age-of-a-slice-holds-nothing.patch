@@ -1,0 +1,14 @@
+# nats-calls-unread-age-of-a-slice-holds-nothing: the report says that the log holds no more, although nobody could read how old the message above fan-out's place is.
+# package: ./internal/catchup/calls/
+# must fail: TestAnAgeThatWasNotReadIsAbsent
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -442,7 +442,7 @@
+ 		out.Reasons = append(out.Reasons, reasons...)
+ 		mailbox := box.answer()
+ 		holdsMore := mailrules.LogMayHoldMore(ruled)
+-		if holdsMore || box.slice != nil && box.slice.lag != nil && (i != 0 || r.at.ListUnread == nil) {
++		if holdsMore || box.placed && (i != 0 || r.at.ListUnread == nil) {
+ 			mailbox.LogMayHoldMore = &holdsMore
+ 		}
+ 		out.Mailboxes = append(out.Mailboxes, mailbox)

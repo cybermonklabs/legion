@@ -3,8 +3,8 @@
 # must fail: TestARepeatedRequestCountsNobodyTwice
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -124,7 +124,6 @@
- 	stated, countedBefore, newest := make(map[string]bool, len(taken)), make(map[string]bool), int64(math.MaxInt64)
+@@ -123,7 +123,6 @@
+ 	stated, countedBefore, newest := make(map[string]bool, len(taken)), make(map[string]bool), int64(1<<63-1)
  	for _, each := range taken {
  		newest = min(newest, each.Since)
 -		stated[each.Session] = true

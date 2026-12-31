@@ -1,0 +1,14 @@
+# nats-calls-host-has-what-rights-hide: a copy that the session may not see is named as one that its host has.
+# package: ./internal/catchup/calls/
+# must fail: TestAHostHasNoCopyThatItsSessionMayNotSee
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -114,7 +114,7 @@
+ 			highest = max(highest, r.has(program)[box.Session])
+ 		}
+ 		for seq, waits := mailrules.FirstWaiting(box.waits.facts, 0); waits && seq <= highest; seq, waits = mailrules.FirstWaiting(box.waits.facts, seq) {
+-			if !slices.Contains(box.hidden, seq) {
++			if true {
+ 				held = append(held, ReportCopy{Session: box.Session, Seq: seq})
+ 			}
+ 		}

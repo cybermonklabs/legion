@@ -3,7 +3,7 @@
 # must fail: TestAnAnswerHasNoFieldForTextTopicOrSender
 --- a/packages/envoy/internal/catchup/calls/operator_answers.go
 +++ b/packages/envoy/internal/catchup/calls/operator_answers.go
-@@ -79,6 +79,7 @@
+@@ -80,6 +80,7 @@
  
  // ReportCopy is one copy. Where it could not be read it has its number alone.
  type ReportCopy struct {

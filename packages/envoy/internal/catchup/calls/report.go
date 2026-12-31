@@ -1,8 +1,10 @@
 package calls
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -26,7 +28,10 @@ const (
 	NoConnectionEnd lists.Case = "no_connection_end"
 )
 
-const partWithin = 2 * time.Second
+const (
+	reportWithin = 8 * time.Second
+	partWithin   = 2 * time.Second
+)
 
 const (
 	unreadFanout    = "fanout"
@@ -38,6 +43,8 @@ const (
 	unreadMoves     = "moves"
 	unreadOldCopy   = "old_copy"
 )
+
+var errPartsNamed = errors.New("calls: the parts that were not read have their words")
 
 var unreadWords = []string{unreadFanout, unreadRecord, unreadList, unreadMailboxes, unreadPresence, unreadPrivate, unreadMoves, unreadOldCopy}
 
@@ -81,7 +88,6 @@ type reporting struct {
 	leftOut *uint64
 	slices  []*reportSlice
 
-	paged         bool
 	waitsFor      *reportBox
 	atHost        []ReportCopy
 	atHostLeftOut *uint64
@@ -129,12 +135,14 @@ type reportBox struct {
 	oldest     *ReportCopy
 	oldestRead bool
 	stuck      stuck
+	hidden     []uint64
 	newestGone bool
 }
 
-// Report tells an operator how the mail of session stands and what holds it back. Each part is read for itself, and only a
-// lack of time ends the whole. What a page would bring is read as Mail reads it, so whatever ends a page has its reason
-// here. It writes nothing. stopped is why the service gives out no mail at all, or empty.
+// Report tells an operator how the mail of session stands and what holds it back. Each part is read for itself, and the
+// whole takes eight seconds at most: what is not read by then stands in Unread. It fails only once ctx is over. What a page
+// would bring is read as Mail reads it, so whatever ends a page has its reason here. It writes nothing. stopped is why the
+// service gives out no mail at all, or empty.
 func (c *Calls) Report(ctx context.Context, conn *nats.Conn, session string, stopped lists.Case) (Report, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.Tool)
 	if err != nil {
@@ -144,13 +152,15 @@ func (c *Calls) Report(ctx context.Context, conn *nats.Conn, session string, sto
 		Calls: c, store: store, session: session, stopped: stopped, unread: map[string]bool{}, examined: map[string]lists.Examined{},
 		mail: &mailCall{Calls: c, store: store, conn: conn, caller: Caller{Session: session}, noted: map[string]string{}},
 	}
-	r.readParts(ctx)
-	if r.readsCopies() && len(r.unread) == 0 && r.nobodyKnowsIt() {
+	within, cancel := c.settings.Clock.WithTimeout(ctx, reportWithin)
+	defer cancel()
+	r.readParts(within)
+	if r.readsCopies() && len(r.unread) == 0 && !mailrules.KnownHere(r.traces()) {
 		return Report{Status: StatusNotKnownHere}, nil
 	}
-	r.readMailboxes(ctx)
-	r.readFanout(ctx)
-	r.readMail(ctx)
+	r.readMailboxes(within)
+	r.readFanout(within)
+	r.readMail(within)
 	if err := ctx.Err(); err != nil {
 		return Report{}, &lists.TryAgain{Why: "the report was not ready in time", Err: err}
 	}
@@ -167,37 +177,43 @@ func (r *reporting) readsCopies() bool {
 	return r.stopped != BuildRefused && r.stopped != lists.StoreSettings
 }
 
-func (r *reporting) nobodyKnowsIt() bool {
-	return r.at.Newest == nil && r.at.CopyAt.Value.Data == nil && r.at.RecordAt.Value.Data == nil && !r.at.RowStands && r.at.Behind == nil &&
-		r.heard.Last.IsZero() && len(r.heard.Programs) == 0 && r.move.state == moveMissing && len(r.looks) == 0
+func (r *reporting) lacksPartsOf(examined lists.Examined) {
+	r.lacks(unreadRecord, examined.RecordUnread)
+	r.lacks(unreadList, examined.ListUnread)
+	r.lacks(unreadMailboxes, examined.MailboxesUnread)
+	r.lacks(unreadFanout, examined.FanoutUnread)
+}
+
+func (r *reporting) traces() mailrules.SessionTraces {
+	traces := tracesOf(r.at.State, r.move)
+	traces.Behind, traces.Heard, traces.Look = r.at.Behind != nil, !r.heard.Last.IsZero() || len(r.heard.Programs) != 0, len(r.looks) != 0
+	return traces
 }
 
 func (r *reporting) readParts(ctx context.Context) {
 	var heard, looks error
 	var parts sync.WaitGroup
-	within := func(read func(ctx context.Context)) {
-		parts.Go(func() {
-			ctx, cancel := r.settings.Clock.WithTimeout(ctx, partWithin)
-			defer cancel()
-			read(ctx)
-		})
-	}
+	within := func(read func(ctx context.Context)) { parts.Go(func() { r.forAPart(ctx, read) }) }
 	parts.Go(func() { r.at = r.settings.Keeper.Examine(ctx, r.store, r.session) })
 	within(func(ctx context.Context) { r.move = r.moves(ctx, r.store, r.session) })
 	within(func(ctx context.Context) { r.heard, heard = r.settings.Heard(ctx, r.session) })
 	within(func(ctx context.Context) { looks = r.readLooks(ctx) })
 	parts.Wait()
 	r.now = r.settings.Clock.Now().UnixMilli()
-	r.lacks(unreadRecord, r.at.RecordUnread, looks)
-	r.lacks(unreadList, r.at.ListUnread)
-	r.lacks(unreadMailboxes, r.at.MailboxesUnread)
-	r.lacks(unreadFanout, r.at.FanoutUnread)
+	r.lacksPartsOf(r.at)
+	r.lacks(unreadRecord, looks)
 	if r.move.state == moveUnread {
 		r.unread[unreadMoves] = true
 	}
 	if heard != nil || !r.heard.AbsenceKnown {
 		r.unread[unreadPresence] = true
 	}
+}
+
+func (r *reporting) forAPart(ctx context.Context, read func(ctx context.Context)) {
+	ctx, cancel := r.settings.Clock.WithTimeout(ctx, partWithin)
+	defer cancel()
+	read(ctx)
 }
 
 func (r *reporting) readLooks(ctx context.Context) error {
@@ -232,9 +248,11 @@ func (r *reporting) readMailboxes(ctx context.Context) {
 	own.counts = own.placed && r.at.MailboxesUnread == nil
 	r.boxes = []*reportBox{own}
 	if last := own.Newest; last != nil && last.Kind == kindHandover {
-		_, end, err := r.settings.Keeper.Way(ctx, r.store, own.State)
-		r.lacks(unreadRecord, err)
-		r.by, own.own = end.End, err == nil && end.End == ""
+		r.forAPart(ctx, func(ctx context.Context) {
+			_, end, err := r.settings.Keeper.Way(ctx, r.store, own.State)
+			r.lacks(unreadRecord, err)
+			r.by, own.own = end.End, err == nil && end.End == ""
+		})
 	}
 	if r.at.RecordUnread != nil {
 		return
@@ -243,11 +261,15 @@ func (r *reporting) readMailboxes(ctx context.Context) {
 		r.lacks(unreadRecord, err)
 		return
 	}
-	names, err := r.mail.newestFirst(ctx, own.State)
-	if err != nil {
-		r.lacks(unreadRecord, err)
-		names = own.Record.Unfinished
-	}
+	names := own.Record.Unfinished
+	r.forAPart(ctx, func(ctx context.Context) {
+		if ordered, err := r.mail.newestFirst(ctx, own.State); err == nil {
+			names = ordered
+		} else {
+			r.lacks(unreadRecord, err)
+			own.err = errors.Join(own.err, err)
+		}
+	})
 	readable := own.counts && r.at.ListUnread == nil
 	for len(names) != 0 && len(r.boxes) <= replacedMax {
 		next := make([]*reportBox, min(len(names), replacedMax+1-len(r.boxes)))
@@ -263,15 +285,16 @@ func (r *reporting) readMailboxes(ctx context.Context) {
 			})
 		}
 		for _, box := range next {
-			if lists.Unchecked(box.err) {
-				r.unread[unreadList] = true
-			} else {
+			if !errors.Is(box.err, errPartsNamed) {
 				r.lacks(unreadRecord, box.err)
 			}
 			if !box.finished {
 				r.boxes = append(r.boxes, box)
 			}
 		}
+	}
+	for _, examined := range r.examined {
+		r.lacksPartsOf(examined)
 	}
 	r.leftOut = new(uint64(len(names)))
 }
@@ -309,16 +332,21 @@ func (r *reporting) readReplacedBox(ctx context.Context, own lists.State, box *r
 	return box.takes(next)
 }
 
-func (r *reporting) foretells(ctx context.Context, store *stores.Store, _ lists.State, session string, read func() (lists.Reading, error)) (lists.Reading, bool, error) {
-	at, err := read()
-	if err == nil && !ofAnotherLog(at.State) || err != nil && !lists.Unchecked(err) {
+func (r *reporting) foretells(ctx context.Context, store *stores.Store, _ lists.State, session string, read readsOne) (lists.Reading, bool, error) {
+	var at lists.Reading
+	var err error
+	r.forAPart(ctx, func(ctx context.Context) { at, err = read(ctx) })
+	if err == nil && !ofAnotherLog(at.State) || errors.Is(err, lists.ErrChanged) {
 		return at, false, err
 	}
 	examined := r.settings.Keeper.Examine(ctx, store, session)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.examined[session] = examined
-	return examined.Reading, examined.GapsFull, errors.Join(examined.RecordUnread, examined.ListUnread, examined.MailboxesUnread, examined.FanoutUnread)
+	if err = errors.Join(examined.RecordUnread, examined.ListUnread, examined.MailboxesUnread, examined.FanoutUnread); err != nil {
+		err = fmt.Errorf("%w: %w", errPartsNamed, err)
+	}
+	return examined.Reading, examined.GapsFull, err
 }
 
 func (r *reporting) examinedAs(session string) (lists.Examined, bool) {
@@ -358,21 +386,21 @@ func (r *reporting) readFanout(ctx context.Context) {
 		box.slice = r.slices[at]
 		box.slice.sessions = append(box.slice.sessions, box.Session)
 	}
-	ctx, cancel := r.settings.Clock.WithTimeout(ctx, partWithin)
-	defer cancel()
-	each(ctx, r.slices, func(ctx context.Context, at *reportSlice) *reportSlice {
-		if at.place.LogID == r.at.Log.Name {
-			at.passed = at.place.LogSeq
-		}
-		at.lag, at.err = r.lagAbove(ctx, at.passed, at.place.LogAt)
-		return at
-	})
 	unread := make([]error, len(r.boxes))
-	for i, box := range r.boxes {
-		if box.Behind != nil && box.Behind.LogID == r.at.Log.Name {
-			box.lag, unread[i] = r.lagAbove(ctx, box.Behind.LogSeq, box.BehindAt.UnixNano())
+	r.forAPart(ctx, func(ctx context.Context) {
+		each(ctx, r.slices, func(ctx context.Context, at *reportSlice) *reportSlice {
+			if at.place.LogID == r.at.Log.Name {
+				at.passed = at.place.LogSeq
+			}
+			at.lag, at.err = r.lagAbove(ctx, at.passed, at.place.LogAt)
+			return at
+		})
+		for i, box := range r.boxes {
+			if box.Behind != nil && box.Behind.LogID == r.at.Log.Name {
+				box.lag, unread[i] = r.lagAbove(ctx, box.Behind.LogSeq, box.BehindAt.UnixNano())
+			}
 		}
-	}
+	})
 	for _, at := range r.slices {
 		r.lacks(unreadFanout, at.err)
 	}
@@ -413,8 +441,9 @@ func (r *reporting) answer() Report {
 		}
 		out.Reasons = append(out.Reasons, reasons...)
 		mailbox := box.answer()
-		if box.placed && (i != 0 || r.at.ListUnread == nil) {
-			mailbox.LogMayHoldMore = new(mailrules.LogMayHoldMore(ruled))
+		holdsMore := mailrules.LogMayHoldMore(ruled)
+		if holdsMore || box.slice != nil && box.slice.lag != nil && (i != 0 || r.at.ListUnread == nil) {
+			mailbox.LogMayHoldMore = &holdsMore
 		}
 		out.Mailboxes = append(out.Mailboxes, mailbox)
 	}
@@ -449,12 +478,13 @@ func (r *reporting) answer() Report {
 }
 
 func (r *reporting) answerRecords(out *Report) {
-	out.RefusedAbovePlace, out.Gaps, out.GivenAgain, out.Late = []ReportRefused{}, []ReportGap{}, []ReportStretch{}, new(uint64)
+	refused := []ReportRefused{}
+	out.Gaps, out.GivenAgain, out.Late = []ReportGap{}, []ReportStretch{}, new(uint64)
 	for _, box := range r.boxes {
 		numbers := box.view.numbers
-		for _, refused := range numbers.Refused {
-			if refused.Seq > box.view.place().Seq {
-				out.RefusedAbovePlace = append(out.RefusedAbovePlace, ReportRefused{Seq: refused.Seq, Notice: refused.Notice})
+		for _, one := range numbers.Refused {
+			if one.Seq > box.view.place().Seq {
+				refused = append(refused, ReportRefused{Seq: one.Seq, Notice: one.Notice})
 			}
 		}
 		for _, gap := range r.mail.toTell(numbers.Gaps) {
@@ -472,6 +502,9 @@ func (r *reporting) answerRecords(out *Report) {
 		}
 		*out.Late += uint64(len(numbers.Late))
 	}
+	slices.SortFunc(refused, func(a, b ReportRefused) int { return cmp.Compare(a.Seq, b.Seq) })
+	left := max(0, len(refused)-listedMax)
+	out.RefusedAbovePlace, out.RefusedLeftOut = refused[left:], new(uint64(left))
 }
 
 func answered(reasons []mailrules.ReportReason) []ReportReason {

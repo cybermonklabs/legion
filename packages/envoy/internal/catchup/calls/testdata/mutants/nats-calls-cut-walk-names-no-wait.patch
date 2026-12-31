@@ -1,0 +1,14 @@
+# nats-calls-cut-walk-names-no-wait: a walk that gives out copies does not say that the next one got no answer, so the report asks for it once more and waits again.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportNamesTheCopyThatHasNoAnswer
+--- a/packages/envoy/internal/catchup/chains/page.go
++++ b/packages/envoy/internal/catchup/chains/page.go
+@@ -121,7 +121,7 @@
+ 		out = min(out, s.Copies)
+ 	}
+ 	if out != 0 {
+-		run := Run{Stop: More, Why: why, At: at, Entries: make([]copies.Entry, out)}
++		run := Run{Stop: More, Entries: make([]copies.Entry, out)}
+ 		for i := range run.Entries {
+ 			run.Entries[i] = c.reads[i].entry
+ 		}

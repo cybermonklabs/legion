@@ -324,11 +324,7 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 			return false, err
 		}
 	}
-	var recovered *mailrules.ListEntry
-	if d.Entry.WriteID != finished.WriteID {
-		recovered = d.Entry
-	}
-	if taken, err := k.rewrite(ctx, c, r, recovered, &d.Above, d.WholeWanted); err != nil || taken {
+	if taken, err := k.rewrite(ctx, c, r, r.recovers(d.Entry), &d.Above, d.WholeWanted); err != nil || taken {
 		return false, err
 	}
 	return false, k.finish(ctx, c, r, false)

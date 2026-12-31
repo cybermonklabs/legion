@@ -3,12 +3,12 @@
 # must fail: TestAnUnknownSessionIsNotKnownHere
 --- a/packages/envoy/internal/catchup/calls/report.go
 +++ b/packages/envoy/internal/catchup/calls/report.go
-@@ -145,7 +145,7 @@
- 		mail: &mailCall{Calls: c, store: store, conn: conn, caller: Caller{Session: session}, noted: map[string]string{}},
- 	}
- 	r.readParts(ctx)
--	if r.readsCopies() && len(r.unread) == 0 && r.nobodyKnowsIt() {
-+	if r.readsCopies() && r.nobodyKnowsIt() {
+@@ -155,7 +155,7 @@
+ 	within, cancel := c.settings.Clock.WithTimeout(ctx, reportWithin)
+ 	defer cancel()
+ 	r.readParts(within)
+-	if r.readsCopies() && len(r.unread) == 0 && !mailrules.KnownHere(r.traces()) {
++	if r.readsCopies() && !mailrules.KnownHere(r.traces()) {
  		return Report{Status: StatusNotKnownHere}, nil
  	}
- 	r.readMailboxes(ctx)
+ 	r.readMailboxes(within)

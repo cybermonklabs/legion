@@ -41,7 +41,7 @@ func TestAnAnswerHasNoFieldForTextTopicOrSender(t *testing.T) {
 			mailboxes.log_may_hold_more mailboxes.oldest mailboxes.oldest.session mailboxes.oldest.seq mailboxes.oldest.log_seq mailboxes.oldest.log_id mailboxes.oldest.message_id mailboxes.oldest.first_at
 			mailboxes.withheld_newest mailboxes.passed_unseen mailboxes_left_out
 			at_host at_host.session at_host.seq at_host.log_seq at_host.log_id at_host.message_id at_host.first_at at_host_left_out
-			refused_above_place refused_above_place.seq refused_above_place.notice
+			refused_above_place refused_above_place.seq refused_above_place.notice refused_left_out
 			gaps gaps.gap_id gaps.kind gaps.session gaps.mailbox_id gaps.last_lost gaps.since gaps.to gaps.open_start gaps.reason gaps.noted
 			given_again given_again.session given_again.since given_again.given_at given_again.next given_again.to late
 			fanout fanout.slice fanout.sessions fanout.passed fanout.log_last fanout.written_at fanout.lag_ms unread`},

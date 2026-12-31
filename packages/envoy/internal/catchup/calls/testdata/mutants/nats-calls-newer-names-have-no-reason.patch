@@ -1,0 +1,13 @@
+# nats-calls-newer-names-have-no-reason: a later release has written the names of the replaced sessions, mail fails, and the report does not say why.
+# package: ./internal/catchup/calls/
+# must fail: TestEachReasonHasItsSession
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -267,7 +267,6 @@
+ 			names = ordered
+ 		} else {
+ 			r.lacks(unreadRecord, err)
+-			own.err = errors.Join(own.err, err)
+ 		}
+ 	})
+ 	readable := own.counts && r.at.ListUnread == nil

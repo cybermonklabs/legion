@@ -3,12 +3,11 @@
 # must fail: TestSetPlaceLeavesWhatItCannotJudge
 --- a/packages/envoy/internal/catchup/calls/set_place.go
 +++ b/packages/envoy/internal/catchup/calls/set_place.go
-@@ -98,7 +98,7 @@
- 	if err != nil {
+@@ -102,6 +102,7 @@
+ 	if _, err := page.Close(ctx); err != nil {
  		return facts, &lists.TryAgain{Why: "the mailboxes changed under the call", Err: err}
  	}
--	if facts.MailboxNewest = facts.RowNewest; !wrong {
-+	if facts.MailboxNewest = facts.RowNewest; false && !wrong {
- 		facts.MailboxNewest = max(facts.RowNewest, facts.Place.Seq, facts.OthersPlace.Seq)
- 	}
- 	facts.RowCopy, err = c.copyAt(facts.RowNewest, found, at, closed)
++	facts.Wrong = max(facts.Place.Seq, facts.OthersPlace.Seq) > facts.RowNewest
+ 	return facts, nil
+ }
+ 

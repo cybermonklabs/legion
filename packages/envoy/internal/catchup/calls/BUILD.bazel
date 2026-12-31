@@ -100,21 +100,25 @@ HANDOVER_TESTS = [
 # keep
 OPERATOR_TESTS = [
     "TestAFinishedMailboxIsOpenedAgain",
+    "TestAHostHasNoCopyThatItsSessionMayNotSee",
     "TestALookAtARecordFromBeforeTheStretchTakesNothingOut",
+    "TestAReportNamesTheCopyThatHasNoAnswer",
     "TestAReportNamesWhatWaitsAndWhatAHostHas",
     "TestAReportWritesNothing",
+    "TestAStretchBelowFanoutsRowComesFromTheReaderOfOldCopies",
     "TestAWorkingSessionNeverLooksWrong",
     "TestAWrongPlaceIsSetBack",
+    "TestAnAgeThatWasNotReadIsAbsent",
     "TestAnOldMailboxIsCutFirst",
     "TestAnOperatorsCallHidesNoLossOfTheRecords",
     "TestAnUnknownSessionIsNotKnownHere",
     "TestAnUnreadFactIsAbsent",
+    "TestAnUnreadPartOfAReplacedSessionHasItsWord",
     "TestEachOtherWordOfGiveAgain",
     "TestEachReasonHasItsSession",
     "TestMailIsMarkedWithoutBeingRead",
     "TestSetPlaceLeavesWhatItCannotJudge",
     "TestTheSameRequestBeginsNothing",
-    "TestWhateverHoldsMailBackHasAReason",
 ]
 
 go_test(

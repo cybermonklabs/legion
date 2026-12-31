@@ -3,7 +3,7 @@
 # must fail: TestWhatRightsHoldBackGoesByTheReadersPlace
 --- a/packages/envoy/internal/catchup/calls/report.go
 +++ b/packages/envoy/internal/catchup/calls/report.go
-@@ -520,7 +520,6 @@
+@@ -557,7 +557,6 @@
  func heldBack(numbers mailrules.MailboxNumbers, own bool) (withheldNewest, passedUnseen *uint64) {
  	place, unseen := numbers.Place.Seq, numbers.PassedUnseen
  	if !own {

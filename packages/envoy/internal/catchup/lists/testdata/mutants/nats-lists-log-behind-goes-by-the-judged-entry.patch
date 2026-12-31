@@ -1,0 +1,16 @@
+# nats-lists-log-behind-goes-by-the-judged-entry: how far the log is behind counts from the entry that was judged, although fan-out stands above it.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
+--- a/packages/envoy/internal/catchup/lists/examine.go
++++ b/packages/envoy/internal/catchup/lists/examine.go
+@@ -210,7 +210,9 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	out.LogBehind = back.LogBehind
++	if last := r.Log.Info.State.LastSeq; back.LogBehind != 0 && d.Above.LogID == r.Log.Name && d.Above.LogSeq > last {
++		out.LogBehind = d.Above.LogSeq - last
++	}
+ 	return r.lossOwed(gap, c.now), nil
+ }
+ 

@@ -47,17 +47,17 @@ func (c *Calls) giveAgain(ctx context.Context, store *stores.Store, request Give
 	if err != nil {
 		return Given{}, err
 	}
-	at := own
-	if other := request.Mailbox; other != "" && other != request.Session && !withoutMailbox(facts) {
+	at, refused := own, mailrules.RefuseGiveAgain(facts)
+	if other := request.Mailbox; other != "" && other != request.Session && refused.Status == "" {
 		read, err := c.readReplaced(ctx, store, own, other)
 		if err != nil {
 			return Given{}, err
 		}
 		facts.ReplacedMailbox, facts.NotReplaced, at = true, !read.Here, read.At.State
+		refused = mailrules.RefuseGiveAgain(facts)
 	}
-	if withoutMailbox(facts) {
-		ruled := mailrules.SelectGiveAgain(facts, mailrules.GiveAgainRequest{})
-		return Given{Status: ruled.Status, By: ruled.By}, nil
+	if refused.Status != "" {
+		return Given{Status: refused.Status, By: refused.By}, nil
 	}
 	last, err := lastGivenIn(at.Record)
 	if err != nil {
@@ -74,10 +74,6 @@ func (c *Calls) giveAgain(ctx context.Context, store *stores.Store, request Give
 		}
 	}
 	return last.Result, nil
-}
-
-func withoutMailbox(f mailrules.GiveAgainFacts) bool {
-	return f.NotKnownHere || f.ReplacedBy != "" || f.OldPath || f.NotReplaced
 }
 
 func (c *Calls) whoseMail(ctx context.Context, store *stores.Store, own lists.State) (facts mailrules.GiveAgainFacts, err error) {
@@ -107,8 +103,15 @@ func (c *Calls) chainEnd(ctx context.Context, store *stores.Store, at lists.Stat
 	return end.End, nil
 }
 
+func tracesOf(at lists.State, move moveRecord) mailrules.SessionTraces {
+	return mailrules.SessionTraces{
+		Entry: at.Newest != nil, Copy: at.CopyAt.Value.Data != nil, Record: at.RecordAt.Value.Data != nil, Row: at.RowStands, Moved: move.state != moveMissing,
+	}
+}
+
 func (c *Calls) knownHere(ctx context.Context, store *stores.Store, at lists.State, move moveRecord) (bool, error) {
-	if at.Newest != nil || at.CopyAt.Value.Data != nil || at.RecordAt.Value.Data != nil || at.RowStands || move.state != moveMissing {
+	traces := tracesOf(at, move)
+	if mailrules.KnownHere(traces) {
 		return true, nil
 	}
 	behind, _, err := store.ReadFanoutBehind(ctx, at.Session)
@@ -116,13 +119,11 @@ func (c *Calls) knownHere(ctx context.Context, store *stores.Store, at lists.Sta
 		return false, c.failed(at.Session, "fan-out's mark was not read", err)
 	}
 	facts, last := c.settings.Seen(ctx, at.Session)
-	if behind.Value.Data != nil || !last.IsZero() {
-		return true, nil
+	traces.Behind, traces.Heard = behind.Value.Data != nil, !last.IsZero()
+	if known := mailrules.KnownHere(traces); known || !facts.Unread {
+		return known, nil
 	}
-	if facts.Unread {
-		return false, &lists.TryAgain{Why: "the session's presence was not read"}
-	}
-	return false, nil
+	return false, &lists.TryAgain{Why: "the session's presence was not read"}
 }
 
 func (c *Calls) marks(ctx context.Context, store *stores.Store, at lists.State, facts mailrules.GiveAgainFacts, request GiveAgainRequest) (given Given, err error) {

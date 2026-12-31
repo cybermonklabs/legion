@@ -1,0 +1,14 @@
+# nats-calls-stretch-below-the-row-asks-nobody: a stretch that begins below fan-out's row waits, although the reader of old copies could bring it.
+# package: ./internal/catchup/calls/
+# must fail: TestAStretchBelowFanoutsRowComesFromTheReaderOfOldCopies
+--- a/packages/envoy/internal/catchup/calls/again.go
++++ b/packages/envoy/internal/catchup/calls/again.go
+@@ -48,7 +48,7 @@
+ 		}
+ 		last = true
+ 	} else {
+-		out, last = b.olderCopies(older(ctx, b, open.Next-1))
++		return nil
+ 	}
+ 	if end := slices.IndexFunc(out, func(given *givenCopy) bool { return given.seq > open.To }); end >= 0 {
+ 		out, last = out[:end], true

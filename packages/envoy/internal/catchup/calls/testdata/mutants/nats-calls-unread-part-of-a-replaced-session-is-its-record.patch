@@ -1,0 +1,16 @@
+# nats-calls-unread-part-of-a-replaced-session-is-its-record: whatever could not be read of a replaced session is called its record.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadPartOfAReplacedSessionHasItsWord
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -285,9 +285,7 @@
+ 			})
+ 		}
+ 		for _, box := range next {
+-			if !errors.Is(box.err, errPartsNamed) {
+-				r.lacks(unreadRecord, box.err)
+-			}
++			r.lacks(unreadRecord, box.err)
+ 			if !box.finished {
+ 				r.boxes = append(r.boxes, box)
+ 			}

@@ -3,7 +3,7 @@
 # must fail: TestMailIsMarkedWithoutBeingRead
 --- a/packages/envoy/internal/catchup/calls/give_again.go
 +++ b/packages/envoy/internal/catchup/calls/give_again.go
-@@ -149,6 +149,10 @@
+@@ -150,6 +150,10 @@
  			return nil
  		}
  		given.GivenAt, given.From, given.To, given.EndsOpen = ruled.Stretch.GivenAt, ruled.Stretch.Next, ruled.Stretch.To, &ruled.EndsOpen

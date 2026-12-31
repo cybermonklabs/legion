@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
+	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -107,7 +111,56 @@ func TestMailIsMarkedWithoutBeingRead(t *testing.T) {
 	require.Subset(t, givenOf(page), []string{fmt.Sprint(replaced, " ", second.Seq, " of ", got.GivenAt), fmt.Sprint(replaced, " ", third.Seq, " of ", got.GivenAt)})
 }
 
+type fromThePlace struct {
+	*stocked
+	asked atomic.Int64
+}
+
+func (o *fromThePlace) Run(ctx context.Context, q chains.Question) (chains.OldRun, error) {
+	o.asked.Add(1)
+	run, err := o.stocked.Run(ctx, q)
+	run.Entries = slices.DeleteFunc(slices.Clone(run.Entries), func(entry copies.Entry) bool { return entry.Seq <= q.After })
+	return run, err
+}
+
+func TestAStretchBelowFanoutsRowComesFromTheReaderOfOldCopies(t *testing.T) {
+	const session, handled, reached = "ses_a", 300, 60
+	s := stock(startRig(t))
+	s.signIn(session, ownTopic)
+	var last native.SessionPlace
+	for range handled {
+		last = s.holds(session, nil)
+	}
+	s.hasHandled(session, last)
+	s.fanoutPasses(s.lastNumber())
+	showing := uint64(s.givesAgain(oneWish, session, "").GivenAt)
+
+	s.replica.calls.settings.Walker = &chains.Walker{Clock: s.clock}
+	require.Empty(t, s.mail(session, nil).GivenAgain, "nobody brings the old copies")
+	require.Equal(t, uint64(1), s.numbersIn(session).GivenAgain.Next)
+
+	s.oldSays(session, chains.Lost{First: 1}, s.numbers[session][:reached]...)
+	old := &fromThePlace{stocked: s}
+	s.replica.calls.settings.Walker = &chains.Walker{Clock: s.clock, Old: old}
+	for given := 0; given != handled; {
+		page := s.mail(session, nil)
+		var seqs []uint64
+		for _, copied := range page.GivenAgain {
+			require.Equal(t, showing, copied.GivenAt)
+			seqs = append(seqs, copied.Seq)
+		}
+		next := min(given+native.SessionMailPageMaxGivenAgain, handled)
+		require.Equal(t, s.numbers[session][given:next], seqs)
+		given = next
+		s.confirms(session, native.SessionReceiptRequest{GivenAgain: []native.SessionGivenID{{GivenAt: showing, Session: session, Seq: seqs[len(seqs)-1]}}}, only(session, last))
+	}
+	require.Nil(t, s.numbersIn(session).GivenAgain)
+	require.Equal(t, int64(3), old.asked.Load(), "above that the row names each copy")
+	require.Empty(t, s.mail(session, nil).GivenAgain)
+}
+
 func TestAFinishedMailboxIsOpenedAgain(t *testing.T) {
+	t.Parallel()
 	for _, call := range []struct {
 		name string
 		does func(s *stocked, p *replica, session, replaced string) (string, error)

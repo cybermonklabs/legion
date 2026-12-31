@@ -1,0 +1,14 @@
+# nats-calls-refused-copies-without-a-limit: a report lists each refused copy of 65 mailboxes, which is more than one answer can hold.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -503,7 +503,7 @@
+ 		*out.Late += uint64(len(numbers.Late))
+ 	}
+ 	slices.SortFunc(refused, func(a, b ReportRefused) int { return cmp.Compare(a.Seq, b.Seq) })
+-	left := max(0, len(refused)-listedMax)
++	left := 0 * listedMax
+ 	out.RefusedAbovePlace, out.RefusedLeftOut = refused[left:], new(uint64(left))
+ }
+ 

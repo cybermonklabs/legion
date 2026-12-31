@@ -3,10 +3,10 @@
 # must fail: TestSetPlaceLeavesWhatItCannotJudge
 --- a/packages/envoy/internal/catchup/calls/set_place.go
 +++ b/packages/envoy/internal/catchup/calls/set_place.go
-@@ -118,5 +118,5 @@
- 	if found == chains.Below || ended && known {
- 		return "expired", nil
+@@ -112,5 +112,5 @@
+ 	case l.ended:
+ 		return "expired"
  	}
--	return "missing", nil
-+	return "present", nil
+-	return "missing"
++	return "present"
  }

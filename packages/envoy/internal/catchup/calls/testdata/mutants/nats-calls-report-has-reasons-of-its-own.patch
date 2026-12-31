@@ -1,14 +1,14 @@
 # nats-calls-report-has-reasons-of-its-own: a page that ends before a copy is not asked why.
 # package: ./internal/catchup/calls/
-# must fail: TestWhateverHoldsMailBackHasAReason
+# must fail: TestEachReasonHasItsSession
 --- a/packages/envoy/internal/catchup/calls/report_mail.go
 +++ b/packages/envoy/internal/catchup/calls/report_mail.go
-@@ -268,7 +268,7 @@
- 	case mailrules.StretchComplete:
- 		box.drained, box.oldestRead = true, true
- 	default:
--		box.stuck = r.stuckAt(box, got, read, through)
-+		box.oldestRead = true
+@@ -254,7 +254,7 @@
  	}
- 	box.open = false
- 	return nil
+ 	switch {
+ 	case got.held.why != "":
+-		box.stuck = r.stuckAt(got)
++		box.oldestRead = true
+ 	case got.stop == mailrules.StretchCut:
+ 		return nil
+ 	default:

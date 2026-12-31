@@ -1,0 +1,14 @@
+# nats-calls-set-place-takes-a-lost-beginning-for-ended: each number below the first one of the mailboxes counts as ended, also a young copy that the store has lost.
+# package: ./internal/catchup/calls/
+# must fail: TestSetPlaceLeavesWhatItCannotJudge
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -109,7 +109,7 @@
+ 	switch {
+ 	case l.found == chains.Here:
+ 		return "present"
+-	case l.ended:
++	case l.ended || l.found == chains.Below:
+ 		return "expired"
+ 	}
+ 	return "missing"

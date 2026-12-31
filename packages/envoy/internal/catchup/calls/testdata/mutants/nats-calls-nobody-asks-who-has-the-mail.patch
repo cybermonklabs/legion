@@ -3,7 +3,7 @@
 # must fail: TestEachOtherWordOfGiveAgain
 --- a/packages/envoy/internal/catchup/calls/give_again.go
 +++ b/packages/envoy/internal/catchup/calls/give_again.go
-@@ -90,7 +90,7 @@
+@@ -86,7 +86,7 @@
  		return facts, err
  	}
  	facts = mailrules.GiveAgainFacts{Known: true, NotKnownHere: !known, OldPath: endedByMove(move, own.NewestList) || move.leadsAway()}

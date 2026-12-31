@@ -4,6 +4,7 @@ package lists
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -291,22 +292,24 @@ func TestASessionIsExaminedAsItsNextQuestionFindsIt(t *testing.T) {
 		r.foretells(t, "ses_a", foretold{gaps: 1})
 	})
 
-	t.Run("the log is shorter than the number of the list", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t)
-		r.others(2)
-		r.stores("ses_a", "one")
-		r.reads("ses_a")
-		r.others(2)
-		r.stores("ses_a", "one", "two")
-		r.loses(5, "log-a", "")
-		r.places(6)
-		r.foretells(t, "ses_a", foretold{gaps: 1, logBehind: 1})
-		_, copied := r.copyOf("ses_a")
-		require.True(t, copied.Writing.Noted)
-		again := r.Examine(r.ctx(), r.store, "ses_a")
-		require.NoError(t, again.unread())
-		require.Equal(t, uint64(1), again.LogBehind)
-		require.Equal(t, again.Record, again.Next, "the gap stands in the record")
-	})
+	for place, behind := range map[uint64]uint64{6: 1, 8: 3} {
+		t.Run(fmt.Sprintf("the log is shorter than the number of the list, and fan-out is at %d", place), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.others(2)
+			r.stores("ses_a", "one")
+			r.reads("ses_a")
+			r.others(2)
+			r.stores("ses_a", "one", "two")
+			r.loses(5, "log-a", "")
+			r.places(place)
+			r.foretells(t, "ses_a", foretold{gaps: 1, logBehind: behind})
+			_, copied := r.copyOf("ses_a")
+			require.True(t, copied.Writing.Noted)
+			again := r.Examine(r.ctx(), r.store, "ses_a")
+			require.NoError(t, again.unread())
+			require.Equal(t, behind, again.LogBehind)
+			require.Equal(t, again.Record, again.Next, "the gap stands in the record")
+		})
+	}
 }

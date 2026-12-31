@@ -3,7 +3,7 @@
 # must fail: TestAnUnreadFactIsAbsent
 --- a/packages/envoy/internal/catchup/calls/report.go
 +++ b/packages/envoy/internal/catchup/calls/report.go
-@@ -497,7 +497,7 @@
+@@ -530,7 +530,7 @@
  
  func (b *reportBox) answer() ReportMailbox {
  	out := ReportMailbox{Session: b.Session}

@@ -16,25 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-const (
-	atHostMax = 256
-	pagesFor  = 6 * time.Second
-)
-
-type stuckOn string
-
-const (
-	onRight  stuckOn = "right"
-	onCopy   stuckOn = "copy"
-	onYoung  stuckOn = "young"
-	onOld    stuckOn = "old"
-	onNewest stuckOn = "newest"
-	onTime   stuckOn = "time"
-)
+const listedMax = 256
 
 type stuck struct {
-	on    stuckOn
-	seq   uint64
+	holdup
 	since int64
 }
 
@@ -56,12 +41,12 @@ func (r *reporting) readMail(ctx context.Context) {
 			r.lacks(unreadMailboxes, r.checkPlace(entries, page, box, reads))
 		}
 	}
-	held := r.hostHolds()
 	if !reads {
-		r.atHost = held
+		r.atHost = r.hostHolds()
 		return
 	}
 	r.readPages(ctx)
+	held := r.hostHolds()
 	if held != nil {
 		r.atHost = each(entries, held, func(ctx context.Context, at ReportCopy) ReportCopy {
 			if entry, found := r.settings.Walker.One(ctx, page, at.Session, at.Seq); found == chains.Here && entry.Gap == nil {
@@ -71,7 +56,7 @@ func (r *reporting) readMail(ctx context.Context) {
 		})
 	}
 	each(entries, r.boxes, func(ctx context.Context, box *reportBox) *reportBox {
-		if box.stuck.on == onOld {
+		if box.stuck.why == chains.ForOld {
 			_, found := r.settings.Walker.One(ctx, page, box.Session, newestIn(box.State))
 			box.newestGone = found == chains.Foreign
 		}
@@ -84,7 +69,7 @@ func (r *reporting) readMail(ctx context.Context) {
 	for _, box := range r.boxes {
 		above := box.Row.MailboxID == own.Mailboxes.Name && box.Row.Copy > closed.Info.State.LastSeq
 		box.wrong = box.wrong && err == nil
-		box.newestGone = err == nil && (box.newestGone || above || box.stuck.on == onNewest)
+		box.newestGone = err == nil && (box.newestGone || above || box.stuck.why == chains.ForNewest)
 		r.judgesOldest(box)
 	}
 }
@@ -129,11 +114,13 @@ func (r *reporting) hostHolds() []ReportCopy {
 			highest = max(highest, r.has(program)[box.Session])
 		}
 		for seq, waits := mailrules.FirstWaiting(box.waits.facts, 0); waits && seq <= highest; seq, waits = mailrules.FirstWaiting(box.waits.facts, seq) {
-			held = append(held, ReportCopy{Session: box.Session, Seq: seq})
+			if !slices.Contains(box.hidden, seq) {
+				held = append(held, ReportCopy{Session: box.Session, Seq: seq})
+			}
 		}
 	}
 	slices.SortFunc(held, func(a, b ReportCopy) int { return cmp.Compare(a.Seq, b.Seq) })
-	named := held[:min(len(held), atHostMax)]
+	named := held[:min(len(held), listedMax)]
 	r.atHostLeftOut = new(uint64(len(held) - len(named)))
 	return named
 }
@@ -177,7 +164,6 @@ func (r *reporting) readPages(ctx context.Context) {
 			return
 		}
 		clear(r.mail.noted)
-		r.paged = true
 	}
 	for _, box := range r.boxes[1:] {
 		wait := mailrules.InheritedWait{TakenAt: box.taken, Drained: box.drained, Passed: box.replaced.Passed}
@@ -235,7 +221,11 @@ func (r *reporting) readPage(ctx context.Context) error {
 func (r *reporting) takesPage(box *reportBox, got *mailbox, read *reading) error {
 	box.taken = got.taken
 	for _, step := range got.steps {
-		box.shown = box.shown || step.Disposition != "hidden"
+		if step.Disposition == "hidden" {
+			box.hidden = append(box.hidden, step.Position.Seq)
+		} else {
+			box.shown = true
+		}
 		if copied, given := got.copies[step.Position.Seq]; given && box.oldest == nil {
 			box.oldest = &ReportCopy{Seq: copied.Seq, LogSeq: copied.LogSeq, FirstAt: int64(copied.FirstAt)}
 			if copied.LogID != box.Log.Name {
@@ -262,66 +252,41 @@ func (r *reporting) takesPage(box *reportBox, got *mailbox, read *reading) error
 	if box.view, err = newMailbox(box.State, box.own); err != nil {
 		return err
 	}
-	switch got.stop {
-	case mailrules.StretchCut:
+	switch {
+	case got.held.why != "":
+		box.stuck = r.stuckAt(got)
+	case got.stop == mailrules.StretchCut:
 		return nil
-	case mailrules.StretchComplete:
-		box.drained, box.oldestRead = true, true
 	default:
-		box.stuck = r.stuckAt(box, got, read, through)
+		box.drained, box.oldestRead = true, true
 	}
 	box.open = false
 	return nil
 }
 
 func (r *reporting) judgesOldest(box *reportBox) {
-	switch on := box.stuck.on; {
-	case box.newestGone || on == onYoung:
+	switch why := box.stuck.why; {
+	case box.newestGone || why == forYoung:
 		box.oldestRead = true
-	case on == onRight:
+	case why == forRight:
 		r.unread[unreadPrivate] = true
-	case on == onCopy || on == onTime:
+	case why == chains.ForCopy || why == chains.ForTime:
 		r.unread[unreadMailboxes] = true
-	case on == onOld:
+	case why == chains.ForOld:
 		r.unread[unreadOldCopy] = true
 		if box.oldest == nil {
-			box.oldest = &ReportCopy{Seq: box.stuck.seq}
+			first, _ := mailrules.FirstWaiting(box.waits.facts, valueOf(box.after))
+			box.oldest = &ReportCopy{Seq: cmp.Or(first, box.stuck.at)}
 		}
 	}
 }
 
-func (r *reporting) stuckAt(box *reportBox, got *mailbox, read *reading, through uint64) stuck {
-	seq, _ := mailrules.FirstWaiting(box.waits.facts, through)
-	out := stuck{on: onCopy, seq: cmp.Or(seq, got.index.Newest), since: r.now}
-	asked := func(number uint64) {
-		for _, question := range got.numbers.MustAsk {
-			if question.Seq == number {
-				out.since = question.Since
-			}
+func (r *reporting) stuckAt(got *mailbox) stuck {
+	out := stuck{holdup: got.held, since: r.now}
+	for _, question := range got.numbers.MustAsk {
+		if question.Seq == out.at && slices.Contains(got.verdict.MustAsk, out.at) {
+			out.since = question.Since
 		}
-	}
-	switch ends := got.verdict.EndsBefore; {
-	case got.stop == mailrules.StretchUnjudged && got.seesOthers(read.viewer) == "":
-		if out.seq = got.unseenByOthers(); got.single[out.seq].found != chains.NoAnswer {
-			out.on = onRight
-		}
-	case got.stop == mailrules.StretchUnjudged:
-		out.on = onRight
-	case ends != 0:
-		out.seq = ends
-		if slices.Contains(got.verdict.Found, CopyTooYoung) {
-			out.on = onYoung
-			break
-		}
-		for _, number := range got.verdict.MustAsk {
-			asked(number)
-		}
-	case got.run.Why == chains.ForOld:
-		out.on = onOld
-	case got.run.Why == chains.ForNewest:
-		out.on = onNewest
-	case r.paged && r.settings.Clock.Now().Sub(r.mail.began) >= pagesFor:
-		out.on = onTime
 	}
 	return out
 }
@@ -329,10 +294,10 @@ func (r *reporting) stuckAt(box *reportBox, got *mailbox, read *reading, through
 func (r *reporting) factsOf(box *reportBox) mailrules.ReportFacts {
 	facts := mailrules.ReportFacts{
 		Now: r.now, LogID: r.at.Log.Name,
-		SessionBehindKnown: box.placed, NewestKnown: true, NewestNotThere: box.newestGone, NewestSeq: box.Row.Copy,
-		NextKnown: true, NextSeq: box.stuck.seq, RightUnread: box.stuck.on == onRight, CopyTooYoung: box.stuck.on == onYoung,
-		CopyUnread: box.stuck.on == onCopy, CopyUnreadSince: box.stuck.since, OldMail: box.stuck.on == onOld && !box.newestGone,
-		PlaceKnown: true, PlaceWrong: box.wrong, WrongPlaceSession: box.Session, GapNotWritten: box.noRoom,
+		SessionBehindKnown: box.placed, NewestNotThere: box.newestGone, NewestSeq: box.Row.Copy,
+		NextSeq: box.stuck.at, RightUnread: box.stuck.why == forRight, CopyTooYoung: box.stuck.why == forYoung,
+		CopyUnread: box.stuck.why == chains.ForCopy, CopyUnreadSince: box.stuck.since, OldMail: box.stuck.why == chains.ForOld && !box.newestGone,
+		PlaceWrong: box.wrong, WrongPlaceSession: box.Session, GapNotWritten: box.noRoom,
 		NewerRecord: errors.Is(box.err, stores.ErrRecordVersion), NewerRecordSession: box.Session,
 	}
 	if at := box.slice; at != nil {
@@ -344,16 +309,12 @@ func (r *reporting) factsOf(box *reportBox) mailrules.ReportFacts {
 			facts.FanoutStopped, facts.FanoutWhy = true, stopped.Cause
 			facts.FanoutWrittenAt = stopped.Since / int64(time.Millisecond)
 		}
-		if at.lag != nil {
-			facts.FanoutLagMS = *at.lag
-		}
+		facts.FanoutLagMS = at.lag
 	}
 	if mark := box.Behind; mark != nil {
 		facts.SessionBehind, facts.SessionLogID, facts.SessionFrom = true, mark.LogID, mark.LogSeq
 		facts.SessionSince = box.BehindAt.UnixMilli()
-		if box.lag != nil {
-			facts.SessionLagMS = *box.lag
-		}
+		facts.SessionLagMS = box.lag
 	}
 	if box == r.boxes[0] {
 		r.addsOwn(&facts)
@@ -393,9 +354,7 @@ func (r *reporting) addsOwn(facts *mailrules.ReportFacts) {
 	}
 	r.addsMove(facts, own.NewestList)
 
-	facts.ConnectionKnown, facts.NoConnectionEnd = true, r.stopped == NoConnectionEnd
-	facts.BuildKnown, facts.BuildRefused = true, r.stopped == BuildRefused
-	facts.SettingsKnown, facts.StoreSettings = true, r.stopped == lists.StoreSettings
+	facts.NoConnectionEnd, facts.BuildRefused, facts.StoreSettings = r.stopped == NoConnectionEnd, r.stopped == BuildRefused, r.stopped == lists.StoreSettings
 	if box := r.waitsFor; box != nil {
 		facts.OwnMailWaits, facts.OwnMailWaitsFor, facts.OwnMailWaitsSince = true, box.Session, box.taken
 	}

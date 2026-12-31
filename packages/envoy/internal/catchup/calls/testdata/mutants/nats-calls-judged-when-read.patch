@@ -3,9 +3,9 @@
 # must fail: TestAWithheldCopyIsNotedBeforeThePage
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -252,6 +252,10 @@
- 		entry, found := m.settings.Walker.One(ctx, page, session, seq)
- 		return single{entry, found}
+@@ -258,6 +258,10 @@
+ 			Session: box.at.Session, Began: m.began, After: after, Row: box.at.Row, Copies: native.SessionMailPageMaxGivenAgain, Bytes: m.bytes,
+ 		})
  	}
 +	viewer, err := m.viewer(ctx, r)
 +	if err != nil {
@@ -14,7 +14,7 @@
  	for _, box := range boxes {
  		m.walk(entries, page, box, 0)
  	}
-@@ -273,10 +277,6 @@
+@@ -279,10 +283,6 @@
  		return nil, &lists.TryAgain{Why: "the mailboxes changed under the page", Err: err}
  	}
  	r.first = closed.Info.State.FirstSeq
@@ -22,6 +22,6 @@
 -	if err != nil {
 -		return nil, err
 -	}
- 	r.viewer = viewer
  	for _, box := range boxes {
  		box.judge(viewer, r.now, closed.Info)
+ 	}

@@ -3,7 +3,7 @@
 # must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
 --- a/packages/envoy/internal/catchup/calls/report_mail.go
 +++ b/packages/envoy/internal/catchup/calls/report_mail.go
-@@ -139,7 +139,7 @@
+@@ -126,7 +126,7 @@
  }
  
  func (r *reporting) has(program Program) map[string]uint64 {

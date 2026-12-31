@@ -80,7 +80,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 
 	entries := []copies.Entry{{Seq: 150_000}, {Seq: 290_000}}
 	lost := Lost{Gone: 149_000, Behind: 120_000, First: 110_000, Beside: []uint64{149_500}}
-	nothing := Run{Stop: Waits, Why: ForOld}
+	nothing := Run{Stop: Waits, Why: ForOld, At: 150_000}
 	for _, row := range []struct {
 		name string
 		says func(context.Context) (OldRun, error)
@@ -99,7 +99,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 			return OldRun{Entries: entries, Lost: lost, WrongRow: true}, errors.New("no reader")
 		}, nothing},
 		{"no_word", func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }, nothing},
-		{"a_wrong_row", answers(OldRun{Waits: true, WrongRow: true}), Run{Stop: Waits, Why: ForNewest}},
+		{"a_wrong_row", answers(OldRun{Waits: true, WrongRow: true}), Run{Stop: Waits, Why: ForNewest, At: 150_000}},
 	} {
 		t.Run("the_answer_is_"+row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -128,7 +128,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 				now := time.Now()
 				old := &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}
 				run := b.walksWith(old, Start{After: 100, Row: rowOf(100, 150_000), Began: now.Add(-row.ago)})
-				require.Equal(t, nothing, run)
+				require.Equal(t, Run{Stop: Waits, Why: ForTime, At: 150_000}, run)
 				require.Len(t, old.asked, row.asked)
 				require.Equal(t, row.ends, time.Since(now))
 			})
@@ -141,12 +141,13 @@ func TestWithoutAReaderTheMailboxWaits(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		row  native.FanoutRow
+		at   uint64
 		gets int
 	}{
-		{"old_copies", rowOf(100, 150_000), 0},
-		{"new_copies_behind_an_old_one", rowOf(100, 150_000, 290_000, 295_000), 0},
-		{"a_short_list", rowOf(280_000, 290_000, 295_000), 1},
-		{"a_misfit", rowOf(100, 290_000), 1},
+		{"old_copies", rowOf(100, 150_000), 150_000, 0},
+		{"new_copies_behind_an_old_one", rowOf(100, 150_000, 290_000, 295_000), 150_000, 0},
+		{"a_short_list", rowOf(280_000, 290_000, 295_000), 290_000, 1},
+		{"a_misfit", rowOf(100, 290_000), 290_000, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -154,7 +155,7 @@ func TestWithoutAReaderTheMailboxWaits(t *testing.T) {
 				b.at = identity(lastOfAll, native.FanoutLoss{})
 				b.chain(100, 150_000, 290_000, 295_000)
 				run := b.walksWith(nil, Start{After: 100, Row: row.row})
-				require.Equal(t, Run{Stop: Waits, Why: ForOld}, run)
+				require.Equal(t, Run{Stop: Waits, Why: ForOld, At: row.at}, run)
 				require.Equal(t, row.gets, b.gets())
 			})
 		})

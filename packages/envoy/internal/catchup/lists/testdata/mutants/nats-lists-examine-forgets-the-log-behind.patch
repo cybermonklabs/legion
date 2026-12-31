@@ -3,12 +3,12 @@
 # must fail: TestASessionIsExaminedAsItsNextQuestionFindsIt
 --- a/packages/envoy/internal/catchup/lists/examine.go
 +++ b/packages/envoy/internal/catchup/lists/examine.go
-@@ -207,7 +207,7 @@
- 		return nil, nil
+@@ -210,7 +210,7 @@
+ 	if err != nil {
+ 		return nil, err
  	}
- 	if last := r.Log.Info.State.LastSeq; d.Above.LogID == r.Log.Name && d.Above.LogSeq > last {
--		out.LogBehind = d.Above.LogSeq - last
-+		out.LogBehind = 0
- 	}
+-	out.LogBehind = back.LogBehind
++	_ = back
  	return r.lossOwed(gap, c.now), nil
  }
+ 

@@ -1,0 +1,13 @@
+# nats-calls-report-names-the-first-waiting-copy: the reason for a stop names the first copy that waits, which can be read, and not the one without an answer.
+# package: ./internal/catchup/calls/
+# must fail: TestAReportNamesTheCopyThatHasNoAnswer
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -255,6 +255,7 @@
+ 	switch {
+ 	case got.held.why != "":
+ 		box.stuck = r.stuckAt(got)
++		box.stuck.at, _ = mailrules.FirstWaiting(box.waits.facts, through)
+ 	case got.stop == mailrules.StretchCut:
+ 		return nil
+ 	default:

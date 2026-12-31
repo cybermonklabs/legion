@@ -1,0 +1,23 @@
+# nats-calls-time-of-a-handover-takes-all-the-time: the read of when a handover was taken has no limit of its own, so nothing behind it is read.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadFactIsAbsent
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -262,7 +262,7 @@
+ 		m.walk(entries, page, box, 0)
+ 	}
+ 	r.now = m.settings.Clock.Now().UnixMilli()
+-	if err := m.ledHere(entries, at, boxes); err != nil {
++	if err := m.ledHere(ctx, at, boxes); err != nil {
+ 		return nil, err
+ 	}
+ 	if r.ownBlocked = blocked(r.now, boxes, func(box *mailbox) bool { return box.run.Stop == chains.Complete }); r.ownBlocked {
+@@ -316,8 +316,6 @@
+ 	open := slices.DeleteFunc(slices.Clone(boxes), func(box *mailbox) bool {
+ 		return box.replaced.Passed && box.run.Stop == chains.Complete && len(box.run.Entries) == 0
+ 	})
+-	ctx, cancel := m.settings.Clock.WithTimeout(ctx, takenWithin)
+-	defer cancel()
+ 	taken, err := gather(ctx, open, func(ctx context.Context, box *mailbox) (int64, error) {
+ 		return m.takenAt(ctx, m.store, at.Log, box.replaced.handover)
+ 	})

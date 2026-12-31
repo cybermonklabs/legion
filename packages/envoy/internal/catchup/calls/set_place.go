@@ -88,35 +88,29 @@ func (c *Calls) placeFacts(ctx context.Context, store *stores.Store, at lists.St
 		Known: true, Place: numbers.Place, OthersPlace: numbers.OthersPlace, Replaced: !readsItsOwn(at), RowNewest: newestIn(at),
 		MailboxFirst: at.Mailboxes.Info.State.FirstSeq, LogFirst: at.Log.Info.State.FirstSeq, LogID: at.Log.Name,
 	}
+	if facts.RowNewest != 0 {
+		newest, err := c.copyAt(ctx, store, at, at, facts.RowNewest)
+		if err != nil || newest.found == chains.NoAnswer {
+			return facts, &lists.TryAgain{Why: "the newest copy was not read", Err: err}
+		}
+		facts.RowCopy = newest.word()
+	}
 	page := store.OpenMailboxPage(at.Mailboxes)
-	_, found := c.settings.Walker.One(ctx, page, at.Session, facts.RowNewest)
-	wrong, err := c.placeIsWrong(ctx, page, at, facts.Replaced)
-	if err != nil {
+	if facts.Wrong, err = c.placeIsWrong(ctx, page, at, facts.Replaced); err != nil {
 		return facts, &lists.TryAgain{Why: "the copy at the place was not read", Err: err}
 	}
-	closed, err := page.Close(ctx)
-	if err != nil {
+	if _, err := page.Close(ctx); err != nil {
 		return facts, &lists.TryAgain{Why: "the mailboxes changed under the call", Err: err}
 	}
-	if facts.MailboxNewest = facts.RowNewest; !wrong {
-		facts.MailboxNewest = max(facts.RowNewest, facts.Place.Seq, facts.OthersPlace.Seq)
-	}
-	facts.RowCopy, err = c.copyAt(facts.RowNewest, found, at, closed)
-	return facts, err
+	return facts, nil
 }
 
-func (c *Calls) copyAt(newest uint64, found chains.Found, at lists.State, closed stores.Identity) (string, error) {
+func (l copyLook) word() string {
 	switch {
-	case newest == 0:
-		return "", nil
-	case found == chains.NoAnswer:
-		return "", &lists.TryAgain{Why: "the newest copy was not read"}
-	case found == chains.Here:
-		return "present", nil
+	case l.found == chains.Here:
+		return "present"
+	case l.ended:
+		return "expired"
 	}
-	ended, known := hasEnded(c.settings.Clock.Now().UnixMilli(), newest, chains.Index(at.Row, at.Mailboxes), at.Row, closed.Info)
-	if found == chains.Below || ended && known {
-		return "expired", nil
-	}
-	return "missing", nil
+	return "missing"
 }

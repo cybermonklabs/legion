@@ -22,6 +22,7 @@ type Report struct {
 	AtHost            []ReportCopy    `json:"at_host,omitzero"`
 	AtHostLeftOut     *uint64         `json:"at_host_left_out,omitzero"`
 	RefusedAbovePlace []ReportRefused `json:"refused_above_place,omitzero"`
+	RefusedLeftOut    *uint64         `json:"refused_left_out,omitzero"`
 	Gaps              []ReportGap     `json:"gaps,omitzero"`
 	GivenAgain        []ReportStretch `json:"given_again,omitzero"`
 	Late              *uint64         `json:"late,omitzero"`

@@ -1,4 +1,5 @@
-// Package calls answers what a session asks about its mail. It knows no subject, no login and no metric.
+// Package calls answers what a session asks about its mail, and what an operator asks about the mail of a session. It
+// knows no subject, no login and no metric.
 //
 // A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
 // share its places.

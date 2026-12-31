@@ -1,0 +1,14 @@
+# nats-chains-silence-of-two-seconds-is-lack-of-time: a copy for which a server had two seconds and gave no answer counts as one that the walk had no time for.
+# package: ./internal/catchup/chains/
+# must fail: TestNoGetBeginsAfterSixSeconds
+--- a/packages/envoy/internal/catchup/chains/fetch.go
++++ b/packages/envoy/internal/catchup/chains/fetch.go
+@@ -97,7 +97,7 @@
+ 			break
+ 		}
+ 	}
+-	return got{found: NoAnswer, cut: w.cutShort(ctx, began, silentAfter)}
++	return got{found: NoAnswer, cut: w.cutShort(ctx, began, getWithin)}
+ }
+ 
+ func (w *Walker) once(ctx context.Context, from leader, seq uint64) (bus.StreamValue, error) {

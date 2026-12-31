@@ -206,9 +206,11 @@ func (k *Keeper) foreseesList(ctx context.Context, c *call, r *reading, out *Exa
 		}
 		return nil, nil
 	}
-	if last := r.Log.Info.State.LastSeq; d.Above.LogID == r.Log.Name && d.Above.LogSeq > last {
-		out.LogBehind = d.Above.LogSeq - last
+	back, err := k.landing(ctx, c, r, r.recovers(d.Entry), &d.Above, d.WholeWanted)
+	if err != nil {
+		return nil, err
 	}
+	out.LogBehind = back.LogBehind
 	return r.lossOwed(gap, c.now), nil
 }
 
@@ -234,10 +236,6 @@ func Unchecked(err error) bool {
 // no room for the gap, the error is a *TryAgain with GapsFull.
 func (k *Keeper) Present(at State) (stores.Session, error) {
 	r := &reading{State: at}
-	record := r.begun()
-	if record.MailboxID == r.Mailboxes.Name {
-		return record, nil
-	}
-	next, _, err := k.present(&call{now: k.settings.Clock.Now().UnixMilli()}, r, record)
+	next, _, err := k.counting(&call{now: k.settings.Clock.Now().UnixMilli()}, r, r.begun())
 	return next, err
 }

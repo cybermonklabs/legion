@@ -29,6 +29,7 @@ type mailbox struct {
 	taken     int64
 
 	stop     mailrules.StretchStop
+	held     holdup
 	steps    []mailrules.PageStep
 	copies   map[uint64]native.SessionMailCopy
 	verdict  lossVerdict
@@ -39,9 +40,20 @@ type mailbox struct {
 	expired  int
 }
 
+const (
+	forRight chains.Why = "right"
+	forYoung chains.Why = "young"
+)
+
+type holdup struct {
+	why chains.Why
+	at  uint64
+}
+
 type single struct {
 	entry copies.Entry
 	found chains.Found
+	cut   bool
 }
 
 type readOne func(ctx context.Context, session string, seq uint64) single
@@ -163,7 +175,10 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	}
 	unseen, known := mailrules.UnseenLosses(mailrules.UnseenFacts{Record: b.numbers, Own: b.own, SeesOthers: b.seesOthers(v)})
 	if !known {
-		b.stop = mailrules.StretchUnjudged
+		b.stop, b.held = mailrules.StretchUnjudged, holdup{forRight, b.unseenByOthers()}
+		if b.single[b.held.at].found == chains.NoAnswer {
+			b.held = b.unanswered(b.held.at)
+		}
 		return
 	}
 	for _, number := range unseen {
@@ -182,10 +197,10 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 			}
 		}
 	}
-	b.stop = stopOf(b.run.Stop)
+	b.stop, b.held = stopOf(b.run.Stop), holdup{b.run.Why, b.run.At}
 	gone, ends := b.run.Gone, b.verdict.EndsBefore
 	if ends != 0 {
-		gone, b.stop = 0, mailrules.StretchFetching
+		gone, b.stop, b.held = 0, mailrules.StretchFetching, b.endsBefore(ends)
 	}
 	last := b.from
 	for _, entry := range b.run.Entries {
@@ -197,7 +212,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 		}
 		step := mailrules.PageStep{Position: b.behind(entry, last), Before: entry.Header.MailboxBefore}
 		if !b.judges(v, entry, &step) {
-			b.stop = mailrules.StretchUnjudged
+			b.stop, b.held = mailrules.StretchUnjudged, holdup{forRight, entry.Seq}
 			return
 		}
 		b.steps = append(b.steps, step)
@@ -206,6 +221,20 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	if gone != 0 {
 		b.passes(last, gone)
 	}
+}
+
+func (b *mailbox) unanswered(number uint64) holdup {
+	if b.single[number].cut {
+		return holdup{chains.ForTime, number}
+	}
+	return holdup{chains.ForCopy, number}
+}
+
+func (b *mailbox) endsBefore(number uint64) holdup {
+	if slices.Contains(b.verdict.Found, CopyTooYoung) {
+		return holdup{forYoung, number}
+	}
+	return b.unanswered(b.verdict.MustAsk[len(b.verdict.MustAsk)-1])
 }
 
 func stopOf(stop chains.Stop) mailrules.StretchStop {

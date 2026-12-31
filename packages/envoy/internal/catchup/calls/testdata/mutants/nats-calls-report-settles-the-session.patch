@@ -3,11 +3,11 @@
 # must fail: TestAReportWritesNothing
 --- a/packages/envoy/internal/catchup/calls/report.go
 +++ b/packages/envoy/internal/catchup/calls/report.go
-@@ -144,6 +144,7 @@
- 		Calls: c, store: store, session: session, stopped: stopped, unread: map[string]bool{}, examined: map[string]lists.Examined{},
- 		mail: &mailCall{Calls: c, store: store, conn: conn, caller: Caller{Session: session}, noted: map[string]string{}},
+@@ -154,6 +154,7 @@
  	}
+ 	within, cancel := c.settings.Clock.WithTimeout(ctx, reportWithin)
+ 	defer cancel()
 +	_, _ = c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
- 	r.readParts(ctx)
- 	if r.readsCopies() && len(r.unread) == 0 && r.nobodyKnowsIt() {
+ 	r.readParts(within)
+ 	if r.readsCopies() && len(r.unread) == 0 && !mailrules.KnownHere(r.traces()) {
  		return Report{Status: StatusNotKnownHere}, nil

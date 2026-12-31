@@ -165,6 +165,13 @@ func (r *reading) stated() bool {
 		[4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID}
 }
 
+func (k *Keeper) counting(c *call, r *reading, record stores.Session) (stores.Session, *mailrules.Gap, error) {
+	if record.MailboxID == r.Mailboxes.Name {
+		return record, c.gap, nil
+	}
+	return k.present(c, r, record)
+}
+
 func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Session, *mailrules.Gap, error) {
 	mailboxes, records := old.MailboxID != r.Mailboxes.Name, old.RecordsID != r.RecordAt.StoreID
 	log, fanout := old.LogID != r.Log.Name, old.FanoutID != r.FanoutID

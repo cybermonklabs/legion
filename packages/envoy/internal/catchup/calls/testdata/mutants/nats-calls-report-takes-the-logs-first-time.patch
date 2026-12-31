@@ -3,7 +3,7 @@
 # must fail: TestAReportNamesWhatWaitsAndWhatAHostHas
 --- a/packages/envoy/internal/catchup/calls/report.go
 +++ b/packages/envoy/internal/catchup/calls/report.go
-@@ -393,7 +393,7 @@
+@@ -421,7 +421,7 @@
  		case !stores.MissingNumber(err):
  			return nil, err
  		default:

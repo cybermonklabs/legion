@@ -67,18 +67,20 @@ type paged struct {
 	request native.SessionMailRequest
 	private visible.PrivateList
 	stands  map[uint64]single
+	older   chains.Run
 	boxes   []*mailbox
 	blocked bool
 	more    uint64
 
 	fates map[Fate]int
 
-	mu    sync.Mutex
-	asked []uint64
+	mu       sync.Mutex
+	asked    []uint64
+	oldAfter []uint64
 }
 
 func newPage(t *testing.T) *paged {
-	return &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]single{}, fates: map[Fate]int{}}
+	return &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, older: chains.Run{Stop: chains.Waits, Why: chains.ForOld}, stands: map[uint64]single{}, fates: map[Fate]int{}}
 }
 
 func recordAt(place uint64) stores.Session {
@@ -130,7 +132,11 @@ func (p *paged) reads() native.SessionMailPage {
 		box.begins(p.request.After)
 		box.reads(p.t.Context(), one, lossNow)
 	}
-	r.again = readAgain(p.t.Context(), one, p.boxes, answerMaxBytes)
+	older := func(_ context.Context, _ *mailbox, after uint64) chains.Run {
+		p.oldAfter = append(p.oldAfter, after)
+		return p.older
+	}
+	r.again = readAgain(p.t.Context(), one, older, p.boxes, answerMaxBytes)
 	viewer := copies.Viewer{Reader: reader, Private: p.private, MayFollow: []string{topics.EveryTopic}}
 	for _, box := range p.boxes {
 		box.judge(viewer, lossNow, firstStored(hoursAgo(71)))
@@ -177,7 +183,7 @@ func TestAPageBeginsAtAfterOrAtThePlace(t *testing.T) {
 			p := newPage(t)
 			p.request.After = each.after
 			for _, seq := range []uint64{2, 7} {
-				p.stands[seq] = single{linked(seq, 0), chains.Here}
+				p.stands[seq] = single{entry: linked(seq, 0), found: chains.Here}
 				entry := p.stands[seq]
 				entry.entry.Header.LogID = pageLog
 				p.stands[seq] = entry

@@ -1,0 +1,14 @@
+# nats-calls-unread-age-of-a-mark-is-zero: an age that could not be read is told as 0.
+# package: ./internal/catchup/calls/
+# must fail: TestAnAgeThatWasNotReadIsAbsent
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -314,7 +314,7 @@
+ 	if mark := box.Behind; mark != nil {
+ 		facts.SessionBehind, facts.SessionLogID, facts.SessionFrom = true, mark.LogID, mark.LogSeq
+ 		facts.SessionSince = box.BehindAt.UnixMilli()
+-		facts.SessionLagMS = box.lag
++		facts.SessionLagMS = cmp.Or(box.lag, new(int64))
+ 	}
+ 	if box == r.boxes[0] {
+ 		r.addsOwn(&facts)
