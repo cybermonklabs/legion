@@ -72,16 +72,22 @@ func openFullCloseFixture(t *testing.T) *fullCloseFixture {
 			t.Fatalf("read the live fixture dump for %s: %v", name, err)
 		}
 		fixture.database = storetest.OpenSnapshotTemplate(t, name)
-		began := time.Now()
-		if !bytes.Equal(fixture.before, fullCloseDump(t, fixture.database)) {
-			t.Fatalf("the clone of %s differs from the live fill's database dump", name)
-		}
-		t.Logf("compared the clone of %s with the live fixture dump in %s", name, time.Since(began).Round(time.Millisecond))
 		return fixture
 	default:
 		t.Fatalf("%s has unknown value %q", closeFixtureMode, mode)
 		return nil
 	}
+}
+
+func (fixture *fullCloseFixture) requireExactDump(t *testing.T) {
+	t.Helper()
+	name := closeTemplateNames[t.Name()]
+	began := time.Now()
+	if !bytes.Equal(fixture.before, fullCloseDump(t, fixture.database)) {
+		t.Fatalf("the clone of %s differs from the live fill's database dump", name)
+	}
+	t.Logf("compared the clone of %s with the live fixture dump in %s", name, time.Since(began).Round(time.Millisecond))
+	fixture.before = nil
 }
 
 func (fixture *fullCloseFixture) capture(t *testing.T, issue, document string) bool {

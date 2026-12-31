@@ -7,6 +7,7 @@ if (($# < 7)); then
 fi
 launcher=$1 postgres=$2 locale=$3 base=$4 builder=$5 tar=$6 out=$7
 shift 7
+began=$SECONDS
 work=$(mktemp -d /tmp/pg-fill.XXXXXXXX)
 data=$work/pg-5432
 log=$work/server.log
@@ -42,3 +43,4 @@ fi
   LC_ALL=C sort -z |
   "$tar" --zstd -cf "$out" --null --no-recursion -T - --format=ustar --mtime=@0 \
     --uid=0 --gid=0 --uname='' --gname='' -C "$data"
+printf 'Filled PostgreSQL snapshot in %d s\n' "$((SECONDS - began))"

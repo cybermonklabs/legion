@@ -5,6 +5,7 @@ package plain_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,6 +78,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 			return
 		}
 	} else {
+		fixture.requireExactDump(t)
 		issue, notes = fixture.issue, fixture.document
 		requireFullCloseDocument(t, database, notes)
 	}
@@ -111,6 +113,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	if settled {
 		closed, reopened = "resolved", "open"
 	}
+	requireColdCloseRoom(t, documents, notes)
 
 	for _, route := range routes {
 		move := func(status string) {
@@ -174,11 +177,12 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 	if fixture != nil {
 		options.Store = fixture.database
 		options.LeavesOwedSettlements = true
+		options.SkipPeopleSeed = !fixture.building
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	documents := deps.Docs.(*docs.Service)
 	var issue, verification string
 	if fixture == nil || fixture.building {
-		documents := deps.Docs.(*docs.Service)
 		rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
 		issue = rig.Issue(t, "Close beside a full Verification", fullVerificationChecks(apitest.CiCheckOrdinary))
 		apitest.WriteKnownMergeOnBase(t, database, apitest.CloseRepo, 31, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
@@ -209,11 +213,13 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 			return
 		}
 	} else {
+		fixture.requireExactDump(t)
 		issue, verification = fixture.issue, fixture.document
 		apitest.VerifyFixturePullRepository(t, database, apitest.CloseRepo, 31)
 		requireFullCloseDocument(t, database, verification)
 	}
 	full := docs.MaxUpdateItems()
+	requireColdCloseRoom(t, documents, verification)
 
 	for _, route := range []struct {
 		method, path string
@@ -329,5 +335,12 @@ func requireFullCloseDocument(t *testing.T, database *store.Store, document stri
 	full := docs.MaxUpdateItems()
 	if count := storedItems(t, database, document); count != full {
 		t.Fatalf("the stored document holds %d items, want %d", count, full)
+	}
+}
+
+func requireColdCloseRoom(t *testing.T, documents *docs.Service, document string) {
+	t.Helper()
+	if slices.Contains(documents.ResidentRooms(), document) {
+		t.Fatalf("the full document's room %s is already open before the first PUT", document)
 	}
 }
