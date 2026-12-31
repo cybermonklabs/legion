@@ -48,6 +48,7 @@ type overrides struct {
 	environ                 []string
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
+	outboxNow               func() time.Time
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration

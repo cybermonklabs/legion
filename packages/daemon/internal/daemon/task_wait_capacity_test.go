@@ -833,6 +833,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	t.Helper()
 	retained := terminalStatus == ""
 	ctx := t.Context()
+	clock := new(hourClock)
 	natsURL := testnats.URL(t)
 	github := blockersGitHub(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
@@ -852,7 +853,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			sent <- sentWait{request: message, at: time.Now()}
+			sent <- sentWait{request: message, at: clock.Now()}
 			_, _ = io.WriteString(w, `{}`)
 			return
 		}
@@ -952,6 +953,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	o := fakeRuntime(rt, built)
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.outboxSweep = 100 * time.Millisecond
+	o.outboxNow = clock.Now
 	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	o.supervising = func(_ *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		apply = facts
@@ -1107,7 +1109,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	var status int
 	var body []byte
 	var waitID string
-	deadline := time.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
+	deadline := clock.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
 	request.WakeAt = deadline.Format(time.RFC3339)
 	if retained {
 		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, generation, request)
@@ -1277,7 +1279,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		return row
 	}
 	beforeRestart := readWake()
-	if !time.Now().Before(deadline) {
+	if !clock.Now().Before(deadline) {
 		t.Fatal("the deadline arrived before the daemon could be restarted")
 	}
 	d.stop()
@@ -1336,7 +1338,8 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		t.Fatalf("a deadline message arrived before the retry window: %+v", message)
 	default:
 	}
-	message := testwait.ReceiveWithin(t, time.Until(deadline)+taskCutoverObservation, "the original task deadline delivery", "the daemon restarted while the wait stood", sent)
+	clock.passTheHold(deadline)
+	message := testwait.ReceiveWithin(t, taskCutoverObservation, "the original task deadline delivery", "the daemon restarted while the wait stood", sent)
 	if message.at.Before(deadline) || message.request.TargetSession != a.launch.Session ||
 		!strings.Contains(message.request.Message, waitID) || message.request.Handoff == nil || *message.request.Handoff || message.request.IdempotencyKey == "" {
 		t.Fatalf("deadline message changed time, session, identity or delivery mode: %+v, want deadline %s and wait %s", message, deadline, waitID)
