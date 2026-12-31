@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -17,7 +17,7 @@ import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { rows, textBoxes } from "../../__tests__/list-picks";
-import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -48,10 +48,11 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
+import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
-import { answerDraft, setAnswerDraft, setAnswerPick } from "./answer-drafts";
+import { answerDraft, answerDraftsSignedIn, setAnswerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
@@ -2110,6 +2111,139 @@ test("b on Ask back instead keeps focus until the question lands, then hands it 
     view.unmount();
   }
 });
+
+const ASKED_BACK = "How does this fit our release plan?";
+
+function askBackCard(open: Ask): ReactNode {
+  return (
+    <KeymapProvider>
+      <div data-testid="ancestor" tabIndex={-1}>
+        <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+      </div>
+    </KeymapProvider>
+  );
+}
+
+async function undoesTo(user: UserEvent, box: HTMLTextAreaElement): Promise<string> {
+  await user.click(box);
+  await user.keyboard("{Control>}z{/Control}");
+  return box.value;
+}
+
+test("signed in, b on Ask back instead closes the choice once the question lands, hands the focus to the ancestor, and undo brings nothing back", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const out = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(out.promise);
+  const client = signedInClient();
+  const { view } = renderCard(askBackCard(open), client);
+  try {
+    await user.click(await view.findByLabelText("Your answer"));
+    await user.paste(ASKED_BACK);
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    expect(instead).toHaveFocus();
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+    await waitFor(() => expect(instead).not.toBeInTheDocument());
+    expect(view.getByTestId("ancestor")).toHaveFocus();
+    const box = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+    expect(box).toHaveValue("");
+    expect(await undoesTo(user, box)).toBe("");
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+  }
+});
+
+const FOOT_REPLIES = [
+  {
+    box: (container: HTMLElement) => within(container).findByRole("textbox", NOTE),
+    card: (open: Ask) => approvalNoteCard(open, () => {}),
+    name: "an approval's Reply",
+    open: () => approvalAsk(),
+    send: async (user: UserEvent, container: HTMLElement) => {
+      await user.click(within(container).getByRole("button", { name: "Reply" }));
+    },
+  },
+  {
+    box: (container: HTMLElement) => within(container).findByLabelText("Your answer"),
+    card: askBackCard,
+    name: "an ask back by b",
+    open: () => answeredAsk({ answer: null, options: [], state: "open" }),
+    send: async (user: UserEvent, container: HTMLElement) => {
+      act(() => within(container).getByRole("button", { name: "Answer" }).focus());
+      await user.keyboard("b");
+    },
+  },
+] as const;
+
+for (const surface of FOOT_REPLIES) {
+  test(`signed in, ${surface.name} that lands empties the box, and undo brings nothing back`, async () => {
+    answerDraftsSignedIn("alice");
+    const user = userEvent.setup();
+    const open = surface.open();
+    const out = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockReturnValue(out.promise);
+    const client = signedInClient();
+    const { view } = renderCard(surface.card(open), client);
+    try {
+      const box = (await surface.box(view.container)) as HTMLTextAreaElement;
+      await user.click(box);
+      await user.paste(ASKED_BACK);
+      await surface.send(user, view.container);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+      await waitFor(() => expect(box).toHaveValue(""));
+      await afterFrameAndTasks();
+      expect(answerDraft(open.id)).toBe("");
+      expect(await undoesTo(user, box)).toBe("");
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+    }
+  });
+
+  test(`signed in, words changed after a refusal stay with their undo when ${surface.name} lands`, async () => {
+    answerDraftsSignedIn("alice");
+    const user = userEvent.setup();
+    const open = surface.open();
+    const landed = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this reply." }))
+      .mockReturnValue(landed.promise);
+    const client = signedInClient();
+    const { view } = renderCard(surface.card(open), client);
+    const scope = within(view.container);
+    const changed = `${ASKED_BACK} Before Friday.`;
+    try {
+      const box = (await surface.box(view.container)) as HTMLTextAreaElement;
+      await user.click(box);
+      await user.paste(ASKED_BACK);
+      await surface.send(user, view.container);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await scope.findByRole("alert");
+      await user.click(box);
+      box.setSelectionRange(box.value.length, box.value.length);
+      await user.paste(" Before Friday.");
+      expect(box).toHaveValue(changed);
+      await user.click(within(scope.getByRole("alert")).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls.at(-1)?.[1]).toEqual({ ask_id: open.id, body: ASKED_BACK });
+      await act(async () => landed.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+      await waitFor(() => expect(scope.queryByText(/Sending|Replying/)).toBeNull());
+      await afterFrameAndTasks();
+      expect(box).toHaveValue(changed);
+      expect(answerDraft(open.id)).toBe(changed);
+      expect(await undoesTo(user, box)).toBe(ASKED_BACK);
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+    }
+  });
+}
 
 test("an answer outside an Inbox that lands with no answer to give lands the focus as the ask is read again, and a later close of the form drawn again leaves it on the body", async () => {
   const user = userEvent.setup();

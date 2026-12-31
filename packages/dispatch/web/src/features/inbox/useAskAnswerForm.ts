@@ -554,8 +554,8 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press, focus) => {
-      const held = drawnFor(press) ? words.read() : answerDraft(press.ask.id);
-      if (held.trim() === press.text.trim()) {
+      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+      if (held === "" || held === press.text.trim()) {
         resetLandedAnswer(press.ask.id);
         setAnswerTextOf(press.ask.id, "");
         if (drawnFor(press)) {
