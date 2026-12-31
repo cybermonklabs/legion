@@ -32,7 +32,7 @@
 
 #### Three rounds, then a step back
 
-1. Count each pull-request return for a tester failure or reviewer request for changes once. After the third return, use the joint repair below. Legion sets no limit on further pull-request rounds.
+1. Count one pull-request return for each round that ends with a changed result or a request for changes: a tester failure, a reviewer request for changes, or a CI fix that commits a change. A round with several of these is one return. A CI fix that commits no change and whose checks all pass is no return. After the third return, use the joint repair below. Legion sets no limit on further pull-request rounds.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner task. Together they write and record one repair plan that covers every finding.
    You can diagnose the problem on a recovery branch.
 3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's pass, the reviewer's approval and passing required checks. Send defects found after the pass to the architect.
@@ -41,8 +41,8 @@
 
 - **Targeted runs.** Take turns with subagents on targeted checks. Use separate test databases and ports. Keep tests and migrations off the database named by `OMP_SESSION_SQL_DSN_FILE`.
 - **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once, with `gh run rerun <run-id> --failed`, or without `--failed` where the repository's guide says to rerun all jobs; restart any other red run only as **Restarting CI** says. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
-- **Merge checks.** `merge-window` (Legion merge order), `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
-  Only the role that merges or enqueues waits on a required merge check.
+- **Merge checks.** The merge window's check, `Legion merge order` or `merge-window`, `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
+  Only the role that merges, enqueues or leaves the pull request with a merge route waits on a required merge check.
   A required `merge-bot` check passes just before the merge. No run or a failed run of `merge-bot` is not a failed CI job. Dispatch posts no `merge-bot` check if the trunk does not require it.
   Continue testing and review without waiting on those checks.
   A merge hold alone warrants no retry, code change or return to an earlier phase.
