@@ -155,6 +155,12 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
   await question.locator("[data-ask-menu-button]").click();
   await page.locator('[data-ask-menu] [data-ask-menu-item="decline"]').click();
   const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+  await expect(dialog.getByLabel(/note/i)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog, "one Escape in the note closes the dialog").toHaveCount(0);
+
+  await question.locator("[data-ask-menu-button]").click();
+  await page.locator('[data-ask-menu] [data-ask-menu-item="decline"]').click();
   await dialog.getByLabel(/note/i).fill("The architect decides this one.");
   await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
   await expect

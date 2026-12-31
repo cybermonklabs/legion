@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -886,22 +887,19 @@ func (r *Runtime) pushAdoptions(ctx context.Context) {
 }
 
 func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
-	r.launchers.mu.Lock()
-	sessions := slices.Collect(maps.Values(r.launchers.sessions))
-	r.launchers.mu.Unlock()
-	for _, session := range sessions {
-		if session.issue == "" {
+	for _, session := range r.launchers.Sessions() {
+		if session.Issue == "" {
 			continue
 		}
-		pod := r.storedPod(r.sandboxOf(session.token))
-		if pod == nil || string(pod.UID) != session.podUID || !refreshable(pod) {
+		pod := r.storedPod(r.sandboxOf(session.Token))
+		if pod == nil || string(pod.UID) != session.PodUID || !refreshable(pod) {
 			continue
 		}
-		slot, ok := session.token.Slot()
+		slot, ok := session.Token.Slot()
 		if !ok || slotSecretProjection(pod, launcherOf(slot)) == nil {
 			continue
 		}
-		if state, connected := r.launchers.state(session.token, session.podUID); !connected || state.Child == nil {
+		if state, connected := r.launchers.State(session.Token, session.PodUID); !connected || state.Child == nil {
 			continue
 		}
 		commit := r.slotRefresh(slotKey{sandbox: pod.Name, slot: slot})
@@ -917,8 +915,8 @@ func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherSession) error {
-	agent, _ := session.token.Slot()
+func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherconn.Session) error {
+	agent, _ := session.Token.Slot()
 	slot := launcherOf(agent)
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil {
@@ -931,7 +929,7 @@ func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *
 	}
 	projected, _ := ghProjectionOf(pod, slot)
 	frame := shimwire.LauncherRefreshGitHub{ID: rand.Text(), GH: secretGitHubFiles(secret, ghItemsOf(projected.dirs))}
-	answer, _, err := r.launchers.requestSession(ctx, session, frame, frame.ID)
+	answer, _, err := r.launchers.RequestSession(ctx, session, frame, frame.ID)
 	if err != nil {
 		return err
 	}
