@@ -210,6 +210,9 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 	var done []KindBackfill
 	var moved []error
 	for _, kind := range objectKinds {
+		if kind.kind == graphstore.KindAsk {
+			continue
+		}
 		report, _, refused, err := writeObjectKind(ctx, database, kind, nil)
 		if err != nil {
 			return done, err
