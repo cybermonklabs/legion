@@ -352,6 +352,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
 	}
+	newAttempt := !found && queued.ID == ""
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
@@ -599,6 +600,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
+	}
+	if newAttempt {
+		if err := m.TakeNewTaskAttempt(ctx); err != nil {
+			return err
+		}
 	}
 	c := m.View().Claim
 	processByCommand := w.agentRunOrdered(c.Token, c.Generation)

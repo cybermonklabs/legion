@@ -23,24 +23,30 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 	t.Parallel()
 	const listed, unlisted = "test-provider/listed", "test-provider/unlisted"
 	const checkAttempt, buildAttempt = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	const correctedAttempt = "00000000-0000-4000-8000-000000000003"
 	probe := "Probe the build."
+	definedProber := dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: listed, RolePrompt: &probe}
 	for _, tc := range []struct {
 		name      string
 		task      dispatch.WorkflowTask
 		roleModel string
 		reason    string
+		corrected dispatch.WorkflowTask
 	}{
 		{name: "a repository role whose model the deployment lists", roleModel: listed,
 			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
 		{name: "a repository role whose model the deployment does not list", roleModel: unlisted,
-			task:   dispatch.WorkflowTask{ID: "check", Role: "checker"},
-			reason: `task role "checker" uses unavailable model "` + unlisted + `"`},
+			task:      dispatch.WorkflowTask{ID: "check", Role: "checker"},
+			reason:    `task role "checker" uses unavailable model "` + unlisted + `"`,
+			corrected: dispatch.WorkflowTask{ID: "check", Role: "checker", Model: listed}},
 		{name: "a plan role whose model the deployment does not list", roleModel: listed,
-			task:   dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
-			reason: `task role "prober" uses unavailable model "` + unlisted + `"`},
+			task:      dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
+			reason:    `task role "prober" uses unavailable model "` + unlisted + `"`,
+			corrected: definedProber},
 		{name: "a role neither the plan nor the repository defines", roleModel: listed,
-			task:   dispatch.WorkflowTask{ID: "check", Role: "prober"},
-			reason: `task role "prober" is undefined for ` + custodyTestIssue},
+			task:      dispatch.WorkflowTask{ID: "check", Role: "prober"},
+			reason:    `task role "prober" is undefined for ` + custodyTestIssue,
+			corrected: definedProber},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,6 +143,26 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			}
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 1 {
 				t.Fatalf("the observation started %d processes, want the implementer's alone", len(spawned))
+			}
+
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "check", 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, correctedAttempt); err != nil {
+				t.Fatal(err)
+			}
+			for i := range snapshot.Attempts {
+				snapshot.Attempts[i].Current = snapshot.Attempts[i].TaskKey != "check"
+			}
+			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: correctedAttempt, TaskKey: "check", TeamRun: take.TeamRun,
+				Definition: tc.corrected, Current: true})
+			corrected := dispatch.WorkflowTaskSlot{Key: "check", TeamRun: take.TeamRun, Attempt: correctedAttempt, LaunchReady: true, ReadinessRevision: 7}
+			if err := w.launchSelectedTask(ctx, snapshot, corrected); err != nil {
+				t.Fatalf("start the corrected task: %v", err)
+			}
+			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 2 || spawned[1].Spec.Claim != launch.Claim || spawned[1].Spec.Model != listed {
+				t.Fatalf("after the correction the runtime started %+v, want the corrected %s task on %s", spawned, tc.corrected.Role, listed)
 			}
 		})
 	}
