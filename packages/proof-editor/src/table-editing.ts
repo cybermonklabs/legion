@@ -301,6 +301,7 @@ export const proofTableEditingPlugin = (quoteText: boolean) =>
               mousedown(view, event) {
                 textStart = null;
                 if (
+                  !view.editable &&
                   event.button === 0 &&
                   !event.shiftKey &&
                   !event.ctrlKey &&

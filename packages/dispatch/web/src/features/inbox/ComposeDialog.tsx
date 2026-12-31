@@ -1,6 +1,6 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -80,7 +80,7 @@ import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { useWriteSelection, useWrites } from "../writes/write-store";
+import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
@@ -320,6 +320,7 @@ export function ComposeDialog({
     open: true,
     restoreFocusTo,
   });
+  const client = useQueryClient();
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgentRows();
@@ -457,10 +458,17 @@ export function ComposeDialog({
       outNow.current = true;
       setCheckingComment(true);
       setRefusal(null);
+      const login = signedInLogin(client);
       void loadDraftParties().then(
         (loaded) => {
           outNow.current = false;
           setCheckingComment(false);
+          if (signedInLogin(client) !== login) {
+            setRefusal(
+              "Another account signed in before this comment was sent. Check who is signed in, then send it again."
+            );
+            return;
+          }
           sendIssueComment(visible, loaded);
         },
         (error: unknown) => {

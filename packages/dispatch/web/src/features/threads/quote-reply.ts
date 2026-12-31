@@ -19,7 +19,7 @@ export function quoteBlocks(blocks: readonly string[]): string {
     .filter((block) => block.trim() !== "")
     .map((block) =>
       block
-        .split("\n")
+        .split(/\r\n|\r|\n/)
         .map((line) => (line === "" ? ">" : `> ${line}`))
         .join("\n")
     )

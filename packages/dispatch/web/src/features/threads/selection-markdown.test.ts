@@ -428,6 +428,20 @@ test("text that is not formatting is escaped, so it posts as it reads", () => {
   expect(escapeMarkdownText("_lead and trail_")).toBe("\\_lead and trail\\_");
 });
 
+test("an exclamation mark directly before a link is escaped, so the link is no picture", () => {
+  expect(markdownOf('<p>Wow!<a href="https://ledger.test/">the ledger</a></p>')).toEqual([
+    "Wow\\![the ledger](https://ledger.test/)",
+  ]);
+  expect(
+    markdownOf(
+      '<p>Wow!<a href="https://ledger.test/"><img alt="chart" data-link="" src="https://pictures.test/a.png"></a></p>'
+    )
+  ).toEqual(["Wow\\![![chart](https://pictures.test/a.png)](https://ledger.test/)"]);
+  expect(markdownOf('<p>Wow! <a href="https://ledger.test/">the ledger</a></p>')).toEqual([
+    "Wow! [the ledger](https://ledger.test/)",
+  ]);
+});
+
 test("what Markdown reads as a block's mark at the start of a line is escaped there alone", () => {
   expect(markdownOf("<p># not a heading</p><p>- not an item</p><p>2. not second</p>")).toEqual([
     "\\# not a heading",

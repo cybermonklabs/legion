@@ -186,10 +186,7 @@ export function mountDraft({
   return fresh;
 }
 
-type KeptForWords = AwayDraft & { readonly anchor: ComposerAnchor };
-
 export interface OfferedDraft extends AwayDraft {
-  readonly anchor: ComposerAnchor;
   readonly drop: () => void;
   readonly note: string | undefined;
   readonly take: (at: Pick<SentRequest, "anchor" | "kind">) => void;
@@ -198,23 +195,18 @@ export interface OfferedDraft extends AwayDraft {
 export function stoppedOfferOf(
   held: HeldSend | undefined
 ): Omit<OfferedDraft, "drop" | "take"> | undefined {
-  if (held?.status !== "refused" || held.request.anchor === undefined) return undefined;
-  return { ...awayDraftOf(held), anchor: held.request.anchor, note: movedSendNote(held.request) };
+  if (held?.status !== "refused") return undefined;
+  return { ...awayDraftOf(held), note: movedSendNote(held.request) };
 }
 
 export function keptForOtherWords(
   kept: readonly AwayDraft[],
   anchor: ComposerAnchor | undefined,
   replyTo: ReplyTarget | null
-): KeptForWords | undefined {
+): AwayDraft | undefined {
   if (anchor === undefined) return undefined;
   return kept
-    .filter(
-      (away): away is KeptForWords =>
-        sameReply(away.replyTo, replyTo) &&
-        away.anchor !== undefined &&
-        !sameAnchor(away.anchor, anchor)
-    )
+    .filter((away) => sameReply(away.replyTo, replyTo) && !sameAnchor(away.anchor, anchor))
     .at(-1);
 }
 
@@ -317,7 +309,7 @@ export function useKeptDrafts({
     if (stoppedAside !== undefined) return stoppedAside;
     if (anchor === undefined) return undefined;
     if (keptOffer === undefined || awayName === undefined) return undefined;
-    const forget = () => unsent.forgetAway(awayName, keptOffer);
+    const forget = () => unsent.forgetAway(awayName, awayAddressOf(keptOffer));
     return { ...keptOffer, drop: forget, note: undefined, take: forget };
   }, [anchor, awayName, keptOffer, stoppedAside, unsent]);
   const [changed, setChanged] = useState<SentDraft | undefined>(initial.changed);
@@ -595,8 +587,12 @@ export function useKeptDrafts({
       if (awayName !== undefined) unsent.forgetAway(awayName, here);
     },
     takeOffered: () => {
-      if (offered === undefined || anchor === undefined) return;
-      replaceDraft(offered.draft);
+      if (offered === undefined) return;
+      replaceDraft(
+        anchor === undefined && body !== ""
+          ? { ...offered.draft, body: `${offered.draft.body.trimEnd()}\n\n${body}` }
+          : offered.draft
+      );
       if (offered.ask !== undefined) replaceAsk(offered.ask);
       offered.take({ anchor, kind });
     },

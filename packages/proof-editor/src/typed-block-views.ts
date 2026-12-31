@@ -74,6 +74,7 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   slot.className = "not-prose";
   slot.contentEditable = "false";
   slot.dataset[dataKey] = value;
+  slot.dataset.portalSlot = "";
   return slot;
 }
 
@@ -99,6 +100,7 @@ export class AnchoredBlockView extends SlottedBlockView {
       return;
     }
     const slot = portalSlot(document, "dispatchThreadSlot", blockId);
+    slot.dataset.quoteSkip = "";
     const frame = document.createElement("div");
     frame.dataset.dispatchThreadAnchor = blockId;
     frame.append(drawn.dom, slot);

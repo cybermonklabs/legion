@@ -120,6 +120,10 @@ interface Context {
   readonly markdown: boolean;
 }
 
+function beforeLink(text: string): string {
+  return text.endsWith("!") ? `${text.slice(0, -1)}\\!` : text;
+}
+
 class Writer {
   readonly blocks: string[] = [];
   firstContentNode: Node | undefined;
@@ -154,6 +158,7 @@ class Writer {
       this.pending = undefined;
     }
     if (this.text.endsWith(" ") && next.startsWith(" ")) next = next.slice(1);
+    if (next.startsWith("[")) this.text = beforeLink(this.text);
     if (source !== undefined && next.trim() !== "") {
       if (this.source === undefined) this.source = { first: source, last: source };
       else this.source.last = source;
@@ -168,7 +173,8 @@ class Writer {
     const trail = /(\\\n|\s)*$/.exec(inner.slice(lead.length))?.[0] ?? "";
     const core = inner.slice(lead.length, inner.length - trail.length);
     if (core === "") return;
-    this.text = `${this.text.slice(0, start.length)}${lead}${open}${core}${close}${trail}`;
+    const before = this.text.slice(0, start.length) + lead;
+    this.text = `${open === "[" ? beforeLink(before) : before}${open}${core}${close}${trail}`;
   }
 
   replaceSince(start: { length: number; blocks: number }, markdown: string, source: Node): void {

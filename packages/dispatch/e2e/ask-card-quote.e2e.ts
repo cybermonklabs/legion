@@ -1066,6 +1066,9 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   await expect(reply).toBeVisible();
   await selectAcross(reply, "One hour", reply, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
+  await expectNoneThroughout("the document's own bars over a thread's words", () =>
+    page.locator(".dispatch-action-bar:visible").allTextContents()
+  );
   await page.keyboard.press("q");
   await expectQuoted(
     pane.locator("[data-held-foot]").getByRole("textbox", { name: "Reply" }),
@@ -1673,17 +1676,63 @@ test("a live project quote keeps selected words across paragraphs and links to t
   });
 });
 
+// SLOW(>=2s): a project document opened for an edit, a drag, and six reads of its bars.
+test("in a document that can be edited, a drag from one table cell's words to another's selects the cells, and Backspace clears only them", async ({
+  page,
+}) => {
+  await seedProject();
+  const { artifact } = await createProjectDocument(PROJECT, {
+    name: "Table edit.md",
+    content:
+      "| First | Second |\n| --- | --- |\n| Left amber tail | Right cobalt tail |\n| Lower violet end | Lower green end |",
+  });
+  await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
+  await expect(page.locator(".ProseMirror:visible")).toHaveAttribute("contenteditable", "true");
+  const table = page.locator(".ProseMirror:visible table");
+  await expect(table.getByRole("cell", { name: "Lower violet end", exact: true })).toBeVisible();
+  await table.scrollIntoViewIfNeeded();
+
+  await dragOver(page, table, "amber", "violet");
+  await expect(table.locator(".selectedCell")).toHaveText(["Left amber tail", "Lower violet end"]);
+  await expectNoneThroughout("the Quote reply buttons over selected cells", () =>
+    page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .allTextContents()
+  );
+  await page.keyboard.press("Backspace");
+  await expect(table.locator("tr")).toHaveCount(3);
+  await expect(table.locator("td")).toHaveText(["", "Right cobalt tail", "", "Lower green end"]);
+});
+
+// SLOW(>=2s): a table opened in a saved version or in the Inbox's column, a quote sent and its source followed.
 for (const saved of [false, true]) {
-  test(`a native drag across ${saved ? "saved" : "live"} table cells quotes only the selected words`, async ({
+  test(`a native drag across ${saved ? "saved" : "live"} table cells quotes only the selected words where the document cannot be edited`, async ({
     page,
   }) => {
     await seedProject();
     const { artifact } = await createProjectDocument(PROJECT, {
       name: "Table source.md",
-      content: "| First | Second |\n| --- | --- |\n| Left amber tail | Right cobalt tail |",
+      content:
+        "The mirror waits.\n\n| First | Second |\n| --- | --- |\n| Left amber tail | Right cobalt tail |",
     });
     const path = `/projects/${PROJECT}/documents/${artifact.slug}${saved ? "?version=1" : ""}`;
-    await page.goto(path);
+    if (saved) {
+      await page.goto(path);
+    } else {
+      const root = await createArtifactComment(artifact.id, {
+        anchor: { artifact: artifact.slug, quote: "The mirror waits." },
+        body: "For how long?",
+      });
+      await createArtifactComment(
+        artifact.id,
+        { body: "For one hour.", reply_to: root.id },
+        asSession()
+      );
+      await page.goto("/");
+      await selectRow(page, replyRowId(root.id));
+      await expect(inboxPane(page).getByText("For one hour.")).toBeVisible();
+    }
     const table = page.locator(".ProseMirror:visible table");
     const first = table.getByRole("cell", { name: "Left amber tail", exact: true }).locator("p");
     await expect(first).toBeVisible();
@@ -1813,6 +1862,46 @@ for (const change of [
     await expect(field).toHaveValue(quote + reply);
   });
 }
+
+// SLOW(>=2s): two quotes from a saved version, a reload, and a third quote.
+test("a second quote from a saved project version joins the answer to the first, and both come back after a reload", async ({
+  page,
+}) => {
+  await seedProject();
+  const { artifact } = await createProjectDocument(PROJECT, {
+    content: "The ledger moves first.\n\nThe mirror waits.",
+    name: "Two passages.md",
+  });
+  await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}?version=1`);
+  const version = page.getByTestId("version-view");
+  const reference = (block: string | null) =>
+    `[Source document](dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}@v1)`;
+  const field = page
+    .locator("[data-margin-composer]")
+    .getByRole("textbox", { name: "Comment", exact: true });
+  const quote = async (words: string): Promise<string> => {
+    const paragraph = version.getByText(words, { exact: true });
+    await expect(paragraph).toBeVisible();
+    await selectWords(paragraph, words);
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .click();
+    return `> ${words}\n>\n> ${reference(await paragraph.getAttribute("data-block-id"))}\n\n`;
+  };
+
+  const first = await quote("The ledger moves first.");
+  await expectQuoted(field, first);
+  await page.keyboard.insertText("Why first?");
+  const second = await quote("The mirror waits.");
+  const both = `${first}Why first?\n\n${second}`;
+  await expectQuoted(field, both);
+
+  await page.reload();
+  await expect(page.getByText("You wrote this draft on a saved version.")).toBeVisible();
+  const third = await quote("The mirror waits.");
+  await expectQuoted(field, `${both}${third}`);
+});
 
 // SLOW(>=2s): replace the live paragraph, send from the saved version and follow its source.
 test("a saved project quote links to the saved block without anchoring to its live replacement @phone", async ({

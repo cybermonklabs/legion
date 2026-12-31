@@ -31,6 +31,7 @@ import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
+import * as draftPartyReader from "../refs/draft-party-reader";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -519,6 +520,45 @@ test("the first issue send keeps quoted addresses separate from selected recipie
     );
   } finally {
     getComment.mockRestore();
+    createComment.mockRestore();
+    listIssues.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("an issue comment that waited for its addresses is refused once another account is signed in", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  dialog.queryClient.setQueryData(["whoami"], { login: "alice" });
+  const listIssues = mockIssueList();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(
+    comment(planner.session_id, "sent", "sent")
+  );
+  const reader = await loadDraftParties();
+  const loading = Promise.withResolvers<typeof reader>();
+  const loaded = spyOn(draftPartyReader, "loadedDraftPartyReader").mockReturnValue(undefined);
+  const load = spyOn(draftPartyReader, "loadDraftParties").mockReturnValue(loading.promise);
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    await pickIssue(user);
+    await user.click(screen.getByRole("button", { name: "Send to 2" }));
+
+    await act(async () => {
+      dialog.queryClient.setQueryData(["whoami"], { login: "bob" });
+      loading.resolve(reader);
+      await loading.promise;
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Another account signed in before this comment was sent. Check who is signed in, then send it again."
+    );
+    expect(createComment).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Broadcast message" }).value
+    ).toBe("Status, please.");
+  } finally {
+    load.mockRestore();
+    loaded.mockRestore();
     createComment.mockRestore();
     listIssues.mockRestore();
     dialog.restore();

@@ -615,6 +615,7 @@ Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing.
 On an issue, the conversation composer gets the quote and a link back to the document.
 On a live project document, a selection within one block can start an anchored comment in the margin.
 A selection across blocks starts a document comment with a link to the first selected block.
+In a document that you can edit, a drag from one table cell to another selects the cells, and selected cells offer no **Quote reply**.
 A saved project version starts a document comment with a link to the saved block.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.

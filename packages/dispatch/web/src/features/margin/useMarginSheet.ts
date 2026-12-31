@@ -202,11 +202,7 @@ export function useMarginSheet(
   const unsent = useUnsentDrafts();
   const composeName =
     visibleArtifactId === undefined ? "" : composerNameOf(marginComposeSendKey(visibleArtifactId));
-  const keptForWords = unsent.useAway(composeName);
-  const keptDrafts = useMemo(
-    () => keptForWords.filter((away) => away.anchor !== undefined),
-    [keptForWords]
-  );
+  const keptDrafts = unsent.useAway(composeName);
   const discardKeptDraft = useCallback(
     (away: AwayDraft) =>
       unsent.forgetAway(composeName, { anchor: away.anchor, replyTo: away.replyTo }),
@@ -215,7 +211,7 @@ export function useMarginSheet(
   const asideOffered = useMemo(() => stoppedOfferOf(keptAside) !== undefined, [keptAside]);
   const composeOffers =
     pendingCompose !== undefined &&
-    (asideOffered || keptForOtherWords(keptForWords, pendingCompose.anchor, null) !== undefined);
+    (asideOffered || keptForOtherWords(keptDrafts, pendingCompose.anchor, null) !== undefined);
   const removePin = useCallback(
     (id: string) => {
       if (owner?.kind === "issue") writePin(queryClient, owner.key, { id, op: "unpin" });

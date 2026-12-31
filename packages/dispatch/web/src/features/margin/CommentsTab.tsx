@@ -161,18 +161,19 @@ export function MarginKeptDrafts({
   hidden: boolean;
   onDiscard: (away: AwayDraft) => void;
 }): ReactNode {
-  const kept = drafts.filter(
-    (away): away is AwayDraft & { anchor: ComposerAnchor } => away.anchor !== undefined
-  );
-  if (kept.length === 0) return null;
+  if (drafts.length === 0) return null;
   return (
     <div className="space-y-3 pt-3" hidden={hidden}>
-      {kept.map((away) => (
+      {drafts.map((away) => (
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          key={composerAnchorKey(away.anchor)}
-          lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+          key={away.anchor === undefined ? "" : composerAnchorKey(away.anchor)}
+          lead={
+            away.anchor === undefined
+              ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
+              : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`
+          }
           replacement={away.draft.replacement}
         />
       ))}

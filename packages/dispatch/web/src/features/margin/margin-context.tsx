@@ -454,6 +454,18 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
           );
         }
         const open = heldComposes.current.get(artifact)?.open;
+        if (
+          open !== undefined &&
+          open.anchor === undefined &&
+          request.anchor === undefined &&
+          request.quoteBlocks !== undefined
+        ) {
+          setBlockFilterId(undefined);
+          quoteInto(sendKey, request.quoteBlocks);
+          show(artifact, false, "reader");
+          resolve();
+          return;
+        }
         if (open !== undefined) {
           const openMarkId = open.anchor?.mark_id;
           if (openMarkId !== undefined) removeMarkOf(artifact, openMarkId);
