@@ -154,9 +154,10 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 }
 
 type joined struct {
-	log     *runLog
-	tables  []string
-	windows map[string]any
+	log       *runLog
+	tables    []string
+	windows   map[string]any
+	timeForms []comparison.Difference
 }
 
 func numbering(runs []worldRun) []func(at int) int {
@@ -195,6 +196,9 @@ func joinRuns(runs []worldRun) joined {
 		for _, at := range run.log.Passed {
 			count := at.Count
 			at.Count = 0
+			if at.ByRequest {
+				at.Request = number(at.Request)
+			}
 			passed[at] += count
 		}
 		for _, found := range run.log.Differences {
@@ -256,8 +260,9 @@ func joinRuns(runs []worldRun) joined {
 			whole.windows[run.name] = run.windows
 		}
 	}
-	finer, alone := comparison.TimeFormDifferences(forms)
-	whole.log.Differences = append(whole.log.Differences, finer...)
+	timeForms, alone := comparison.TimeFormDifferences(forms)
+	whole.timeForms = timeForms
+	whole.log.Differences = append(whole.log.Differences, timeForms...)
 	for _, at := range alone {
 		at.Count = 0
 		passed[at]++
