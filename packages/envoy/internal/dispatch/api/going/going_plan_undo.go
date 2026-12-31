@@ -353,7 +353,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		var refused error
 		if call.Method == "" {
-			err := s.keepUnchangedGoingUndo(ctx, mutation)
+			err := s.KeepUnchangedGoingUndo(ctx, mutation)
 			if err == nil {
 				return line, true, nil
 			}
@@ -401,18 +401,17 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 	return line, false, core.Errorf(apicode.GoingPlanChanged, "the item changed during reversal; try again")
 }
 
-func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
-	tx, err := s.Begin(ctx)
+func (s *Server) KeepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
+			return err
+		}
+		return core.LockPatchOwners(ctx, tx, mutation.Item)
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return err
-	}
-	if err := core.LockPatchOwners(ctx, tx, mutation.Item); err != nil {
-		return err
-	}
 	issue, err := s.LoadIssue(ctx, tx, mutation.Item)
 	if err != nil {
 		return err

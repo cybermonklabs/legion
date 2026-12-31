@@ -2353,13 +2353,11 @@ var ErrAcquireWait = errors.New("pool acquisition waited or created a connection
 
 type acquireBoundKey struct{}
 
-// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
-// transaction with ctx. A pool wait releases the connection without beginning.
-func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if err := p.guard(ctx); err != nil {
-		return nil, err
-	}
-	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
+// WithAcquireBound answers a context whose transactions wait for a connection with acquireCtx.
+// A pool wait releases the connection without beginning, and answers ErrAcquireWait, also where
+// acquireCtx ends during the wait. An acquireCtx that has ended before answers its own error.
+func WithAcquireBound(ctx, acquireCtx context.Context) context.Context {
+	return context.WithValue(ctx, acquireBoundKey{}, acquireCtx)
 }
 
 func beginBounded(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, func(), error) {
@@ -2372,9 +2370,15 @@ func beginBounded(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions
 }
 
 func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	if err := acquireCtx.Err(); err != nil {
+		return nil, nil, err
+	}
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
+		if ctx.Err() == nil && acquireCtx.Err() != nil {
+			err = errors.Join(ErrAcquireWait, err)
+		}
 		return nil, nil, err
 	}
 	release := conn.Release
