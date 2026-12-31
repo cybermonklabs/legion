@@ -50,6 +50,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -171,6 +172,8 @@ import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2149,7 +2152,6 @@ test("a priority pick that moves the row under the reader's hand out of a band i
     const trigger = within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") });
     await user.click(trigger);
     await user.keyboard("p0");
-    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
@@ -2273,7 +2275,7 @@ test("Priority hands the focus on at its press", async () => {
 async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<void> {
   act(() => priority.focus());
   await user.keyboard("{Enter}");
-  await user.keyboard("P2");
+  await user.keyboard("{ArrowDown}");
   await user.keyboard("{Enter}");
 }
 
@@ -13913,6 +13915,7 @@ describe("the approval mark", () => {
           <MarginProvider>
             <IssueHeader
               documentArtifact={spec}
+              documentPageVersion={undefined}
               isClosed={false}
               issue={issue}
               priorityWrite={idlePriorityWrite}

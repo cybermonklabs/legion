@@ -351,18 +351,18 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	return sid, true
 }
 
-func underProjectSession(prefix, project, sid string) (string, error) {
+func checkProjectSession(project, sid string) error {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
-		return "", fmt.Errorf("native: %q is not a project key", project)
+		return fmt.Errorf("native: %q is not a project key", project)
 	}
-	if err := checkNativeSessionID(sid); err != nil {
-		return "", err
-	}
-	return prefix + project + "." + sid, nil
+	return checkNativeSessionID(sid)
 }
 
 func NoticeSubject(project, sid string) (string, error) {
-	return underProjectSession(NoticePrefix, project, sid)
+	if err := checkProjectSession(project, sid); err != nil {
+		return "", err
+	}
+	return NoticePrefix + project + "." + sid, nil
 }
 
 func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
@@ -379,7 +379,10 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 
 // DispatchAgentSubject is Dispatch's copy for session sid under project.
 func DispatchAgentSubject(project, sid string) (string, error) {
-	return underProjectSession(DispatchAgentPrefix, project, sid)
+	if err := checkProjectSession(project, sid); err != nil {
+		return "", err
+	}
+	return dispatchAgentSubject(project, sid), nil
 }
 
 func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
