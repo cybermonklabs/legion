@@ -117,12 +117,73 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
+var refusedPaths = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+	"/api/v2/issues/{key}/tasks/{task}/release/open"}
+
+func repeatParts() []func(*testing.T) {
+	return []func(*testing.T){TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHiddenPart2, TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHiddenPart3}
+}
+
+func repeatPartOf() map[string]int {
+	part := map[string]int{}
+	for _, step := range testserver.TourSteps() {
+		pattern := "/api/v2" + step.Pattern
+		if _, dealt := part[pattern]; !dealt {
+			part[pattern] = len(part) % len(repeatParts())
+		}
+	}
+	return part
+}
+
+// TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden sends each keyed step whose caller the tour names by login,
+// hides every project from that caller and sends the step again under the same key. The tour's paths are dealt in turn
+// to the tests repeatParts lists, this one and its Part2 and Part3, each on a tour of its own, so that each stays inside
+// the 60-second cap of a Bazel test case. All the steps of a path are in one part, which counts every refusal of that
+// path. This part also checks that the tour holds each step that the two lists of steps name and each path whose
+// repeats must be refused.
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
+	steps := map[string]bool{}
+	for _, step := range testserver.TourSteps() {
+		steps[step.NameMethod()] = true
+	}
+	for _, name := range slices.Concat(stepsSentByAToken, stepsStillTaken) {
+		if !steps[name] {
+			t.Errorf("the tour holds no step %s", name)
+		}
+	}
+	partOf := repeatPartOf()
+	for _, pattern := range refusedPaths {
+		if _, held := partOf[pattern]; !held {
+			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+		}
+	}
+	repeatOnceHidden(t, 0)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHiddenPart2(t *testing.T) {
+	t.Parallel()
+	repeatOnceHidden(t, 1)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHiddenPart3(t *testing.T) {
+	t.Parallel()
+	repeatOnceHidden(t, 2)
+}
+
+func repeatOnceHidden(t *testing.T, part int) {
+	t.Helper()
+	partOf := repeatPartOf()
 	tour := witnessedTour(t)
 	refused := map[string]int{}
+	walked := map[string]bool{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {
+		if partOf["/api/v2"+step.Pattern] != part {
+			continue
+		}
+		walked[step.NameMethod()] = true
 		route := tour.StepRoute(t, step)
 		if !core.KeyedMethodForTest(route) {
 			continue
@@ -198,18 +259,23 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 		})
 	}
+	if len(walked) == 0 {
+		t.Errorf("part %d walks no step: the tour's paths are dealt to the %d tests that repeatParts lists", part+1, len(repeatParts()))
+	}
+	walkedOf := func(names []string) []string {
+		return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !walked[name] })
+	}
 	slices.Sort(sentByAToken)
 	slices.Sort(stillTaken)
-	if !slices.Equal(sentByAToken, stepsSentByAToken) {
-		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
+	if want := walkedOf(stepsSentByAToken); !slices.Equal(sentByAToken, want) {
+		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, want)
 	}
-	if !slices.Equal(stillTaken, stepsStillTaken) {
-		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
+	if want := walkedOf(stepsStillTaken); !slices.Equal(stillTaken, want) {
+		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, want)
 	}
-	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
-		"/api/v2/issues/{key}/tasks/{task}/release/open"} {
-		if refused[pattern] == 0 {
-			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+	for _, pattern := range refusedPaths {
+		if dealt, held := partOf[pattern]; held && dealt == part && refused[pattern] == 0 {
+			t.Errorf("no repeat of %s was refused", pattern)
 		}
 	}
 }
