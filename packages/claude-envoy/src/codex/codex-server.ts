@@ -2200,7 +2200,11 @@ function startCodexThreadRuntime(
         podSession ?? (() => id.id),
       )
       const notifier = codexCardNotifier((item, key) =>
-        deliver(item, marker === undefined ? undefined : key),
+        deliver(
+          item,
+          marker === undefined ? undefined : key,
+          item.status === true && podSession === undefined ? id.id : undefined,
+        ),
       )
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,

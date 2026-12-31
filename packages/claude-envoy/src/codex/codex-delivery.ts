@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
@@ -101,7 +102,7 @@ export interface CodexDeliveryOptions {
 }
 
 export interface CodexDelivery {
-  deliver(item: CodexInboxItem, deliveryKey?: string): Promise<void>
+  deliver(item: CodexInboxItem, deliveryKey?: string, lineOf?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
   turnForgotten(): void
@@ -303,9 +304,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   }, pollMs)
   timer.unref?.()
 
-  const requireOpen = (): void => {
+  const requireOpen = (thread = options.sessionId()): void => {
     if (stopped) throw new Error("the Codex session's delivery has stopped")
-    if (ended) {
+    if (ended && thread === options.sessionId()) {
       throw new Error(
         "the Codex session ended; the message is sent again once the session that follows starts",
       )
@@ -436,24 +437,27 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     requireAnswer()
   }
 
-  const linesPut = new Map<string, { readonly directory: string; readonly name: string }>()
+  const linesPut = new Map<string, string>()
   let linesPlaced: Promise<void> = Promise.resolve()
-  const placeStatusLine = async ({ line, ...item }: CodexInboxItem): Promise<void> => {
-    const earlier = line === undefined ? undefined : linesPut.get(line.of)
-    const wasUnread =
-      earlier !== undefined && (await withdrawWaiting(earlier.directory, earlier.name))
-    if (line !== undefined) linesPut.delete(line.of)
+  const placeStatusLine = async (
+    directory: string,
+    { line, ...item }: CodexInboxItem,
+  ): Promise<void> => {
+    const slot = line === undefined ? undefined : join(directory, line.of)
+    const earlier = slot === undefined ? undefined : linesPut.get(slot)
+    const wasUnread = earlier !== undefined && (await withdrawWaiting(directory, earlier))
+    if (slot !== undefined) linesPut.delete(slot)
     if (wasUnread && line?.isOver === true) return
-    const directory = options.inboxDirectory(options.sessionId())
     const name = await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
-    if (line?.isOver === false) linesPut.set(line.of, { directory, name })
+    if (slot !== undefined && line?.isOver === false) linesPut.set(slot, name)
   }
 
   return {
-    async deliver(item, deliveryKey) {
-      requireOpen()
+    async deliver(item, deliveryKey, lineOf = options.sessionId()) {
+      requireOpen(lineOf)
       if (item.status === true) {
-        const placed = linesPlaced.then(() => placeStatusLine(item))
+        const directory = options.inboxDirectory(lineOf)
+        const placed = linesPlaced.then(() => placeStatusLine(directory, item))
         linesPlaced = placed.catch(() => undefined)
         return await placed
       }

@@ -98,6 +98,7 @@ A status line (an Envoy inbound outage, or its end) never goes to `codex queue`:
 The prompt hook takes status lines alone, and no message.
 A line about the session's records goes away again if they answer before a hook has shown it.
 A line that waited while the session was left is not shown when a person goes back to it, and what is still true is told again.
+A line shows only in the session that it is about, also while a person changes sessions.
 One longer than a hook context is cut in its middle.
 No take is recorded for it, and a line that still waits when the server starts again is dropped.
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
