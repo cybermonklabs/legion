@@ -2,6 +2,8 @@ import { MOD_POLL_HOLD_MS, type ModRequest } from "../hooks/mod-protocol"
 
 export const MOD_AWAY_MS = MOD_POLL_HOLD_MS * 2
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 export interface HeldPoll {
   readonly answer: (requests: readonly ModRequest[]) => void
   readonly timer: ReturnType<typeof setTimeout>
@@ -53,7 +55,12 @@ export function createModSeat(givenUp: () => void): ModSeat {
 
   const compare = (): void => {
     const { apartSince, session } = holder
-    const isApart = isShared && served !== undefined && session !== undefined && session !== served
+    const isApart =
+      (isShared || takesOut("compares-alone")) &&
+      (served !== undefined || takesOut("unread-apart")) &&
+      session !== undefined &&
+      session !== served &&
+      !takesOut("compares-nothing")
     holder.apartSince = isApart ? (apartSince ?? Date.now()) : undefined
   }
 
@@ -74,7 +81,7 @@ export function createModSeat(givenUp: () => void): ModSeat {
   }
 
   const givesUp = (): void => {
-    answersPolls()
+    if (!takesOut("poll-kept")) answersPolls()
     holder.isGivenUp = true
     holder = nobody()
     givenUp()
@@ -87,7 +94,10 @@ export function createModSeat(givenUp: () => void): ModSeat {
     isConnected,
     admits(mod, { isPoll, namesSession }) {
       const { apartSince, name } = holder
-      const isOver = apartSince !== undefined && Date.now() - apartSince >= MOD_AWAY_MS
+      const isOver =
+        apartSince !== undefined &&
+        Date.now() - apartSince >= MOD_AWAY_MS &&
+        !takesOut("never-dismissed")
       if (name === mod) {
         if (!isPoll || !isOver) return "admitted"
         givesUp()
@@ -97,7 +107,7 @@ export function createModSeat(givenUp: () => void): ModSeat {
         shares()
         if (!isOver) return "taken"
       }
-      if (!namesSession) return "unnamed"
+      if (!namesSession && !takesOut("unnamed-held")) return "unnamed"
       if (name !== undefined) givesUp()
       holder.name = mod
       return "admitted"
@@ -105,12 +115,12 @@ export function createModSeat(givenUp: () => void): ModSeat {
     missedTwoLooks() {
       const { name, wasAway } = holder
       holder.wasAway = !isConnected()
-      return name !== undefined && wasAway && holder.wasAway
+      return name !== undefined && (wasAway || takesOut("given-up-at-one-look")) && holder.wasAway
     },
     givesUp,
     hears() {
       holder.lastPollAt = Date.now()
-      holder.wasAway = false
+      if (!takesOut("away-kept")) holder.wasAway = false
     },
     names(session) {
       holder.session = session
