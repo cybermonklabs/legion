@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "githubtest",
+    srcs = [
+        "rows.go",
+        "seeds.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/github/githubtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/github",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

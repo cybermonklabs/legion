@@ -12,7 +12,6 @@ paths:
   - packages/envoy/internal/dispatch/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
-  - packages/envoy/internal/dispatch/githubauthority
   - packages/envoy/internal/dispatch/memorybudget
   - packages/envoy/internal/dispatch/reponame
   - packages/envoy/internal/dispatch/retry

@@ -1,4 +1,4 @@
-package store
+package github
 
 import (
 	"context"
@@ -12,25 +12,26 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	githubRefreshLease          = 2 * githuboauth.Timeout
-	githubRefreshOutcomeTimeout = 10 * time.Second
-	githubRefreshPoll           = 50 * time.Millisecond
+	refreshLease          = 2 * githuboauth.Timeout
+	refreshOutcomeTimeout = 10 * time.Second
+	refreshPoll           = 50 * time.Millisecond
 )
 
-func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, provider GitHubProvider) (GitHubConnection, error) {
+func (s *Connections) Refresh(ctx context.Context, c Connection, provider Provider) (Connection, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
 	for {
 		claimant := uuid.NewString()
 		var sealed *string
-		claimed, err := scanGitHubConnection(s.pool.QueryRow(ctx, `update github_connections
+		claimed, err := scanConnection(s.pool.QueryRow(ctx, `update github_connections
 			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
 			where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
 			and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
-			returning `+githubConnectionColumns+`, refresh_token`,
-			c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, githubRefreshLease.Seconds()),
+			returning `+connectionColumns+`, refresh_token`,
+			c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, refreshLease.Seconds()),
 			principal, &sealed)
 		if err != nil {
 			return c, fmt.Errorf("claim the GitHub connection's refresh: %w", err)
@@ -45,7 +46,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 		if sealed == nil || !claimed.RefreshExpiresAt.IsZero() && !claimed.Now.Before(claimed.RefreshExpiresAt) {
 			return s.endRefresh(ctx, claimed, claimant, errors.New("the GitHub connection holds no refresh token that has not expired"))
 		}
-		token, err := s.seal.open(githubConnectionOwner(c.ReaderKey), githubRefreshToken, *sealed)
+		token, err := s.seal.open(connectionOwner(c.ReaderKey), refreshTokenKind, *sealed)
 		if err != nil {
 			return s.endRefresh(ctx, claimed, claimant, err)
 		}
@@ -60,20 +61,20 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 	}
 }
 
-func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection) (GitHubConnection, bool, error) {
+func (s *Connections) awaitRefresh(ctx context.Context, c Connection) (Connection, bool, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
-	for wait := time.Duration(0); ; wait = githubRefreshPoll {
+	for wait := time.Duration(0); ; wait = refreshPoll {
 		if err := clock.Real().Sleep(ctx, wait); err != nil {
 			return c, false, err
 		}
 		var claimHeld bool
-		next, err := scanGitHubConnection(s.pool.QueryRow(ctx, `select `+githubConnectionColumns+`,
+		next, err := scanConnection(s.pool.QueryRow(ctx, `select `+connectionColumns+`,
 			coalesce(refresh_claim_until > clock_timestamp(), false)
 			from github_connections where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld)
 		if err != nil {
 			return c, false, fmt.Errorf("read the GitHub connection another process refreshes: %w", err)
 		}
-		if next.State != GitHubConnected || next.ReaderKey != c.ReaderKey {
+		if next.State != Connected || next.ReaderKey != c.ReaderKey {
 			return next, false, nil
 		}
 		if !claimHeld {
@@ -84,21 +85,21 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 
 var errRefreshCommit = errors.New("commit the refreshed GitHub token")
 
-func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubConnection, claimant string, tokens githuboauth.Tokens, provider GitHubProvider) (GitHubConnection, error) {
-	access, refresh := s.sealTokens(githubConnectionOwner(claimed.ReaderKey), tokens)
+func (s *Connections) commitRefresh(ctx context.Context, claimed Connection, claimant string, tokens githuboauth.Tokens, provider Provider) (Connection, error) {
+	access, refresh := s.sealTokens(connectionOwner(claimed.ReaderKey), tokens)
 	principal := auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject}
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshOutcomeTimeout)
 	defer cancel()
 	wrote, err := s.writeRefresh(record, claimed, claimant, access, refresh, tokens)
 	if errors.Is(err, errRefreshCommit) {
-		settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+		settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), refreshOutcomeTimeout)
 		defer cancelSettle()
 		stands, readErr := s.refreshStands(settle, principal, access)
 		if readErr != nil {
 			return claimed, fmt.Errorf("%w; read its outcome: %w", err, readErr)
 		}
 		if stands {
-			return s.Get(settle, principal)
+			return s.Account(settle, principal)
 		}
 	}
 	if err != nil {
@@ -106,15 +107,15 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 		return s.endRefresh(ctx, claimed, claimant, fmt.Errorf("record the refreshed GitHub token: %w", err))
 	}
 	if !wrote {
-		next, err := s.Get(record, principal)
+		next, err := s.Account(record, principal)
 		s.revokeToken(ctx, provider, claimed.GitHubUserID, tokens.AccessToken, "a refreshed GitHub token whose connection ended meanwhile")
 		return next, err
 	}
-	return s.Get(record, principal)
+	return s.Account(record, principal)
 }
 
-func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConnection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
-	tx, err := s.pool.Begin(WithoutBeforeCommit(ctx))
+func (s *Connections) writeRefresh(ctx context.Context, claimed Connection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
+	tx, err := s.pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}
@@ -134,7 +135,7 @@ func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConn
 	return true, nil
 }
 
-func (s *GitHubConnections) refreshStands(ctx context.Context, principal auth.Principal, access string) (bool, error) {
+func (s *Connections) refreshStands(ctx context.Context, principal auth.Principal, access string) (bool, error) {
 	var stands bool
 	err := s.pool.QueryRow(ctx, `select state = 'connected' and access_token is not distinct from $3
 		from github_connections where issuer = $1 and subject = $2 for update`,
@@ -145,26 +146,23 @@ func (s *GitHubConnections) refreshStands(ctx context.Context, principal auth.Pr
 	return stands, err
 }
 
-func (s *GitHubConnections) endRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+func (s *Connections) endRefresh(ctx context.Context, claimed Connection, claimant string, cause error) (Connection, error) {
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshOutcomeTimeout)
 	defer cancel()
-	if _, err := s.pool.Exec(record, `update github_connections set state = 'reconnect_required', access_token = null,
-		refresh_token = null, refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
-		claimed.Issuer, claimed.Subject, claimant); err != nil {
+	if _, err := endConnections(record, s.pool, refreshFailed, claimed.Issuer, claimed.Subject, claimant); err != nil {
 		return claimed, errors.Join(cause, fmt.Errorf("record that the GitHub connection needs reconnecting: %w", err))
 	}
-	next, err := s.Get(record, auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject})
+	next, err := s.Account(record, auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject})
 	return next, errors.Join(cause, err)
 }
 
-func (s *GitHubConnections) releaseRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+func (s *Connections) releaseRefresh(ctx context.Context, claimed Connection, claimant string, cause error) (Connection, error) {
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshOutcomeTimeout)
 	defer cancel()
 	if _, err := s.pool.Exec(record, `update github_connections set refresh_claimant = null, refresh_claim_until = null
 		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid`, claimed.Issuer, claimed.Subject, claimant); err != nil {
 		return claimed, errors.Join(cause, fmt.Errorf("release the GitHub connection's refresh claim: %w", err))
 	}
-	next, err := s.Get(record, auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject})
+	next, err := s.Account(record, auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject})
 	return next, errors.Join(cause, err)
 }

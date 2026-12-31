@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -185,7 +185,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.Github.Mu.Lock()
 	rig.Github.Branches[apitest.SnippetRepository+"@main"] = apitest.SnippetCommit
 	rig.Github.Mu.Unlock()
-	clock.Add(int64(store.GitHubSnippetBranchFresh - time.Second))
+	clock.Add(int64(dispatchgithub.SnippetBranchFresh - time.Second))
 	sent := rig.Github.Sent()
 	answer, _ = rig.Snippet(t, "alice", apitest.SnippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, apitest.SnippetBranchHead, 1, 2)

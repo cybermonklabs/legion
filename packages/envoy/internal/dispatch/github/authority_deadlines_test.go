@@ -1,4 +1,4 @@
-package githubauthority
+package github
 
 import (
 	"testing"
