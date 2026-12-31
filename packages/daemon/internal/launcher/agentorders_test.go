@@ -47,13 +47,6 @@ func (g *toldGate) AdmissionStatus() agentrun.Admission {
 	return g.note("status", func(*agentrun.Admission) {})
 }
 
-func (g *toldGate) CheckAdmission() error {
-	if g.status.Closed {
-		return agentrun.ErrAdmissionClosed
-	}
-	return nil
-}
-
 func (o *toldOrders) CancelTurn(_ context.Context, conversation, turn string) (bool, error) {
 	o.told = append(o.told, "cancel "+conversation+" "+turn)
 	return o.cancelled, o.err
@@ -206,10 +199,10 @@ func (o heldOrders) Compact(context.Context, string, string) (agentrun.Compactio
 	return agentrun.Compaction{Done: true}, nil
 }
 
-// TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus sends a close, a status and an open on the
+// TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus sends a close, a status, an open and a status on the
 // connection, behind a compaction that has not ended and an order without an ID: the launcher answers
-// each order with an ID in its order, with the runner's Admission, gives the order without an ID no
-// answer, and says in its hello that it takes them.
+// each order with an ID in its order, with each field of the runner's Admission in its own place, gives the
+// order without an ID no answer, and says in its hello that it takes them.
 func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)
@@ -265,6 +258,8 @@ func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 		}, shimwire.LauncherAdmissionStatus{Closed: true, JobsRunning: true, ResultWaiting: true, InputSinceClose: true}},
 		{shimwire.AdmissionOpOpen, func(status *agentrun.Admission) { status.WorkOwed = true },
 			shimwire.LauncherAdmissionStatus{JobsRunning: true, ResultWaiting: true, WorkOwed: true}},
+		{shimwire.AdmissionOpStatus, func(status *agentrun.Admission) { status.ResultWaiting = false },
+			shimwire.LauncherAdmissionStatus{JobsRunning: true, WorkOwed: true}},
 	} {
 		if tc.before != nil {
 			tc.before(&gate.status)
@@ -278,8 +273,8 @@ func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 			t.Fatalf("the launcher answered %s with %#v (status %+v), want the status %+v", tc.op, answer, answer.Status, tc.want)
 		}
 	}
-	if got := gate.ops; !slices.Equal(got, []string{"close", "status", "open"}) {
-		t.Fatalf("the runner was told %q, want close, status and open in that order", got)
+	if got := gate.ops; !slices.Equal(got, []string{"close", "status", "open", "status"}) {
+		t.Fatalf("the runner was told %q, want close, status, open and status in that order", got)
 	}
 	close(compacting.finish)
 }

@@ -31,8 +31,8 @@ func (r *runner) heard(signal Signal) {
 		return
 	}
 	if signal.ofJobs() {
-		r.came()
 		if signal.Died {
+			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
 			r.notify()
 		}
@@ -70,7 +70,10 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
-	if t := r.turn; t == nil || t.kind == journal.KindProgram {
+	// saveStart counts each turn of the program's own as input when the journal has its start. A turn that the
+	// program begins behind one of its own, whose end the journal does not have yet, counts now: its start waits
+	// for that end.
+	if t := r.turn; t != nil && t.kind == journal.KindProgram {
 		r.came()
 	}
 	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}

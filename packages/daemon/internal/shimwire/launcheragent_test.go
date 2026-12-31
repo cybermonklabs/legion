@@ -333,6 +333,8 @@ func TestAnAdmissionOrderAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 		{"an answer with a status and an error", "exactly one",
 			(LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{}, Error: &LauncherOrderError{Code: OrderStale}}).Validate()},
 		{"an answer with an unknown error", "code", (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: "tired"}}).Validate()},
+		{"an answer that says busy, which the launcher never answers to an admission order", "code",
+			(LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: "busy", Message: "A turn runs."}}).Validate()},
 		{"a cancel's answer with the code of a malformed admission order", "code",
 			(LauncherCancelTurnAnswer{ID: "c-1", Error: &LauncherOrderError{Code: OrderMalformed}}).Validate()},
 	} {

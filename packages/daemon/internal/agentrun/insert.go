@@ -136,6 +136,9 @@ func (r *runner) add(job Job) {
 	case job.Untold != nil:
 		kept.State = journal.HeldUntold
 	}
+	if !job.Quiet {
+		r.came()
+	}
 	it.jobs = []journal.Held{kept}
 	r.hold(kept)
 	r.items = append(r.items, it)
