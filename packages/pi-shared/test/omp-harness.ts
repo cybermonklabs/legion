@@ -598,6 +598,7 @@ export function spawnInteractive(
     readonly args: readonly string[];
     readonly cols?: number;
     readonly rows?: number;
+    readonly onData?: (data: Uint8Array) => void;
   },
   cleanup: Cleanup
 ): Interactive {
@@ -607,6 +608,7 @@ export function spawnInteractive(
     cols,
     rows,
     data(_terminal, data) {
+      options.onData?.(data);
       emulator.write(data);
     },
   });

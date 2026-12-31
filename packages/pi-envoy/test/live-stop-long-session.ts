@@ -1,6 +1,7 @@
 import { existsSync, watch } from "node:fs";
 import { open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
@@ -92,23 +93,64 @@ function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefine
   return newest?.running === true && newest.stoppable ? newest.turnId : undefined;
 }
 
+function ompStartupLines(chunks: readonly { at: number; text: string }[]): [number, string][] {
+  const lines: [number, string][] = [];
+  let pending = "";
+  for (const { at, text } of chunks) {
+    const complete = (pending + text).split("\n");
+    pending = complete.pop() ?? "";
+    for (const raw of complete) {
+      const line = stripVTControlCharacters(raw).trim();
+      const marker =
+        /\[startup\] (?:(?:createSessionManager|loadExtensions|createAgentSession):(?:start|done)|InteractiveMode\.init:(?:keybindings|hooks):start)$/.exec(
+          line
+        );
+      const timing =
+        /^(?:--- Startup timings \(hierarchical\) ---|\(before instrumentation\): [\d.]+ms \[runtime init \+ module load\]|Total: [\d.]+ms \(since first marker\)|(?:createSessionManager|loadExtensions|createAgentSession|loadSessionContext|createAllTools|buildSystemPrompt): [\d.]+ms(?: \(self [\d.]+ms\))?(?: \[parallel\])? @\d+ms)$/.test(
+          line
+        );
+      if (marker) lines.push([at, marker[0]]);
+      else if (timing) lines.push([at, line]);
+    }
+  }
+  return lines;
+}
+
 export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): LongSessionCase {
   const { cleanup, close, openSession, skip } = liveStopFixture(extensionDirectory);
 
   let transcriptWriteMs = Number.NaN;
-  async function startLongSession(storedSteps: number, extensions: readonly string[] = []) {
+  let hostSpawnMs = Number.NaN;
+  async function startLongSession(
+    storedSteps: number,
+    startupReport: string,
+    onData: (data: Uint8Array) => void,
+    extensions: readonly string[] = []
+  ) {
     return await openSession(extensions, {
       profile: ["display:", "  collapseCompacted: false"],
       listsSends: true,
       start(binary, host, failed) {
         const writing = performance.now();
         const resumed = writeLongSession(host.sessions, host.workspace, storedSteps);
-        transcriptWriteMs = performance.now() - writing;
+        const written = performance.now();
+        transcriptWriteMs = written - writing;
         const terminal = spawnInteractive(
           binary,
-          { ...host, args: ["--resume", resumed] },
+          {
+            ...host,
+            args: ["--resume", resumed],
+            env: {
+              ...host.env,
+              LEGION_TEST_STOP_STARTUP_REPORT: startupReport,
+              PI_TIMING: "1",
+              PI_DEBUG_STARTUP: "1",
+            },
+            onData,
+          },
           cleanup
         );
+        hostSpawnMs = performance.now() - written;
         let stopping = false;
         cleanup.push(async () => {
           stopping = true;
@@ -135,13 +177,39 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     const timerDirectory = extensionDirectory();
     const loopReport = join(timerDirectory, "loop-report.json");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
+    const startupReport = join(timerDirectory, "host-startup.jsonl");
     await writeFile(
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), loopReport)
     );
     const began = performance.now();
-    const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    const startupOutput: { at: number; text: string }[] = [];
+    const decoder = new TextDecoder();
+    let captureStartup = true;
+    const session = await startLongSession(
+      LONG_SESSION_STEPS,
+      startupReport,
+      (data) => {
+        if (captureStartup) {
+          startupOutput.push({
+            at: performance.timeOrigin + performance.now(),
+            text: decoder.decode(data, { stream: true }),
+          });
+        }
+      },
+      [loopTimer]
+    );
+    captureStartup = false;
     const sessionStarted = performance.now();
+    console.log(
+      "live Stop startup: " +
+        JSON.stringify({
+          totalMs: sessionStarted - began,
+          ...session.startup,
+          transcriptWriteMs,
+          hostSpawnMs,
+        })
+    );
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
@@ -388,6 +456,11 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `phases: start ${seconds(sessionStarted - began)} s (writing the transcript ${seconds(transcriptWriteMs)} s), card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
       ].join("; ")
     );
+    const marks = await readFile(startupReport, "utf8").catch(() => "");
+    console.log(
+      `live Stop host startup: ${JSON.stringify({ ...session.hostStartupBounds, marks })}`
+    );
+    console.log(`live Stop Oh My Pi timings: ${JSON.stringify(ompStartupLines(startupOutput))}`);
     return found;
   }
 
