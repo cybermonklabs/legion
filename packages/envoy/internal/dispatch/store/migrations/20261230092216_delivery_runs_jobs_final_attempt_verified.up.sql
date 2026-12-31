@@ -4,6 +4,13 @@
 set local lock_timeout = '3s';
 
 alter table delivery_runs add column jobs_final_attempt_verified boolean;
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select ("jobs_final_attempt_verified") on "public"."delivery_runs" to dispatch_reader;
+  end if;
+end
+$$;
 
 create function delivery_runs_invalidate_workflow_job_proof() returns trigger language plpgsql as $$
 begin
