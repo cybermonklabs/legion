@@ -211,6 +211,8 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{"an agent's token at a hidden agent's answers", "/api/v1/agents/" + hidden + "/answers", agentForPublic, http.StatusOK},
 		{"an agent's token at its answers with a wrong size", "/api/v1/agents/" + readAnswers + "/answers?max_chars=0", agentForBoth, http.StatusBadRequest},
 		{"an agent's token at its answers with a wrong cursor", "/api/v1/agents/" + readChanges + "/answers?after=wrong", agentForBoth, http.StatusBadRequest},
+		{"an agent's token at its conversation's history with a wrong time", "/api/v1/messages/" + conversations[readDirect] + "/history?session=" + readDirect + "&before=wrong", agentForBoth, http.StatusBadRequest},
+		{"an agent's token at its conversation's corrections with a wrong position", "/api/v2/messages/" + conversations[readDirect] + "/corrections?session=" + readDirect + "&after=wrong", agentForBoth, http.StatusBadRequest},
 		{"the member's browser at an unknown agent's answers", "/api/v1/agents/" + unknown + "/answers", "", http.StatusOK},
 		{"the member's browser at an own agent's conversation", "/api/v1/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, "", http.StatusOK},
 	} {
@@ -269,6 +271,12 @@ func newPrivateAnswersFixture(t *testing.T) (f *testserver.AnswersFixture, token
 	t.Helper()
 	f = testserver.NewAnswersFixture(t)
 	token = apitest.MintPersonalToken(t, f.Handler, "alice", "an agent's token", []string{}).Token
+	makeAnswersPrivate(t, f)
+	return f, token
+}
+
+func makeAnswersPrivate(t *testing.T, f *testserver.AnswersFixture) {
+	t.Helper()
 	apitest.AccessWrite(t, f.Database, "make the project private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
 			return err
@@ -277,7 +285,28 @@ func newPrivateAnswersFixture(t *testing.T) (f *testserver.AnswersFixture, token
 		return err
 	})
 	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
-	return f, token
+}
+
+func TestTheAnswersOfAnAgentWithoutARecordShowOnlyWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	const agent = apitest.AnswersSession
+	f := testserver.NewAnswersFixture(t)
+	cursor := f.List(t, agent, "").Cursor
+	message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "bob")
+	f.PublishOutbox(t)
+	testserver.SafeHorizon(t, f.Served)
+	check := func(when string, shown bool) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/agents/" + agent + "/answers", "/api/v1/agents/" + agent + "/answers?after=" + url.QueryEscape(cursor), "/api/v2/agents/" + agent + "/answers"} {
+			response := apitest.WantStatus(t, "the sender's read of "+path, apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+			if strings.Contains(response.Body.String(), message) != shown {
+				t.Errorf("%s the sender's read of %s answers %s, want their message %s: %t", when, path, response.Body, message, shown)
+			}
+		}
+	}
+	check("while every project is public", true)
+	makeAnswersPrivate(t, f)
+	check("while a project is private", false)
 }
 
 func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) {
@@ -335,6 +364,27 @@ func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) 
 				t.Errorf("the first read answers %s, want the message %s as it stood once the use was on record", response.Body, message)
 			}
 		})
+	}
+}
+
+func TestAnAgentGetsItsMessageWhileItsUseCannotBeRecorded(t *testing.T) {
+	t.Parallel()
+	const agent = apitest.AnswersSession
+	f, token := newPrivateAnswersFixture(t)
+	cursor := f.List(t, agent, "").Cursor
+	message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
+	f.PublishOutbox(t)
+	testserver.SafeHorizon(t, f.Served)
+	apitest.SeedExec(t, f.Database, "refuse each write of a session's use", `alter table agent_sessions add constraint test_use_refused check (false) not valid`)
+	for _, path := range []string{"/api/v1/agents/" + agent + "/answers", "/api/v1/agents/" + agent + "/answers?after=" + url.QueryEscape(cursor), "/api/v2/agents/" + agent + "/answers"} {
+		response := apitest.WantStatus(t, "the agent's read of "+path, apitest.AgentRequest(t, f.Handler, http.MethodGet, path, nil, token), http.StatusOK)
+		if !strings.Contains(response.Body.String(), message) {
+			t.Errorf("while its use can't be recorded the agent's read of %s answers %s, want the message %s", path, response.Body, message)
+		}
+	}
+	var recorded int
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions where id = $1`, agent).Scan(&recorded); err != nil || recorded != 0 {
+		t.Errorf("%d uses of the agent are recorded, %v: each record was to fail", recorded, err)
 	}
 }
 
