@@ -612,21 +612,28 @@ func TestAnInstalledParentMoveTransfersOnlyPendingUnreadMarks(t *testing.T) {
 // one pull request stand at the same head with the same GitHub id, and the fork's row has a whole
 // read standing. Main moved no row of an installed parent: it kept the fork's row, and that row's
 // whole read, beside the parent's, so the survivor's CI repair names the fork and the fork's whole
-// read is asked on the survivor (the control). Main's move of a row of a parent that is not
-// installed dropped the fork's row with its whole read and read the survivor through the fork
-// (read_via); once read_via cleared, main read only the parent. So that survivor keeps no CI repair
-// of the fork, which would keep the fork in its repair scope after read_via clears, and asks no
-// read of the fork.
+// read is asked on the survivor (the control). Main's CI reconcile read the kept row only while it
+// was open and not given up at its head, so where the fork's row is closed, or given up, the
+// survivor keeps no CI repair of the fork and asks no read of it. Main's move of a row of a parent
+// that is not installed dropped the fork's row with its whole read and read the survivor through
+// the fork (read_via); once read_via cleared, main read only the parent. So that survivor keeps no
+// CI repair of the fork, which would keep the fork in its repair scope after read_via clears, and
+// asks no read of the fork.
 //
-// Mutant: the CI repair and the fork's whole read kept on every move (no fromStored).
+// Mutants: the CI repair and the fork's whole read kept on every move (no fromStored); kept for a
+// closed or given-up fork row (no sourceReadable).
 func TestAMoveKeepsTheForksCIRepairOnlyWhereMainKeptTheForksRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		installed bool
+		name          string
+		installed     bool
+		state         string
+		givenUp, kept bool
 	}{
-		{name: "control, an installed parent", installed: true},
-		{name: "a parent that is not installed"},
+		{name: "control, an installed parent", installed: true, state: "open", kept: true},
+		{name: "an installed parent, the fork's row closed", installed: true, state: "closed"},
+		{name: "an installed parent, the fork's row given up at its head", installed: true, state: "open", givenUp: true},
+		{name: "a parent that is not installed", state: "open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -635,13 +642,13 @@ func TestAMoveKeepsTheForksCIRepairOnlyWhereMainKeptTheForksRow(t *testing.T) {
 			const number = 67
 			sha := fmt.Sprintf("%040x", number)
 			checkedAt := time.Now().UTC().Truncate(time.Microsecond)
-			storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, checkedAt.Add(-time.Minute))
+			storeForkKeyedRow(t, ctx, pool, number, parentURL(number), tc.state, issue, checkedAt.Add(-time.Minute))
 			storeMatchingParentMoveHead(t, ctx, pool, number, checkedAt)
-			if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = $2`,
-				forkRepo, number); err != nil {
+			if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha,
+				ci_gave_up_sha = case when $3 then head_sha end where repo = $1 and number = $2`,
+				forkRepo, number, tc.givenUp); err != nil {
 				t.Fatalf("ask the whole read of %s#%d: %v", forkRepo, number, err)
 			}
-
 			fake := newFakeGitHub(t)
 			reads := &parentReads{}
 			key := fmt.Sprintf("%s#%d", parentRepo, number)
@@ -674,10 +681,10 @@ func TestAMoveKeepsTheForksCIRepairOnlyWhereMainKeptTheForksRow(t *testing.T) {
 				t.Fatalf("read the survivor %s: %v", key, err)
 			}
 			if tc.installed {
-				if readVia != nil || !repair || !forkAsked {
-					t.Fatalf("control: the survivor of an installed parent's move has read_via %v, a CI repair of the fork %t (%s), "+
-						"the fork's whole read asked %t; want no read_via, the repair and the read, as main kept the fork's row",
-						readVia, repair, repairText, forkAsked)
+				if readVia != nil || repair != tc.kept || forkAsked != tc.kept {
+					t.Fatalf("the survivor of an installed parent's move has read_via %v, a CI repair of the fork %t (%s), "+
+						"the fork's whole read asked %t; want no read_via, and the repair and the read %t, as main kept the fork's row "+
+						"and read it only while it was open and not given up", readVia, repair, repairText, forkAsked, tc.kept)
 				}
 				return
 			}
