@@ -271,6 +271,12 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		SessionID: "ses-seen", By: remover, Topics: []string{contracts.LegacyDispatchIssueSubject(parent, ">")},
 	}, time.Time{})
 	unsubscribes := byPersonal(token, http.MethodGet, "/api/v2/agents/ses-seen/unsubscribe-requests", nil)
+	for kind, payload := range map[string]any{
+		model.CheckStateChangedEventType: map[string]any{"issue": own.Issue, "state": "yes", "results": []string{own.Result}, "roles": []string{"tester"}},
+		"references.published":           map[string]any{"references_changed": []map[string]any{{"kind": "ask", "id": own.Ask, "artifact_id": own.Document}}},
+	} {
+		testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(own.Issue), kind, remover, payload, time.Time{})
+	}
 	onGitHub := func(read func(context.Context, api.GitHubReader) error) func() *httptest.ResponseRecorder {
 		return inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			reader, err := api.ReadGitHubReader(ctx, api.ServerDepsForTest(rig.Served).Store, person)
@@ -290,6 +296,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
 		{What: "a person's read of an issue's references", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
 		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
+		{What: "which results those events may name", Gate: "core.(*Server).readableResultRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
+		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
 		{What: "a person's read of what an issue waits on", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/legion", nil)},
 		{What: "a person's read of the Legion board", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
 		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
@@ -399,7 +407,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's reply under an id that no message holds", Gate: "core.ReadSightDefinition", Status: http.StatusNotFound,
 			Send: by(apitest.ScopedToken, http.MethodPost, "/api/v2/messages/"+uuid.NewString()+"/replies", map[string]any{"attempt": 1, "body": "Answered."})},
 		{What: "a personal token's read of a session's unsubscribe requests", Gate: "access.SessionOfPerson", Status: http.StatusOK, Send: unsubscribes},
-		{What: "whether that session works in a hidden project", Gate: "sessionanswers.OutOfSight", Status: http.StatusOK, Send: unsubscribes},
+		{What: "whether that session works in a hidden project", Gate: "sessionanswers.judgeSession", Status: http.StatusOK, Send: unsubscribes},
 		{What: "which of those requests are about a hidden project", Gate: "access.unseenUnsubscribeRequests", Status: http.StatusOK, Send: unsubscribes},
 		{What: "a person's stream of an answer to a question no one asked", Gate: "going.(*Server).ReadGoingRequest", Status: http.StatusNotFound,
 			Send: asPerson(http.MethodGet, "/api/v2/going-requests/"+uuid.NewString()+"/stream", nil)},

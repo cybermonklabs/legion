@@ -270,6 +270,7 @@ func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cu
 }
 
 func (s *Server) readableIDs(ctx context.Context, query string, arguments ...any) (map[string]bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -306,6 +307,7 @@ func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, c
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select r.id::text, r.role from check_results r where r.id = any($1::uuid[]) and `+access.ResultClause("r", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
