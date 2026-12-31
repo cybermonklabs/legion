@@ -174,7 +174,9 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 }
 
 // Only the pass that called GitHub has GitHub's answer, so its record of that answer stands after
-// the lease moved: without it the row would stay in doubt, or lose the merge it names.
+// the lease moved: without it the row would stay in doubt, or lose the merge it names. The end of
+// a failed call is such a record, but its stack mark stays: the lease's holder reads what GitHub
+// did with the call.
 func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -185,7 +187,7 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 		{"the call's end", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 			return s.RecordMergeCallEnd(ctx, id)
 		},
-			func(a mergebot.MergeAction) bool { return !a.StackCall && a.FailurePlan.CallEndedAt != nil }},
+			func(a mergebot.MergeAction) bool { return a.StackCall && a.FailurePlan.CallEndedAt != nil }},
 		{"the stack merge's request", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 			return s.RecordStackMerge(ctx, id, "request-1")
 		},
@@ -225,11 +227,12 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 	}
 }
 
-// The end of a failed call and the end of its stack mark are one write, so no failure between two
-// writes can leave a row whose call ended still marked as a call GitHub may have taken.
+// The end of a failed call and the end of its stack mark are one write of the lease's holder, so no
+// failure between two writes can leave a row whose call ended still marked as a call GitHub may
+// have taken.
 func TestRecordMergeCallEndClearsTheStackCall(t *testing.T) {
 	t.Parallel()
-	s, _, g := passedStaging(t)
+	s, p, g := passedStaging(t)
 	id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members, "main-1")
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +240,7 @@ func TestRecordMergeCallEndClearsTheStackCall(t *testing.T) {
 	if err := s.MarkStackCall(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordMergeCallEnd(t.Context(), id); err != nil {
+	if err := s.RecordMergeCallEnd(leaseHolder(t, p), id); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.Merges(t.Context(), g.Repo, g.ID)
