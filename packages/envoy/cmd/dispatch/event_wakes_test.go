@@ -21,6 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrateevents"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -40,10 +42,15 @@ const (
 	settleSoon   = 200 * time.Millisecond
 )
 
+// wakesDaemonOrigin is the Dispatch origin (DISPATCH_SERVER_URL) the daemon's proofs name: the
+// verifier takes a proof only for that origin, so a fixed one serves whatever port each process holds.
+const wakesDaemonOrigin = "http://127.0.0.1:6902"
+
 type wakesRig struct {
 	*dispatchPair
 	project, issue, document, marker string
 	legion                           legiontest.Fixture
+	broker                           *ciphertokentest.StubBroker
 }
 
 func newWakesRig(t *testing.T, trees int) *wakesRig {
@@ -66,12 +73,21 @@ func newWakesRigOf(t *testing.T, trees int, rolesOfA, rolesOfB string) *wakesRig
 	putDeliverySettings(t, database)
 	server, url := testnats.LargeFileStoreLimit.StartOnMemoryFilesystem(t)
 	provisionNATS(t, url)
-	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
+	rig := &wakesRig{dispatchPair: pairOver(database, server, url), broker: ciphertokentest.NewStubBroker(t)}
 	rig.binary = stampedDispatchFixture(t)
 	rig.legion = legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: trees})
+	account := writeFile(t, "event-wakes-account", "fixture-account")
+	settings := func(roles string) map[string]string {
+		return map[string]string{
+			"DISPATCH_ROLES":                            roles,
+			"DISPATCH_AGENT_SECRETS_URL":                rig.broker.Server.URL,
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": account,
+			"DISPATCH_SERVER_URL":                       wakesDaemonOrigin,
+		}
+	}
 	dispatchSlots.reserve(t, 2)
-	rig.a = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfA}, settleSoon)
-	rig.b = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfB}, settleSoon)
+	rig.a = rig.startProcessSettling(t, settings(rolesOfA), settleSoon)
+	rig.b = rig.startProcessSettling(t, settings(rolesOfB), settleSoon)
 	rig.a.waitHealthy(t)
 	rig.b.waitHealthy(t)
 	rig.project = uniqueProjectKey(t, "WK")
@@ -114,14 +130,25 @@ func (r *wakesRig) writes(t *testing.T) []wakesWrite {
 		}
 	}
 	editor := r.a.openEditor(t, r.document, "before\n")
-	daemon := map[string]string{"kind": "session", "id": "legion-daemon:" + r.project}
+	session := ciphertoken.LegionDaemonSessionPrefix + r.project
+	daemon := map[string]string{"kind": "session", "id": session}
+	// record writes as the project's daemon, which proves its session with a broker token bound to
+	// its own key: each write takes a new key and token, so no proof is spent twice.
 	record := func(path string, body map[string]any) func() error {
 		return func() error {
 			encoded, err := json.Marshal(body)
 			if err != nil {
 				return err
 			}
-			answer, err := r.a.trySend(http.MethodPut, "/api/v1/issues/"+r.issue+path, string(encoded), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+			route := "/api/v1/issues/" + r.issue + path
+			caller := ciphertokentest.NewCaller(t)
+			token := "event-wakes-daemon-" + caller.JKT()
+			r.broker.Says(token, ciphertoken.Introspection{
+				Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+				Person: dispatchTestLogin, Session: session, Scope: ciphertoken.ScopeLegionStatus,
+				ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{r.project}, Thumbprint: caller.JKT(),
+			})
+			answer, err := r.a.trySend(http.MethodPut, route, string(encoded), caller.Signed(t, http.MethodPut, wakesDaemonOrigin+route, token).Header)
 			if err == nil && answer.status != http.StatusOK {
 				err = fmt.Errorf("PUT %s: %s", path, answer)
 			}
