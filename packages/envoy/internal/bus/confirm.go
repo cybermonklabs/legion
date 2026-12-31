@@ -64,11 +64,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
-	if c != nil {
-		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
-			(*begins)(requestCtx)
-		}
-	}
+	c.beforeConfirmedPublishForTest(requestCtx)
 	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
 		return publishUnder(requestCtx, watch.conn, msg)
 	})

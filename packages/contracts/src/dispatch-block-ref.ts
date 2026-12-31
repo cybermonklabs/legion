@@ -3,6 +3,7 @@ import { readAskBlocks } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN, STEP_TASK_PATTERN } from "./dispatch-tools-constants";
+import { goTrimSpace } from "./go-blank";
 
 const encoder = new TextEncoder();
 
@@ -158,8 +159,8 @@ function readsRolePlanNeeds(reading: BlockPointerReading | undefined): boolean {
   const { role, steps, owner } = reading.attrs ?? {};
   return (
     typeof role === "string" &&
-    role.trim() !== "" &&
-    (typeof steps !== "string" || steps.trim() === "") &&
+    goTrimSpace(role) !== "" &&
+    (typeof steps !== "string" || goTrimSpace(steps) === "") &&
     (typeof owner !== "string" || owner === "")
   );
 }

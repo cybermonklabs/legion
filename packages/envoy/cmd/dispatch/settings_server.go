@@ -30,7 +30,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_POOL_SIZE_TEXT_TREES", Default: "`2`", Required: "no", Integer: poolConnections,
 			Description: "Display tree fill pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_LEASES", Default: "the number of lease callers the process's roles declare", Required: "no", Integer: poolConnections,
-			Description: "Lease pool size. The number of lease callers the process's roles declare is both the default and minimum. A size for a pool the process's roles do not open refuses startup."},
+			Description: "Lease pool size. The number of lease callers the process's roles declare is both the default and minimum. A size above 0 for roles that declare none refuses startup."},
 		{Name: "DISPATCH_LISTEN_HOST", Default: "every interface", Required: "no",
 			Description: "Host the server binds; an IPv6 host may be written with or without brackets. With `DISPATCH_LISTEN_FD` set the server binds nothing, and a set host must be the IP address of the socket that names; an empty one is unset."},
 		{Name: "DISPATCH_PORT", Default: "`" + defaultListenPort + "`", Required: "no",

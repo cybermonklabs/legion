@@ -11,7 +11,10 @@ type (
 	AccountSessionTunnel = accountsessiontest.Tunnel
 )
 
-const AccountSessionWriterService = accountsessiontest.WriterService
+const (
+	AccountSessionWriterService = accountsessiontest.WriterService
+	AccountSessionWriterAccount = accountsessiontest.WriterAccount
+)
 
 func NewAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
 	return accountsessiontest.NewRig(t, account)
