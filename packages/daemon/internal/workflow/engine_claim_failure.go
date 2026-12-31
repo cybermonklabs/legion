@@ -29,9 +29,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		failure := noticeFailure(fact)
-		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
-			Failure: failure, Reason: deathReason(fact, failure != nil)}
+		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
@@ -39,7 +37,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
+		died.Reason += rootRestartSentence(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
