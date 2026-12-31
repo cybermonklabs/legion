@@ -220,11 +220,12 @@ func closedCrossing(j *judge) {
 	notifications := j.holder(bus.Stream)
 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
 	for _, x := range j.arrivals {
-		if x.Account != notifications || x.From != natslayout.ClientsAccount {
+		if x.From != natslayout.ClientsAccount {
 			continue
 		}
 		for _, f := range j.rows.families {
-			if reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
+			judged := x.Account == notifications || x.Account == f.CaptureAccount[string(j.l.Step)]
+			if judged && reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
 				j.refuse(RuleClosedCrossing, x.Account, x.Subject, "the crossing from %s reaches %s, which the closed list does not hold", x.From, f.Pattern)
 			}
 		}
@@ -1166,12 +1167,19 @@ func readerReset(j *judge) {
 	}
 }
 
+func (j *judge) closedListAccount(pattern string) string {
+	if family, ok := covered(j.rows.families, pattern); ok {
+		return family.CaptureAccount[string(j.l.Step)]
+	}
+	return j.holder(bus.Stream)
+}
+
 func closedListCaptured(j *judge) {
-	notifications := j.holder(bus.Stream)
-	captures := j.captures(notifications)
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
+		account := j.closedListAccount(family)
+		captures := j.captures(account)
 		if !slices.ContainsFunc(captures, func(c capture) bool { return subjectUnder(family, c.subject) }) {
-			j.refuse(RuleClosedListCaptured, notifications, family, "no capture of the account holds this closed-list family")
+			j.refuse(RuleClosedListCaptured, account, family, "no capture of the account holds this closed-list family")
 		}
 	}
 }
@@ -1180,13 +1188,13 @@ func closedListCrossed(j *judge) {
 	if j.l.Step != natslayout.StepFirstHold {
 		return
 	}
-	notifications := j.holder(bus.Stream)
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
+		account := j.closedListAccount(family)
 		if !slices.ContainsFunc(j.arrivals, func(x arrival) bool {
-			return x.Account == notifications && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject) &&
+			return x.Account == account && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject) &&
 				(x.Service == nil || subjectUnder(family, x.Service.LocalSubject()))
 		}) {
-			j.refuse(RuleClosedListCrossed, notifications, family, "no crossing from %s carries this closed-list family", natslayout.ClientsAccount)
+			j.refuse(RuleClosedListCrossed, account, family, "no crossing from %s carries this closed-list family", natslayout.ClientsAccount)
 		}
 	}
 }
