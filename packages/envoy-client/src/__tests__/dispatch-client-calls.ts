@@ -52,6 +52,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       verdict: "pass",
     }),
   specCheckResults: (client) => client.specCheckResults("DSP", "1".repeat(40)),
+  specCheckRunReads: (client) => client.specCheckRunReads("DSP", "1".repeat(40)),
   projectArtifact: (client) => client.projectArtifact("DSP", inline),
   getProjectArtifact: (client) => client.getProjectArtifact("DSP", "notes", AT),
   agentArtifact: (client) => client.agentArtifact("session-1", file),
