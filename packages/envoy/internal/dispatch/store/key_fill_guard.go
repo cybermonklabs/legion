@@ -101,6 +101,9 @@ func (guard *keyFillGuard) allowItemClaims(l RowSecurityList) {
 	for _, name := range itemClaimTables {
 		delete(guard.fed, name)
 	}
+	for _, name := range pullRequestClaimRoots {
+		guard.judged[name] = l[name].JudgedTriggers
+	}
 	guard.lock = lockFedTables(guard.fed)
 }
 

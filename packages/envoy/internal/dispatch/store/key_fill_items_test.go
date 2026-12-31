@@ -38,6 +38,14 @@ func TestTheFillSettlesThePullRequestsStoredBeforeTheirItems(t *testing.T) {
 		}
 		return settled
 	}
+	facts := func() (stored string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(h) - `+pullRequestTargetMetadata+`)::text from pull_request_heads h`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	before := facts()
 	fills := itemClaimFills()
 	guarded := []keyFill{fills[0]}
 	guarded[0].settles = false
@@ -58,6 +66,9 @@ func TestTheFillSettlesThePullRequestsStoredBeforeTheirItems(t *testing.T) {
 		}
 		if settled := read(); settled != want {
 			t.Errorf("after %s the items are %q, want %q", pass.name, settled, want)
+		}
+		if after := facts(); after != before {
+			t.Errorf("%s changes what the head states from %s to %s", pass.name, before, after)
 		}
 		for _, fill := range fills {
 			if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != pass.rows {

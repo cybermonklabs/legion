@@ -192,7 +192,7 @@ func (r indexReport) skips() int {
 
 type indexException struct{ table, function, reason, sizeBound string }
 
-var indexExceptions = append([]indexException{
+var indexExceptions = append(slices.Concat(repositoryListReads(), eventKeyExceptions()), []indexException{
 	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
@@ -217,7 +217,29 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
-}, eventKeyExceptions()...)
+}...)
+
+// repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,
+// each of a table or of a partial index with few rows. A statement asks once, only while a project is private.
+func repositoryListReads() []indexException {
+	var reads []indexException
+	for table, bound := range map[string]string{
+		"architecture_sources":       "one row per source of a project, added by a person",
+		"merge_bot_staging_left":     "the departures that nobody was told of, which merge_bot_staging_left_untold holds",
+		"merge_bot_stagings":         "the batches with a member that nobody was told of, which merge_bot_stagings_untold_members holds",
+		"merge_window_stack_lending": "one row per stack that lends its rank at present",
+		"projects":                   "one row per project, created by a person",
+		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
+		"spec_sources":               "one row per source of a project, added by a person",
+	} {
+		for _, function := range []string{
+			"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "pull_request_item_admission", "pull_request_items_admission",
+		} {
+			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a project names", sizeBound: bound})
+		}
+	}
+	return reads
+}
 
 func eventKeyExceptions() []indexException {
 	var exceptions []indexException

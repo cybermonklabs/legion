@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storedrowstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -217,7 +218,9 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
-var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
+var viewerFunctions = []string{
+	"dispatch_privacy_active", "dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "dispatch_viewer_projects",
+}
 
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
@@ -373,12 +376,21 @@ const (
 	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
 		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
-	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
-	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
+	catalogueResultID        = "ca7a0000-0000-4000-8000-000000000008"
+	catalogueHandoffID       = "ca7a0000-0000-4000-8000-000000000009"
+
+	catalogueIssueNode = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`
+	catalogueExternalLink = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
+	catalogueComponents   = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
 		values ('CAT', 'cat-child', 'catalogue', 'catalogue', 'cat-parent', 1, 1) on conflict do nothing`
 	catalogueComponentDepends = `insert into public.component_depends (project_key, from_id, to_id) values ('CAT', 'cat-child', 'cat-target') on conflict do nothing`
 	catalogueComponentMembers = `insert into public.issue_component_members (issue_key, project_key, component_id) values ('CAT-1', 'CAT', 'cat-child') on conflict do nothing`
-	catalogueArtifact         = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
+	catalogueResult           = `insert into public.check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ('` + catalogueResultID + `', 'CAT-1', 'CAT-1', '` + catalogueArtifactID + `', 'b1', 1, '', '', repeat('0', 40), 'fail', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueHandoff = `insert into public.handoffs (id, issue_key, phase, version, body, author)
+		values ('` + catalogueHandoffID + `', 'CAT-1', 'plan', 1, 'catalogue', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueArtifact = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
 		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
 	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
 	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
@@ -439,6 +451,7 @@ const (
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueSeesNothing     = `select set_config('dispatch.viewer_sees', '', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
+	catalogueHushUnseen      = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'HUSH'), true)`
 	catalogueUnseenAccess    = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 
 	catalogueCount  = `public.dispatch_search_items('count', 'catalogueword', '', null, null, null, null, null, null, null, 100, null, null, null)`
@@ -454,6 +467,22 @@ var (
 	}
 	catalogueSearchedTables = []string{
 		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "issues", "messages", "projects", "search_items",
+	}
+	// The rows are those of storedrowstest, whose project HUSH alone names a repository by each kind of link. The rule
+	// asks for the kinds in turn and stops at the first, so only such a repository reaches the later ones.
+	cataloguePullRequestCalls = func(admission string) []OwnerFunctionCall {
+		const (
+			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
+			asked  = `grant select on listed to dispatch_app`
+		)
+		// The harness plants marks by their ids from 1 on and leaves the sequence behind them, so these take ids below 0.
+		const marked = `insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value
+			select -row_number() over (), repo, number from listed`
+		return []OwnerFunctionCall{
+			{Setup: []string{catalogueHushUnseen, listed, asked}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, listed, asked, marked}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
+		}
 	}
 )
 
@@ -598,7 +627,19 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			array['CAT-1', '` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', '` + catalogueMessageID + `', 'cat-session'],
 			array['` + catalogueStatusCommentID + `']::uuid[], array['` + catalogueDirectMessageID + `']::uuid[])`),
 	},
-	"dispatch_read_issue_rank_revision": {
+	"dispatch_lock_graph_inputs": {
+		Rows: []string{
+			catalogueSession, catalogueIssues, catalogueIssueNode, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			catalogueComponents, catalogueResult, catalogueHandoff,
+		},
+		Calls: ownerCalls(`select public.dispatch_lock_graph_inputs(
+			array['artifact', 'ask', 'comment', 'component', 'handoff', 'message', 'result'],
+			array['` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', 'CAT/cat-child',
+				'` + catalogueHandoffID + `', '` + catalogueMessageID + `', '` + catalogueResultID + `'],
+			array_fill(''::text, array[7]),
+			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'],
+			null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)`),
+	}, "dispatch_read_issue_rank_revision": {
 		Rows:  []string{catalogueProject, catalogueIssues},
 		Calls: ownerCalls(`select public.dispatch_read_issue_rank_revision('CAT-1')`),
 	},
@@ -768,7 +809,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
 	},
-	"dispatch_viewer_projects": {
+	"dispatch_viewer_closed_repositories": {
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_closed_repositories()`}},
+	}, "dispatch_viewer_hidden_named_repositories": {
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_hidden_named_repositories()`}},
+	}, "dispatch_viewer_projects": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
 			{SQL: `select public.dispatch_viewer_projects()`},
@@ -790,7 +835,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueIssues},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
 	},
-	"session_clause_visible": {
+	"pull_request_item_admission": {
+		Calls: cataloguePullRequestCalls(`select a.* from listed l cross join lateral public.pull_request_item_admission(l.repo, l.number) a`),
+	}, "pull_request_items_admission": {
+		Calls: cataloguePullRequestCalls(`select a.* from (select array_agg(repo) as repos, array_agg(number) as numbers from listed) l
+			cross join lateral public.pull_request_items_admission(l.repos, l.numbers) a`),
+	}, "session_clause_visible": {
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
@@ -847,11 +897,15 @@ func unionSorted(a, b []string) []string {
 // in every reached protected table without reading any protected table or index whole. A whole read
 // that indexExceptions names by its table and its function is no fault.
 //
-// The two functions by which every policy asks what the viewer sees are judged by their own calls, and a function that
-// asks them by its other reads. A table named only in a string literal counts as reached where the function builds SQL.
+// The viewerFunctions, by which every policy, or every policy of the source rule, asks what the viewer sees, are judged
+// by their own calls, and a function that asks them by its other reads. A table named only in a string literal counts as
+// reached where the function builds SQL.
 func ProveOwnerFunctionIndexes(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	if _, err := storedrowstest.Seed(ctx, database.Pool, storedrowstest.ClosedRepositories); err != nil {
+		t.Fatalf("storetest: seed the rows of repositories: %v", err)
+	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("storetest: acquire connection for owner-function index proof: %v", err)
