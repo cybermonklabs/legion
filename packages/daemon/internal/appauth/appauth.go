@@ -137,7 +137,7 @@ type Manager struct {
 	leases               map[scope]Lease
 	pending              map[scope]*pendingLease
 	installations        map[AppRole]map[string]string
-	listings             map[string]heldListing
+	listings             map[string]time.Time
 	identities           map[string]GitIdentity
 	pendingIdentities    map[string]*pendingIdentity
 	pendingInstallations map[AppRole]*pendingInstallations
@@ -172,11 +172,6 @@ type pendingIdentity struct {
 	done     chan struct{}
 	identity GitIdentity
 	err      error
-}
-
-type heldListing struct {
-	at      time.Time
-	staleAt time.Time
 }
 
 type pendingInstallations struct {
@@ -240,7 +235,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
-		listings:             map[string]heldListing{},
+		listings:             map[string]time.Time{},
 		identities:           map[string]GitIdentity{},
 		pendingIdentities:    map[string]*pendingIdentity{},
 		pendingInstallations: map[AppRole]*pendingInstallations{},
@@ -287,10 +282,9 @@ type Forgetter interface {
 
 func (m *Manager) Forget(role AppRole, owner string) {
 	forgotten := strings.ToLower(strings.TrimSpace(owner))
-	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.staleListing(role, now)
+	m.staleListing(role)
 	maps.DeleteFunc(m.leases, func(key scope, _ Lease) bool {
 		return key.role == role && key.owner == forgotten
 	})
@@ -457,7 +451,7 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, fmt.Errorf("%w: %s's installation %s on %s answers %w", ErrNotInstalled, request.role, installation, request.owner, err)
 	}
 	if errors.Is(err, errInstallationSuspended) {
-		m.dropInstallation(request.role, request.owner)
+		m.forgetInstallation(request.role, request.owner)
 	}
 	if err != nil {
 		return Lease{}, err
@@ -527,27 +521,14 @@ func configuredInstallation(app config.GitHubApp, owner string) string {
 }
 
 func (m *Manager) forgetInstallation(role AppRole, owner string) {
-	now := m.now()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
-	m.staleListing(role, now)
-}
-
-func (m *Manager) dropInstallation(role AppRole, owner string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
 }
 
-func (m *Manager) staleListing(role AppRole, at time.Time) {
-	app, err := m.app(m.entryRole(role))
-	if err != nil {
-		return
-	}
-	if listing := m.listings[app.AppID]; at.After(listing.staleAt) {
-		listing.staleAt = at
-		m.listings[app.AppID] = listing
+func (m *Manager) staleListing(role AppRole) {
+	if app, err := m.app(m.entryRole(role)); err == nil {
+		delete(m.listings, app.AppID)
 	}
 }
 
@@ -564,8 +545,8 @@ func (m *Manager) keptOwners(role AppRole) ([]string, bool) {
 }
 
 func (m *Manager) keptOwnersLocked(role AppRole, app config.GitHubApp, now time.Time) ([]string, bool) {
-	listing, listed := m.listings[app.AppID]
-	if !listed || !listing.staleAt.IsZero() || now.Sub(listing.at) >= installationListKept {
+	listedAt, listed := m.listings[app.AppID]
+	if !listed || now.Sub(listedAt) >= installationListKept {
 		return nil, false
 	}
 	return slices.Sorted(maps.Keys(m.installations[role])), true
@@ -576,9 +557,8 @@ func (m *Manager) installedOwnersHolding(ctx context.Context, role AppRole, hold
 		if holds(owners) {
 			return owners, nil
 		}
-		now := m.now()
 		m.mu.Lock()
-		m.staleListing(role, now)
+		m.staleListing(role)
 		m.mu.Unlock()
 	}
 	return m.InstalledOwners(ctx, role)
@@ -681,14 +661,14 @@ func (m *Manager) readInstalledOwners(ctx context.Context, role AppRole, app con
 }
 
 func (m *Manager) holdInstallations(role AppRole, found map[string]string) []string {
-	return m.hold(role, found, nil)
+	return m.hold(role, found, time.Time{})
 }
 
 func (m *Manager) holdListed(role AppRole, listed []ListedInstallation, at time.Time) []string {
-	return m.hold(role, standing(listed), &heldListing{at: at})
+	return m.hold(role, standing(listed), at)
 }
 
-func (m *Manager) hold(role AppRole, found map[string]string, listing *heldListing) []string {
+func (m *Manager) hold(role AppRole, found map[string]string, listedAt time.Time) []string {
 	installations := make(map[string]string, len(found))
 	owners := make([]string, 0, len(found))
 	for owner, installation := range found {
@@ -698,11 +678,8 @@ func (m *Manager) hold(role AppRole, found map[string]string, listing *heldListi
 	}
 	m.mu.Lock()
 	app, _ := m.app(role)
-	if listing != nil {
-		if current := m.listings[app.AppID]; listing.at.Before(current.staleAt) {
-			listing.staleAt = current.staleAt
-		}
-		m.listings[app.AppID] = *listing
+	if !listedAt.IsZero() {
+		m.listings[app.AppID] = listedAt
 	}
 	held := maps.Clone(m.installations)
 	for _, heldRole := range Roles {
