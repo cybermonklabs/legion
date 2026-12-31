@@ -1259,11 +1259,13 @@ var productionPoolSizes = PoolLimits{
 //   - DocumentChecks, 1: a check or a fetch takes no lock and no other connection (DocumentChecksPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
-//   - Leases, 3: an intake's take-over holds its consumer lease's connection while its SetToken
+//   - Leases, 4: an intake's take-over holds its consumer lease's connection while its SetToken
 //     takes a second (LeasePoolSize), and the two intakes - the delivery intake and the Legion
 //     state intake, which runs with or without the GitHub App - take their durables over
-//     independently, so two connections can be held while both take-overs wait for a third. Every
-//     other caller, the CI intake's hold among them, holds one at a time.
+//     independently, so two connections can be held while both take-overs wait for a third. The
+//     webhook redelivery gate (redeliveryGate in cmd/dispatch) holds a fourth for as long as it
+//     holds the earlier sweep's session lock, so it never takes turns. Every other caller, the CI
+//     intake's hold among them, holds one at a time.
 //   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Relay, 1: a relay holds one connection at a time, for one statement or one short
@@ -1277,7 +1279,7 @@ var productionPoolSizes = PoolLimits{
 //     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
 //     uses the separate shared request pool to check or record a GitHub cooldown.
-var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
 // ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
@@ -1313,7 +1315,7 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
-// 2, and the lease pool at 3 below the lease callers its roles declare, whose callers take turns
+// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
 // (LeaseCallers.Complete). The shared pool's minimum, 2, is the pool its setting's floor opens in
 // every process, and the background index builds' pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
