@@ -76,13 +76,18 @@ type RouteCall = (...args: unknown[]) => Promise<unknown>;
 interface Route {
   readonly method: WriteMethod;
   readonly path: RegExp;
+  readonly takes: (body: unknown) => boolean;
   readonly answer: RouteCall;
 }
 
 const routes: Route[] = [];
 let routing: { restore: () => void } | undefined;
 
-export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: string): Mock<F> {
+export function answerRoute<F extends RouteAnswer>(
+  method: WriteMethod,
+  path: string,
+  takes: (body: unknown) => boolean = () => true
+): Mock<F> {
   const pattern = new RegExp(
     `^${path
       .split("*")
@@ -93,7 +98,7 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   const unanswered = (async () => undefined) as unknown as F;
   const answer = mock<F>(unanswered);
   const call = answer as unknown as RouteCall;
-  const route: Route = { answer: call, method, path: pattern };
+  const route: Route = { answer: call, method, path: pattern, takes };
   routes.unshift(route);
   if (routing === undefined) {
     const real = api.send.bind(api);
@@ -102,8 +107,9 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
       bounds: WriteBounds,
       timingRoute?: Parameters<typeof api.send>[2]
     ) => {
-      for (const { answer: answered, method: on, path: at } of routes) {
-        const matched = request.method === on ? at.exec(request.path) : null;
+      for (const { answer: answered, method: on, path: at, takes: accepts } of routes) {
+        const matched =
+          request.method === on && accepts(request.body) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
@@ -121,7 +127,18 @@ export type IssuePatchRoute = (
   bounds: WriteBounds
 ) => Promise<Issue>;
 
-export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/api/v1/issues/*");
+const STATUS_CHANGE_OPTIONS = ["dry_run", "include_children", "include_parent", "unlink_children"];
+
+export function isStatusChangeBody(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    STATUS_CHANGE_OPTIONS.some((option) => Reflect.get(body, option) === true)
+  );
+}
+
+export const answerIssuePatches = () =>
+  answerRoute<IssuePatchRoute>("PATCH", "/api/v2/issues/*", (body) => !isStatusChangeBody(body));
 
 export const answerPriorityPatches = () =>
   answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(

@@ -4,12 +4,12 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
-  changeIssueStatus,
   claimIssue,
   createIssue,
   createIssueArtifact,
   createProject,
   listIssueArtifacts,
+  patchIssue,
   releaseClaim,
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
@@ -218,7 +218,7 @@ test("a document of a closed issue offers its Name version refused and out of th
     content: "# Launch notes\n",
     name: "Launch notes",
   });
-  await changeIssueStatus(issue.key, { status: "done" });
+  await patchIssue(issue.key, { status: "done" });
   await page.goto(`/issues/${issue.key}/artifacts/${artifact.slug}`);
   await expect(documentEditor(page)).toBeAttached();
   const header = page.getByTestId("artifact-header");

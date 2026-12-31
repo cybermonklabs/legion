@@ -1879,7 +1879,7 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
 
 test("IssuePage opens legacy Steps links in Plan and reads the runs", async () => {
   const restore = stubIssuePage(issue);
-  const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+  const steps = spyOn(api, "listSteps").mockResolvedValue({ tasks: [] });
   const view = renderIssuePage("/issues/CORE-1/steps");
 
   try {
@@ -1898,7 +1898,7 @@ test("IssuePage stops reading runs while Plan is hidden and catches up when it o
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     const restore = stubIssuePage(issue);
-    const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+    const steps = spyOn(api, "listSteps").mockResolvedValue({ tasks: [] });
     const view = renderIssuePage("/issues/CORE-1/steps");
     try {
       await tick(0);
@@ -2379,7 +2379,7 @@ type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
 function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => number {
   let sent = 0;
   answerRequests(
-    http.get("/api/v1/issues/:key/coverage", async () => {
+    http.get("/api/v2/issues/:key/coverage", async () => {
       const answer = answers[Math.min(sent, answers.length - 1)];
       sent += 1;
       const settled = await answer;

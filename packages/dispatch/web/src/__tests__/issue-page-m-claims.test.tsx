@@ -103,7 +103,6 @@ const HANDOFF: HandoffSummary = {
   version: 1,
 };
 const RUNS: IssueSteps = {
-  issue: KEY,
   tasks: [
     {
       document: null,
@@ -120,7 +119,7 @@ const RUNS: IssueSteps = {
   ],
 };
 const SUMMARY = "A test pass no run reports.";
-const EMPTY: IssueSteps = { issue: KEY, tasks: [] };
+const EMPTY: IssueSteps = { tasks: [] };
 const REFUSAL = new ApiError(500, { code: "INTERNAL", error: "refused" });
 
 function DetailsHost(): ReactNode {

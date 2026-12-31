@@ -27,22 +27,34 @@ export function keyedWrite<T>(request: Request, shape?: BodyShape<T>): KeyedWrit
   return { input, key: request.headers()["idempotency-key"] };
 }
 
-export function watchWrites(page: Page, method: string, path: string): KeyedWrite<unknown>[];
+function goesTo(request: Request, method: string, path: string | RegExp): boolean {
+  const { pathname } = new URL(request.url());
+  return (
+    request.method() === method &&
+    (typeof path === "string" ? pathname === path : path.test(pathname))
+  );
+}
+
+export function watchWrites(
+  page: Page,
+  method: string,
+  path: string | RegExp
+): KeyedWrite<unknown>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  path: string | RegExp,
   shape: BodyShape<T>
 ): KeyedWrite<T>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  path: string | RegExp,
   shape?: BodyShape<T>
 ): KeyedWrite<unknown>[] {
   const writes: KeyedWrite<unknown>[] = [];
   page.on("request", (request) => {
-    if (request.method() === method && new URL(request.url()).pathname === path) {
+    if (goesTo(request, method, path)) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
   });
@@ -266,12 +278,10 @@ function keyedAnswer(
   };
 }
 
-export function watchAnswers(page: Page, method: string, path: string): KeyedAnswer[] {
+export function watchAnswers(page: Page, method: string, path: string | RegExp): KeyedAnswer[] {
   const answers: KeyedAnswer[] = [];
   page.on("response", async (response) => {
-    if (response.request().method() !== method || new URL(response.url()).pathname !== path) {
-      return;
-    }
+    if (!goesTo(response.request(), method, path)) return;
     const body: unknown = await response.json().catch(() => null);
     answers.push(keyedAnswer(response.request(), response, body));
   });

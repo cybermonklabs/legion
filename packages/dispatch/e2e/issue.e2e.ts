@@ -95,7 +95,7 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     const closing = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await close.click();
     expect((await closing).status()).toBe(200);
@@ -122,7 +122,7 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     const reopening = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await reopen.click();
     expect((await reopening).status()).toBe(200);
@@ -224,7 +224,7 @@ test("issue header copies its key and persists its title, status, and route", as
   const copied = await recordClipboard(page);
   const issueWrites: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "PATCH" && request.url().includes("/api/v1/issues/")) {
+    if (request.method() === "PATCH" && request.url().includes("/api/v2/issues/")) {
       issueWrites.push(`${new Date().toISOString()} PATCH ${request.url()} ${request.postData()}`);
     }
   });
@@ -1465,7 +1465,7 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 900, width: 1280 });
-    const patched = watchWrites(page, "PATCH", `/api/v1/issues/${issue.key}`);
+    const patched = watchWrites(page, "PATCH", `/api/v2/issues/${issue.key}`);
     await page.goto(`/issues/${issue.key}`);
     const header = page.getByTestId("issue-header");
     const heading = (title: string) => header.getByRole("heading", { level: 1, name: title });
@@ -1673,7 +1673,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await people.getByRole("option", { exact: true, name: "alice" }).click();
     expect((await patch).postDataJSON()).toEqual({ assignee: "alice" });
@@ -1762,7 +1762,7 @@ test("issue header suggests its project's default repository, and a child resolv
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${parent.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${parent.key}`
     );
     await page.getByRole("combobox", { name: "Search repositories" }).fill("acme/gadgets");
     await repositories.getByRole("option", { exact: true, name: 'Use "acme/gadgets"' }).click();
@@ -1915,7 +1915,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     const written = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await page.getByRole("combobox", { name: "Search repositories" }).fill("other/elsewhere");
     await repositories.getByRole("option", { exact: true, name: 'Use "other/elsewhere"' }).click();
@@ -1989,7 +1989,7 @@ test("at 360 px the Repository line puts the server's refusal under the list's t
     ).toBe(true);
 
     const refusal = "repo must be owner/name, said the server";
-    await page.route(`**/api/v1/issues/${issue.key}`, (route) =>
+    await page.route(`**/api/v2/issues/${issue.key}`, (route) =>
       route.request().method() === "PATCH"
         ? route.fulfill({
             body: JSON.stringify({ code: "INVALID_ISSUE", error: refusal }),

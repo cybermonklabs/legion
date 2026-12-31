@@ -839,7 +839,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   const outlineReads = [
     ...stubReads(),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({

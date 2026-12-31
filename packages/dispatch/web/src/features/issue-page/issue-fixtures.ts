@@ -15,6 +15,7 @@ export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue
     components: _components,
     advances: _advances,
     advances_revision: _advancesRevision,
+    design_gates: _designGates,
     status,
     title,
     blocked_by,
