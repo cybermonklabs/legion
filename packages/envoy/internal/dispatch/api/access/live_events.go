@@ -668,12 +668,20 @@ func (s *Server) replayThrough(ctx context.Context, from, published int64, publi
 	}
 	lag := replayLag{events: lagExactly(behind)}
 	missed, err := s.ReadEventRows(core.WithHeldViewer(ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
-		where e.id > $1 and e.id <= $2 and `+notControllerFeedSQL+`
+		where e.id > $1 and e.id <= $2 and (`+notControllerFeedSQL+` or e.id = $2)
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
-	`, from, published, publishedAt, maxLiveReplay)
+	`, from, published, publishedAt, maxLiveReplay+1)
 	if err != nil {
 		return eventReplay{lag: lag}, err
+	}
+	if from < published {
+		if len(missed) == 0 || missed[len(missed)-1].ID != published {
+			return eventReplay{lag: lag}, errSocketEventLogChanged
+		}
+		if missed[len(missed)-1].Type == model.ControllerFeedEventType {
+			missed = missed[:len(missed)-1]
+		}
 	}
 	if len(missed) != behind {
 		return eventReplay{lag: lag}, errSocketEventLogChanged
