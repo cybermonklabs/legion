@@ -10,6 +10,11 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
+export interface GitHubReadObservation {
+  path: string;
+  error?: string;
+}
+
 export interface SourceScope {
   config: ProxyConfig;
   mode?(project?: string): Mode;
@@ -17,6 +22,7 @@ export interface SourceScope {
   dispatchFallback?: ShadowDispatchFallback;
   projects?: readonly string[];
   excludeProjects?: readonly string[];
+  observeGitHubRead?(observation: GitHubReadObservation): void;
 }
 
 export function sourceScopeForMode(

@@ -1,10 +1,12 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { DispatchRead } from "../kinds/dispatch/transport.ts";
 import type { ProxyConfig } from "./config.ts";
-import { type ProxyEntry, utcTime } from "./entry.ts";
+import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
-import { writeJudgeInstructions } from "./judge-instructions.ts";
+import type { RepositoryPrinciplesScope } from "./judge-architecture.ts";
+import { readProjectRepository, writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
@@ -45,17 +47,30 @@ interface ArgumentFile {
   entries: (WithheldField & { text: string })[];
 }
 
+function revisionArrival(item: Pick<DispatchItem, "revision"> & { arrived: string | null }) {
+  const { arrived, revision } = item;
+  const time = Date.parse(arrived ?? "");
+  if (arrived === null || !Number.isFinite(time)) {
+    throw new Error("The question's arrival time is unreadable");
+  }
+  return typeof revision === "string" && Date.parse(revision) > time ? revision : arrived;
+}
+
 function validateQuestionFacts(facts: unknown, arrived: string, cut: unknown): void {
   const packet = asObject(facts);
   if (packet?.subject !== DISPATCH_QUESTION_SUBJECT)
     throw new Error("The question facts packet contains an unsealed subject");
   if ("options" in packet || "multiple" in packet)
     throw new Error("The question facts packet contains withheld options");
-  if (typeof cut !== "string" || !(Date.parse(cut) < Date.parse(arrived)))
+  if (cut !== decisionEvidenceCut({ arrived }))
     throw new Error("The question facts packet does not use the decision evidence cutoff");
 }
 
-export function requireSavedQuestionFacts(reads: string, arrived: string): void {
+export function requireSavedQuestionFacts(
+  reads: string,
+  item: Pick<DispatchItem, "revision"> & { arrived: string | null },
+  packetArrival?: string
+): void {
   try {
     const factsReads = reads
       .trimEnd()
@@ -64,8 +79,14 @@ export function requireSavedQuestionFacts(reads: string, arrived: string): void 
       .map((line) => JSON.parse(line) as unknown)
       .filter((record) => field(record, "name") === "owner_proxy_facts");
     if (factsReads.length === 0) throw new Error("No facts read");
+    const earliest = revisionArrival(item);
     for (const record of factsReads) {
       const facts = field(record, "value");
+      const recordedArrival = field(facts, "revision_arrived");
+      const arrived = packetArrival ?? recordedArrival ?? earliest;
+      if (typeof arrived !== "string" || !(Date.parse(arrived) >= Date.parse(earliest))) {
+        throw new Error("The saved question has no valid revision arrival");
+      }
       validateQuestionFacts(facts, arrived, field(facts, "as_of"));
     }
   } catch {
@@ -101,8 +122,7 @@ export async function prepareJudgePacket(
   if (item.kind !== job.work.kind || !isDeepStrictEqual(item.revision, job.work.revision)) {
     throw new Error("The Dispatch item revision moved before judgement");
   }
-  if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
-  else if (!job.standalone) item.evidence_at = undefined;
+  item.evidence_at = decisionEvidenceCut(item);
   const facts = await dispatchFacts(item, owner);
   const argument = await dispatchArgument(item);
   const binding = { source: item.item, id: item.id, field: "argument" };
@@ -135,28 +155,82 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
   if (packet.item.kind === "questions") {
-    validateQuestionFacts(
-      packet.facts,
-      utcTime(job.work.arrived, "arrived"),
-      packet.item.evidence_at
-    );
+    const arrived = packet.item.arrived;
+    if (!(Date.parse(arrived) >= Date.parse(revisionArrival(job.work)))) {
+      throw new Error("The question packet arrival predates the queued revision");
+    }
+    validateQuestionFacts(packet.facts, arrived, packet.item.evidence_at);
+  } else if (
+    packet.item.kind === "approvals" &&
+    packet.item.evidence_at !== decisionEvidenceCut({ arrived: packet.item.arrived })
+  ) {
+    throw new Error("The approval facts packet does not use the decision evidence cutoff");
   }
   return packet;
+}
+
+async function repositoryScope(
+  item: JudgedItem,
+  facts: JudgeFacts,
+  job: JudgeJob,
+  config: ProxyConfig,
+  ownerRead?: DispatchRead
+): Promise<RepositoryPrinciplesScope | undefined> {
+  const { checkout } = job;
+  if ("repository" in item) return undefined;
+  if (!item.issue) {
+    if (job.standalone) {
+      throw new Error(`No version-bound repository mapping for project ${item.project}`);
+    }
+    const repository = await readProjectRepository(config, item.project, ownerRead);
+    return repository === null ? undefined : { repository, checkout };
+  }
+  const issue = facts.evidence.find(({ link }) => link === `dispatch://${item.issue}`);
+  const repository = issue && field(JSON.parse(issue.text), "resolved_repo");
+  if (repository === null) return undefined;
+  if (typeof repository !== "string" || !repository) {
+    throw new Error(`No version-bound repository mapping for issue ${item.issue}`);
+  }
+  return { repository, checkout };
 }
 
 export async function prepareJudgeInputs(
   directory: string,
   job: JudgeJob,
   config: ProxyConfig,
-  records: ProxyEntry[]
+  records: ProxyEntry[],
+  ownerRead?: DispatchRead
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
-  const instructionsAsOf =
-    !job.standalone && item.kind === "questions" ? undefined : item.evidence_at;
-  const [, , instructionsRevision] = await Promise.all([
+  let scope: RepositoryPrinciplesScope | undefined;
+  let instructionsRevision: string | undefined;
+  try {
+    scope = await repositoryScope(item, facts, job, config, ownerRead);
+    instructionsRevision = await writeJudgeInstructions(
+      directory,
+      config,
+      job.work.project,
+      records,
+      job.standalone ? item.evidence_at : undefined,
+      scope
+    );
+  } catch (error) {
+    facts.cannotRead ??= error instanceof Error ? error.message : String(error);
+    await writeFile(
+      join(directory, "instructions.json"),
+      JSON.stringify({ cannotRead: facts.cannotRead }),
+      { mode: 0o600 }
+    );
+  }
+  await Promise.all([
     writeFile(
       join(directory, "facts.json"),
-      JSON.stringify({ ...facts, as_of: item.evidence_at, withheld }),
+      JSON.stringify({
+        ...facts,
+        as_of: item.evidence_at,
+        revision_arrived: item.arrived,
+        withheld,
+      }),
       { mode: 0o600 }
     ),
     writeFile(
@@ -170,9 +244,8 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(directory, config, job.work.project, records, instructionsAsOf),
   ]);
-  return { item, facts, instructionsRevision };
+  return { item, facts, instructionsRevision, scope };
 }
 
 export async function readJudgeArgument(job: JudgeJob): Promise<ArgumentFile> {

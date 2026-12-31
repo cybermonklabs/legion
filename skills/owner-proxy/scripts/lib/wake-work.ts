@@ -1,5 +1,6 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { type JudgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
 import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 
@@ -68,11 +69,13 @@ export async function listWork(
   eligibleOverdue?: ReadonlySet<string>,
   remainsWithOwner?: (kind: string, item: string) => boolean
 ) {
+  checkWakeDeadline();
   const now = (state.runtime.clock?.() ?? state.runtime.now).getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   const judges = judgeActivity(state.records);
   if (state.runtime.judgeRunning) {
     for (const [session, judge] of judges) {
+      checkWakeDeadline();
       if (judge.ended === undefined && !state.runtime.judgeRunning(session)) judge.ended = now;
     }
   }
@@ -105,6 +108,7 @@ export async function listWork(
   const queue = [];
   const unreadableScopes = new Set<string>();
   for (const [key, entry] of candidates) {
+    checkWakeDeadline();
     if (
       typeof entry.item !== "string" ||
       typeof entry.project !== "string" ||
@@ -136,6 +140,7 @@ export async function listWork(
       try {
         if (!(await scope.allowsWork(entry.item, entry.project))) continue;
       } catch (error) {
+        if (error instanceof WakeDeadlineExceeded) throw error;
         unreadableScopes.add(entry.kind);
         await state.report({
           type: "source_unreadable",
@@ -184,6 +189,7 @@ export async function listWork(
   }
   const limits = recordedJudgeLimits(state.records);
   const plan = planQueue(queue, [...judges.values()], now, limits.at(-1)?.limit, limits);
+  checkWakeDeadline();
   for (const { id, slot, freeAt } of plan.ready) {
     const item = work.get(id);
     if (!item) continue;

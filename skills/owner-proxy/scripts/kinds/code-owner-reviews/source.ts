@@ -8,6 +8,7 @@ import {
   projectsForGitHub,
   scopeProjectWork,
 } from "../github/projects.ts";
+import { boundedGitHubSourceRead, remainingGitHubSourceMs } from "../github/source-deadline.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type {
   GitHubReviewDelivery,
@@ -18,15 +19,15 @@ import type {
   SourceResult,
   SourceScope,
 } from "../registry.ts";
-import { ownerPublications, readPending } from "./pending.ts";
+import { ownerPublications, readPending, reviewReadLabel } from "./pending.ts";
 import { checkpointRepositoryLists, recordedRepositoryLists } from "./repositories.ts";
-import { pullTarget, repositoryName } from "./review-api.ts";
+import { pullPath, pullTarget, repositoryName } from "./review-api.ts";
 import {
   batches,
-  boundedRead,
   orgInScope,
   projectFor,
   ReviewScanDeadline,
+  recordReviewReadFailure,
   reviewScopeKey,
 } from "./scope.ts";
 import { type SearchCursor, type SearchProgress, searchReviews } from "./search.ts";
@@ -35,6 +36,7 @@ interface ReviewDependencies {
   read: GitHubRead;
   projects(): Promise<ProjectIndex>;
   records(config: ProxyConfig): Promise<readonly ProxyEntry[]>;
+  remainingMs(): number;
 }
 
 function recordedLists(value: unknown): Map<string, string[]> {
@@ -77,12 +79,13 @@ export function createReviewSource({
   read = readAsGitHubOwner,
   projects = projectsForGitHub,
   records = (config) => openLedger(config.ledger).readDays(),
+  remainingMs = remainingGitHubSourceMs,
 }: Partial<ReviewDependencies> = {}) {
   async function readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult> {
     if (scope.projects?.length === 0 || !scope.config.github.orgs.length)
       return { ok: true, count: 0, items: [] };
     try {
-      const scopedRead = boundedRead(read);
+      const scopedRead = boundedGitHubSourceRead(read, remainingMs);
       const eventHistory = asObject(field(continuation, "event_history"));
       const scan = eventHistory ? field(continuation, "scan") : continuation;
       const index = await projects();
@@ -113,12 +116,14 @@ export function createReviewSource({
           ? population
           : 0;
       const completed = field(saved, "completed");
+      const overflowed = field(saved, "overflowed");
       const legacyMatches = recordedLists(field(saved, "matches"));
       for (const matches of legacyMatches.values())
         for (const candidate of matches) pending.add(candidate);
       const search: SearchProgress = {
         completed: new Set(isStrings(completed) ? completed : legacyMatches.keys()),
         cursors: recordedCursors(field(saved, "cursors")),
+        overflowed: new Set(isStrings(overflowed) ? overflowed : []),
         repositoryLists: recordedRepositoryLists(field(saved, "repository_lists")),
         unread: new Set(),
         failures: new Set(),
@@ -126,10 +131,11 @@ export function createReviewSource({
       };
       const items: SourceItem[] = [];
       const failed = new Map<string, string>();
+      const interrupted = new Set<string>();
 
       async function verifyPending() {
         const candidates = [...pending].flatMap((key) => {
-          if (failed.has(key)) return [];
+          if (failed.has(key) || interrupted.has(key)) return [];
           const target = pullTarget(key);
           const project = target && projectFor(scope, index, target.repository);
           if (!target || !project || checked.has(key)) {
@@ -142,26 +148,40 @@ export function createReviewSource({
         await batches(
           candidates,
           async ({ key, target, project }) => {
+            if (search.deadline) return undefined;
+            const label = reviewReadLabel(target, "arrival");
+            const readCandidate: GitHubRead = (...args) =>
+              scopedRead(...args).catch((error: unknown) => {
+                if (error instanceof ReviewScanDeadline) {
+                  const readLabel =
+                    error.path === pullPath(target)
+                      ? reviewReadLabel(target, "verification")
+                      : label;
+                  recordReviewReadFailure(search, readLabel, error);
+                }
+                throw error;
+              });
             try {
               const result = await readPending(
-                scopedRead,
+                readCandidate,
                 scope.config,
                 target,
                 project,
-                history.get(key)
+                history.get(key),
+                scope.observeGitHubRead
               );
-              const label = `GitHub review arrival for ${target.repository}#${target.number}`;
+              if (result.failure && (!result.continuation || result.item))
+                search.failures.add(`${label}: ${result.failure}`);
               if (result.continuation) {
                 history.set(key, result.continuation);
-                if (result.continuation.malformed)
-                  search.failures.add(`${label}: GitHub returned unreadable request history`);
-                throw new ReviewScanDeadline();
+                interrupted.add(key);
+                if (result.item) items.push(result.item);
+                return undefined;
               }
               history.delete(key);
-              if (result.failure) search.failures.add(`${label}: ${result.failure}`);
               return result.item;
             } catch (error) {
-              if (error instanceof ReviewScanDeadline) throw error;
+              if (error instanceof ReviewScanDeadline) return undefined;
               failed.set(key, error instanceof Error ? error.message : String(error));
               return undefined;
             }
@@ -175,31 +195,24 @@ export function createReviewSource({
         );
       }
 
-      try {
+      await verifyPending();
+      await searchReviews(scopedRead, scope, index, search, async (matches) => {
+        for (const candidate of matches) if (!checked.has(candidate)) pending.add(candidate);
         await verifyPending();
-        await searchReviews(scopedRead, scope, index, search, async (matches) => {
-          for (const candidate of matches) if (!checked.has(candidate)) pending.add(candidate);
-          await verifyPending();
-        });
-      } catch (error) {
-        if (!(error instanceof ReviewScanDeadline)) throw error;
-        search.deadline = true;
-        if (!search.unread.size && !pending.size) search.unread.add(error.message);
-      }
+      });
       const failures = [...search.failures];
       const unread = [...search.unread, ...failures];
       for (const key of pending) {
         const target = pullTarget(key);
         if (!target) continue;
-        const label = `GitHub review verification for ${target.repository}#${target.number}`;
+        const label = reviewReadLabel(target, "verification");
         const error = failed.get(key);
         if (error) failures.push(`${label}: ${error}`);
         unread.push(error ? `${label}: ${error}` : label);
       }
-      const repositoryLists = checkpointRepositoryLists(
-        search.repositoryLists,
-        search.deadline || search.cursors.size > 0
-      );
+      const repositoryLists = checkpointRepositoryLists(search.repositoryLists, true);
+      const continueQueries =
+        search.unread.size > 0 || search.cursors.size > 0 || repositoryLists.pending;
       const resumable =
         pending.size > 0 || search.cursors.size > 0 || search.deadline || repositoryLists.pending;
       const paused = resumable || failures.length > 0;
@@ -228,13 +241,20 @@ export function createReviewSource({
                 scope: scopeKey,
                 pending: [...pending],
                 checked: [...checked],
-                population_count: populationCount,
+                population_count:
+                  previouslyFound +
+                  items.filter(({ item }) => !pending.has(item.toLowerCase())).length,
                 cursors: Object.fromEntries(search.cursors),
-                ...(repositoryLists.continuation && {
-                  repository_lists: repositoryLists.continuation,
-                }),
+                ...(continueQueries &&
+                  repositoryLists.continuation && {
+                    repository_lists: repositoryLists.continuation,
+                  }),
                 arrival_history: Object.fromEntries(history),
-                completed: search.deadline && search.unread.size > 0 ? [...search.completed] : [],
+                completed: continueQueries ? [...search.completed] : [],
+                ...(continueQueries &&
+                  search.overflowed.size > 0 && {
+                    overflowed: [...search.overflowed],
+                  }),
               },
             }),
           },
@@ -266,11 +286,12 @@ export function createReviewSource({
       throw new Error("GitHub review delivery has an invalid pull request number");
     const target = { repository, number };
     const result = await readPending(
-      boundedRead(read),
+      boundedGitHubSourceRead(read, remainingMs),
       scope.config,
       target,
       project,
-      continuation
+      continuation,
+      scope.observeGitHubRead
     );
     if (
       result.item &&

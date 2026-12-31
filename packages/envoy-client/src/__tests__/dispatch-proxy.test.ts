@@ -2368,6 +2368,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
+  sendKeyedCreate: "ask",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: null,
   nameArtifactVersion: "api",

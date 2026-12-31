@@ -6,6 +6,12 @@ import {
   projectsForGitHub,
   scopeProjectWork,
 } from "../github/projects.ts";
+import {
+  boundedGitHubSourceRead,
+  GitHubSourceDeadline,
+  observeGitHubReadFailure,
+  remainingGitHubSourceMs,
+} from "../github/source-deadline.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { Source, SourceItem, SourceResult, SourceScope } from "../registry.ts";
 import {
@@ -14,6 +20,7 @@ import {
   deploymentRepository,
   deploymentUrl,
   type PendingGate,
+  pendingDeploymentEndpoint,
   pendingEnvironments,
   type Run,
   runOf,
@@ -31,28 +38,6 @@ import {
 } from "./gate.ts";
 
 const waitingEndpoint = "/actions/runs?status=waiting&per_page=100";
-const scanBudgetMs = 4 * 60_000;
-
-class DeploymentScanDeadline extends Error {
-  constructor() {
-    super("GitHub deployment discovery reached its four-minute budget");
-  }
-}
-
-function boundedRead(read: GitHubRead, elapsed: () => number): GitHubRead {
-  const deadline = elapsed() + scanBudgetMs;
-  return async (...args) => {
-    const remaining = deadline - elapsed();
-    if (remaining <= 0) throw new DeploymentScanDeadline();
-    const timeout = Promise.withResolvers<never>();
-    const timer = setTimeout(() => timeout.reject(new DeploymentScanDeadline()), remaining);
-    try {
-      return await Promise.race([read(...args), timeout.promise]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-}
 
 type RepositoryProgress = {
   cursor: WorkflowCursor;
@@ -106,7 +91,7 @@ export function createDeploymentSource(
   read: GitHubRead,
   projects: () => Promise<ProjectIndex>,
   clock: () => Date = () => new Date(),
-  elapsed: () => number = () => performance.now()
+  remainingMs: () => number = remainingGitHubSourceMs
 ) {
   async function readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult> {
     const items = new Map<string, SourceItem>();
@@ -124,19 +109,21 @@ export function createDeploymentSource(
       });
       const scopeKey = JSON.stringify([scope.config.owner.github.toLowerCase(), targets]);
       const progress = scanProgress(scopeKey, targets.length, continuation);
-      const scopedRead = boundedRead(read, elapsed);
+      const scopedRead = boundedGitHubSourceRead(read, remainingMs);
       let paused: string | undefined;
+      let deadlineFailure: string | undefined;
       try {
         for (const { repository, project } of targets.slice(progress.target)) {
           const state = progress.repository;
           const api = new DeploymentReads(scope.config, repository, scopedRead);
           paused = `waiting deployments in ${repository}`;
           while (state.runs.length || state.cursor.page !== null) {
-            if (!state.runs.length) {
+            if (!state.runs.length && state.cursor.page !== null) {
               paused = `waiting deployments in ${repository} page ${state.cursor.page}`;
+              const path = api.pagePath(waitingEndpoint, state.cursor.page);
               try {
                 const page = await workflowPage(api, waitingEndpoint, state.cursor);
-                failures.push(...page.failures.map((failure) => `${paused}: ${failure}`));
+                const pageFailures = page.failures.map((failure) => `${paused}: ${failure}`);
                 for (const row of page.entries) {
                   try {
                     const run = runOf(row);
@@ -147,12 +134,22 @@ export function createDeploymentSource(
                     state.seen.push(run.id);
                     state.runs.push(run);
                   } catch (error) {
-                    failures.push(unreadable(paused, error));
+                    pageFailures.push(unreadable(paused, error));
                   }
                 }
+                failures.push(...pageFailures);
+                scope.observeGitHubRead?.({
+                  path,
+                  ...(pageFailures.length > 0 && { error: pageFailures.join("\n") }),
+                });
               } catch (error) {
-                if (error instanceof DeploymentScanDeadline) throw error;
-                failures.push(unreadable(paused, error));
+                if (error instanceof GitHubSourceDeadline) {
+                  observeGitHubReadFailure(scope.observeGitHubRead, path, paused, error);
+                  throw error;
+                }
+                const failure = unreadable(paused, error);
+                scope.observeGitHubRead?.({ path, error: failure });
+                failures.push(failure);
                 break;
               }
             }
@@ -160,20 +157,29 @@ export function createDeploymentSource(
             if (!run) continue;
             paused = `pending gates for ${repository} run ${run.id}`;
             if (!state.pending) {
+              const path = api.path(pendingDeploymentEndpoint(run.id));
               try {
                 const { gates, failures: invalid } = await pendingEnvironments(api, run.id);
-                failures.push(
-                  ...invalid.map(
-                    ({ id, reason }) => `${paused}${id ? ` environment ${id}` : ""}: ${reason}`
-                  )
+                const invalidGates = invalid.map(
+                  ({ id, reason }) => `${paused}${id ? ` environment ${id}` : ""}: ${reason}`
                 );
+                failures.push(...invalidGates);
+                scope.observeGitHubRead?.({
+                  path,
+                  ...(invalidGates.length > 0 && { error: invalidGates.join("\n") }),
+                });
                 state.pending = {
                   gates: gates.filter(({ owned }) => owned),
                   at: clock().toISOString(),
                 };
               } catch (error) {
-                if (error instanceof DeploymentScanDeadline) throw error;
-                failures.push(unreadable(paused, error));
+                if (error instanceof GitHubSourceDeadline) {
+                  observeGitHubReadFailure(scope.observeGitHubRead, path, paused, error);
+                  throw error;
+                }
+                const failure = unreadable(paused, error);
+                scope.observeGitHubRead?.({ path, error: failure });
+                failures.push(failure);
                 state.runs.shift();
                 continue;
               }
@@ -186,9 +192,16 @@ export function createDeploymentSource(
               pending.proof ??= gateProofProgress();
               let proof: GateProof | undefined;
               try {
-                proof = await gateProof(api, run, environment, true, pending.proof);
+                proof = await gateProof(
+                  api,
+                  run,
+                  environment,
+                  true,
+                  pending.proof,
+                  scope.observeGitHubRead
+                );
               } catch (error) {
-                if (error instanceof DeploymentScanDeadline) throw error;
+                if (error instanceof GitHubSourceDeadline) throw error;
                 const cause = error instanceof Error ? error.message : String(error);
                 gateErrors[item] = cause;
                 failures.push(`${item}: ${cause}`);
@@ -200,7 +213,7 @@ export function createDeploymentSource(
                 arrived,
                 ...(arrived === null && {
                   observed_at: pending.at,
-                  observation_source: `/actions/runs/${run.id}/pending_deployments`,
+                  observation_source: pendingDeploymentEndpoint(run.id),
                 }),
                 revision: deploymentRevision(run, environment, proof?.job),
               });
@@ -215,12 +228,14 @@ export function createDeploymentSource(
         }
         paused = undefined;
       } catch (error) {
-        if (!(error instanceof DeploymentScanDeadline)) throw error;
+        if (!(error instanceof GitHubSourceDeadline)) throw error;
+        if (paused && error.path !== undefined) deadlineFailure = `${paused}: ${error.message}`;
       }
       progress.unread = [...new Set([...progress.unread, ...failures])];
       const unread = paused
-        ? [...progress.unread, `Four-minute budget reached while reading ${paused}`]
+        ? [...progress.unread, deadlineFailure ?? `Wake deadline reached before reading ${paused}`]
         : progress.unread;
+      if (deadlineFailure) failures.push(deadlineFailure);
       const population = progress.population + items.size;
       progress.population = population;
       return {

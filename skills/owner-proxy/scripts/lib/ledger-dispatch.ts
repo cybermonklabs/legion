@@ -4,9 +4,12 @@ import { join } from "node:path";
 import {
   captureCommand,
   captureDispatchLedgerCommand,
+  captureDispatchLedgerCreate,
   type DispatchGet,
   dispatchApiAnswer,
+  dispatchCreateKey,
 } from "./commands.ts";
+import { dispatchCreateAttempt } from "./dispatch-create-attempt.ts";
 import { datedDays } from "./entry-format.ts";
 import { field, stringField } from "./json.ts";
 import type { LedgerBackend, LedgerSnapshot } from "./ledger.ts";
@@ -42,9 +45,25 @@ const dispatch: DispatchLedgerDeps = {
     return dispatchApiAnswer(result.code, result.stdout, result.stderr);
   },
   async create(project, name, content) {
-    const result = await captureDispatchLedgerCommand(
-      ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
-      { timeoutMs }
+    const day = /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(name)?.[1];
+    if (!/^[A-Z][A-Z0-9]*$/.test(project) || !day || content !== `# Owner proxy record ${day}\n`) {
+      throw new Error("Unknown Dispatch ledger document create");
+    }
+    const attempt = await dispatchCreateAttempt(
+      `/api/v1/projects/${project}/artifacts`,
+      dispatchCreateKey("ledger-day", project, day),
+      { name, content }
+    );
+    if (!attempt.replayable) {
+      return { ok: false, text: "The Dispatch ledger create replay window has expired" };
+    }
+    const result = await captureDispatchLedgerCreate(
+      project,
+      stringField(attempt.body, "name"),
+      stringField(attempt.body, "content"),
+      attempt.key,
+      attempt.actor,
+      { timeoutMs, beforeSpawn: attempt.beforeSpawn }
     );
     return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
   },

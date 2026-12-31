@@ -1,4 +1,4 @@
-import { expect, spyOn } from "bun:test";
+import { expect } from "bun:test";
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -40,7 +40,6 @@ const pullPath = `${repoPath}/pulls/24`;
 function trial(endpoint: string, fault: Fault) {
   let elapsed = 0;
   let phase = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const pages: number[] = [];
   const records: WakeEntry[] = [{ type: "start", id: "start", kind: "proxy", at: firstArrival }];
   const read: GitHubRead = recordGitHubRead(async (_configuration, _bound, path) => {
@@ -89,10 +88,10 @@ function trial(endpoint: string, fault: Fault) {
     read,
     projects: async () => new Map([[repository, "TEST"]]),
     records: async () => [],
+    remainingMs: () => 4 * 60_000 - elapsed,
   });
   return {
     pages,
-    cleanup: () => clock.mockRestore(),
     run(event = false) {
       elapsed = 0;
       const at = new Date(now.getTime() + phase++ * 60_000);
@@ -144,61 +143,51 @@ export const reviewDiscoveryReadCases = [
   name,
   async check(fault: Fault) {
     const periodic = trial(endpoint, fault);
-    try {
-      const first = await periodic.run();
-      if (fault === "slow") {
-        if (endpoint !== pullPath) expect(periodic.pages).toEqual([1, 2, 3, 4, 5]);
-        const next = await periodic.run();
-        expect(next.work).toContainEqual(
+    const first = await periodic.run();
+    if (fault === "slow") {
+      if (endpoint !== pullPath) expect(periodic.pages).toEqual([1, 2, 3, 4, 5]);
+      const next = await periodic.run();
+      expect(next.work).toContainEqual(
+        expect.objectContaining({ item: url(24), arrived: secondArrival })
+      );
+      if (endpoint !== pullPath) expect(periodic.pages).toEqual([1, 2, 3, 4, 5, 6]);
+    } else {
+      expect(first.work).toContainEqual(expect.objectContaining({ item: url(23) }));
+      expect(first.reports).toContainEqual(expect.objectContaining({ type: "source_unreadable" }));
+      if (endpoint === historyPath) {
+        expect(first.work).toContainEqual(
+          expect.objectContaining({ item: url(24), arrived: null })
+        );
+      } else if (endpoint === searchPath && fault === "malformed") {
+        expect(first.work).toContainEqual(
           expect.objectContaining({ item: url(24), arrived: secondArrival })
         );
-        if (endpoint !== pullPath) expect(periodic.pages).toEqual([1, 2, 3, 4, 5, 6]);
       } else {
-        expect(first.work).toContainEqual(expect.objectContaining({ item: url(23) }));
-        expect(first.reports).toContainEqual(
-          expect.objectContaining({ type: "source_unreadable" })
-        );
-        if (endpoint === historyPath) {
-          expect(first.work).toContainEqual(
-            expect.objectContaining({ item: url(24), arrived: null })
-          );
-        } else if (endpoint === searchPath && fault === "malformed") {
-          expect(first.work).toContainEqual(
-            expect.objectContaining({ item: url(24), arrived: secondArrival })
-          );
-        } else {
-          expect(first.work.some(({ item }) => item === url(24))).toBe(false);
-        }
+        expect(first.work.some(({ item }) => item === url(24))).toBe(false);
       }
-    } finally {
-      periodic.cleanup();
     }
     if (endpoint === searchPath || (endpoint === pullPath && fault === "slow")) return;
     const event = trial(endpoint, fault);
-    try {
-      const first = await event.run(true);
-      if (fault === "slow") {
-        expect(event.pages).toEqual([1, 2, 3, 4, 5]);
-        const next = await event.run();
-        expect(next.work).toContainEqual(
-          expect.objectContaining({ item: url(24), arrived: secondArrival })
+    const observed = await event.run(true);
+    if (fault === "slow") {
+      expect(event.pages).toEqual([1, 2, 3, 4, 5]);
+      const next = await event.run();
+      expect(next.work).toContainEqual(
+        expect.objectContaining({ item: url(24), arrived: secondArrival })
+      );
+      expect(event.pages).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(
+        next.reports.some(({ type, item }) => type === "missed_event" && item === url(24))
+      ).toBe(false);
+    } else {
+      expect(observed.reports).toContainEqual(
+        expect.objectContaining({ type: "source_unreadable" })
+      );
+      if (endpoint === historyPath)
+        expect(observed.work).toContainEqual(
+          expect.objectContaining({ item: url(24), arrived: null })
         );
-        expect(event.pages).toEqual([1, 2, 3, 4, 5, 6]);
-        expect(
-          next.reports.some(({ type, item }) => type === "missed_event" && item === url(24))
-        ).toBe(false);
-      } else {
-        expect(first.reports).toContainEqual(
-          expect.objectContaining({ type: "source_unreadable" })
-        );
-        if (endpoint === historyPath)
-          expect(first.work).toContainEqual(
-            expect.objectContaining({ item: url(24), arrived: null })
-          );
-        else expect(first.work).toEqual([]);
-      }
-    } finally {
-      event.cleanup();
+      else expect(observed.work).toEqual([]);
     }
   },
 }));

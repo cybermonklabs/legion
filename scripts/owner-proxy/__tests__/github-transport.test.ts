@@ -12,6 +12,8 @@ import {
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   assertGitHubWireRequests,
+  canonicalGitHubWireRoute,
+  emitGitHubWireEvidence,
   recordGitHubFault,
   recordGitHubFetch,
   recordGitHubRead,
@@ -205,6 +207,78 @@ test("open-pull pagination preserves an unchecked row and its readable sibling f
     [null, { number: 23 }],
   ]);
 });
+
+for (const target of [path, `${path}&page=2`]) {
+  for (const fault of ["503", "malformed", "cutoff"] as const) {
+    test(`open pulls ${target === path ? "first" : "subsequent"} page has its own ${fault} control`, async () => {
+      const later = `${path}&page=2`;
+      const requested: string[] = [];
+      const deadline = new AbortController();
+      let acceptedAbort = false;
+      let interrupted = true;
+      const read = recordGitHubRead(async (_config, _repo, request) => {
+        requested.push(request);
+        const row = { number: request === path ? 23 : 85 };
+        const headers =
+          request === path ? { Link: `<https://api.github.com${later}>; rel="next"` } : undefined;
+        if (interrupted && request === target) {
+          if (fault === "503") return new Response(null, { status: 503 });
+          if (fault === "malformed") {
+            recordGitHubFault(request, "malformed");
+            return Response.json([null, row], { headers });
+          }
+          // Keep the target read in flight until its own deadline aborts it.
+          const { promise, reject } = Promise.withResolvers<never>();
+          deadline.signal.addEventListener(
+            "abort",
+            () => {
+              acceptedAbort = true;
+              recordGitHubFault(request, "cutoff");
+              reject(deadline.signal.reason);
+            },
+            { once: true }
+          );
+          setTimeout(
+            () => deadline.abort(new DOMException("Open pull page deadline", "TimeoutError")),
+            10
+          );
+          await promise;
+        }
+        return Response.json([row], { headers });
+      });
+      const pages = githubPages(read, config, repo, path);
+      if (target === later) {
+        expect(await pages.next()).toEqual({ done: false, value: [{ number: 23 }] });
+      }
+      if (fault === "malformed") {
+        expect(await pages.next()).toEqual({
+          done: false,
+          value: [null, { number: target === path ? 23 : 85 }],
+        });
+      } else {
+        await expect(pages.next()).rejects.toThrow(
+          fault === "503" ? "HTTP 503" : "Open pull page deadline"
+        );
+      }
+      expect(requested.at(-1)).toBe(target);
+      expect(acceptedAbort).toBe(fault === "cutoff");
+      interrupted = false;
+      expect(await Array.fromAsync(githubPages(read, config, repo, path))).toEqual([
+        [{ number: 23 }],
+        [{ number: 85 }],
+      ]);
+      emitGitHubWireEvidence({
+        shape: canonicalGitHubWireRoute(target),
+        path: "transport",
+        fault,
+        outcome: "observed",
+        url: target,
+        abortedInFlight: acceptedAbort,
+        recoveredUrls: requested.slice(-2),
+      });
+    });
+  }
+}
 
 test("live scope selects the mapped repo and excludes disabled and unmapped repos", () => {
   const projects = new Map([

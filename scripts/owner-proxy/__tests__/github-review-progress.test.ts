@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import {
   keepJudgement,
@@ -34,11 +34,12 @@ const scope = {
   projects: ["EXAMPLE"],
   mode: () => "shadow" as const,
 };
-const reviewSource = (read: GitHubRead) =>
+const reviewSource = (read: GitHubRead, remainingMs?: () => number) =>
   createReviewSource({
     read,
     projects: async () => new Map([[repository, "EXAMPLE"]]),
     records: async () => [],
+    remainingMs,
   });
 const pull = (n: number, active = true) => ({
   number: n,
@@ -95,7 +96,6 @@ test("a compatibility argument cannot replace a GitHub review refusal while deci
 
 test("a six-page GitHub search resumes at page six after the four-minute cutoff", async () => {
   let elapsed = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const reads: number[] = [];
   const reader: GitHubRead = recordGitHubRead(async (_config, _bound, path) => {
     const request = new URL(path, "https://api.github.com");
@@ -123,22 +123,19 @@ test("a six-page GitHub search resumes at page six after the four-minute cutoff"
     if (path.includes("/events?") && (n === 1 || n === 600)) return Response.json(arrival);
     throw new Error(`Unexpected GitHub request ${path}`);
   });
-  try {
-    const before = await reviewSource(reader).readWaiting(scope);
-    expect(before).toMatchObject({ ok: true, partial: { unread: expect.any(Array) } });
-    if (!before.ok) throw new Error(before.error);
-    expect(reads).toEqual([1, 2, 3, 4, 5]);
-    expect(before.items.map(({ item }) => item)).toEqual([url(1)]);
-    reads.length = 0;
-    elapsed = 0;
-    const after = await reviewSource(reader).readWaiting(scope, before.partial?.continuation);
-    expect(reads).toEqual([6]);
-    expect(after.ok).toBe(true);
-    if (!after.ok) throw new Error(after.error);
-    expect(after.items.map(({ item }) => item)).toEqual([url(600)]);
-  } finally {
-    clock.mockRestore();
-  }
+  const source = reviewSource(reader, () => 4 * 60_000 - elapsed);
+  const before = await source.readWaiting(scope);
+  expect(before).toMatchObject({ ok: true, partial: { unread: expect.any(Array) } });
+  if (!before.ok) throw new Error(before.error);
+  expect(reads).toEqual([1, 2, 3, 4, 5]);
+  expect(before.items.map(({ item }) => item)).toEqual([url(1)]);
+  reads.length = 0;
+  elapsed = 0;
+  const after = await source.readWaiting(scope, before.partial?.continuation);
+  expect(reads).toEqual([6]);
+  expect(after.ok).toBe(true);
+  if (!after.ok) throw new Error(after.error);
+  expect(after.items.map(({ item }) => item)).toEqual([url(600)]);
 });
 
 function independentSearches({

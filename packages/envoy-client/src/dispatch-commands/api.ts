@@ -9,6 +9,7 @@ import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
   defined,
+  optionalBoolean,
   optionalString,
   type SessionContext,
   stringArg,
@@ -186,6 +187,16 @@ export async function sendApiCall(
   client: DispatchClient
 ): Promise<DispatchToolResult> {
   const path = stringArg(args, "path");
+  const body = optionalString(args, "body");
+  const key = optionalString(args, "idempotency_key");
+  if (optionalBoolean(args, "keyed_outcome") === true) {
+    const outcome = await client.sendKeyedCreate(path, stringArg(args, "idempotency_key"), body);
+    return {
+      text: JSON.stringify(outcome),
+      details: { path, method: "POST", status: outcome.status },
+      refused: outcome.status === "refused",
+    };
+  }
   const method = optionalString(args, "method") as DispatchApiMethod | undefined;
   const expectedOwner = optionalString(args, "expect_owner");
   const identity =
@@ -205,7 +216,7 @@ export async function sendApiCall(
           .catch((error: unknown) => {
             throw searchNotRun(error);
           })
-      : await client.sendRoute(method, path, optionalString(args, "body")));
+      : await client.sendRoute(method, path, body, key));
   const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };
   const warned = warnings.length === 0 ? {} : { warnings };

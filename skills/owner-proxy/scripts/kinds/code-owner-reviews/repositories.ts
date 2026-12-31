@@ -1,5 +1,6 @@
 import { asObject, isStrings, stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
+import { observeGitHubReadFailure } from "../github/source-deadline.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
 import type { JsonValue, SourceScope } from "../registry.ts";
 import { repositoryName } from "./review-api.ts";
@@ -9,6 +10,7 @@ export interface SearchScope {
   organization: string;
   qualifier: string;
   repository?: string;
+  fallback?: true;
 }
 
 interface RepositoryListCursor {
@@ -60,15 +62,10 @@ async function readRepositoryPage(
   scope: SourceScope,
   projects: ProjectIndex,
   organization: string,
-  page: number
+  page: number,
+  path: string
 ) {
-  const path = `/orgs/${organization}/repos?type=all&per_page=100`;
-  const { body, next } = await githubPage(
-    read,
-    scope.config,
-    organization,
-    page === 1 ? path : `${path}&page=${page}`
-  );
+  const { body, next } = await githubPage(read, scope.config, organization, path);
   if (!Array.isArray(body)) throw new Error("GitHub repository list did not return a list");
   if (next && (next !== String(page + 1) || !body.length))
     throw new Error("GitHub repository list returned an invalid next page");
@@ -94,9 +91,12 @@ export async function visitReviewScopes(
   scope: SourceScope,
   projects: ProjectIndex,
   progress: RepositoryListProgress,
-  search: (scopes: SearchScope[]) => Promise<void>
+  search: (scopes: SearchScope[]) => Promise<void>,
+  overflowedOrganizations: () => Iterable<string>
 ): Promise<void> {
   const { scopes, listings } = searchScopes(scope, projects);
+  await search(scopes);
+  const overflowed = new Set(overflowedOrganizations());
   const scheduled = new Set(scopes.flatMap(({ repository }) => (repository ? [repository] : [])));
   const newlyListed: SearchScope[] = [];
 
@@ -109,11 +109,16 @@ export async function visitReviewScopes(
       )
         continue;
       scheduled.add(repository);
-      newlyListed.push({ organization, repository, qualifier: `repo:${repository}` });
+      newlyListed.push({
+        organization,
+        repository,
+        qualifier: `repo:${repository}`,
+        ...(overflowed.has(organization) && { fallback: true }),
+      });
     }
   }
 
-  let remaining = listings
+  let remaining = [...listings, ...overflowed]
     .map((organization) => {
       const cursor: RepositoryListCursor = progress.repositoryLists.get(organization) ?? {
         page: 1,
@@ -132,17 +137,28 @@ export async function visitReviewScopes(
     })
     .filter(({ cursor }) => cursor.page !== null);
 
-  await search([...scopes, ...newlyListed.splice(0)]);
+  await search(newlyListed.splice(0));
   while (remaining.length && !progress.deadline) {
     const nextLists: typeof remaining = [];
     await batches(
       remaining,
       async ({ organization, cursor: { page } }) => {
         if (page === null || progress.deadline) return undefined;
+        const base = `/orgs/${organization}/repos?type=all&per_page=100`;
+        const path = page === 1 ? base : `${base}&page=${page}`;
+        const label = repositoryListLabel(organization, page);
         try {
-          return { page, ...(await readRepositoryPage(read, scope, projects, organization, page)) };
+          const result = await readRepositoryPage(read, scope, projects, organization, page, path);
+          scope.observeGitHubRead?.({
+            path,
+            ...(result.malformed && {
+              error: `${label}: unreadable or out-of-scope repository rows`,
+            }),
+          });
+          return { page, ...result };
         } catch (error) {
-          return recordReviewReadFailure(progress, repositoryListLabel(organization, page), error);
+          observeGitHubReadFailure(scope.observeGitHubRead, path, label, error);
+          return recordReviewReadFailure(progress, label, error);
         }
       },
       (entry, result) => {

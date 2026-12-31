@@ -127,7 +127,8 @@ export function withDispatchPostBudget<T>(
   env: Environment,
   body: string | undefined,
   post: () => Promise<T>,
-  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>
+  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>,
+  summarizeOmissions = true
 ): Promise<T | undefined> {
   return withVisibleDispatchWrite(
     destination,
@@ -138,7 +139,8 @@ export function withDispatchPostBudget<T>(
       )?.[1];
       const { sent, settled } = await claimReportPost(
         { destination, body },
-        issue && origin ? { issue, origin } : undefined
+        issue && origin ? { issue, origin } : undefined,
+        summarizeOmissions
       );
       if (!sent) return undefined;
       return withVisibleDispatchWrite(

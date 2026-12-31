@@ -29,8 +29,14 @@ export function ledgerRef(ref: string): string {
   return ref.startsWith("dispatch://") ? ref : resolve(ref);
 }
 
-export async function requireReportDestination(config: ProxyConfig): Promise<void> {
+export async function requireReportDestination(
+  config: ProxyConfig,
+  { required = false }: { required?: boolean } = {}
+): Promise<void> {
   try {
+    if (required && !/^dispatch:\/\/[A-Z][A-Z0-9]*-\d+$/.test(config.report_to ?? "")) {
+      throw new Error("Owner proxy startup requires report_to to name a Dispatch issue");
+    }
     assertReportDestination(config);
   } catch (error) {
     await appendRunReport({

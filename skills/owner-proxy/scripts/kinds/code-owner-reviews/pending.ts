@@ -1,10 +1,22 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { type ProxyEntry, utcTime } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
+import { observeGitHubReadFailure } from "../github/source-deadline.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { SourceItem } from "../registry.ts";
-import { type PullTarget, pullBinding, pullTarget, readPull, teamName } from "./review-api.ts";
+import type { SourceItem, SourceScope } from "../registry.ts";
+import {
+  type PullTarget,
+  pullBinding,
+  pullPath,
+  pullTarget,
+  readPull,
+  teamName,
+} from "./review-api.ts";
 import { ReviewScanDeadline } from "./scope.ts";
+
+export function reviewReadLabel(target: PullTarget, read: "arrival" | "verification"): string {
+  return `GitHub review ${read} for ${target.repository}#${target.number}`;
+}
 
 function reviewers(config: ProxyConfig, repository: string, pull: unknown): Set<string> {
   const users = field(pull, "requested_reviewers");
@@ -31,8 +43,9 @@ export type ArrivalCursor = {
   revision: string;
   page: number;
   latest: Record<string, { at: string; requested: boolean }>;
-  malformed: boolean;
 };
+
+class ReviewHistoryPageUnreadable extends Error {}
 
 function resumeArrival(
   saved: unknown,
@@ -43,11 +56,12 @@ function resumeArrival(
   const page = field(saved, "page");
   if (
     field(saved, "binding") !== binding ||
+    field(saved, "malformed") === true ||
     typeof page !== "number" ||
     !Number.isSafeInteger(page) ||
     page < 1
   )
-    return { page: 1, binding, revision, latest: {}, malformed: false };
+    return { page: 1, binding, revision, latest: {} };
   const latest: ArrivalCursor["latest"] = Object.create(null);
   for (const [name, row] of Object.entries(asObject(field(saved, "latest")) ?? {})) {
     const at = stringField(row, "at");
@@ -55,39 +69,48 @@ function resumeArrival(
     if (active.has(name) && Number.isFinite(Date.parse(at)) && typeof requested === "boolean")
       latest[name] = { at, requested };
   }
-  return { page, binding, revision, latest, malformed: field(saved, "malformed") === true };
+  return { page, binding, revision, latest };
 }
 
 async function requestArrival(
   read: GitHubRead,
   config: ProxyConfig,
-  { repository, number }: PullTarget,
+  target: PullTarget,
   active: Set<string>,
-  cursor: ArrivalCursor
+  cursor: ArrivalCursor,
+  observe: SourceScope["observeGitHubRead"]
 ) {
+  const { repository, number } = target;
+  const label = reviewReadLabel(target, "arrival");
   const latest = new Map(Object.entries(cursor.latest));
-  const path = `/repos/${repository}/issues/${number}/events?per_page=100`;
+  const base = `/repos/${repository}/issues/${number}/events?per_page=100`;
   while (true) {
-    const { body, next } = await githubPage(
-      read,
-      config,
-      repository,
-      cursor.page === 1 ? path : `${path}&page=${cursor.page}`
-    );
-    if (!Array.isArray(body)) throw new Error("GitHub review request history is not a list");
-    if (next && (next !== String(cursor.page + 1) || body.length === 0))
-      throw new Error("GitHub review request history returned an invalid next page");
+    const path = cursor.page === 1 ? base : `${base}&page=${cursor.page}`;
+    const { body, next } = await githubPage(read, config, repository, path)
+      .then(({ body, next }) => {
+        if (!Array.isArray(body)) throw new Error("GitHub review request history is not a list");
+        if (next && (next !== String(cursor.page + 1) || body.length === 0))
+          throw new Error("GitHub review request history returned an invalid next page");
+        return { body, next };
+      })
+      .catch((error) => {
+        observeGitHubReadFailure(observe, path, label, error);
+        if (error instanceof ReviewScanDeadline) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new ReviewHistoryPageUnreadable(message, { cause: error });
+      });
+    let malformed = false;
     for (const event of body) {
       const action = stringField(event, "event");
       if (!action) {
-        cursor.malformed = true;
+        malformed = true;
         continue;
       }
       if (action !== "review_requested" && action !== "review_request_removed") continue;
       const name =
         teamName(field(event, "requested_team"), repository) ||
         stringField(field(event, "requested_reviewer"), "login").toLowerCase();
-      if (!name) cursor.malformed = true;
+      if (!name) malformed = true;
       if (!active.has(name)) continue;
       try {
         const at = utcTime(field(event, "created_at"), "review request time");
@@ -95,16 +118,22 @@ async function requestArrival(
         if (!prior || Date.parse(at) >= Date.parse(prior.at))
           latest.set(name, { at, requested: action === "review_requested" });
       } catch {
-        cursor.malformed = true;
+        malformed = true;
       }
     }
+    if (malformed) {
+      const message = "GitHub returned unreadable request history";
+      observe?.({ path, error: `${label}: ${message}` });
+      throw new ReviewHistoryPageUnreadable(message);
+    }
+    observe?.({ path });
     if (!next) break;
     cursor.page += 1;
     cursor.latest = Object.fromEntries(latest);
   }
   const waiting = [...latest.values()].filter(({ requested }) => requested).map(({ at }) => at);
   waiting.sort((left, right) => Date.parse(left) - Date.parse(right));
-  if (cursor.malformed || waiting.length !== active.size || !waiting[0])
+  if (waiting.length !== active.size || !waiting[0])
     throw new Error(`GitHub review request time is unreadable for ${repository}#${number}`);
   return waiting[0];
 }
@@ -136,12 +165,22 @@ export async function readPending(
   config: ProxyConfig,
   target: PullTarget,
   project: string,
-  saved?: unknown
+  saved?: unknown,
+  observe?: SourceScope["observeGitHubRead"]
 ): Promise<PendingReview> {
-  const pull = await readPull(read, config, target);
-  const { item, head, base, state } = pullBinding(pull, target);
-  if (state !== "open") return { item: null };
-  const active = reviewers(config, target.repository, pull);
+  const path = pullPath(target);
+  const { item, head, base, active } = await readPull(read, config, target)
+    .then((pull) => {
+      const binding = pullBinding(pull, target);
+      const active =
+        binding.state === "open" ? reviewers(config, target.repository, pull) : new Set<string>();
+      return { ...binding, active };
+    })
+    .catch((error) => {
+      observeGitHubReadFailure(observe, path, reviewReadLabel(target, "verification"), error);
+      throw error;
+    });
+  observe?.({ path });
   if (!active.size) return { item: null };
   const observedAt = new Date().toISOString();
   const cursor = resumeArrival(
@@ -151,13 +190,16 @@ export async function readPending(
     active
   );
   try {
-    const arrived = await requestArrival(read, config, target, active, cursor);
+    const arrived = await requestArrival(read, config, target, active, cursor, observe);
     return { item: { item, project, revision: head, arrived } };
   } catch (error) {
     const failure = error instanceof Error ? error.message : String(error);
-    if (error instanceof ReviewScanDeadline) return { item: null, failure, continuation: cursor };
+    if (error instanceof ReviewScanDeadline) {
+      return { item: null, ...(error.path !== undefined && { failure }), continuation: cursor };
+    }
     return {
       failure,
+      ...(error instanceof ReviewHistoryPageUnreadable && { continuation: cursor }),
       item: {
         item,
         project,

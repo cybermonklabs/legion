@@ -1,5 +1,6 @@
 import type {
   EventIndexRow,
+  GitHubReadObservation,
   GitHubReviewDelivery,
   GitHubReviewEventResult,
   JsonValue,
@@ -10,6 +11,7 @@ import type {
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
 import { field } from "./json.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 
@@ -29,13 +31,20 @@ export interface WakeEntry extends WakeFields {
 export interface WakeScope {
   kind: string;
   mode(project?: string): Mode;
-  waiting(continuation?: unknown): Promise<SourceResult>;
-  full(continuation?: unknown): Promise<SourceResult>;
+  waiting(
+    continuation?: unknown,
+    observe?: (read: GitHubReadObservation) => void
+  ): Promise<SourceResult>;
+  full(
+    continuation?: unknown,
+    observe?: (read: GitHubReadObservation) => void
+  ): Promise<SourceResult>;
   fullFromWaiting?: true;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
   readGitHubEvent?(
     delivery: GitHubReviewDelivery,
-    continuation?: unknown
+    continuation?: unknown,
+    observe?: (read: GitHubReadObservation) => void
   ): Promise<GitHubReviewEventResult>;
   allowsWork?(item: string, project: string): Promise<boolean>;
   cap?: number;
@@ -45,6 +54,8 @@ export interface WakeScope {
 export interface WakeRuntime {
   now: Date;
   clock?(): Date;
+  monotonicNow?(): number;
+  deadlineMs?: number;
   records: readonly WakeEntry[];
   sources: readonly WakeScope[];
   dispatch?: {
@@ -83,6 +94,31 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
   return records.findLast((entry) => entry.type === type);
 }
 
+type GitHubSourceRead = { kind: string; item?: string } & (
+  | { path: Discovery }
+  | { request: string }
+);
+
+type GitHubReadOutcome = { recovered: true } | { read: JsonValue; at: string; message: string };
+
+function reportedFailure(records: readonly WakeEntry[], key: string, requiresReceipt: boolean) {
+  const attempts = records.filter(
+    (entry) =>
+      entry.type === "report" &&
+      (entry.key === key ||
+        entry.failure_key === key ||
+        (requiresReceipt && entry.attempted_key === key))
+  );
+  if (!requiresReceipt || attempts.length === 0) return attempts.length > 0;
+  const ids = new Set(attempts.map(({ id }) => id));
+  return records.some((entry) => {
+    if (entry.type !== "report" || typeof entry.owner_receipt !== "string" || !entry.owner_receipt)
+      return false;
+    const members = entry.report_batch_members;
+    return ids.has(entry.id) || (Array.isArray(members) && members.some((id) => ids.has(id)));
+  });
+}
+
 const ITEM_STATES = new Set([
   "found",
   "judging",
@@ -108,6 +144,7 @@ export class WakeState {
   readonly handledEvents = new Set<number>();
   readonly reports: ProxyFailure[] = [];
   readonly sourceFailures = new SourceReadFailures();
+  readonly githubReadRecoveries: string[] = [];
   readonly at: string;
   firstSourceObservation?: (
     kind: string,
@@ -133,6 +170,7 @@ export class WakeState {
   private index(entry: WakeEntry): void {
     if (entry.type === "handled" && typeof entry.event_id === "number")
       this.handledEvents.add(entry.event_id);
+    if (entry.historical_event === true) return;
     if (typeof entry.item !== "string") return;
     const key = itemKey(entry.kind, entry.item);
     if (entry.type === "found") this.found.set(key, entry);
@@ -155,28 +193,64 @@ export class WakeState {
   }
 
   async append(fields: WakeFields): Promise<WakeEntry> {
+    checkWakeDeadline();
     const entry = await this.runtime.append(fields);
     this.records.push(entry);
     this.index(entry);
+    checkWakeDeadline();
     return entry;
   }
 
-  async report(failure: Omit<ProxyFailure, "at"> & { at?: string }): Promise<void> {
-    if (
-      failure.key &&
-      this.records.some(
-        (entry) =>
-          entry.type === "report" &&
-          (entry.key === failure.key || entry.failure_key === failure.key)
+  async observeGitHubRead(read: GitHubSourceRead, outcome: GitHubReadOutcome) {
+    const { kind, item } = read;
+    const exact = "request" in read;
+    const scope = JSON.stringify(exact ? [kind, read.request] : [kind, read.path, item]);
+    const prefix = `github-source-read:${JSON.stringify(scope)}:`;
+    const previous = this.records.findLast(
+      (entry) =>
+        entry.type === "wake" &&
+        Array.isArray(entry.github_read_recoveries) &&
+        entry.github_read_recoveries.includes(scope)
+    );
+    if ("recovered" in outcome) {
+      const later = previous
+        ? this.records.slice(this.records.lastIndexOf(previous) + 1)
+        : this.records;
+      if (
+        !this.githubReadRecoveries.includes(scope) &&
+        (!exact ||
+          later.some(
+            ({ attempted_key }) =>
+              typeof attempted_key === "string" && attempted_key.startsWith(prefix)
+          ))
       )
-    )
+        this.githubReadRecoveries.push(scope);
       return;
+    }
+    await this.report({
+      type: "source_unreadable",
+      kind,
+      item,
+      key: prefix + JSON.stringify([outcome.read, previous?.id]),
+      at: outcome.at,
+      message: outcome.message,
+    });
+  }
+
+  async report(failure: Omit<ProxyFailure, "at"> & { at?: string }): Promise<void> {
+    const requiresReceipt = failure.key?.startsWith("github-source-read:") === true;
+    if (failure.key && reportedFailure(this.records, failure.key, requiresReceipt)) return;
     const notice = {
       ...failure,
       at: failure.at ?? this.at,
       session: failure.session ?? this.runtime.session,
     };
     if (notice.key && this.reports.some((report) => report.key === notice.key)) return;
+    if (requiresReceipt && notice.key) {
+      const members = new Set(this.reports.flatMap((report) => report.batchMembers ?? []));
+      if (this.records.some((entry) => entry.attempted_key === notice.key && members.has(entry.id)))
+        return;
+    }
     await sendWakeReport(this, notice);
   }
 
@@ -187,6 +261,7 @@ export class WakeState {
     eventId?: number,
     observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString()
   ): Promise<void> {
+    checkWakeDeadline();
     const mode = scope.mode(item.project);
     if (mode === "off") return;
     const key = itemKey(scope.kind, item.item);
@@ -196,7 +271,8 @@ export class WakeState {
       (!scope.allowsWork || existing.project === item.project) &&
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
     if (alreadyFound && existing.type !== "found") return;
-    const reason = existing ? "changed" : "new";
+    const reason =
+      alreadyFound && existing.reason !== "changed" ? "new" : existing ? "changed" : "new";
     const { arrived, observed_at, observation_source } = item;
     const timestamp = arrived ?? observed_at;
     if (
@@ -258,7 +334,8 @@ export class WakeState {
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,
     };
-    if (!alreadyFound || (fields.owner_wait && existing.owner_wait !== true)) {
+    const recoveredArrival = existing?.arrived === null && arrived !== null;
+    if (!alreadyFound || recoveredArrival || (fields.owner_wait && existing.owner_wait !== true)) {
       await this.append({ ...fields, type: "found", state: "waiting" });
     }
   }

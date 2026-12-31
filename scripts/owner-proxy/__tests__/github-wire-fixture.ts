@@ -5,6 +5,7 @@ import inventory from "./github-wire-inventory.json";
 const api = "https://api.github.com";
 const asset = "https://results.actions.githubusercontent.com";
 const traceFile = process.env.OWNER_PROXY_GITHUB_WIRE_TRACE;
+const evidenceFile = process.env.OWNER_PROXY_GITHUB_WIRE_MATRIX_EVIDENCE;
 const known = new Set<string>(inventory);
 const unknown: string[] = [];
 
@@ -42,6 +43,12 @@ function endpoint(url: URL) {
   if (url.protocol === "https:" && !url.username && !url.password && !url.hash) {
     const { pathname } = url;
     if (url.origin === asset && pathname === "/artifact.zip") return `${asset}/artifact.zip`;
+    if (
+      /^https:\/\/[a-z\d]+\.blob\.core\.windows\.net$/.test(url.origin) &&
+      /^\/[a-z\d-]+\/artifact\.zip$/.test(pathname)
+    ) {
+      return "https://{account}.blob.core.windows.net/{container}/artifact.zip";
+    }
     if (url.origin === api) {
       if (pathname === "/user" || pathname === "/search/issues") return pathname;
       if (/^\/orgs\/[\w.-]+\/repos$/.test(pathname)) return "/orgs/{org}/repos";
@@ -63,7 +70,7 @@ function queryValue(name: string, value: string) {
       .replace(/(^|\s)(team-review-requested:)[\w.-]+\/[\w.-]+(?=\s|$)/g, "$1$2{org}/{team}")
       .replace(/(^|\s)(review-requested:)[\w.-]+(?=\s|$)/g, "$1$2{login}");
   }
-  if (name === "page" && /^[1-9]\d*$/.test(value)) return "{page}";
+  if (name === "page" && /^(?:[2-9]|[1-9]\d+)$/.test(value)) return "{page}";
   if ((name === "sha" || name === "ref") && /^[a-f\d]{40}$/.test(value)) return "{sha}";
   if (name === "created" && /^>=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value))
     return ">={timestamp}";
@@ -94,11 +101,10 @@ function record(entry: Observation) {
   recorded.add(line);
 }
 
-function recordRequest(input: string) {
+export function recordGitHubWireRequest(input: string) {
   try {
     const route = canonicalGitHubWireRoute(input);
-    if (!traceFile && !known.has(route))
-      throw new Error(`Unknown GitHub wire query ${input} (${route})`);
+    if (!known.has(route)) throw new Error(`Unknown GitHub wire query ${input} (${route})`);
   } catch (error) {
     unknown.push(String(error));
     throw error;
@@ -115,8 +121,14 @@ export function recordGitHubFault(url: string, fault: GitHubWireFault) {
   record({ url, fault });
 }
 
+export function emitGitHubWireEvidence(observation: Record<string, unknown>) {
+  const line = JSON.stringify(observation);
+  if (evidenceFile) appendFileSync(evidenceFile, `${line}\n`);
+  else console.log(line);
+}
+
 async function recordedRequest(url: string, response: () => Promise<Response>) {
-  recordRequest(url);
+  recordGitHubWireRequest(url);
   const result = await response();
   if (result.status === 503) recordGitHubFault(url, "503");
   return result;
@@ -138,29 +150,8 @@ export function recordGitHubFetch(send: typeof fetch): typeof fetch {
   );
 }
 
-function coverageKey(input: string) {
-  const url = new URL(input, api);
-  const path = endpoint(url);
-  if (path.endsWith("/actions/runs"))
-    return `${path}?${url.searchParams.has("created") ? "created" : "status"}`;
-  if (path.endsWith("/deployments"))
-    return `${path}?${url.searchParams.has("sha") ? "sha" : "environment"}`;
-  if (path.endsWith("/compare/{base}...{head}"))
-    return `${path}?per_page=${url.searchParams.get("per_page")}`;
-  return path;
-}
-
-const cutoffControls = new Map([
-  [
-    "/repos/{org}/{repo}/pulls",
-    {
-      reason:
-        "Only the transport pagination fixture emits this collection. Production review discovery uses search and numbered pulls.",
-      control: "/search/issues",
-    },
-  ],
-]);
-
+// The canonical query retains the initial page and the presence of a subsequent page.
+// Fixture IDs and the actual subsequent page number do not distinguish API shapes.
 const requiredFaults: readonly GitHubWireFault[] = ["503", "malformed", "cutoff"];
 
 type GitHubWireTable = Record<
@@ -168,7 +159,7 @@ type GitHubWireTable = Record<
   {
     routes: string[];
     faults: GitHubWireFault[];
-    cutoffControl?: { reason: string; control: string };
+    faultUrls: Partial<Record<GitHubWireFault, string[]>>;
   }
 >;
 
@@ -176,48 +167,44 @@ export function summarizeGitHubWire(observations: Observation[]): GitHubWireTabl
   const observed = observations.filter(({ fault }) => fault === undefined);
   if (!observed.length) throw new Error("The wire trace contains no GitHub requests");
   const urls = new Set(observed.map(({ url }) => url));
-  const groups = new Map<string, { routes: Set<string>; faults: Set<GitHubWireFault> }>();
+  const shapes = new Map<string, Map<GitHubWireFault, Set<string>>>();
   for (const url of urls) {
-    const key = coverageKey(url);
-    const group = groups.get(key) ?? { routes: new Set(), faults: new Set() };
-    group.routes.add(canonicalGitHubWireRoute(url));
-    groups.set(key, group);
+    const key = canonicalGitHubWireRoute(url);
+    if (!shapes.has(key)) shapes.set(key, new Map());
   }
   for (const { url, fault } of observations) {
     if (!fault) continue;
     if (!urls.has(url)) throw new Error(`GitHub fault ${fault} has no matching emitted URL ${url}`);
-    groups.get(coverageKey(url))?.faults.add(fault);
+    const faults = shapes.get(canonicalGitHubWireRoute(url));
+    if (!faults) throw new Error(`GitHub fault ${fault} has no normalized route for ${url}`);
+    const emitted = faults.get(fault) ?? new Set<string>();
+    emitted.add(url);
+    faults.set(fault, emitted);
   }
   return Object.fromEntries(
-    [...groups]
+    [...shapes]
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(
-        ([key, { routes, faults }]) =>
-          [
-            key,
-            {
-              routes: [...routes].sort(),
-              faults: [...faults].sort(),
-              cutoffControl: cutoffControls.get(key),
-            },
-          ] as const
-      )
+      .map(([key, faults]) => [
+        key,
+        {
+          routes: [key],
+          faults: [...faults.keys()].sort(),
+          faultUrls: Object.fromEntries(
+            [...faults].map(([fault, emitted]) => [fault, [...emitted].sort()])
+          ),
+        },
+      ])
   );
 }
 
-export function verifyGitHubFaultCoverage(table: GitHubWireTable) {
-  const missing = Object.entries(table).flatMap(([key, row]) =>
-    requiredFaults.flatMap((fault) => {
-      if (row.faults.includes(fault)) return [];
-      if (
-        fault === "cutoff" &&
-        row.cutoffControl &&
-        table[row.cutoffControl.control]?.faults.includes(fault)
-      )
-        return [];
-      return [`${key} is missing ${fault}`];
-    })
-  );
+export function verifyGitHubFaultCoverage(table: GitHubWireTable, expected = Object.keys(table)) {
+  const missing = expected.flatMap((key) => {
+    const row = table[key];
+    if (!row) return [`Missing emitted GitHub wire query ${key}`];
+    return requiredFaults
+      .filter((fault) => !row.faults.includes(fault))
+      .map((fault) => `${key} is missing ${fault}`);
+  });
   if (missing.length)
     throw new Error(`GitHub wire fault coverage is incomplete:\n${missing.join("\n")}`);
 }
@@ -234,9 +221,11 @@ if (import.meta.main) {
     .map((line) => JSON.parse(line));
   const table = summarizeGitHubWire(observations);
   const routes = [...new Set(Object.values(table).flatMap((row) => row.routes))].sort();
-  if (mode === "verify" && JSON.stringify(routes) !== JSON.stringify([...known].sort())) {
-    throw new Error("The observed GitHub wire routes differ from github-wire-inventory.json");
+  if (mode === "verify") {
+    const added = routes.filter((route) => !known.has(route));
+    if (added.length)
+      throw new Error(`Unexpected emitted GitHub wire queries:\n${added.join("\n")}`);
+    verifyGitHubFaultCoverage(table, [...known].sort());
   }
-  if (mode === "verify") verifyGitHubFaultCoverage(table);
   console.log(JSON.stringify(mode === "snapshot" ? routes : table, null, 2));
 }

@@ -6,7 +6,7 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 
 2. **Start on the owner's message.** Claim `owner-proxy-<owner.github>` with `envoy_role_set` if the session launcher did not claim it. Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" start --config <path>` and reply with the status. Keep the role across ordinary wakes and status requests.
 
-3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped` and `error` before using its work. A stopped result ends this wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
+3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped`, `error` and `deadline_exceeded` before using its work. A stopped result ends this wake. A `deadline_exceeded` result leaves saved observations for the next wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
 
 4. **Start or resume the eligible judges.** Use the returned work order. An item with a `slot` is ready to start. Give its complete JSON work row to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. Keep each in-flight session on its own item. Act recovery and follow-through work use their owning commands and ledger entries.
 

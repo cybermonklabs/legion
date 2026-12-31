@@ -3,8 +3,10 @@ import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { datedDays, insertInDay } from "./entry-format.ts";
 import type { InsertResult, LedgerBackend } from "./ledger.ts";
+import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
 async function read(path: string): Promise<string> {
+  checkWakeDeadline();
   try {
     return await readFile(path, "utf8");
   } catch (error) {
@@ -64,7 +66,9 @@ export function fileBackend(ref: string): LedgerBackend {
       return { token: markdown, markdown };
     },
     async insert(snapshot, day, section, rendered) {
+      checkWakeDeadline();
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      checkWakeDeadline();
       const child = Bun.spawn(
         [
           "flock",
@@ -83,6 +87,7 @@ export function fileBackend(ref: string): LedgerBackend {
           stdin: new Blob([JSON.stringify({ token: snapshot.token, day, section, rendered })]),
           stdout: "pipe",
           stderr: "pipe",
+          signal: wakeDeadlineSignal(),
         }
       );
       const [end, stdout, stderr] = await Promise.all([
@@ -90,6 +95,7 @@ export function fileBackend(ref: string): LedgerBackend {
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
+      checkWakeDeadline();
       if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
       return end === 0
         ? (JSON.parse(stdout) as InsertResult)

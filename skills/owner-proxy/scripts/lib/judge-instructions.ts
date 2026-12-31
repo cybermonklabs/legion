@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import { activePrincipleLines } from "./active-principles.ts";
 import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
 import { effectiveMode, type Principles, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
+import { type RepositoryPrinciplesScope, readRepositoryPrinciples } from "./judge-architecture.ts";
 import type { JudgeJob } from "./judge-work.ts";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -92,11 +94,30 @@ async function principleText(value: Principles, config: ProxyConfig, scope: stri
   return documentPrinciples(value.document, cut);
 }
 
+export async function readProjectRepository(
+  config: ProxyConfig,
+  project: string,
+  read: DispatchRead = readAsDispatchOwner
+): Promise<string | null> {
+  const rows = await read(config, "/api/v1/projects");
+  const matches = Array.isArray(rows) ? rows.filter((row) => field(row, "key") === project) : [];
+  if (matches.length !== 1) {
+    throw new Error(`Cannot establish the current repository mapping for project ${project}`);
+  }
+  const repository = field(matches[0], "default_repo");
+  if (repository == null) return null;
+  if (typeof repository !== "string" || !repository) {
+    throw new Error(`Cannot read the current repository mapping for project ${project}`);
+  }
+  return repository;
+}
+
 export async function readJudgeInstructions(
   config: ProxyConfig,
   project: string,
   records: readonly ProxyEntry[],
-  asOf?: string
+  asOf?: string,
+  scope?: RepositoryPrinciplesScope
 ) {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
@@ -114,11 +135,13 @@ export async function readJudgeInstructions(
     principles: override
       ? await principleText(override, config, local?.principles ? `projects.${project}.` : "", asOf)
       : undefined,
+    repository_principles: scope ? await readRepositoryPrinciples(scope, asOf) : undefined,
     always_ask: config.always_ask,
     learned,
   };
   const revision = hash(
     JSON.stringify({
+      format: 2,
       instructions,
       source: `${config.path}#${local?.instructions === undefined ? "" : `projects.${project}.`}instructions`,
       version: config.changed_at,
@@ -132,19 +155,17 @@ export async function finalJudgeMode(
   config: ProxyConfig,
   work: JudgeJob["work"],
   records: readonly ProxyEntry[],
-  cut: string | undefined,
   judged: string | undefined,
-  materialized: string | undefined
+  materialized: string | undefined,
+  scope?: RepositoryPrinciplesScope
 ) {
   const { kind, project, mode: workMode } = work;
   const mode = effectiveMode(config, records, kind, project);
   if (mode !== "decide") return mode;
   if (workMode === "shadow" || !judged || judged !== materialized) return "shadow";
-  if (cut === undefined) return "decide";
   try {
-    return (await readJudgeInstructions(config, project, records)).revision === judged
-      ? "decide"
-      : "shadow";
+    const current = await readJudgeInstructions(config, project, records, undefined, scope);
+    return current.revision === judged ? "decide" : "shadow";
   } catch {
     return "shadow";
   }
@@ -155,9 +176,16 @@ export async function writeJudgeInstructions(
   config: ProxyConfig,
   project: string,
   records: readonly ProxyEntry[],
-  asOf?: string
+  asOf?: string,
+  scope?: RepositoryPrinciplesScope
 ): Promise<string> {
-  const { instructions, revision } = await readJudgeInstructions(config, project, records, asOf);
+  const { instructions, revision } = await readJudgeInstructions(
+    config,
+    project,
+    records,
+    asOf,
+    scope
+  );
   await writeFile(join(directory, "instructions.json"), JSON.stringify(instructions), {
     mode: 0o600,
   });

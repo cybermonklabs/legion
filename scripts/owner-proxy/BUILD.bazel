@@ -21,9 +21,14 @@ bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/owner-proxy/"],
+    bun_args = [
+        "--preload",
+        "./scripts/owner-proxy/test-environment.ts",
+        "scripts/owner-proxy/",
+    ],
     data = _DATA,
     directory = "",
+    env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
     script = None,
 )
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -237,7 +237,6 @@ async function reviewDeadlineCase(closeLast: boolean) {
   const ledgerPath = join(directory, "ledger.md");
   const url = (number: number) => `https://github.com/example/managed/pull/${number}`;
   let elapsed = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const notices: string[] = [];
   const findings: ProxyEntry[] = [
     newEntry({
@@ -275,6 +274,7 @@ async function reviewDeadlineCase(closeLast: boolean) {
     const source = createReviewSource({
       projects: async () => projects,
       records: () => ledger.readDays(),
+      remainingMs: () => 4 * 60_000 - elapsed,
       read: async (...args) => {
         if (verifiedByDeadline === 99 && args[2] === `/repos/${repository}/pulls/100`)
           await deadline;
@@ -370,7 +370,6 @@ async function reviewDeadlineCase(closeLast: boolean) {
       expect(notices).toContain("source_unreadable");
     }
   } finally {
-    clock.mockRestore();
     rmSync(directory, { recursive: true });
   }
 }
@@ -425,45 +424,40 @@ test("a deadline between scoped searches resumes the unread query", async () => 
     ["example/repo-3", "WORK"],
   ]);
   let elapsed = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
-  try {
-    const routes = Object.fromEntries(teamSearches.map((query) => [query, noReviews]));
-    const firstProvider = github(routes);
-    const first = await createReviewSource({
-      projects: async () => projectIndex,
-      read: async (...args) => {
-        const response = await firstProvider.read(...args);
-        if (firstProvider.calls.length === 4) elapsed = 4 * 60_000;
-        return response;
-      },
-    }).readWaiting(scope);
-    expect(first).toMatchObject({
-      ok: true,
-      count: 0,
-      partial: {
-        unread: [
-          expect.stringContaining("repo:example/repo-3 review-requested:reviewer"),
-          expect.stringContaining("repo:example/repo-3 team-review-requested:example/storage"),
-        ],
-      },
-    });
-    if (!first.ok) throw new Error(first.error);
+  const routes = Object.fromEntries(teamSearches.map((query) => [query, noReviews]));
+  const firstProvider = github(routes);
+  const first = await createReviewSource({
+    projects: async () => projectIndex,
+    remainingMs: () => 4 * 60_000 - elapsed,
+    read: async (...args) => {
+      const response = await firstProvider.read(...args);
+      if (firstProvider.calls.length === 4) elapsed = 4 * 60_000;
+      return response;
+    },
+  }).readWaiting(scope);
+  expect(first).toMatchObject({
+    ok: true,
+    count: 0,
+    partial: {
+      unread: [
+        expect.stringContaining("repo:example/repo-3 review-requested:reviewer"),
+        expect.stringContaining("repo:example/repo-3 team-review-requested:example/storage"),
+      ],
+    },
+  });
+  if (!first.ok) throw new Error(first.error);
 
-    elapsed = 0;
-    const secondProvider = github(
-      Object.fromEntries(teamSearches.slice(4).map((query) => [query, noReviews]))
-    );
-    const secondSource = createReviewSource({
-      projects: async () => projectIndex,
-      read: secondProvider.read,
-    });
-    const resumed = await secondSource.readWaiting(scope, first.partial?.continuation);
-    expect(resumed).toMatchObject({ ok: true, count: 0 });
-    expect(resumed).not.toHaveProperty("partial");
-    expect(secondProvider.calls).toEqual([remainingSearch, teamSearches[5]]);
-  } finally {
-    clock.mockRestore();
-  }
+  const secondProvider = github(
+    Object.fromEntries(teamSearches.slice(4).map((query) => [query, noReviews]))
+  );
+  const secondSource = createReviewSource({
+    projects: async () => projectIndex,
+    read: secondProvider.read,
+  });
+  const resumed = await secondSource.readWaiting(scope, first.partial?.continuation);
+  expect(resumed).toMatchObject({ ok: true, count: 0 });
+  expect(resumed).not.toHaveProperty("partial");
+  expect(secondProvider.calls).toEqual([remainingSearch, teamSearches[5]]);
 });
 
 test("an outside team with the same slug does not make a pull request wait on the owner", async () => {

@@ -149,5 +149,6 @@ async function prepare(
     throw new PacketBindingChanged("GitHub pull request moved while preparing the review packet");
   }
   check();
+  if (failures.length) facts.readErrors = failures;
   return await writeGitHubPackets(work, facts, argument, decisionIssue);
 }

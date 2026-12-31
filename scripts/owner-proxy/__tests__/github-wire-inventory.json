@@ -7,6 +7,9 @@
   "/repos/{org}/{repo}/actions/runs/{id}",
   "/repos/{org}/{repo}/actions/runs/{id}/approvals?page=%7Bpage%7D&per_page=100",
   "/repos/{org}/{repo}/actions/runs/{id}/approvals?per_page=100",
+  "/repos/{org}/{repo}/actions/runs/{id}/artifacts?name=preview&page=%7Bpage%7D&per_page=100",
+  "/repos/{org}/{repo}/actions/runs/{id}/artifacts?name=preview&per_page=100",
+  "/repos/{org}/{repo}/actions/runs/{id}/artifacts?name=release-diff&page=%7Bpage%7D&per_page=100",
   "/repos/{org}/{repo}/actions/runs/{id}/artifacts?name=release-diff&per_page=100",
   "/repos/{org}/{repo}/actions/runs/{id}/attempts/{attempt}/jobs?page=%7Bpage%7D&per_page=100",
   "/repos/{org}/{repo}/actions/runs/{id}/attempts/{attempt}/jobs?per_page=100",
@@ -50,5 +53,6 @@
   "/search/issues?per_page=100&q=is%3Apr+is%3Aopen+repo%3A%7Borg%7D%2F%7Brepo%7D+review-requested%3A%7Blogin%7D",
   "/search/issues?per_page=100&q=is%3Apr+is%3Aopen+repo%3A%7Borg%7D%2F%7Brepo%7D+team-review-requested%3A%7Borg%7D%2F%7Bteam%7D",
   "/user",
-  "https://results.actions.githubusercontent.com/artifact.zip?sig=%7Bsignature%7D"
+  "https://results.actions.githubusercontent.com/artifact.zip?sig=%7Bsignature%7D",
+  "https://{account}.blob.core.windows.net/{container}/artifact.zip?sig=%7Bsignature%7D"
 ]

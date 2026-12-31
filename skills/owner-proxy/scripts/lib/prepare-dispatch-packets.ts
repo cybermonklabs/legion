@@ -13,11 +13,14 @@ export async function prepareDispatchPackets(
   config: ProxyConfig,
   ownerRead: DispatchRead = readAsDispatchOwner
 ): Promise<string> {
-  const read = (path: string, cut?: string) =>
-    ownerRead(
-      config,
-      cut ? `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}` : path
-    );
+  const read = async (path: string, cut?: string) => {
+    if (!cut) return ownerRead(config, path);
+    const datedPath = `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}`;
+    const result = await ownerRead(config, datedPath, cut);
+    if (result === undefined)
+      throw new Error(`Dispatch did not confirm the evidence cutoff for ${path}`);
+    return result;
+  };
   const { item, ask } = await readDispatchItem(work.item, read);
   const expected = readWork(work);
   if (
@@ -27,15 +30,14 @@ export async function prepareDispatchPackets(
   ) {
     throw new Error("The Dispatch item revision moved before judgement");
   }
-  const comments = await read(`${dispatchItemRoot(item).path}/comments`, item.evidence_at);
+  const comments = await read(`${dispatchItemRoot(item).path}/comments`);
   if (!Array.isArray(comments))
     throw new Error(`Dispatch did not return the comments for ${item.item}`);
-  const factsItem =
-    item.kind === "questions" ? { ...item, evidence_at: decisionEvidenceCut(item) } : item;
-  const facts = await dispatchFacts(factsItem, config.owner.email, {
-    read,
-    ask,
-    ...(item.kind !== "questions" && { comments }),
-  });
-  return await writeDispatchPackets(tmpdir(), factsItem, facts, ask, comments);
+  const sealed = { ...item, evidence_at: decisionEvidenceCut(item) };
+  const facts = await dispatchFacts(sealed, config.owner.email, { read, ask });
+  const latest = await readDispatchItem(work.item, read);
+  if (!isDeepStrictEqual(latest.item, item)) {
+    throw new Error("The Dispatch item revision moved while preparing judgement packets");
+  }
+  return writeDispatchPackets(tmpdir(), sealed, facts, ask, comments);
 }

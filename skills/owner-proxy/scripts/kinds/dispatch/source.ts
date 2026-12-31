@@ -1,4 +1,5 @@
 import type { ProxyConfig } from "../../lib/config.ts";
+import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceScope } from "../registry.ts";
 import { readDispatchInbox } from "./inbox-source.ts";
 import {
@@ -19,6 +20,8 @@ import { type DispatchRead, readAsDispatchOwner } from "./transport.ts";
 
 export const EVENT_PAGE_SIZE = 1000;
 
+export type DispatchEventIndexRow = EventIndexRow & { decodeError?: string };
+
 function eventId(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`Dispatch returned an invalid ${label}`);
@@ -30,6 +33,7 @@ export async function readDispatchEventHead(
   config: ProxyConfig,
   read: DispatchRead = readAsDispatchOwner
 ): Promise<number> {
+  checkWakeDeadline();
   const who = object(await read(config, "/auth/whoami"));
   const head = text(who?.event_head);
   if (!head || !/^(?:0|[1-9]\d*)$/.test(head)) {
@@ -43,34 +47,44 @@ export async function readDispatchEventIndex(
   cursor: number,
   read: DispatchRead = readAsDispatchOwner,
   fallback?: ShadowDispatchFallback
-): Promise<EventIndexRow[]> {
+): Promise<DispatchEventIndexRow[]> {
   let prior = eventId(cursor, "event cursor");
   const query = `after=${prior}&limit=${EVENT_PAGE_SIZE}`;
-  const legacyRoute = `/api/v1/events/log?${query}`;
+  const route = `/api/v1/events/log?view=ids&${query}`;
+  checkWakeDeadline();
   const rows = fallback
-    ? await fallback.request(read, config, legacyRoute, ["owner", "human turn", "kind", "project"])
-    : await read(config, `/api/v1/events/log?view=ids&${query}`);
-  const pageUrl = fallback?.receiptUrl(legacyRoute);
+    ? await fallback.request(read, config, route, ["owner", "human turn", "kind", "project"])
+    : await read(config, route);
+  checkWakeDeadline();
   if (!Array.isArray(rows) || rows.length > EVENT_PAGE_SIZE) {
     throw new Error("Dispatch event log did not return a page of IDs");
+  }
+  if (!fallback && rows.some((value) => Object.hasOwn(object(value) ?? {}, "payload"))) {
+    throw new Error("Dispatch returned full events for the scoped ID projection");
   }
   return rows.map((value) => {
     const row = object(value);
     const id = eventId(row?.id, "event ID");
     const type = text(row?.type);
-    if (!type || id <= prior) throw new Error("Dispatch event IDs are invalid or out of order");
+    if (id <= prior) throw new Error("Dispatch event IDs are invalid or out of order");
     prior = id;
-    if (!fallback && row && Object.hasOwn(row, "payload")) {
-      throw new Error("Dispatch returned full events for the scoped ID projection");
-    }
-    const kind = fallback ? shadowEventKind(type, row) : text(row?.kind);
+    if (!type) return { id, type: "", decodeError: `Dispatch event ${id} has no valid type` };
+    const legacy = fallback && row && Object.hasOwn(row, "payload") ? fallback : undefined;
+    const kind = legacy ? shadowEventKind(type, row) : text(row?.kind);
     const project = text(row?.project);
+    if (
+      !legacy &&
+      ((row?.kind !== undefined && kind !== "approval" && kind !== "question") ||
+        (row?.project !== undefined && !project))
+    ) {
+      return { id, type, decodeError: `Dispatch event ${id} has invalid scope metadata` };
+    }
     return {
       id,
       type,
       ...(kind && { kind }),
       ...(project && { project }),
-      ...(pageUrl && kind && row && { shadowDetail: { row, pageUrl } }),
+      ...(legacy && kind && row && { shadowDetail: { row, pageUrl: legacy.receiptUrl(route) } }),
     };
   });
 }
@@ -84,16 +98,19 @@ async function readEvent(
   if (
     scope.projects?.length === 0 ||
     event.kind !== kind ||
+    scope.mode?.(event.project) === "off" ||
     (event.project && !inProjectScope(scope, event.project))
   ) {
     return null;
   }
   const id = eventId(event.id, "event ID");
-  const fallback = scope.dispatchFallback;
+  const fallback = event.shadowDetail && scope.dispatchFallback;
+  checkWakeDeadline();
   const shadow = fallback && (await shadowEventDetail(read, fallback, scope, event, kind));
   const value = fallback
     ? shadow?.row
     : await read(scope.config, `/api/v2/events/${id}?${scopedAskQuery(scope, kind)}`);
+  checkWakeDeadline();
   if (value === undefined) return null;
   const detail = object(value);
   const ask = object(detail?.payload);

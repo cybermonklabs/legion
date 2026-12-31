@@ -1,4 +1,5 @@
-import type { SourceResult, SourceScope } from "../registry.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "../../lib/wake-deadline.ts";
+import type { SourceItem, SourceResult, SourceScope } from "../registry.ts";
 import { shadowFilters, waitingOnOwner } from "./shadow-compat.ts";
 import { askItem, inProjectScope, object, scopedAskQuery, text, type WireKind } from "./shape.ts";
 import type { DispatchRead } from "./transport.ts";
@@ -15,38 +16,59 @@ export async function readDispatchInbox(
   query.set("confirm_empty", "true");
   try {
     const fallback = scope.dispatchFallback;
+    const route = `/api/v1/inbox?${query}`;
+    checkWakeDeadline();
     const rows = fallback
       ? await fallback.request(
           read,
           scope.config,
-          "/api/v1/inbox?assignee=me",
-          shadowFilters(scope, kind)
+          route,
+          shadowFilters(scope, kind),
+          undefined,
+          scope
         )
-      : await read(scope.config, `/api/v1/inbox?${query}`);
+      : await read(scope.config, route);
+    checkWakeDeadline();
     if (object(rows)?.status === "none_waiting")
       return { ok: true, count: 0, items: [], emptyConfirmed: true };
     if (!Array.isArray(rows)) throw new Error("Dispatch Inbox did not return a list");
     const claims = kind === "question" ? await scope.claimedGraphAsks?.() : undefined;
-    const items = rows.flatMap((value) => {
-      const row = object(value);
-      if (fallback && row?.kind !== kind) return [];
-      const item = askItem(row, kind);
-      if (!inProjectScope(scope, item.project)) {
-        if (fallback) return [];
-        throw new Error("Dispatch Inbox returned an item outside the project scope");
+    checkWakeDeadline();
+    const items: SourceItem[] = [];
+    const errors = new Set<string>();
+    for (const value of rows) {
+      try {
+        const row = object(value);
+        if (fallback && (row?.kind === "approval" || row?.kind === "question") && row.kind !== kind)
+          continue;
+        const item = askItem(row, kind);
+        if (!inProjectScope(scope, item.project)) {
+          throw new Error("Dispatch Inbox returned an item outside the project scope");
+        }
+        const projected =
+          keysOnly && Number.isSafeInteger(row?.revision) && !Object.hasOwn(row ?? {}, "state");
+        if (fallback && row && !projected) {
+          const waiting = waitingOnOwner(row, scope.config);
+          if (waiting === null)
+            throw new Error("Dispatch v1 Inbox did not show the ask's owner and turn");
+          if (!waiting || row.state !== "open") continue;
+        }
+        if (!claims?.has(text(row?.id) ?? "")) items.push(item);
+      } catch (error) {
+        errors.add(error instanceof Error ? error.message : String(error));
       }
-      if (fallback && row) {
-        const waiting = waitingOnOwner(row, scope.config);
-        if (waiting === null)
-          throw new Error("Dispatch v1 Inbox did not show the ask's owner and turn");
-        if (!waiting || row.state !== "open") return [];
-      }
-      return claims?.has(text(row?.id) ?? "") ? [] : [item];
-    });
+    }
+    if (errors.size > 0) {
+      const details = [...errors].join(", ");
+      return items.length === 0
+        ? { ok: false, error: details }
+        : { ok: true, count: items.length, items, partialError: details };
+    }
     if (rows.length > 0 && items.length === 0)
       return { ok: true, count: 0, items, emptyConfirmed: true };
     return { ok: true, count: items.length, items };
   } catch (error) {
+    if (error instanceof WakeDeadlineExceeded) throw error;
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }

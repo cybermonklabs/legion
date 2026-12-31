@@ -1,5 +1,6 @@
 import { effectiveMode, KINDS, type ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
+import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { WakeRuntime } from "../../lib/wake-state.ts";
 import type { EventIndexRow, SourceScope } from "../registry.ts";
 import { object, text, timestamp, type WireKind } from "./shape.ts";
@@ -32,7 +33,8 @@ export interface ShadowDispatchFallback {
     config: ProxyConfig,
     route: string,
     filters: readonly string[],
-    asOf?: string
+    asOf?: string,
+    scope?: Pick<SourceScope, "projects" | "excludeProjects">
   ): Promise<unknown>;
   unknown(route: string, filters: readonly string[], event: number, reason: string): Promise<void>;
 }
@@ -64,13 +66,33 @@ export function shadowDispatchFallback(
       url.password = "";
       return url.href;
     },
-    async request(read, config, route, filters, asOf) {
-      requireShadow();
+    async request(read, config, route, filters, asOf, scope) {
+      const requireUnrestrictedRead = () => {
+        requireShadow();
+        const projects = Object.keys(config.projects);
+        const dispatchKinds = ["approvals", "questions"] as const;
+        if (
+          scope?.projects !== undefined ||
+          scope?.excludeProjects?.length ||
+          dispatchKinds.some(
+            (kind) =>
+              effectiveMode(config, [], kind) === "off" ||
+              projects.some((project) => effectiveMode(config, [], kind, project) === "off")
+          )
+        ) {
+          throw new Error(
+            `Dispatch ${origin} requires scoped reads when an Inbox kind or project is off`
+          );
+        }
+        checkWakeDeadline();
+      };
+      requireUnrestrictedRead();
       await append({ origin, route, filters, state: "requested" });
-      requireShadow();
+      requireUnrestrictedRead();
       return read(config, route, asOf);
     },
     unknown(route, filters, event_id, reason) {
+      checkWakeDeadline();
       return append({ origin, route, filters, state: "unknown", event_id, reason });
     },
   };
@@ -157,7 +179,7 @@ export async function shadowEventDetail(
     throw new Error(`Cannot verify Dispatch event ${event.id}: ${reason}`);
   };
   const historical = object(
-    object(await fallback.request(read, scope.config, route, filters, cut))?.ask
+    object(await fallback.request(read, scope.config, route, filters, cut, scope))?.ask
   );
   if (
     !historical ||

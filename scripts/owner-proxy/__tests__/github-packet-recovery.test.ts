@@ -6,11 +6,16 @@ import { prepareReviewPackets } from "../../../skills/owner-proxy/scripts/kinds/
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import { prepareDeploymentPackets } from "../../../skills/owner-proxy/scripts/kinds/deployments/packets.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
+import { withGitHubPacketReads } from "../../../skills/owner-proxy/scripts/kinds/github/packet-reads.ts";
 import type { Source } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import {
+  remainingWakeMs,
+  withWakeDeadline,
+} from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { base, date, item, originalRun, repo } from "./github-deployment-packet-fixture.ts";
 import { routes } from "./github-deployment-packet-routes.ts";
@@ -166,7 +171,7 @@ for (const [kind, named, fault] of [
       }
       if (fault !== "final binding 503" && path === secondPage && interrupted) {
         recordGitHubFault(path, "cutoff");
-        elapsed += 240_001;
+        elapsed += 200_001;
         throw new Error("GitHub owner read timed out at the fixture deadline");
       }
       return kind === "review" ? reviewResponse(path) : packetResponse(table, path);
@@ -330,7 +335,7 @@ test("linked decisions share the packet deadline and resume at the unread ask", 
         expect(remaining).toBeGreaterThan(0);
         const id = path.split("/").at(-1);
         requests.push(path);
-        if (id === second && cut) elapsed = 240_001;
+        if (id === second && cut) elapsed = 200_001;
         return { ask: { id, issue_key: "EXAMPLE-2", question: `Question ${id}` } };
       },
     });
@@ -355,5 +360,39 @@ test("linked decisions share the packet deadline and resume at the unread ask", 
     await Promise.all(
       [...packets, directory].map((path) => rm(path, { recursive: true, force: true }))
     );
+  }
+});
+
+test("packet preparation inside a wake uses its remaining budget and leaves time for the notice", async () => {
+  const { config, directory } = await packetConfig();
+  const session = process.env.OMP_SESSION_ID;
+  process.env.OMP_SESSION_ID = "00000000-0000-0000-0000-000000000001";
+  const timeouts: (number | undefined)[] = [];
+  const read = recordGitHubRead(async (_config, _owner, path, _accept, remaining) => {
+    expect(path).toBe(reviewPath);
+    expect(remaining).toBe(20);
+    timeouts.push(remaining);
+    return new Promise<Response>(() => {});
+  });
+  try {
+    await withWakeDeadline({ deadlineMs: 35_020, monotonicNow: () => 0 }, async () => {
+      await expect(
+        withGitHubPacketReads(review, config, read, async ({ live }) => {
+          await live(config, repo, reviewPath);
+          return "unexpected packet";
+        })
+      ).rejects.toThrow(`GitHub packet read deadline at ${reviewPath}`);
+      expect(remainingWakeMs()).toBe(35_020);
+    });
+    expect(timeouts).toEqual([20]);
+    expect(
+      (await openLedger(config.ledger).readDays()).some(
+        (row) => row.failure_type === "source_unreadable" && row.failure_item === review.item
+      )
+    ).toBe(true);
+  } finally {
+    if (session === undefined) delete process.env.OMP_SESSION_ID;
+    else process.env.OMP_SESSION_ID = session;
+    await rm(directory, { recursive: true, force: true });
   }
 });

@@ -70,6 +70,10 @@ export class DeploymentReads {
     return `/repos/${this.repository}${endpoint}`;
   }
 
+  pagePath(endpoint: string, page: number): string {
+    return this.path(page === 1 ? endpoint : `${endpoint}&page=${page}`);
+  }
+
   async get(endpoint: string): Promise<Response> {
     const result = await this.read(this.config, this.repository, this.path(endpoint));
     if (!result.ok)
@@ -82,13 +86,8 @@ export class DeploymentReads {
   }
 
   async page(endpoint: string, page: number) {
-    const route = page === 1 ? endpoint : `${endpoint}&page=${page}`;
-    const { body, next } = await githubPage(
-      this.read,
-      this.config,
-      this.repository,
-      this.path(route)
-    );
+    const path = this.pagePath(endpoint, page);
+    const { body, next } = await githubPage(this.read, this.config, this.repository, path);
     if (next !== undefined && Number(next) !== page + 1) {
       throw new Error("GitHub returned a nonconsecutive pagination link");
     }
@@ -228,12 +227,16 @@ type PendingEnvironments = {
   failures: { id?: number; reason: string }[];
 };
 
+export function pendingDeploymentEndpoint(run: number): string {
+  return `/actions/runs/${run}/pending_deployments`;
+}
+
 export async function pendingEnvironments(
   api: DeploymentReads,
   run: number
 ): Promise<PendingEnvironments> {
   const entries = listEntries(
-    await api.json(`/actions/runs/${run}/pending_deployments`),
+    await api.json(pendingDeploymentEndpoint(run)),
     "pending deployments"
   );
   const gates: PendingGate[] = [];

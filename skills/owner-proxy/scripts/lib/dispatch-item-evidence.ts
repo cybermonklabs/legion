@@ -1,3 +1,4 @@
+import { withoutAskBlocks } from "./decision-read-evidence.ts";
 import { dispatchItemRoot } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
@@ -17,7 +18,7 @@ async function readDocument(
     throw new Error(`Cannot read ${document.name} at version ${document.version}`);
   }
   const link = `dispatch://${owner}/artifact/${document.artifact_id}@v${document.version}`;
-  return { link, text: text.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1\s*$/gm, "") };
+  return { link, text: withoutAskBlocks(text) };
 }
 
 export async function readDispatchEvidence(
@@ -25,8 +26,7 @@ export async function readDispatchEvidence(
   owner: string,
   read: Read,
   evidence: JudgeFacts["evidence"],
-  ask: Record<string, unknown>,
-  comments?: unknown[]
+  ask: Record<string, unknown>
 ): Promise<void> {
   const root = dispatchItemRoot(work);
   const parent = await read(root.path, work.evidence_at);
@@ -57,10 +57,11 @@ export async function readDispatchEvidence(
       throw new Error("The project document has no readable version");
     documents.push({ artifact_id: work.artifact, name: stringField(parent, "name"), version });
   }
+  const documentCut = work.kind === "approvals" ? work.arrived : work.evidence_at;
   for (const document of documents) {
-    evidence.push(await readDocument(document, work.issue ?? work.project, work.evidence_at, read));
+    evidence.push(await readDocument(document, work.issue ?? work.project, documentCut, read));
   }
-  const result = comments ?? (await read(`${root.path}/comments`, work.evidence_at));
+  const result = await read(`${root.path}/comments`, work.evidence_at);
   if (!Array.isArray(result)) throw new Error("Dispatch did not return comments");
   for (const comment of result) {
     if (field(comment, "ask_id") === work.id) continue;

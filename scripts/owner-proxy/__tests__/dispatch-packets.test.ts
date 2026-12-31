@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -70,9 +70,15 @@ test("prepares a project-document question from the scoped row and its document 
   const item = `dispatch://EXAMPLE/artifact/${artifact}/ask/${ask}`;
   const at = "2026-04-01T01:00:00Z";
   const cutoff = "2026-04-01T00:59:59.999Z";
-  const historical = `?as_of=${encodeURIComponent(cutoff)}`;
+  const owner = "ada@example.com";
+  const documentPath = `/api/v1/artifacts/${artifact}`;
+  const commentsPath = `${documentPath}/comments`;
   const paths: string[] = [];
-  const config = { owner: { email: "ada@example.com" } } as ProxyConfig;
+  const verifiedCuts: string[] = [];
+  let missingReceipt = false;
+  let editDuringRead = false;
+  let moved = false;
+  const config = { owner: { email: owner } } as ProxyConfig;
   const work = {
     kind: "questions",
     item,
@@ -84,9 +90,14 @@ test("prepares a project-document question from the scoped row and its document 
     entry_id: "found",
     reason: "new",
   } as const;
-  const read = async (_config: ProxyConfig, path: string) => {
+  const read = async (_config: ProxyConfig, path: string, asOf?: string) => {
     paths.push(path);
-    switch (path) {
+    const { pathname, searchParams } = new URL(path, "http://fixture");
+    if (searchParams.has("as_of") && asOf === cutoff) {
+      verifiedCuts.push(pathname);
+      if (missingReceipt) return undefined;
+    }
+    switch (pathname) {
       case `/api/v1/asks/${ask}`:
         return {
           ask: {
@@ -95,39 +106,43 @@ test("prepares a project-document question from the scoped row and its document 
             issue_key: null,
             kind: "question",
             created_at: at,
+            ...(moved && { edited_at: "2026-04-01T01:10:00Z" }),
             question: "Publish the project notes?\nRecommendation: withhold",
             author: { id: "writer" },
           },
         };
-      case `/api/v1/artifacts/${artifact}`:
+      case documentPath:
         return {
           id: artifact,
           project: "EXAMPLE",
           issue_key: null,
           name: "notes.md",
-          versions: [{ number: 3 }],
+          versions: [{ number: searchParams.has("as_of") ? 2 : 3 }],
         };
-      case `/api/v1/artifacts/${artifact}${historical}`:
-        return {
-          id: artifact,
-          project: "EXAMPLE",
-          issue_key: null,
-          name: "notes.md",
-          versions: [{ number: 2 }],
-        };
-      case `/api/v1/artifacts/${artifact}/versions/2${historical}`:
+      case `${documentPath}/versions/2`:
+        expect(searchParams.get("as_of")).toBe(cutoff);
         return { number: 2, markdown: "A fixture markdown fact." };
-      case `/api/v1/artifacts/${artifact}/comments`:
+      case commentsPath:
+        if (searchParams.has("as_of")) {
+          expect(searchParams.get("as_of")).toBe(cutoff);
+          if (editDuringRead) moved = true;
+          return [{ id: "early", author: { id: owner }, body: "An earlier owner fact." }];
+        }
         return [
           {
-            id: "after-request",
-            author: { id: "ada@example.com" },
+            id: "late",
+            author: { id: owner },
             at: "2026-04-01T01:01:00Z",
-            body: "Owner comment after the request",
+            body: "A later owner comment.",
+          },
+          {
+            id: "late-asker",
+            ask_id: ask,
+            created_at: "2026-04-01T01:10:00Z",
+            author: { id: "writer" },
+            body: "A later asker argument.",
           },
         ];
-      case `/api/v1/artifacts/${artifact}/comments${historical}`:
-        return [];
       default:
         throw new Error(`unexpected ${path}`);
     }
@@ -135,14 +150,30 @@ test("prepares a project-document question from the scoped row and its document 
   const dir = await prepareDispatchPackets(work, config, read);
   const facts = await readFile(join(dir, "facts.json"), "utf8");
   const argument = await readFile(join(dir, "argument.json"), "utf8");
-  expect(paths).toContain(`/api/v1/artifacts/${artifact}/comments`);
-  expect(facts).toContain("A fixture markdown fact.");
+  expect(paths).toContain(commentsPath);
+  expect(paths).toContain(`${documentPath}?as_of=${encodeURIComponent(cutoff)}`);
+  expect(paths).toContain(`${commentsPath}?as_of=${encodeURIComponent(cutoff)}`);
+  expect(verifiedCuts).toEqual([documentPath, `${documentPath}/versions/2`, commentsPath]);
   expect(JSON.parse(facts).item.evidence_at).toBe(cutoff);
-  expect(paths).toContain(`/api/v1/artifacts/${artifact}/comments${historical}`);
-  expect(facts).not.toContain("Owner comment after the request");
+  expect(facts).toContain("A fixture markdown fact.");
+  expect(facts).toContain("An earlier owner fact.");
+  expect(facts).not.toContain("A later owner comment.");
+  expect(facts).not.toContain("A later asker argument.");
   expect(facts).not.toContain("Recommendation: withhold");
   expect(argument).toContain("Recommendation: withhold");
+  expect(argument).toContain("A later asker argument.");
+  missingReceipt = true;
+  const unreadable = await prepareDispatchPackets(work, config, read);
+  const denied = JSON.parse(await readFile(join(unreadable, "facts.json"), "utf8"));
+  expect(denied.facts.cannotRead).toContain("did not confirm the evidence cutoff");
+  expect(denied.facts.evidence).toEqual([]);
   await expect(
     prepareDispatchPackets({ ...work, revision: "2026-04-01T01:01:00Z" }, config, read)
   ).rejects.toThrow("revision moved");
+  missingReceipt = false;
+  editDuringRead = true;
+  const result = await prepareDispatchPackets(work, config, read).catch((error: unknown) => error);
+  if (typeof result === "string") await rm(result, { recursive: true, force: true });
+  expect(moved).toBe(true);
+  expect(result).toMatchObject({ message: expect.stringContaining("revision moved") });
 });

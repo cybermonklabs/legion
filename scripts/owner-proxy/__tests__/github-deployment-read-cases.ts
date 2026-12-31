@@ -6,7 +6,10 @@ import {
   type GitHubRead,
   githubRequest,
 } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
-import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import type {
+  GitHubReadObservation,
+  SourceScope,
+} from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import {
@@ -110,7 +113,7 @@ function sourceFixture(table: Routes, options: { slow?: boolean; repositories?: 
     read,
     async () => new Map(repositories.map((repository) => [repository, "EXAMPLE"])),
     () => new Date(nextTime),
-    () => time
+    () => 4 * 60_000 - time
   );
   return { source, calls };
 }
@@ -222,13 +225,21 @@ async function checkDiscoveryFault(endpoint: string, fault: Fault) {
   table[endpoint] = responseFault(fault, { invalid: true });
   for (const method of ["readWaiting", "readFull"] as const) {
     const { source } = sourceFixture(table);
-    const result = await source[method](scope);
+    const observed: GitHubReadObservation[] = [];
+    const result = await source[method]({
+      ...scope,
+      observeGitHubRead: (entry) => observed.push(entry),
+    });
     if (!result.ok) throw new Error(result.error);
     expect(result.items.map((work) => work.item)).toEqual([nextItem, item.item]);
     expect(result.items[0]?.revision).not.toHaveProperty("job_id");
     expect(result.items[1]?.revision).toMatchObject({ job_id: 850 });
     expect(result.partial?.failures?.join("\n")).toContain(nextItem);
     expect(result.partial?.unread).toEqual(result.partial?.failures);
+    expect(observed.filter(({ path }) => path === endpoint)).toEqual([
+      { path: endpoint, error: result.partial?.failures?.[0] },
+    ]);
+    expect(observed).toContainEqual({ path: waiting });
   }
 }
 
