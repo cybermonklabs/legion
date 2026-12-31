@@ -100,7 +100,7 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 			}
 			machine, _ := sup.Machine(relaunched)
 			s := &supervision{log: quietLogger(), supervisor: sup, runtime: rt}
-			if _, err := s.recoverUnfinishedTaskProcess(ctx, machine); err != nil {
+			if _, err := s.recoverUnfinishedTaskProcess(ctx, machine, false); err != nil {
 				t.Fatalf("recover the unfinished task launch of %s before the boot's fact: %v", relaunched, err)
 			}
 			runner := &outbox{supervisor: sup}
