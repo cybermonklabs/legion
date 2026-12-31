@@ -76,7 +76,7 @@ type Claim struct {
 	Role                         claim.Role
 	Generation                   uint64
 	NativeTaskStartBinding       string `json:"-"`
-	TreeEpoch                    uint64
+	OperatorTree                 bool
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
 	SessionFile                  string
@@ -3680,7 +3680,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
 	if m.claim.Locator != nil && mayHaveLostBackground {
-		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
+		m.invalidateWork(fmt.Sprintf("loss:%d:%s", m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}

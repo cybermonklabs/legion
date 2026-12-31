@@ -211,7 +211,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	rig := newIssueRig(t)
 	rig.sup.store, rig.sup.deps.Store = st, st
 	rig.sup.deps.Specs = reuseModelSpecs{specs{models: []string{attempt.Definition.Model}}}
-	lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, snapshot.Issue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, rig.project, snapshot.Issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 		t.Fatal(err)
 	}
 	workerClaim := supervise.Claim{Token: worker, Project: rig.project, Issue: snapshot.Issue, Tree: snapshot.Issue,
-		TreeEpoch: lifecycle.Epoch, Role: role, State: supervise.StateQueued}
+		Role: role, State: supervise.StateQueued}
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, workerClaim)
 	if err != nil {
 		t.Fatal(err)

@@ -55,8 +55,8 @@ func TestRootArchitectCustodyDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) 
 	root := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
 	bound, err := st.AdmitClaim(ctx, root)
-	if err != nil || bound.TreeEpoch != 1 {
-		t.Fatalf("bind the original architect while an unrelated legacy transaction holds the barrier: epoch %d, %v", bound.TreeEpoch, err)
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("bind the original architect while an unrelated legacy transaction holds the barrier: %+v, %v; want it in the workflow's tree", bound, err)
 	}
 	if err := st.CheckLaunch(ctx, bound); err != nil {
 		t.Fatalf("check the original architect's launch while the unrelated transaction holds the barrier: %v", err)
@@ -135,18 +135,76 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.CheckLaunch(ctx, root); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the delayed root claim once the cleanup is confirmed = %v, want the closed lifecycle's refusal", err)
+	}
 	opened, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil || opened.Epoch != 2 {
 		t.Fatalf("fresh workflow admission = %+v, err %v, want epoch 2", opened, err)
 	}
-	stale := root
-	stale.TreeEpoch = 1
-	if err := store.CheckLaunch(ctx, stale); !errors.Is(err, treelifecycle.ErrEpochStale) {
-		t.Fatalf("launch of the earlier epoch = %v, want ErrEpochStale", err)
-	}
 	bound, err := store.AdmitClaim(ctx, root)
-	if err != nil || bound.TreeEpoch != 2 {
-		t.Fatalf("root claim after confirmed cleanup = %+v, err %v", bound, err)
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("root claim after confirmed cleanup = %+v, err %v; want it in the workflow's tree opened again", bound, err)
+	}
+	if err := store.CheckLaunch(ctx, bound); err != nil {
+		t.Fatalf("launch of the root claim the fresh admission bound = %v, want none", err)
+	}
+}
+
+// A claim keeps whether it joined its tree while the operator held it, and no epoch of that tree:
+// once the tree is cleaned up and opened again under the other authority, the claim does not launch
+// in it.
+func TestAClaimDoesNotLaunchInItsTreeOpenedAgainUnderTheOtherAuthority(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	cleanUp := func(when string) {
+		t.Helper()
+		var lifecycle treelifecycle.Lifecycle
+		var reserved bool
+		var err error
+		if when == "the workflow's tree" {
+			lifecycle, reserved, err = store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+		} else {
+			lifecycle, reserved, err = store.ReserveOperatorTreeCleanup(ctx, "legion", rootIssue)
+		}
+		if err != nil || !reserved {
+			t.Fatalf("reserve the cleanup of %s = %+v, reserved %t, err %v", when, lifecycle, reserved, err)
+		}
+		if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
+			t.Fatalf("clean up %s: %v", when, err)
+		}
+	}
+	workflow, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil || workflow.OperatorTree {
+		t.Fatalf("the workflow's architect = %+v, err %v; want it in the workflow's tree", workflow, err)
+	}
+	if err := store.CheckLaunch(ctx, workflow); err != nil {
+		t.Fatalf("launch of the workflow's architect in the workflow's tree = %v, want none", err)
+	}
+	cleanUp("the workflow's tree")
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("the operator opens the tree again: %v", err)
+	}
+	if err := store.CheckLaunch(ctx, workflow); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the workflow's architect in the operator's tree = %v, want the closed lifecycle's refusal", err)
+	}
+	operator, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-reviewer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+	if err != nil || !operator.OperatorTree {
+		t.Fatalf("the operator's reviewer = %+v, err %v; want it in the operator's tree", operator, err)
+	}
+	if err := store.CheckLaunch(ctx, operator); err != nil {
+		t.Fatalf("launch of the operator's reviewer in the operator's tree = %v, want none", err)
+	}
+	cleanUp("the operator's tree")
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("the workflow opens the tree again: %v", err)
+	}
+	if err := store.CheckLaunch(ctx, operator); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the operator's reviewer in the workflow's tree = %v, want the closed lifecycle's refusal", err)
 	}
 }
 
@@ -198,8 +256,8 @@ func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) 
 		}
 	}
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
-	if bound, err := store.AdmitClaim(ctx, c); err != nil || bound.TreeEpoch != 1 {
-		t.Fatalf("claim after the unrunnable closes = %+v, err %v; want the open epoch 1", bound, err)
+	if bound, err := store.AdmitClaim(ctx, c); err != nil || bound.OperatorTree {
+		t.Fatalf("claim after the unrunnable closes = %+v, err %v; want it in the workflow's open tree", bound, err)
 	}
 }
 
@@ -227,8 +285,8 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 		t.Fatalf("reserve with a retro of the tree open = %+v, reserved %t, err %v; want nothing reserved and no error", lifecycle, reserved, err)
 	}
 	bound, err := store.AdmitClaim(ctx, agent)
-	if err != nil || bound.TreeEpoch != 1 {
-		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it bound to the open epoch 1", bound, err)
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it in the workflow's open tree", bound, err)
 	}
 
 	exec("end the retro", `update run_retros set ended_at = now(), outcome = 'passed', ended_by = 'report' where issue = $1`, childIssue)
@@ -335,7 +393,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	openLingeringTree(t, store)
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
 	first, err := store.AdmitClaim(ctx, c)
-	if err != nil || first.TreeEpoch != 1 {
+	if err != nil {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
 	first.State, first.Generation = supervise.StateLaunching, 1
@@ -368,8 +426,8 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 		t.Fatalf("cleanup of epoch %d's reservation once epoch 2 opened = %v after %d releases; want the confirmed cleanup's answer and no second release", lifecycle.Epoch, err, releaser.calls)
 	}
 	second, err := store.AdmitClaim(ctx, c)
-	if err != nil || second.TreeEpoch != 2 {
-		t.Fatalf("reactivated claim = %+v, err %v", second, err)
+	if err != nil || second.OperatorTree {
+		t.Fatalf("reactivated claim = %+v, err %v; want it in the workflow's tree opened again", second, err)
 	}
 }
 
@@ -405,8 +463,8 @@ func TestAdmissionMovesOnlyARetryToItsIssuesCurrentTree(t *testing.T) {
 	retry := revived
 	retry.Generation = 1
 	moved, err := store.AdmitClaim(ctx, retry)
-	if err != nil || moved.Tree != childIssue || moved.TreeEpoch != 1 || stored(c.Token) != childIssue {
-		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s at epoch 1", moved, err, childIssue)
+	if err != nil || moved.Tree != childIssue || stored(c.Token) != childIssue {
+		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s", moved, err, childIssue)
 	}
 	failed := supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue, Issue: childIssue,
 		Role: claim.RoleTester, State: supervise.StateFailed}

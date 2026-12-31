@@ -581,7 +581,7 @@ func TestAPassThatStartsTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) 
 		t.Fatal(err)
 	}
 	architect := supervise.Claim{Token: awaitingArchitect(t, "LEGION-300"), Project: project, Tree: "LEGION-300", Issue: "LEGION-300",
-		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateReady}
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady}
 	task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: fixedNow, Kept: encoded}
 	if _, err := claims.PutClaimAndDelivery(ctx, architect, task); err != nil {
 		t.Fatalf("queue the start's task: %v", err)

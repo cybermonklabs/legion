@@ -90,7 +90,7 @@ func inPlainTransaction(ctx context.Context, rig *barrierRig, write func(context
 }
 
 var barrierClaim = supervise.Claim{Token: claim.Token("barrier-claim"), Project: testpg.Project, Tree: "TEST-1", Issue: "TEST-1",
-	Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1}
+	Role: claim.RoleImplementer, Generation: 1}
 
 func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *intake.Consumers) {
 	t.Helper()

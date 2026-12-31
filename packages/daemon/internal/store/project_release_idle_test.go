@@ -18,7 +18,7 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
 	closeRows := func(pods.IdleView) IdleReleaseMark {

@@ -348,7 +348,7 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 	}
 	opened := time.Now().UTC()
 	if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued,
+		Generation: 1, State: supervise.StateQueued,
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
 		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
+			Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
 			t.Fatal(err)
 		}
 		probe := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "prober", Claim: reviewer, Task: "Probe it.", Generation: issue.Generation}, queued)

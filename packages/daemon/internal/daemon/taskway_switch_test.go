@@ -156,12 +156,12 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	st := taskCustodyTestStore(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim = st.HasTaskClaim
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

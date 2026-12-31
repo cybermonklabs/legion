@@ -92,7 +92,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			c.TreeEpoch = 0
+			c.OperatorTree = false
 			var err error
 			c.Over, err = s.putClaim(ctx, tx, c)
 			return err
@@ -109,18 +109,18 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 					if err != nil {
 						return err
 					}
-					if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+					if !c.OperatorTree || !previous.HeldByOperator() {
 						c.Tree = tree
 					}
 				case err != nil && !errors.Is(err, pgx.ErrNoRows):
 					return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
 				}
 			}
-			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+			lifecycle, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
 			}
-			c.TreeEpoch = epoch
+			c.OperatorTree = lifecycle.Authority == treelifecycle.AuthorityOperator
 			c.Over, err = s.putClaim(ctx, tx, c)
 			return err
 		}
@@ -141,7 +141,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		return nil
 	}
 	check := func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
+		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)

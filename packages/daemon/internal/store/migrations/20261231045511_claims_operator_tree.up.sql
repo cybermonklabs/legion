@@ -1,0 +1,43 @@
+-- 20261231045511_claims_operator_tree.up.sql — a claim keeps whether it joined its tree under the
+-- operator, and no epoch of that tree.
+--
+-- claims.tree_epoch (0033_tree_lifecycle) held the epoch of the tree lifecycle a claim joined. Two
+-- reads decided by it: a launch check refused a claim whose tree had been cleaned up and opened again
+-- since it joined (treelifecycle.CheckWork), and a retry kept a moved issue's claim in its previous
+-- tree only while the operator held the lifetime the claim had joined (store.Store.AdmitClaim). An
+-- issue's run is Dispatch's attempt now, which Dispatch confirms before each task launch, and the
+-- stop of a claim's start (claims.stopped_start_row) refuses an obsolete start, so this release keeps
+-- no epoch of a tree. It keeps only whether a claim joined its tree while the operator held it
+-- (claims.operator_tree): a retry keeps such a claim in the operator's tree while the operator holds
+-- it, and a launch check refuses a claim whose tree is open under the other authority than the one it
+-- joined under. A claim of an earlier lifetime of a tree opened again under the same authority is no
+-- longer refused by an epoch.
+--
+-- Each claim of the current lifetime of an operator's tree is marked. A claim of an earlier lifetime
+-- of that tree, or of a tree with no lifecycle, stays unmarked, so a retry moves it to its issue's
+-- tree and a launch check refuses it in the operator's tree, as the release before did. Claims of a
+-- workflow tree keep their behaviour. The column is added with its default, so no claim row is
+-- rewritten for it.
+--
+-- The way back, run with every daemon stopped and before the release before starts, adds tree_epoch
+-- again: the current epoch of the claim's tree where the claim joined it under the tree's current
+-- authority, and the epoch before that one where it joined under the other authority, which the
+-- release before refuses as stale; 0, as 0033_tree_lifecycle left them, where the tree has no
+-- lifecycle. It drops operator_tree and deletes this migration's version row, so a roll forward runs
+-- this file again. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims add column if not exists tree_epoch bigint not null default 0 check (tree_epoch >= 0);
+-- do $$ begin
+--   if exists (select 1 from pg_attribute where attrelid = 'claims'::regclass and attname = 'operator_tree' and not attisdropped) then
+--     update claims c set tree_epoch = case when (l.authority = 'operator') = c.operator_tree then l.epoch else l.epoch - 1 end
+--       from tree_lifecycles l where l.project = c.project and l.tree = c.tree;
+--   end if;
+-- end $$;
+-- alter table claims drop column if exists operator_tree;
+-- delete from schema_version where version = 20261231045511;
+-- commit;
+alter table claims add column operator_tree boolean not null default false;
+update claims c set operator_tree = true from tree_lifecycles l
+  where l.project = c.project and l.tree = c.tree and l.authority = 'operator' and l.epoch = c.tree_epoch;
+alter table claims drop column tree_epoch;
