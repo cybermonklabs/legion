@@ -3445,6 +3445,42 @@ test.each([
   }
 );
 
+test("in the List sorted by priority, a pick that Dispatch refuses with the list closed takes the focus back with its row, and another person's change after it does not", async () => {
+  sizeVirtualRows();
+  jest.useFakeTimers();
+  try {
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    restores.push(() => patchIssue.mockRestore());
+    const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
+    const user = userOnFakeClock();
+    act(() => priority().focus());
+    await user.keyboard("{Enter}3");
+    await tick(100);
+    scrollListBoxTo(box, end);
+    await tick(100);
+    const picked = priority();
+    expect(document.activeElement === picked, `Focus was ${focusedName()}`).toBe(true);
+    scrolledTo.length = 0;
+    await act(async () => {
+      save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+    });
+    await tick(1_000);
+    expect(picked).not.toBeInTheDocument();
+    expect(scrolledTo.at(-1), "Where the List scrolled to").toBe(0);
+    scrollListBoxTo(box, 0);
+    await tick(100);
+    expect(document.activeElement === priority(), `Focus was ${focusedName()}`).toBe(true);
+    scrolledTo.length = 0;
+    rows[0] = issue("CORE-1", { priority: 3 });
+    await act(() => client.invalidateQueries());
+    await tick(1_000);
+    expect(scrolledTo, "Where the List scrolled to").toEqual([]);
+  } finally {
+    realClock();
+  }
+});
+
 test.each([
   ["turns the wheel", "wheel"],
   ["presses Page Down", "key"],

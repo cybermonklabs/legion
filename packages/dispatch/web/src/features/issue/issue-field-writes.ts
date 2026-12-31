@@ -655,6 +655,8 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
   undone: (client, write) => {
     const watch = watchOf(client);
     if (!watch.live.delete(write.id)) return;
-    putBack(client, watch, write.detail);
+    pressThroughReads(client, pickPresses.get(write.detail) ?? null, () =>
+      putBack(client, watch, write.detail)
+    );
   },
 });
