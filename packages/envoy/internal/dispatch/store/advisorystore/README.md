@@ -56,7 +56,7 @@ Most writers take their row locks and row writes, the owner row's among them, on
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
 `going-plan-writes` comes before the deploy, dependency, rank and owner locks.
-A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
+A reversal takes it through `GoingRouteMutation.PrepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
 A reversal that waits for that lock holds no deploy key, so the call in flight can take the deploy keys of its own close and end.
