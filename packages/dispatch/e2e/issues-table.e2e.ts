@@ -2222,32 +2222,31 @@ const QUEUED_AUTHOR =
   "Dispatch list migration agent for headings, tables and the controls a reader presses on the project List";
 const PLAIN_AUTHOR =
   "Dispatch table migration agent for the project List, its group headings and their counts";
-const NAME_LEAST = 64;
 const LEAST_CONTRAST = 3;
 
-function headingSizes(control: Element) {
-  const drawn = (node: Element | undefined) => {
-    if (node === undefined) throw new Error(`a part is missing in "${control.textContent}"`);
-    const words = document.createRange();
-    words.selectNodeContents(node);
-    const box = node.getBoundingClientRect();
-    return {
-      cut: node.scrollWidth > node.clientWidth,
-      right: box.right,
-      text: (node.textContent ?? "").trim(),
-      width: box.width,
-      words: words.getBoundingClientRect().width,
-    };
-  };
-  const parts = [...control.querySelectorAll("span")];
-  const continued = parts.find((part) => part.textContent === "(continued)");
-  return {
-    continued: continued === undefined ? null : drawn(continued),
-    count: drawn(parts.find((part) => /\bissues?\b/.test(part.textContent ?? ""))),
-    height: control.getBoundingClientRect().height,
-    name: drawn(parts.find((part) => part.hasAttribute("title"))),
-    right: control.getBoundingClientRect().right,
-  };
+function headingWords(control: Element) {
+  const box = control.getBoundingClientRect();
+  const row = control.closest("tr")?.getBoundingClientRect();
+  if (row === undefined) throw new Error("the heading stands in no row");
+  const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const outside: string[] = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    range.selectNodeContents(node);
+    const words = range.getBoundingClientRect();
+    if (
+      words.left < box.left - 0.5 ||
+      words.right > Math.min(box.right, innerWidth) + 0.5 ||
+      words.top < Math.max(box.top, row.top) - 0.5 ||
+      words.bottom > Math.min(box.bottom, row.bottom) + 0.5
+    ) {
+      outside.push(node.textContent ?? "");
+    }
+  }
+  const cut = [...control.querySelectorAll("span")]
+    .filter((part) => part.scrollWidth > part.clientWidth)
+    .map((part) => part.textContent ?? "");
+  return { cut, height: Math.round(box.height), outside, text: control.textContent ?? "" };
 }
 
 function triangleContrast(control: Element): number {
@@ -2275,7 +2274,7 @@ function triangleContrast(control: Element): number {
 }
 
 // SLOW(>=2s): thirty-one issues seeded, read at three widths, two groupings and both schemes.
-test("a group heading on one line cuts its name first, to 64 px, and only then its count, and its fold triangle stands out", async ({
+test("a group heading shows every word of its name and its count, on more lines where one is too short, and its fold triangle stands out", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2303,34 +2302,22 @@ test("a group heading on one line cuts its name first, to 64 px, and only then i
     await page.goto("/projects/CORE/issues?group=author&nofilter=1&size=25&page=2");
     for (const width of [1440, 390, 360]) {
       await page.setViewportSize({ height: 844, width });
-      const long = await headingOf(QUEUED_AUTHOR).evaluate(headingSizes);
-      const plain = await headingOf(PLAIN_AUTHOR).evaluate(headingSizes);
-      const read = `${width} px: ${JSON.stringify({ long, plain })}`;
-      expect(long.continued?.cut, `"(continued)" is whole at ${read}`).toBe(false);
-      expect(plain.count.cut, `a plain count is whole at ${read}`).toBe(false);
-      for (const { count, height, name, right } of [long, plain]) {
-        expect(height, `the toggle is one line high at ${read}`).toBe(28);
-        expect(name.width, `the name keeps its room at ${read}`).toBeGreaterThanOrEqual(NAME_LEAST);
-        expect(count.right, `the count ends inside its toggle at ${read}`).toBeLessThanOrEqual(
-          right + 0.5
-        );
-        if (count.cut) {
-          expect(name.width, `the name gave way before the count at ${read}`).toBeLessThanOrEqual(
-            NAME_LEAST + 0.5
-          );
-        }
+      for (const [name, count] of [
+        [QUEUED_AUTHOR, "3 of 28 issues · next in queue #1"],
+        [PLAIN_AUTHOR, "3 issues"],
+      ] as const) {
+        const read = await headingOf(name).evaluate(headingWords);
+        const at = `at ${width} px: ${JSON.stringify(read)}`;
+        expect(read.text, `the name and the count ${at}`).toContain(name);
+        expect(read.text, `the name and the count ${at}`).toContain(count);
+        expect(read.cut, `words cut short ${at}`).toEqual([]);
+        expect(read.outside, `words outside the heading or its row ${at}`).toEqual([]);
+        if (width === 1440) expect(read.height, `one line ${at}`).toBe(28);
+        else expect(read.height, `more than one line ${at}`).toBeGreaterThan(28);
       }
-      if (width === 360) expect(long.count.cut, `the long count is cut at ${read}`).toBe(true);
     }
 
     await page.goto("/projects/CORE/issues?group=status&nofilter=1");
-    const todo = await headingOf("Todo").evaluate(headingSizes);
-    expect(todo.name.text).toBe("Todo");
-    expect(
-      Math.abs(todo.name.width - todo.name.words),
-      `"Todo" is no wider than its words: ${JSON.stringify(todo.name)}`
-    ).toBeLessThanOrEqual(0.5);
-
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       await page.reload();

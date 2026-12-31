@@ -163,7 +163,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 		t.Fatalf("reply to the ask with turn agent: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 	snoozed := testserver.OpenAskAs(t, handler, alicesIssue, asker, "Which day?")
-	send("snooze an ask for an hour", http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze",
+	send("snooze an ask for an hour", http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed,
 		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}, "alice", http.StatusOK)
 	closed := testserver.OpenAskAs(t, handler, closingIssue, closedAsker, "Is it out?")
 	apitest.CloseIssue(t, handler, closingIssue)
@@ -289,7 +289,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 
 			inbox := inboxOf("/api/v1/inbox")
-			waitingCount := read("/api/v1/me/asks/waiting-count")
+			waitingCount := read("/api/v2/me/asks/waiting-count")
 			var bySession apiMoveInbox.SessionAskCountsReadForTest
 			if err := json.Unmarshal(read("/api/v1/me/asks/by-session"), &bySession); err != nil {
 				t.Fatalf("decode the per-session read as %s: %v", login, err)
@@ -303,7 +303,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 			now := time.Now()
 
-			holdCount("/api/v1/me/asks/waiting-count", waitingCount, inbox, "", now)
+			holdCount("/api/v2/me/asks/waiting-count", waitingCount, inbox, "", now)
 			got, err := json.Marshal(bySession.Sessions)
 			if err != nil {
 				t.Fatalf("encode the per-session read: %v", err)
@@ -469,7 +469,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		ids = append(ids, row.ID)
 	}
 	checkIDs("Inbox", ids)
-	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != waiting {
+	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v2/me/asks/waiting-count")).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
 	var counted []apiMoveInbox.SessionAskCountForTest
@@ -644,7 +644,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 		empty []byte
 	}{
 		{"/api/v1/inbox", []byte("[]")},
-		{"/api/v1/me/asks/waiting-count", []byte(`{"count":0}`)},
+		{"/api/v2/me/asks/waiting-count", []byte(`{"count":0}`)},
 		{"/api/v2/asks", nil},
 		{"/api/v1/asks/open?author_session=session-snapshot-ask", nil},
 	} {

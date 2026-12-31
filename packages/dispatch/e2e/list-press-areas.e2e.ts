@@ -23,6 +23,13 @@ import { asUser } from "./users";
 const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
 const MORE = "button[data-layout-more], [data-layout-more] > button";
 const TOGGLE = "[data-list-group-toggle]";
+const PINNED_CELL = "[data-issue-row] > td.sticky";
+const WIDTHS = [390, 1280];
+
+function rolesWhoseLastPairIs(length: number): string[] {
+  const long = "a-role-whose-name-takes-half-a-line-of-the-row-of-its-agent".slice(0, 56);
+  return TWELVE.map((role) => `${role < 8 ? long : "r".repeat(length)}-${role}`);
+}
 
 async function seed() {
   await createProject({ key: "CORE", name: "Core" });
@@ -59,7 +66,7 @@ async function seed() {
   }
   const child = await createIssue({ parent: full.key, project: "CORE", title: "A child" });
   await patchIssue(child.key, { external_links: pulls(40) });
-  for (const title of ["First in the queue", "Second in the queue"]) {
+  for (const title of ["First in the queue", "Second in the queue", "Third in the queue"]) {
     const queued = await createIssue({ project: "CORE", title });
     await patchIssue(queued.key, { labels: ["legion"], status: "todo" });
   }
@@ -67,7 +74,7 @@ async function seed() {
     TWELVE.map((index) =>
       boxSession(`e2e-press-${index}`, index === 0 ? "A" : `Agent ${index + 1}`, {
         last_seen: Date.now() - 5_000,
-        roles: index === 0 ? TWELVE.map((role) => `r${role}`) : [],
+        roles: index < 4 ? rolesWhoseLastPairIs(1 + index * 3) : [],
       })
     )
   );
@@ -105,7 +112,12 @@ function placesOf(key: string): readonly Place[] {
       shows: ["labels"],
       within: "article",
     },
-    { name: "an agent's roles", path: "/agents", shows: ["roles"], within: "article" },
+    {
+      name: "the roles of four agents",
+      path: "/agents",
+      shows: ["roles", "roles", "roles", "roles"],
+      within: "article",
+    },
     {
       name: "the broadcast's agents",
       path: "/agents",
@@ -116,64 +128,101 @@ function placesOf(key: string): readonly Place[] {
   ];
 }
 
-async function expectClear(controls: Locator, count: number, where: string) {
+async function expectClear(controls: Locator, count: number, where: string, cover?: string) {
   await expect(controls, `the controls of ${where}`).toHaveCount(count);
-  const read = await readPresses(controls);
+  const read = await readPresses(controls, cover);
   expect(
     read.map(({ name }) => name),
     `the controls read in ${where}`
   ).toHaveLength(count);
-  for (const { face, faults, name, press } of read) {
+  for (const { face, faults, name, press, under } of read) {
     const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
     expect
       .soft(Math.min(press.height, press.width), `the press of ${size}`)
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
+    expect.soft(under > 0, `${size} is partly under ${cover}`).toBe(cover !== undefined);
   }
 }
 
-for (const width of [1280, 390]) {
-  // SLOW(>=2s): an issue with twelve of each part and twelve agents, read on seven pages.
-  test(`by touch at ${width} px, "+N", "Show fewer" and "Start next" take a 44 px press that covers no words and meets no other control`, async ({
-    browser,
-  }) => {
-    const key = await seed();
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width },
-    });
-    try {
-      const page = await context.newPage();
+async function showOnlyKeys(page: Page): Promise<void> {
+  await page.getByRole("button", { exact: true, name: "Columns" }).click();
+  const shown = page
+    .getByRole("dialog", { name: "Columns" })
+    .getByRole("checkbox", { checked: true });
+  for (let left = await shown.count(); left > 0; left -= 1) {
+    await shown.first().click();
+    await expect(shown).toHaveCount(left - 1);
+  }
+  await page.keyboard.press("Escape");
+}
+
+// SLOW(>=2s): an issue with twelve of each part and twelve agents, read on seven pages at two widths.
+test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that covers no words and meets no other control`, async ({
+  browser,
+}) => {
+  const key = await seed();
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const startNext = page.getByRole("button", { exact: true, name: "Start next" });
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ height: 900, width });
       await page.goto("/projects/CORE/issues?nofilter=1");
       await expectClear(
-        page.getByRole("button", { exact: true, name: "Start next" }),
-        1,
-        "a queued row"
+        startNext,
+        2,
+        `the queued rows at ${width} px`,
+        width === 390 ? PINNED_CELL : undefined
       );
+      for (const held of await startNext.locator("..").all()) {
+        await expect(held, "a finger cannot hover, so the button shows").toHaveCSS("opacity", "1");
+      }
 
       for (const place of placesOf(key)) {
+        const where = `${place.name} at ${width} px`;
         await page.goto(place.path);
         await place.prepare?.(page);
         const more = page
           .locator(place.within ?? "body")
           .locator(MORE)
           .filter({ visible: true });
-        await expectClear(more, place.shows.length, `${place.name}, closed`);
+        await expectClear(more, place.shows.length, `${where}, closed`);
+        if (width === 1280 && place.shows.includes("roles")) {
+          const above = await page.locator("[data-agent-row]").evaluateAll(
+            (rows) =>
+              rows.filter((row) => {
+                const [more, pin] = ["[data-layout-more]", "[data-agent-pin] button"].map((part) =>
+                  row.querySelector(part)?.getBoundingClientRect()
+                );
+                if (more === undefined || pin === undefined) return false;
+                return more.bottom <= pin.top && more.left < pin.right && pin.left < more.right;
+              }).length
+          );
+          expect(above, 'agents whose "+N" stands right over their Pin').toBeGreaterThan(0);
+        }
         for (const label of place.shows) {
-          await more.and(page.getByRole("button", { name: `show all 12 ${label}` })).tap();
+          await more
+            .and(page.getByRole("button", { name: `show all 12 ${label}` }))
+            .first()
+            .tap();
         }
         await expect(more.and(page.locator("[aria-expanded=true]"))).toHaveCount(
           place.shows.length
         );
-        await expectClear(more, place.shows.length, `${place.name}, opened`);
+        await expectClear(more, place.shows.length, `${where}, opened`);
       }
-    } finally {
-      await context.close();
     }
-  });
-}
 
-for (const width of [1280, 390]) {
+    await page.goto("/projects/CORE/issues?nofilter=1");
+    await showOnlyKeys(page);
+    await expectClear(startNext, 2, "two queued rows of a list with only its keys");
+  } finally {
+    await context.close();
+  }
+});
+
+for (const width of WIDTHS) {
   // SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
   test(`by touch at ${width} px, Edit priorities on the issue page takes a 44 px press that covers no words and meets no other control`, async ({
     browser,
@@ -225,19 +274,17 @@ async function seedGroups() {
   for (const owner of ["alice", "bob"]) await createPriority({ owner, title: `P of ${owner}` });
 }
 
-for (const width of [1280, 390]) {
-  // SLOW(>=2s): three projects, an epic and its children are seeded, and four grouped lists drawn.
-  test(`by touch at ${width} px, the fold toggle of each group heading takes a 44 px press that covers no words and meets no other control, open and folded`, async ({
-    browser,
-  }) => {
-    await seedGroups();
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width },
-    });
-    try {
-      const page = await context.newPage();
-      const headings = page.locator(TOGGLE).filter({ visible: true });
+// SLOW(>=2s): three projects, an epic and its children are seeded, and four grouped lists drawn twice.
+test("by touch, the fold toggle of each group heading takes a 44 px press that covers no words and meets no other control, open and folded", async ({
+  browser,
+}) => {
+  await seedGroups();
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const headings = page.locator(TOGGLE).filter({ visible: true });
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ height: 900, width });
       for (const { count, name, path } of [
         {
           count: width === 1280 ? 3 : 2,
@@ -252,8 +299,9 @@ for (const width of [1280, 390]) {
         { count: 2, name: "the List by epic", path: "/projects/CORE/issues?group=epic&nofilter=1" },
         { count: 2, name: "Priorities by owner", path: "/priorities?p.group=owner" },
       ]) {
+        const where = `${name} at ${width} px`;
         await page.goto(path);
-        await expect(headings, `the headings of ${name}`).toHaveCount(count);
+        await expect(headings, `the headings of ${where}`).toHaveCount(count);
         if (name === "the List by epic") {
           const lines = await page
             .locator("tr[data-hand-off-container] td > div")
@@ -264,16 +312,16 @@ for (const width of [1280, 390]) {
             );
           expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
         }
-        await expectClear(headings, count, `${name}, open`);
+        await expectClear(headings, count, `${where}, open`);
         const open = headings.and(page.locator("[aria-expanded=true]"));
         for (let left = count; left > 0; left -= 1) {
           await open.first().tap();
           await expect(open).toHaveCount(left - 1);
         }
-        await expectClear(headings, count, `${name}, folded`);
+        await expectClear(headings, count, `${where}, folded`);
       }
-    } finally {
-      await context.close();
     }
-  });
-}
+  } finally {
+    await context.close();
+  }
+});

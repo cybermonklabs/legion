@@ -5,10 +5,11 @@ export interface PressRead {
   readonly faults: readonly string[];
   readonly name: string;
   readonly press: { readonly height: number; readonly width: number };
+  readonly under: number;
 }
 
-export function readPresses(controls: Locator): Promise<PressRead[]> {
-  return controls.evaluateAll((all) => {
+export function readPresses(controls: Locator, knownCover?: string): Promise<PressRead[]> {
+  return controls.evaluateAll((all, knownCover) => {
     interface Area {
       readonly bottom: number;
       readonly left: number;
@@ -59,22 +60,18 @@ export function readPresses(controls: Locator): Promise<PressRead[]> {
     };
     const sizeOf = ({ bottom, left, right, top }: Area) =>
       `${(right - left).toFixed(1)}x${(bottom - top).toFixed(1)} px`;
-    const barOf = (element: Element): Element | null => {
-      for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        if (["fixed", "sticky"].includes(getComputedStyle(at).position)) return at;
-      }
-      return null;
-    };
-    const underABar = (where: Area, one: Element, other: Element): boolean => {
+    const known = (element: Element | null) =>
+      knownCover !== undefined && (element?.closest(knownCover) ?? null) !== null;
+    const paints = (element: Element) =>
+      !/^rgba\(|\//.test(getComputedStyle(element).backgroundColor);
+    const seenAt = (where: Area, control: Element, other: Element): boolean => {
       const [x, y] = [(where.left + where.right) / 2, (where.top + where.bottom) / 2];
-      return [
-        { bar: barOf(one), beneath: other },
-        { bar: barOf(other), beneath: one },
-      ].some(({ bar, beneath }) => {
-        if (bar === null || bar.contains(beneath)) return false;
-        const held = bar.getBoundingClientRect();
-        return x > held.left && x < held.right && y > held.top && y < held.bottom;
-      });
+      for (const at of document.elementsFromPoint(x, y)) {
+        if (control.contains(at)) continue;
+        if (other.contains(at)) return true;
+        if (!at.contains(other) && paints(at)) return false;
+      }
+      return true;
     };
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
@@ -85,12 +82,27 @@ export function readPresses(controls: Locator): Promise<PressRead[]> {
       control.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
       const area = pressOf(control);
       const faults = new Set<string>();
+      let under = 0;
+      const [across, down] = [control.clientLeft + 1, control.clientTop + 1];
+      for (const x of [area.left + across, (area.left + area.right) / 2, area.right - across]) {
+        for (const y of [area.top + down, (area.top + area.bottom) / 2, area.bottom - down]) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit !== null && control.contains(hit)) continue;
+          if (known(hit)) under += 1;
+          else {
+            const at = `${Math.round(x - area.left)}, ${Math.round(y - area.top)}`;
+            const on = hit === null ? "nothing" : `"${nameOf(hit) || hit.tagName}"`;
+            faults.add(`a press at ${at} of ${sizeOf(area)} lands on ${on}`);
+          }
+        }
+      }
       for (const other of document.querySelectorAll(
         "button, a[href], input, textarea, select, label"
       )) {
         if (control.contains(other) || other.contains(control) || !drawn(other)) continue;
+        if (known(other)) continue;
         const meets = over(area, pressOf(other));
-        if (meets !== null && !underABar(meets, control, other)) {
+        if (meets !== null && seenAt(meets, control, other)) {
           faults.add(`meets the press area of "${nameOf(other)}" by ${sizeOf(meets)}`);
         }
       }
@@ -101,10 +113,11 @@ export function readPresses(controls: Locator): Promise<PressRead[]> {
         const text = (node.textContent ?? "").trim();
         if (parent === null || text === "" || control.contains(parent)) continue;
         if (parent.closest("script, style, svg") !== null || !drawn(parent)) continue;
+        if (known(parent)) continue;
         range.selectNodeContents(node);
         for (const box of range.getClientRects()) {
           const covered = over(area, shown(box, parent));
-          if (covered !== null && !underABar(covered, control, parent)) {
+          if (covered !== null && seenAt(covered, control, parent)) {
             faults.add(`covers the words "${text.slice(0, 24)}" by ${sizeOf(covered)}`);
           }
         }
@@ -118,7 +131,8 @@ export function readPresses(controls: Locator): Promise<PressRead[]> {
           height: Math.round(area.bottom - area.top),
           width: Math.round(area.right - area.left),
         },
+        under,
       };
     });
-  });
+  }, knownCover);
 }
