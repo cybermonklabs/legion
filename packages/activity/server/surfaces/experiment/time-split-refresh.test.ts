@@ -13,7 +13,11 @@ import {
 import { type StoreReader, StoreResponseError } from "../../sources/store";
 import type { Answer } from "../../sources/time-split-assemble";
 import * as assembly from "../../sources/time-split-assemble";
-import { admissionThreads } from "../../sources/time-split-reads";
+import {
+  admissionThreads,
+  type WorkerEventRow,
+  workerLifecycle,
+} from "../../sources/time-split-reads";
 import { day, experimentModel, hour, mergesRead } from "./read.fixture";
 import {
   admissionPastBudget,
@@ -290,17 +294,29 @@ test("an admission snapshot that names an issue refuses the project's admission 
   ]);
 });
 
-// Fails if the read keeps the issue of only some workers of a project: each other worker's waiting
-// list would then be empty, and its admission waiting would read as none, with no reason.
-test("the admission read keeps of each waiting list the issue of every worker of the project", async () => {
+/** A Legion worker event as the store sends it, its time as a string. */
+type SentWorkerEvent = Omit<WorkerEventRow, "at_ms"> & { at_ms: string };
+const workerEvent = (
+  session: string,
+  issue: string,
+  at: number,
+  kind = "launch"
+): SentWorkerEvent => ({
+  session,
+  event_kind: kind,
+  at_ms: String(at),
+  issue_key: issue,
+  worker_role: "worker",
+});
+
+/**
+ * The admission statements of one refresh of the fixture's sessions `measured` and `no-coverage`,
+ * one batch on box-1, whose worker events are `events`.
+ */
+async function admissionStatements(events: readonly SentWorkerEvent[]) {
   using model = experimentModel();
   const { db } = model;
-  // `measured` and `no-coverage` are one batch on box-1, launched on two issues of one project.
   db.run("DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')");
-  const launched = [
-    ["measured", "ACME-3"],
-    ["no-coverage", "ACME-2"],
-  ];
   const admissionSql: string[] = [];
   const store: StoreReader = async function* <T>(
     sql: string,
@@ -319,14 +335,7 @@ test("the admission read keeps of each waiting list the issue of every worker of
       });
     if (sql.includes("system.columns")) yield decode({ n: "0" });
     if (sql.includes("events.legion_worker_events_public"))
-      for (const [session, issue] of launched)
-        yield decode({
-          session,
-          event_kind: "launch",
-          at_ms: String(day.from),
-          issue_key: issue,
-          worker_role: "worker",
-        });
+      for (const event of events) yield decode(event);
     if (sql.includes("kind = 'admission'")) {
       admissionSql.push(sql);
       yield decode(snapshotRow(day.from, 1, 0));
@@ -342,8 +351,47 @@ test("the admission read keeps of each waiting list the issue of every worker of
       budgetEndsAt: Date.now() + surfaceStepBudgetMs,
     }
   );
+  return admissionSql;
+}
+
+// Fails if the read keeps the issue of only some workers of a project: each other worker's waiting
+// list would then be empty, and its admission waiting would read as none, with no reason.
+test("the admission read keeps of each waiting list the issue of every worker of the project", async () => {
+  // `measured` and `no-coverage` launched on two issues of one project.
+  const admissionSql = await admissionStatements([
+    workerEvent("measured", "ACME-3", day.from),
+    workerEvent("no-coverage", "ACME-2", day.from),
+  ]);
   expect(admissionSql).toHaveLength(1);
   expect(admissionSql[0]).toContain("has(CAST(['ACME-2', 'ACME-3'], 'Array(String)'), issue)");
+});
+
+// Fails if the read and the assembly choose different launches of a worker launched more than
+// once: the read would keep the issue of a launch the assembly does not read, and that worker's
+// admission waiting would read as none, with no reason.
+test("the admission read keeps of each waiting list the issue of each worker's newest launch, as the assembly chooses it", async () => {
+  const events = [
+    // `measured` launched three times: its newest launch is neither its first row nor its last.
+    workerEvent("measured", "ACME-5", day.from),
+    workerEvent("measured", "ACME-7", day.from + 2_000),
+    workerEvent("measured", "ACME-6", day.from + 1_000),
+    workerEvent("measured", "ACME-4", day.from + 3_000, "end"),
+    // `no-coverage` launched twice at one time: the later row is the newer launch.
+    workerEvent("no-coverage", "ACME-8", day.from + 500),
+    workerEvent("no-coverage", "ACME-9", day.from + 500),
+  ];
+  const admissionSql = await admissionStatements(events);
+  expect(admissionSql).toHaveLength(1);
+  expect(admissionSql[0]).toContain("has(CAST(['ACME-7', 'ACME-9'], 'Array(String)'), issue)");
+  // The issues the assembly reads for these workers, by its own rule.
+  const bySession = Map.groupBy(
+    events.map((event) => ({ ...event, at_ms: Number(event.at_ms) })),
+    ({ session }) => session
+  );
+  expect([...bySession.values()].map((rows) => workerLifecycle(rows)?.issue).sort()).toEqual([
+    "ACME-7",
+    "ACME-9",
+  ]);
 });
 
 // Fails if a later statement's refusal keeps the earlier statements' rows as the answer: the

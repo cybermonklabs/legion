@@ -37,6 +37,7 @@ import {
   type SessionKey,
   sessionCalls,
   timeSplitSql,
+  workerLifecycle,
 } from "../../sources/time-split-reads";
 import type { ReadCut } from "../../sources/types";
 import {
@@ -525,12 +526,16 @@ async function readBatch(
       )
   );
 
-  // Each worker's issue is its newest launch's; its claims and phases are that issue's.
-  const launches = new Map<string, { at: number; issue: string }>();
-  for (const row of "rows" in workerEvents ? workerEvents.rows : [])
-    if (row.event_kind === "launch" && (launches.get(row.session)?.at ?? -Infinity) <= row.at_ms)
-      launches.set(row.session, { at: row.at_ms, issue: row.issue_key });
-  const workerIssues = [...new Set([...launches.values()].map(({ issue }) => issue))].sort();
+  // Each worker's issue is its newest launch's, by the assembly's own rule (`workerLifecycle`), so
+  // the admission read below keeps the issue the assembly reads; its claims and phases are that
+  // issue's.
+  const launches = new Map<string, string>();
+  const eventRows = "rows" in workerEvents ? workerEvents.rows : [];
+  for (const [session, events] of Map.groupBy(eventRows, ({ session }) => session)) {
+    const issue = workerLifecycle(events)?.issue;
+    if (issue !== undefined) launches.set(session, issue);
+  }
+  const workerIssues = [...new Set(launches.values())].sort();
   const stateChanges = await answer(workerIssues, covered, () =>
     read("stateChanges", rows.stateChanges, timeSplitSql.stateChanges(workerIssues, window))
   );
@@ -632,9 +637,9 @@ async function readBatch(
   };
   const inputs = new Map<string, SessionInput>();
   const byProject = Map.groupBy(sessions, ({ sessionId }) => {
-    const launch = launches.get(sessionId);
+    const issue = launches.get(sessionId);
     // A Legion issue key's prefix is the project its admission snapshots name.
-    return launch === undefined ? "" : launch.issue.slice(0, launch.issue.lastIndexOf("-"));
+    return issue === undefined ? "" : issue.slice(0, issue.lastIndexOf("-"));
   });
   const admissions: Answer<unknown>[] = [];
   for (const [project, group] of byProject) {
@@ -643,8 +648,8 @@ async function readBatch(
     const issues = [
       ...new Set(
         group.flatMap(({ sessionId }) => {
-          const launch = launches.get(sessionId);
-          return launch === undefined ? [] : [launch.issue];
+          const issue = launches.get(sessionId);
+          return issue === undefined ? [] : [issue];
         })
       ),
     ].sort();
