@@ -416,6 +416,7 @@ func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 	apitest.SeedExec(t, w.database, "a deleted document", `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)`, deleted.ID)
 	spec := testserver.CreateAdviceIssue(t, w.handler, "DEMO", "Has a spec", new("# Spec\n\nHow it is built.\n"))
+	absent := "dispatch://" + w.next + "/comment/" + uuid.NewString()
 	issue, asked := "issues/"+w.next, w.count("asks")
 	for _, c := range []struct {
 		what, owner string
@@ -437,6 +438,9 @@ func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 		{"an anchor in no document", issue, map[string]any{"anchor": map[string]any{"artifact": uuid.NewString(), "quote": "the tools"}}},
 		{"no writer", issue, map[string]any{"actor": nil}},
 		{"a place after a node and under none", issue, map[string]any{"after": "dispatch://" + w.next}},
+		{"a place under a node that is not there", issue, map[string]any{"under": absent}},
+		{"a place after a node that is not there", issue, map[string]any{"under": "dispatch://" + w.next, "after": absent}},
+		{"an answer to a node that is not there", issue, map[string]any{"responds_to": absent}},
 		{"a place under a node on a document", "artifacts/" + document.ID, map[string]any{"under": "dispatch://" + w.next}},
 	} {
 		t.Run(c.what, func(t *testing.T) {

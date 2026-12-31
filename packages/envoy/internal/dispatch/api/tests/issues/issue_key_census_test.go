@@ -748,7 +748,7 @@ func issueKeyBodyRows() []issueKeyRow {
 	const compareOnIssue, compareOnDocument = "POST /api/v2/issues/{key}/ask-comparisons", "POST /api/v2/artifacts/{id}/ask-comparisons"
 	for _, field := range []string{"under", "responds_to"} {
 		rows = append(rows,
-			writing(answered(compareOnIssue, field, http.StatusCreated, "", fromStep("", pathIssueProject), setting(map[string]any{field: "dispatch://$"})), "ask_comparisons"),
+			answered(compareOnIssue, field, http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject), setting(map[string]any{field: "dispatch://$"})),
 			answered(compareOnDocument, field, http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject), setting(map[string]any{field: "dispatch://$"})),
 		)
 	}
