@@ -245,6 +245,8 @@ const OwnersLockShared = ownersLockShared
 
 const OwnerLockStatement = ownersLock
 
+const OwnerLockTryStatement = ownersTryLock
+
 func LockOwnersShared(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
