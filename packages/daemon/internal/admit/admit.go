@@ -1083,12 +1083,18 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	}
 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
+		if hold && stored.Behind(summary.Seq) {
+			return summaryHeld, nil
+		}
 		return summaryNeedsRead, nil
 	}
 	// The issue worker records the stop before this label removal can advance the issue's cursor.
 	if a.taskAdmissionOwed != nil && stored != nil && stored.Project == a.project &&
 		stored.HandedOver && stored.StoppedBy == "" && !record.OutOfWorkflow(stored.Status) && stored.Behind(summary.Seq) &&
-		summary.Status != record.DoneStatus && !summary.UnderParentOfItsProject() && !summary.HandedOver {
+		summary.Status != record.DoneStatus && !summary.HandedOver {
+		if hold {
+			return summaryHeld, nil
+		}
 		return summaryNeedsRead, nil
 	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
@@ -1118,7 +1124,12 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		outcome = summaryHeld
 	}
 	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
-		return summaryApplied, err
+		if !errors.Is(err, errUnprovenReadmission) {
+			return summaryApplied, err
+		}
+		if outcome == summaryApplied {
+			outcome = summaryReadmissionUnproven
+		}
 	}
 	if summary.LinksKnown {
 		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
@@ -1186,6 +1197,7 @@ const (
 	summaryStale
 	summaryHeld
 	summaryNeedsRead
+	summaryReadmissionUnproven
 )
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
@@ -1223,8 +1235,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if NativeOrdinaryRootAdmission(*stored, summary) {
 		readmitted, proven := summary.ReadmissionSeq()
 		if !proven {
-			a.logUnprovenReadmission(ctx, *stored, summary)
-			return nil
+			return a.unprovenReadmission(ctx, *stored, summary)
 		}
 		return a.readmit(ctx, tx, *stored, observed{
 			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved, PrioritySeq: summary.Seq,
@@ -1248,8 +1259,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 		if summary.Status == "todo" && !proven && !claim.IsTreeRoot(refreshed.Key, refreshed.Tree) {
-			a.logUnprovenReadmission(ctx, *refreshed, summary)
-			return nil
+			return a.unprovenReadmission(ctx, *refreshed, summary)
 		}
 		stored, status = refreshed, summary.Status
 	}
@@ -1261,8 +1271,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if proven {
 			return a.readmit(ctx, tx, *stored, o, false)
 		}
-		a.logUnprovenReadmission(ctx, *stored, summary)
-		return nil
+		return a.unprovenReadmission(ctx, *stored, summary)
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
 		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
@@ -1275,8 +1284,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if orphan {
 		move, proven := workflow.ReadmissionOf(*stored, summary)
 		if !proven {
-			a.logUnprovenReadmission(ctx, *stored, summary)
-			return nil
+			return a.unprovenReadmission(ctx, *stored, summary)
 		}
 		o.ReadmittedSeq, o.TodoMove = move, move
 		pg.OnCommit(ctx, func() {
@@ -1361,9 +1369,12 @@ func (a *Admission) stampMovePastQueuedClose(ctx context.Context, tx pgx.Tx, sto
 	return nil
 }
 
-func (a *Admission) logUnprovenReadmission(ctx context.Context, stored record.Issue, summary intake.DispatchIssue) {
+var errUnprovenReadmission = errors.New("listing has no proof of readmission")
+
+func (a *Admission) unprovenReadmission(ctx context.Context, stored record.Issue, summary intake.DispatchIssue) error {
 	a.logOnCommit(ctx, "admission: a listing re-admits no issue whose Dispatch event log proves no move back to todo; it waits for the issue's next event or the next reconcile",
 		"issue", stored.Key, "listed", summary.Seq, "recorded", stored.LastDispatchSeq)
+	return errUnprovenReadmission
 }
 
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
@@ -2298,6 +2309,20 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	}
 	a.mu.Lock()
 	listings := maps.Clone(a.retainedListings)
+	for key, listing := range listings {
+		held, waiting := a.pending[key]
+		if !waiting {
+			continue
+		}
+		listing.summary.OrdinaryRead = false
+		if listing.summary.Seq > held.summary.Seq ||
+			listing.summary.Seq == held.summary.Seq && listing.stamp > held.stamp && !reflect.DeepEqual(listing.summary, held.summary) {
+			a.pending[key] = listing
+			a.holds++
+		}
+		delete(a.retainedListings, key)
+		delete(listings, key)
+	}
 	a.mu.Unlock()
 	inputs, err := a.reconcileRetainedListings(ctx, tx, listings)
 	if err != nil {
@@ -3360,7 +3385,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return err
 			}
-			if outcome == summaryNeedsRead {
+			if outcome == summaryNeedsRead || outcome == summaryReadmissionUnproven {
 				reread = append(reread, summary.Key)
 			}
 			if outcome == summaryStale {

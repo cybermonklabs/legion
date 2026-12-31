@@ -101,7 +101,9 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 			}
 			continue
 		}
-		if !fact.AdmissionBound() {
+		removedLabel := !boot && w.taskIssues != nil && issue != nil && issue.Project == w.dispatchProject &&
+			issue.HandedOver && !fact.HandedOver && issue.StoppedBy == "" && !record.OutOfWorkflow(issue.Status) && issue.Behind(fact.Seq)
+		if !fact.AdmissionBound() || removedLabel {
 			if recorded := records[fact.Key]; recorded != nil {
 				standing = append(standing, fact)
 				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
