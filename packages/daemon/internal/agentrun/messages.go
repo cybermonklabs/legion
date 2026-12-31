@@ -292,18 +292,18 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return !named
 	case m.turn != t:
 		return true
-	case looks < missedLooks:
+	case looks < missedLooks || !read:
 		return false
 	case t.stopped, r.journal.Message(id).Dropped:
-		r.forgetMessage(t, id, read)
+		r.forgetMessage(t, id)
 		return true
-	case read && r.journal.Message(id).Lost >= mostLost:
+	case r.journal.Message(id).Lost >= mostLost:
 		delete(r.messages, id)
 		delete(r.unshown, id)
 		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonProgramDied)
 		r.notify()
 		return true
-	case !read || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
+	case !r.free() || r.owes() || r.triesAgain() || r.behind(id):
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
@@ -323,12 +323,12 @@ func (r *runner) behind(id string) bool {
 	return false
 }
 
-func (r *runner) forgetMessage(t *turn, id string, certain bool) {
+func (r *runner) forgetMessage(t *turn, id string) {
 	if m := r.messages[id]; m == nil || m.turn != t {
 		return
 	}
 	delete(r.messages, id)
-	if certain && (t.stopped || r.journal.Message(id).Dropped) {
+	if t.stopped || r.journal.Message(id).Dropped {
 		delete(r.unshown, id)
 		r.hub.MessageState(id, legionacp.MessageDropped)
 	}

@@ -340,7 +340,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	close(t.done)
 	if !t.sent {
-		r.forgetMessage(t, t.message, true)
+		r.forgetMessage(t, t.message)
 	}
 	r.announce()
 	r.poke()
