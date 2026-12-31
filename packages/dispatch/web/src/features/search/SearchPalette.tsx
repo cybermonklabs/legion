@@ -470,7 +470,7 @@ function PaletteDialog({
   onAction: (run: () => void) => void;
   onClose: () => void;
 }): ReactNode {
-  const [query, setQuery] = useState(early?.text ?? "");
+  const [query, setQuery] = useState("");
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
     hits: "",
     id: null,
