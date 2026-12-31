@@ -104,6 +104,7 @@ tools=(bun git jj jq tar awk python3)
 prebuilt=${LEGION_E2E_COMPOSED_BUILD:-}
 [[ -z "$upgrade_case" ]] || prebuilt=${LEGION_E2E_UPGRADE_CLIENT:-}
 [[ -n "$prebuilt" && -z "$writer" ]] || tools+=(go)
+[[ -z "$upgrade_case" || -n "$prebuilt" ]] || tools+=(flock)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
@@ -147,16 +148,16 @@ upgrade_runfile() {
 }
 
 upgrade_built_client() {
-  local built identity client_root files commit tree
+  local proof_evidence=$1 release=$2 built identity client_root files commit tree
   built=$(dirname "$(upgrade_runfile "$LEGION_E2E_UPGRADE_CLIENT")")
   identity=$built/identity.json
-  client_root=$scratch/client
+  client_root=$scratch/$release-client
   git clone -q "$built/client.bundle" "$client_root"
   commit=$(jq -er .commit "$identity")
   tree=$(jq -er .tree "$identity")
   export TWO_TREE_EXPECT_CLIENT_COMMIT=$commit TWO_TREE_EXPECT_CLIENT_TREE=$tree
   two_tree_expect "$client_root" client "$(git -C "$client_root" rev-parse HEAD)" "$commit" "$tree"
-  files=$scratch/client-files
+  files=$scratch/$release-client-files
   mkdir -p "$files"
   git -C "$client_root" ls-tree -r --name-only HEAD packages/daemon/internal/api >"$files/source-api-paths.txt"
   printf 'null\n' >"$files/seed-sources.json"
@@ -165,9 +166,9 @@ upgrade_built_client() {
     "$(bash "$client_root/scripts/daemon-contract.sh")" "$built/legion" "$files" >&2
   export LEGION_TEST_CHAIN_PLUGINS=$LEGION_E2E_UPGRADE_PLUGINS
   two_tree_record HEAD "$commit" "$tree" "$client_stamp" "$client_root" "$built/legion" '' '' "$files" \
-    "$evidence/build-identities/client" "$(upgrade_runfile "$LEGION_TEST_CHAIN_PLUGINS")"
-  client_json=$evidence/build-identities/client/build.json
-  printf 'null\n' >"$scratch/old.json"
+    "$proof_evidence/build-identities/client" "$(upgrade_runfile "$LEGION_TEST_CHAIN_PLUGINS")"
+  client_json=$proof_evidence/build-identities/client/build.json
+  printf 'null\n' >"$scratch/$release-old.json"
 }
 
 upgrade_built_writer() {
@@ -183,7 +184,7 @@ upgrade_built_writer() {
   two_tree_record "$release" "$TWO_TREE_EXPECT_SERVER_COMMIT" "$TWO_TREE_EXPECT_SERVER_TREE" "$(jq -er .stamp "$built")" \
     "$writer/root" "$writer/legion" "$writer/seed" "$(jq -er .seedSource "$built")" "$writer" \
     "$proof_evidence/build-identities/server" "$writer/plugins"
-  two_tree_input "$proof_evidence/build-identities/server/build.json" "$client_json" "$scratch/old.json" \
+  two_tree_input "$proof_evidence/build-identities/server/build.json" "$client_json" "$scratch/$release-old.json" \
     "server-ref:$release:omp" omp false "$proof_evidence"
   export LEGION_E2E_TWO_TREE_INPUT=$proof_evidence/two-tree-input.json
   export LEGION_E2E_PREBUILT_ENVOY=$writer
@@ -197,7 +198,6 @@ if [[ -n "$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
   upgrade_status=0
-  [[ -z "${LEGION_E2E_UPGRADE_CLIENT:-}" ]] || upgrade_built_client
   set +e
   releases=(legion-v34.1.0 legion-v35.2.2)
   pids=()
@@ -216,10 +216,14 @@ if [[ -n "$upgrade_case" ]]; then
       mkdir -p "$proof_evidence"
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
       if [[ -n "${LEGION_E2E_UPGRADE_CLIENT:-}" ]]; then
+        upgrade_built_client "$proof_evidence" "$release"
         upgrade_built_writer "$release" "$proof_evidence"
         stamp=$client_stamp
       else
-        LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
+        {
+          flock 9
+          LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
+        } 9>"$scratch/two-tree-prepare.lock"
         export LEGION_E2E_TWO_TREE_INPUT
         stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
         writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
@@ -244,7 +248,7 @@ if [[ -n "$upgrade_case" ]]; then
   for i in "${!releases[@]}"; do
     wait "${pids[$i]}"
     release_status=$?
-    printf '%s\t%d\n' "${releases[$i]}" "$release_status" >>"$evidence/upgrade-exit.tsv"
+    printf '%s\t%d\n' "${releases[$i]}" "$release_status" >>"$evidence/upgrade-exit.tsv" || release_status=1
     if (( release_status != 0 )); then
       upgrade_status=1
     fi

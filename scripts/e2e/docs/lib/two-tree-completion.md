@@ -38,7 +38,7 @@ These are source rebuild identities, not published archive digests.
 `two_tree_prepare` builds each tree with steps that a build without Git history also uses:
 
 - `two_tree_compile COMMIT STAMP SOURCE DEST` builds `legion` and `legiond` from `SOURCE` with that commit and stamp linked in.
-- `two_tree_identity REF COMMIT TREE STAMP MAIN_BASIS SOURCE_CONTRACT LEGION DEST` writes `version.txt`, `entries.txt` and `source-contracts.json` from that `legion`, and refuses a commit, contract or map that disagrees with the source.
+- `two_tree_identity REF COMMIT TREE STAMP MAIN_BASIS SOURCE_CONTRACT LEGION DEST` writes `version.txt`, `entries.txt` and `source-contracts.json` from that `legion`, and refuses a contract or entry map that disagrees with the source; the test checks the commit when it loads `build.json`.
 - `two_tree_seed_prepare ROOT COMMIT SOURCE DEST [CONTRACT]` and `two_tree_seed_build REF SOURCE SEED` prepare and build the tree's two-tree seed.
 - `two_tree_record REF COMMIT TREE STAMP ROOT LEGION SEED SEED_SOURCE FILES IDENTITY [PLUGINS]` writes `IDENTITY/build.json` from the files in `FILES`; `PLUGINS` names a directory of that tree's own `pi-envoy.tgz` and `pi-legion.tgz`, which the server profile installs in place of `LEGION_TEST_CHAIN_PLUGINS`.
 - `two_tree_input SERVER CLIENT OLD ROW BACKEND VIA_SUPPORT EVIDENCE` writes `EVIDENCE/two-tree-input.json` from the three `build.json` files.
