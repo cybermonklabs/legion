@@ -591,7 +591,7 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give. Where the base requires
-Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
+Dispatch's merge window, `Legion merge order`, the merger reads it before it merges or enqueues: the
 newest run of the App the base's rules require for it, or of any App while the rules name no App for
 it. A successful verdict lets the merge proceed.
 Where the base leaves the check advisory, the merger does not wait for it.
