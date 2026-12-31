@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -295,6 +299,104 @@ func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
 				records()
 			}
 			s.requireScope(t, "PUB")
+		})
+	}
+}
+
+type losesFirstAnswer struct {
+	nats.KeyValue
+	lost *atomic.Bool
+}
+
+func (h losesFirstAnswer) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return losesFirstAnswerJS{KeyValue: inner, lost: h.lost}
+}
+
+type losesFirstAnswerJS struct {
+	jetstream.KeyValue
+	lost *atomic.Bool
+}
+
+func (j losesFirstAnswerJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	stored, err := j.KeyValue.Update(ctx, key, value, last)
+	if err == nil && !j.lost.Swap(true) {
+		return 0, errWriteUnanswered
+	}
+	return stored, err
+}
+
+// TestAnExpiryWriteBetweenAClaimsTwoLooksLeavesTheRecordItsTopics: a claim has read the session's entry, and
+// a registration that finds its record right then stores its own entry and writes no record. The claim's
+// write takes the topics off the record, and its second look puts the registration's scope back with
+// them, also where the expiry walk has written the record in between, whose notice stays, and where the
+// answer to the claim's write did not come.
+func TestAnExpiryWriteBetweenAClaimsTwoLooksLeavesTheRecordItsTopics(t *testing.T) {
+	t.Parallel()
+	const stream = "the-stream"
+	follow := ExpiryFollow{Topic: stopScopeTopic, AfterSequence: 5}
+	for _, row := range []struct {
+		name           string
+		loses, expires bool
+	}{
+		{"control: nothing between the looks", false, false},
+		{"an expiry write between the looks", false, true},
+		{"the answer to the claim's write is lost", true, false},
+		{"the answer to the claim's write is lost, and an expiry write follows it", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "PRIV")
+			update := func(change func(*KnownExpiry)) {
+				t.Helper()
+				if err := s.known.UpdateExpiry(testwait.Context(t), stopScopeSession, func(record *KnownSession, _ uint64) error {
+					next := KnownExpiry{StreamID: stream}
+					if record.Expiry != nil {
+						next = *record.Expiry
+					}
+					change(&next)
+					record.Expiry = &next
+					return nil
+				}); err != nil {
+					t.Fatalf("write what the expiry walk found: %v", err)
+				}
+			}
+			update(func(expiry *KnownExpiry) { expiry.Follows = []ExpiryFollow{follow} })
+			var lost atomic.Bool
+			if row.loses {
+				useKnownKV(t, s.known, losesFirstAnswer{KeyValue: s.known.watch().KV().Legacy(), lost: &lost})
+			}
+			claim := s.claimsLive(t, "INFRA", "PRIV")
+			looks, notices := 0, 0
+			live := func(ctx context.Context) (SessionEntry, bool, error) {
+				entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession)
+				looks++
+				if looks == 1 {
+					s.registersLive(t, "admission-b", "PRIV")
+				}
+				if looks == 2 && row.expires {
+					notices = 1
+					update(func(expiry *KnownExpiry) { expiry.Notice(ExpiryKey{StreamID: stream, Sequence: 9}) })
+				}
+				return entry, found, err
+			}
+			if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, TokenProjects{Named: []string{"INFRA", "PRIV"}}, claim, live, nil); err != nil {
+				t.Fatalf("write the claim's scope on the known-session record: %v", err)
+			}
+			if lost.Load() != row.loses {
+				t.Fatalf("control: an answer to the claim's write was lost: %t, want %t", lost.Load(), row.loses)
+			}
+			if looks != 3 && !row.loses {
+				t.Fatalf("the claim looked at the entry %d times, want its write, its second look and that look's write", looks)
+			}
+			s.requireScope(t, "PRIV")
+			record := storedRecord(t, s.known, stopScopeSession)
+			if !slices.Equal(record.Topics, []string{stopScopeTopic}) {
+				t.Errorf("the record holds topics %v, want [%s], which the registration of PRIV asked for", record.Topics, stopScopeTopic)
+			}
+			if record.Expiry == nil || !slices.Contains(record.Expiry.Follows, follow) || len(record.Expiry.Notices) != notices {
+				t.Errorf("the record's expiry facts are %+v, want the follow %+v and %d notices", record.Expiry, follow, notices)
+			}
 		})
 	}
 }

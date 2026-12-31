@@ -206,6 +206,20 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
+func (e *KnownExpiry) withFollowsOf(before *KnownExpiry) *KnownExpiry {
+	if e == nil || before == nil || e.StreamID != before.StreamID {
+		return e
+	}
+	next := *e
+	next.Follows = slices.Clone(e.Follows)
+	for _, follow := range before.Follows {
+		if !slices.ContainsFunc(next.Follows, func(held ExpiryFollow) bool { return held.Topic == follow.Topic }) {
+			next.Follows = append(next.Follows, follow)
+		}
+	}
+	return &next
+}
+
 func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
 	k.Expiry = held.Expiry
