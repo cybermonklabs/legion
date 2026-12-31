@@ -1,0 +1,14 @@
+# nats-role-send-unread-authority-silent: the service admits a session whose authority it cannot read and logs nothing, so nobody learns why the session's role sends are refused.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession/unknown-field
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -441,7 +441,7 @@
+ 			a.sessions.add(refused.Session, refused.Label)
+ 		}
+ 	}
+-	if decision.UnreadAuthority != nil {
++	if false {
+ 		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
+ 	}
+ }

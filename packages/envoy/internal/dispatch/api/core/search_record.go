@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -32,17 +33,28 @@ const (
 	SearchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
 	searchStepStatement       = "statement"
+	searchStepCount           = "statement_count"
+	searchStepRound1          = "statement_round_1"
+	searchStepSlowestWalk     = "statement_slowest_walk"
+	searchStepSlowestExact    = "statement_slowest_exact"
+	searchStepRound2          = "statement_round_2"
+	searchStepPage            = "statement_page"
+	searchStepHelpers         = "statement_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
+	searchStepColdDropped     = "cold_dropped"
+	searchStepFilteredPass    = "filtered_pass"
 )
 
 const (
-	SearchOutcomeOK       = "ok"
-	SearchOutcomeFailed   = "failed"
-	SearchOutcomeTimedOut = "timed_out"
-	SearchOutcomeCanceled = "canceled"
+	SearchOutcomeOK             = "ok"
+	SearchOutcomeFailed         = "failed"
+	SearchOutcomeTimedOut       = "timed_out"
+	SearchOutcomeCanceled       = "canceled"
+	searchOutcomeRowBound       = "row_bound"
+	searchOutcomeIndexesMissing = "indexes_missing"
 )
 
 const (
@@ -54,14 +66,25 @@ const (
 )
 
 const (
-	SearchCauseSlotsBusy = "slots_busy"
+	SearchCauseGraphMissing = "graph_missing"
+	SearchCauseGraphCold    = "graph_cold"
+	SearchCauseReachFailed  = "reach_failed"
+	SearchCauseGraphHeld    = "graph_held"
+	SearchCauseFilterBudget = "filter_budget"
+	SearchCauseSlotsBusy    = "slots_busy"
 )
 
-const searchRecordProjectKeys = 10
+const SearchRecordProjectKeys = 10
 
 const SearchRecordStoreTimeout = 30 * time.Second
 
 const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
+
+// SearchRecordDegradedCauses are the causes that a search record can name, those of a partial meaning half first.
+var SearchRecordDegradedCauses = []string{
+	SearchCauseGraphMissing, SearchCauseGraphCold, SearchCauseReachFailed, SearchCauseGraphHeld, SearchCauseFilterBudget,
+	SearchCauseSlotsBusy, SearchFallbackEmbedTimeout, SearchFallbackEmbedCancelled, SearchFallbackEmbedFailed, SearchFallbackNoEmbedder,
+}
 
 func SearchDegradedLabels(reason, cause string) [][2]string {
 	return [][2]string{{"reason", reason}, {"cause", cause}}
@@ -75,6 +98,8 @@ type SearchStep struct {
 	Outcome string            `json:"outcome"`
 	Path    string            `json:"path,omitempty"`
 	Calls   []searchEmbedCall `json:"calls,omitempty"`
+	Dropped *searchColdDrops  `json:"dropped,omitempty"`
+	Helpers *searchHelpers    `json:"helpers,omitempty"`
 }
 
 type searchEmbedCall struct {
@@ -99,6 +124,32 @@ func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
 	return listed
 }
 
+type searchColdDrops struct {
+	Count  int         `json:"count"`
+	Sample [][2]string `json:"sample"`
+}
+
+func (d *searchColdDrops) add(kind, project string) {
+	d.Count++
+	if len(d.Sample) < SearchRecordProjectKeys {
+		if d.Sample == nil {
+			d.Sample = make([][2]string, 0, SearchRecordProjectKeys)
+		}
+		d.Sample = append(d.Sample, [2]string{kind, project})
+	}
+}
+
+func (d *searchColdDrops) KeepReadable(viewer model.Viewer) {
+	if d != nil {
+		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewer.Reads(slice[1]) })
+	}
+}
+
+type searchHelpers struct {
+	Asked  int `json:"asked"`
+	Opened int `json:"opened"`
+}
+
 type SearchRecordFilters struct {
 	Projects      []string `json:"projects,omitempty"`
 	ProjectCount  int      `json:"project_count,omitempty"`
@@ -121,7 +172,7 @@ func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 	filters := SearchRecordFilters{NumberProject: parameters.NumberProject, Status: parameters.Status, Author: parameters.Author}
 	switch {
 	case len(parameters.Projects) > 0:
-		filters.Projects = parameters.Projects[:min(len(parameters.Projects), searchRecordProjectKeys)]
+		filters.Projects = parameters.Projects[:min(len(parameters.Projects), SearchRecordProjectKeys)]
 		filters.ProjectCount = len(parameters.Projects)
 	case parameters.Project != "":
 		filters.Projects, filters.ProjectCount = []string{parameters.Project}, 1
@@ -156,8 +207,10 @@ type SearchTrace struct {
 	statement               searchStepClock
 	Shape                   string `json:"-" dispatch:"private"`
 	fallback                string
+	noted, notedCause       string
 	degraded, degradedCause string
 	ownLine                 bool
+	vectorArms              bool
 	embedder                string
 	textVersion             int
 	embedUS                 *int64
@@ -171,7 +224,7 @@ type SearchTrace struct {
 }
 
 func NewSearchTrace() *SearchTrace {
-	return &SearchTrace{id: uuid.NewString(), Started: time.Now(), steps: make([]SearchStep, 0, 9),
+	return &SearchTrace{id: uuid.NewString(), Started: time.Now(), steps: make([]SearchStep, 0, 16),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 
@@ -201,7 +254,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
-	t.ownLine = parameters.LogKey != ""
+	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -212,6 +265,12 @@ type searchStepClock struct {
 	trace   *SearchTrace
 	name    string
 	started time.Time
+}
+
+func (t *SearchTrace) recordPart(name string, elapsed time.Duration, outcome string) {
+	if t != nil {
+		t.steps = append(t.steps, SearchStep{Name: name, US: elapsed.Microseconds(), Outcome: outcome})
+	}
 }
 
 func (t *SearchTrace) start(name string) searchStepClock {
@@ -237,7 +296,7 @@ func (t *SearchTrace) startStatement(name string) {
 }
 
 func (t *SearchTrace) startBM25() searchStepClock {
-	if t == nil || t.statement.trace == nil {
+	if t == nil {
 		return searchStepClock{}
 	}
 	return t.start(searchStepBM25Read)
@@ -353,8 +412,21 @@ func (t *SearchTrace) noteMeaningTimeout() {
 	}
 }
 
+func (t *SearchTrace) noteDegraded(reason, cause string) {
+	if t == nil {
+		return
+	}
+	if reason == t.noted && t.notedCause != "" &&
+		slices.Index(SearchRecordDegradedCauses, t.notedCause) <= slices.Index(SearchRecordDegradedCauses, cause) {
+		return
+	}
+	t.noted, t.notedCause = reason, cause
+}
+
 func (t *SearchTrace) degradedCauseOf(reason string) string {
 	switch {
+	case reason == t.noted:
+		return t.notedCause
 	case reason != contracts.SearchDegradedEmbedderUnavailable:
 		return ""
 	case t.fallback == SearchFallbackNoEmbedder || t.fallback == SearchFallbackEmbedTimeout ||
@@ -397,9 +469,9 @@ func (t *SearchTrace) fail(ctx context.Context, err error) {
 
 func searchOutcome(ctx context.Context, err error) string {
 	switch {
-	case err == nil:
+	case err == nil, errors.As(err, new(*searchProjectShown)):
 		return SearchOutcomeOK
-	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
+	case errors.Is(err, ErrSearchDeadlinePassed), errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
@@ -438,15 +510,15 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut, degraded, degraded_cause)
+		words_cut, degraded, degraded_cause, acting_session)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28, nullif($29, ''))`
 
 func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	if trace.degraded != "" && trace.status == SearchOutcomeOK {
+	if trace.degraded != "" && trace.status == SearchOutcomeOK && !trace.vectorArms {
 		s.SearchDegraded.Inc(SearchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(DetachedFrom(asof.WithoutCut(ctx)))
@@ -489,5 +561,6 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.Shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
-		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
+		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause,
+		origin.ActingSession())
 }
