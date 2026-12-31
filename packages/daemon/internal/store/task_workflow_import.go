@@ -725,7 +725,17 @@ type ImportedTaskProcess struct {
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	_, err := CompleteTaskWorkflowImportCustody(ctx, pool, issue, id, receipt, processes, opened...)
+	return err
+}
+
+// CompleteTaskWorkflowImportCustody completes the staged import, and returns the custody it wrote for each captured
+// process, in the order of processes.
+func CompleteTaskWorkflowImportCustody(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess,
+	opened ...LegacyTaskRun) ([]CapturedProcessCustody, error) {
+	var written []CapturedProcessCustody
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		written = make([]CapturedProcessCustody, 0, len(processes))
 		for _, run := range opened {
 			if err := openImportedUncountedRun(ctx, tx, issue, run); err != nil {
 				return err
@@ -736,14 +746,18 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 			if err != nil {
 				return err
 			}
-			if custody != CapturedProcessHeld {
-				err = endCapturedProcess(ctx, tx, p, custody)
-			} else {
+			written = append(written, custody)
+			switch custody {
+			case CapturedProcessClosed:
+				continue
+			case CapturedProcessHeld:
 				_, err = tx.Exec(ctx, `insert into task_agent_launches
 					(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
 					values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid, $10::jsonb)
 					on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID,
 					p.Claim, p.Session, int64(p.Generation), p.TeamRun, locator)
+			default:
+				err = endCapturedProcess(ctx, tx, p, custody)
 			}
 			if err != nil {
 				return err
@@ -756,6 +770,10 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 			where issue = $1 and import_id = $2::uuid and imported_at is null`, issue, id, receipt)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return written, nil
 }
 
 type legacyImportStep struct {
@@ -1351,9 +1369,13 @@ func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage 
 	return kept, err
 }
 
-// CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
-func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+// CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically. It
+// returns the custody it wrote for the process.
+func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess,
+	receipt json.RawMessage) (CapturedProcessCustody, error) {
+	var custody CapturedProcessCustody
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		custody = CapturedProcessHeld
 		var same bool
 		err := tx.QueryRow(ctx, `update task_workflow_continuations c set receipt = coalesce(c.receipt, $5::jsonb)
 			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
@@ -1371,23 +1393,32 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if p.Attempt != stage.PendingRun || p.Issue != issue || p.Generation != p.Launch {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		custody, locator, found, err := capturedProcessCustody(ctx, tx, *p)
+		var locator []byte
+		var found bool
+		custody, locator, found, err = capturedProcessCustody(ctx, tx, *p)
 		if err != nil {
 			return err
 		}
 		if !found {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		if custody != CapturedProcessHeld {
-			err = endCapturedProcess(ctx, tx, *p, custody)
-		} else {
+		switch custody {
+		case CapturedProcessClosed:
+			return nil
+		case CapturedProcessHeld:
 			err = bindImportedTaskProcess(ctx, tx, *p, locator, nil)
+		default:
+			err = endCapturedProcess(ctx, tx, *p, custody)
 		}
 		if err != nil || custody != CapturedProcessEnded {
 			return err
 		}
 		return bindImportedTaskDelivery(ctx, tx, *p, custody)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return custody, nil
 }
 
 // CapturedProcessCustody is what a staged task import writes for a process it captured, read against the process's
@@ -1405,6 +1436,9 @@ const (
 	// CapturedProcessWaits: only a release can end the captured process, and no release's evidence ends it yet. The
 	// old process may still run on the kept session.
 	CapturedProcessWaits
+	// CapturedProcessClosed: the claim is over, since its issue left the workflow, so the import writes no custody of
+	// the captured process and binds none of its deliveries, and settles.
+	CapturedProcessClosed
 )
 
 // CapturedClaim is what a staged task import reads of the claim of a process it captured.
@@ -1469,7 +1503,7 @@ func (c CapturedClaim) ReadsReleaseEnd() bool {
 }
 
 func (c CapturedClaim) stoppedBy(stop ReleaseStop) bool {
-	if !c.Queued || c.Located || c.Over {
+	if !c.Queued || c.Located {
 		return false
 	}
 	switch stop {
@@ -1483,14 +1517,17 @@ func (c CapturedClaim) stoppedBy(stop ReleaseStop) bool {
 
 // Custody classifies a captured process against its claim and the releases' evidence. It is the one rule of the
 // import's pending check, of its read of a release's evidence and of both completions, which apply it to the claim
-// row they hold locked. A release's evidence ends the process only while the claim stands as the recorded stop left
-// it: queued, not over, with no process, and marked by the release exactly where the release's own stop ended it.
+// row they hold locked. An over claim whose process only a release could end closes it. A release's evidence ends the
+// process only while the claim stands as the recorded stop left it: queued with no process, and marked by the release
+// exactly where the release's own stop ended it.
 func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedProcessCustody {
 	switch {
 	case !c.Answers(p):
 		return CapturedProcessMoved
 	case !c.ReadsReleaseEnd(), end.Stop == ReleaseStopNone && !c.ReleaseStopped:
 		return CapturedProcessHeld
+	case c.Over:
+		return CapturedProcessClosed
 	case end.At != nil && c.stoppedBy(end.Stop):
 		return CapturedProcessEnded
 	}
