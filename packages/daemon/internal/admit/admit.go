@@ -1152,7 +1152,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
-	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
+	if stored != nil && !listedAncestorReopen(*stored, summary) && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil
 	}
@@ -3458,9 +3458,6 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
 ) error {
 	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
-		return err
-	}
-	if err := a.rereadStrandedChildren(ctx, tx, root, issues); err != nil {
 		return err
 	}
 	if !root.MembersOwed {
