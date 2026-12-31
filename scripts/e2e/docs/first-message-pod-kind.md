@@ -90,7 +90,10 @@ The teardown has a deadline for each command, so a hung read of the cluster's fa
 `bash scripts/first-message-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl` and `timeout` commands, with no Docker.
 It keeps the real teardown and log helpers of `lib/kind-sandbox.sh` and `lib/kind-broker.sh`.
 Each case is a part: `bash scripts/first-message-pod-kind.test.sh <part>` runs one, and `n/K` runs every Kth part from part n.
-Bazel runs the parts in six targets, `//scripts:first_message_pod_kind_test_part_1` to `_part_6`, so each stays a small test.
+An `n/K` that is not two whole numbers with 1 <= n <= K exits 2, and so does a part name or an `n/K` that selects no part.
+Bazel runs the parts in fourteen targets, `//scripts:first_message_pod_kind_test_part_1` to `_part_14`, so each stays a small test.
+The order of the parts list spreads the slow parts over the targets:
+`kubectl-hang`, the slowest, runs alone, and each other target runs two parts.
 The stand-in `timeout` records the deadline of each call, the time it starts, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 An interrupted call's deadline is the stand-in's 30 seconds.
 A cleanup starts at once when the first command it runs under a deadline starts within 5 seconds of the stop, as the stand-in `timeout` records it.

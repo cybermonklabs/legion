@@ -704,7 +704,7 @@ part_outer_timeout_status() {
   check "under timeout 60 bash <script>, a failed driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
 }
 
-parts=(full early driver-fails credentials-kept-work rm ps-fail pg-hang probe-hang cleanup-hang kubectl-hang clusters-hang delete driver-hang setup-hang interrupt term-pid-driver int-probe probe-hang-child probe-stubborn-child term-pid-probe-stubborn-child registrations-unread registrations-read outer-timeout outer-timeout-status delete-unlisted delete-kept term-burst-driver)
+parts=(full delete ps-fail interrupt driver-fails probe-hang credentials-kept-work int-probe cleanup-hang driver-hang clusters-hang pg-hang term-pid-driver kubectl-hang early term-pid-probe-stubborn-child setup-hang delete-kept delete-unlisted registrations-read rm registrations-unread probe-stubborn-child outer-timeout-status probe-hang-child term-burst-driver outer-timeout)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;

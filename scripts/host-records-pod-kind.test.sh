@@ -748,7 +748,7 @@ part_term_burst() {
   done
 }
 
-parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal delete-unlisted delete-kept load-hang term-pg term term-twice term-pid term-read term-burst)
+parts=(wrong-image omitted-read lockfile-invalid pull-hang teardown-hang read-hang delete-kept full logs-hang term preflight ps-fail omp-build lockfile-version rm-hang rm term-read teardown-hang-after-removal term-twice probe-hang term-pg term-burst pg-hang load-hang delete-unlisted term-pid)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;
