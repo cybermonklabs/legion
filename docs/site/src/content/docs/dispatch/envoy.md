@@ -780,11 +780,12 @@ A copy that Dispatch answers for sends neither.
 A role publish that sent a
 forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
 refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
-keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or without a code
-when the stream already knew the message from an earlier request, the listener could not read that
-copy, and no forward of this request went unanswered. After either `503`, send it again under the
-same key. A kept publish that repeats a dedupe key while its first copy is still kept stores
-nothing new.
+keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or with code
+`stored_copy_unread` when the stream already knew the message from an earlier request, the listener
+has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping
+the message again failed), and no forward of this request went unanswered. After either `503`,
+send it again under the same key. A kept publish that repeats a dedupe key while its first copy
+is still kept stores nothing new.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
@@ -1392,17 +1393,29 @@ acknowledges the notice either way, so the next one goes on.
 ## The NATS grant a Legion daemon needs
 
 Legion's daemon reads Dispatch events, the Envoy listener's wake reports and notices of unread
-role messages through three durable consumers per project.
+role messages through five durable consumers per project.
 
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
   the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
 - `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
+- `legion-go-<project>-wake-project` reads the project's own public wake subject,
+  `notifications.legion.<token>.wake`, where `<token>` is the project's letters and digits in lower case.
+- `legion-go-<project>-private-wake` reads the project's own private wake subject,
+  `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
 
-With `scoped_nats_intake` the daemon opens five more consumers, each under its own filter.
+The daemon opens both readers of its project's own wakes at each start, whatever the project's privacy.
+A wake that stands on two of these subjects acts once, by its event id.
+A new or lost reader of the project's own wakes starts at the beginning of its subject, so a wake
+that waits for its retry is not lost with the reader. A wake that the daemon applied, or that
+somebody discarded with `legion intake discard`, does nothing when it is read again.
+A wake for a session that this daemon does not know is acknowledged and stays unmarked, so that the
+daemon of another project on the same database can apply it.
+
+With `scoped_nats_intake` the daemon opens four more consumers, each under its own filter.
 `legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
-`-private-dispatch`, `-private-project` and `-private-wake` read the daemon's own private subjects.
+`-private-dispatch` and `-private-project` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
 
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
@@ -1415,8 +1428,8 @@ listener or a listener of an earlier release reports none. The listener also pub
 controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known project a second time, on that project's own wake
-subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes
-there. The two copies are one envelope with one event id, but for its topic, which names the
+subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
+wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
 The shared copy's stream message id is the report's key, and the project copy's is that key, a
 colon and the project's subject.
@@ -1452,7 +1465,8 @@ An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
 A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps these consumer names and the
-hand-off consumer's `legion-go-<token>-answers` as logical names.
+hand-off consumer's `legion-go-<token>-answers` as logical names, but for the two readers of its
+project's own wakes, `-wake-project` and `-private-wake`, which keep these names in both modes.
 Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
 carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
@@ -1551,7 +1565,8 @@ delete and a copy of those denies. A user sets one of the two.
 The NATS client library chooses the `$JS.API` subjects.
 To check a grant, run the daemon under that grant against a real server.
 Create the consumers, restart onto them, check that the daemon acknowledges a Dispatch event, a
-wake report and a stored notice, and read their lag with `legion state`.
+wake report on each of its three wake subjects and a stored notice, and read their lag with
+`legion state`.
 The daemon logs every refusal at error as `NATS refused the daemon a permission: its NATS user
 lacks that grant`, with the operation and subject.
 See `packages/daemon/internal/daemon/nats_permissions_test.go` for permission checks against the
@@ -1985,7 +2000,9 @@ The webhooks open once NATS is connected, every required copied key-value bucket
 With `ENVOY_CI_LANE=on` they also wait for the CI events stream.
 With `ENVOY_GITHUB_CI_COPIES=on` they also wait for the interest copy's warm-up and a read of the CI copies stream's identity.
 `/v1` opens after cache warm-up, even if a 30-second cache wait ends before its read completes.
-Until their gates open, these routes answer `503` `service starting`, except that `GET /v1/sessions` and `GET /v1/interests/` answer `503 refilling`.
+Until their gates open, these routes answer `503` `service starting` with code `service_starting` (`role_claim_not_written` on `POST /v1/roles/set` and `/v1/roles/set-if-holder`), except that `GET /v1/sessions` and `GET /v1/interests/` answer `503 refilling`.
+Once open, a webhook route answers a delivery it could not take `503` as JSON with the same `error` words (`service unavailable`, `webhook body budget full`) and a `code`: `body_budget_full` when the body found no room, otherwise the bus's answer as a `/v1` route names it (`maybe_stored`, `stream_full`, `not_sent`, `store_conflict` or `bus_unanswered`).
+`/readyz` and `/healthz` are probes, not refusals, so their `503` names no code.
 `/healthz` answers `503` `starting` until the routes are open and each of the interest and session copies has completed one usable read, or `503` `waiting` while startup waits for a missing required bucket.
 Fresh naming also requires one admitted selection; fixed naming has no selection gate.
 With a delivery lease, the pod must have held it once or observed the revision of another holder's current unreleased record advance; no-lease and edge listeners have no lease-readiness condition.

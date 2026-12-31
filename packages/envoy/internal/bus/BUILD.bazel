@@ -228,6 +228,7 @@ go_test(
         "drain_late_bind_test.go",
         "drain_test.go",
         "duplicate_in_process_test.go",
+        "epoch_proof_test.go",
         "error_identity_test.go",
         "exact_absence_test.go",
         "expect_empty_writes_test.go",
@@ -490,7 +491,6 @@ go_test(
     shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

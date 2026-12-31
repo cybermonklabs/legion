@@ -307,7 +307,7 @@ func relayPassedTo(t *testing.T, rig *relayRig, standIn *sessionStandIn, session
 	awaitAcked(t, rig.consumers, sessionID, seq)
 }
 
-func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
+func (r *relayRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()
