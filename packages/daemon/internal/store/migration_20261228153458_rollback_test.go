@@ -99,12 +99,7 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := emptyStore(t)
-			migrateThrough(t, st, taskWorkflowImportsVersion-1)
-			execAll(t, st, tc.seed)
-			if _, err := st.Migrate(t.Context()); err != nil {
-				t.Fatalf("upgrade to this release: %v", err)
-			}
+			st := upgradedStore(t, tc.seed)
 			if got := rowsAsText(t, st, `select issue from task_workflow_imports`); len(got) != 1 {
 				t.Fatalf("the upgrade staged imports of %v, want one", got)
 			}
@@ -142,14 +137,22 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 	}
 }
 
-func checkPlanRecapturedAfterEmptyImport(t *testing.T, finished bool) {
+// upgradedStore seeds a store of the release before 20261228153458_task_workflow_imports and upgrades
+// it to this release, which stages an import of each active issue it finds.
+func upgradedStore(t *testing.T, seed string) *Store {
 	t.Helper()
 	st := emptyStore(t)
 	migrateThrough(t, st, taskWorkflowImportsVersion-1)
-	execAll(t, st, noPlanSeed)
+	execAll(t, st, seed)
 	if _, err := st.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade to this release: %v", err)
 	}
+	return st
+}
+
+func checkPlanRecapturedAfterEmptyImport(t *testing.T, finished bool) {
+	t.Helper()
+	st := upgradedStore(t, noPlanSeed)
 	if finished {
 		completeTheEmptyImport(t, st)
 		execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
@@ -224,30 +227,23 @@ func TestARollbackBelowTheTreeFenceAndEachRollForwardLeaveTheSchemaOfAFreshDatab
 	want := schemaShape(t, fresh)
 	for _, tc := range []struct {
 		name    string
-		before  int
 		between int
 	}{
 		{name: "straight to this release"},
 		{name: "through the release before the task import", between: taskWorkflowImportsVersion - 1},
-		{name: "from a store that the release before rolled forward", before: taskFenceTriggersVersion - 1, between: taskFenceTriggersVersion - 1},
+		{name: "from a store that the release before rolled forward", between: taskFenceTriggersVersion - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := emptyStore(t)
-			if tc.before == 0 {
-				if _, err := st.Migrate(t.Context()); err != nil {
-					t.Fatalf("migrate to this release: %v", err)
-				}
-			} else {
-				migrateThrough(t, st, tc.before)
+			if _, err := st.Migrate(t.Context()); err != nil {
+				t.Fatalf("migrate to this release: %v", err)
 			}
 			runTheWaysBack(t, openWayBackConn(t, st), treeFenceVersion-1, 0, "LEGION")
 			if tc.between != 0 {
 				migrateThrough(t, st, tc.between)
-			}
-			if tc.before != 0 {
 				if got := rowsAsText(t, st, `select tgname from pg_trigger where tgname = 'task_workflow_imports_tree_fence'`); len(got) != 0 {
-					t.Fatalf("the release before rolled forward with task_workflow_imports_tree_fence in place: the test could not see the fault")
+					t.Fatalf("the release at %d rolled forward with task_workflow_imports_tree_fence in place: the test could not see the fault", tc.between)
 				}
 			}
 			if _, err := st.Migrate(t.Context()); err != nil {

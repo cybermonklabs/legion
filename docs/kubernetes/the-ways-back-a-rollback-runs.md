@@ -64,14 +64,14 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 **How to run them.**
 
-1. For a rollback past `20261228153458_task_workflow_imports`, run the read-only block in [Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md) first.
+1. For a rollback past `20261228153458_task_workflow_imports`, take the first of the two checks that [Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md) asks for.
    If it fails, stop before any step deletes a row and keep the store on this release.
    Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
    Read "The SQL that belongs to no migration" below as well, and take here the steps its entries place while this release still runs, such as the Dispatch check that `attestation_record_way_back.sql` says to stop requiring before the daemon goes back.
    The command prints none of those procedures, so this step is the only place a rollback meets them.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
-   For a rollback past the task import, run the same read-only block again and stop if it fails.
+   For a rollback past the task import, take the second check that page asks for, and stop if it fails.
 
 3. Run, with every daemon still stopped, each procedure of "The SQL that belongs to no migration" below whose entry applies to this rollback.
    They belong to changes that carry no migration, so no header holds them and nothing prints them; run them before step 5 runs the first way back, unless their entry names another moment.

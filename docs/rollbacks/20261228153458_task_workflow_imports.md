@@ -6,8 +6,9 @@ Do not roll back a store past `20261228153458_task_workflow_imports` while Dispa
 Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back.
 The store's schema rolls back for all of its projects together, so keep the store, with every project in it, on the task release.
 
-In step 1 of [the rollback runbook](../kubernetes/the-ways-back-a-rollback-runs.md), run only the `do $way_back$` block from the way back of `20261228174929_open_check_claims_over`.
-Run that block while the daemons still run and again after every daemon stops, before step 3.
+Check twice with the `do $way_back$` block from the way back of `20261228174929_open_check_claims_over`, and run only that block.
+Check first in step 1 of [the rollback runbook](../kubernetes/the-ways-back-a-rollback-runs.md), while the daemons still run.
+Check again in step 2, after every daemon stops and before step 3 deletes any row.
 The block reads the database and refuses with SQLSTATE `LGW05` if any project may have task workflow work.
 Stop the rollback if the block fails.
 

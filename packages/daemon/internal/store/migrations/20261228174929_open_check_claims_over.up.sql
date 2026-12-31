@@ -11,8 +11,9 @@
 --
 -- The way back refuses a rollback past 20261228153458_task_workflow_imports while Dispatch has or may
 -- have a project's task workflow work, which no earlier release can take back
--- (docs/rollbacks/20261228153458_task_workflow_imports.md). Run only the read-only do $way_back$ block
--- to check for a refusal while the daemons run and again after they stop, before any outbox cleanup.
+-- (docs/rollbacks/20261228153458_task_workflow_imports.md). It refuses each rollback past this
+-- migration, but no release lies between the two: they came in one change (#13801). Run only the
+-- read-only do $way_back$ block first, at the two moments that page names.
 -- SQLSTATE LGW05 names the projects and refuses the rollback for the whole store.
 -- Run the full way back in the grouped transaction that 20261228153509_issue_stopped_by requires.
 -- A refusal in that transaction rolls back every block of the group.
@@ -44,7 +45,7 @@
 -- begin
 --   if to_regclass('task_workflow_imports') is not null then
 --     delete from task_workflow_imports i
---       where i.receipt is null and not (i.payload ?| array['plan', 'person_wait'])
+--       where i.receipt is null and i.payload is not null
 --         and not exists (select from task_workflow_import_reports r where r.issue = i.issue)
 --         and not exists (select from task_workflow_continuations c where c.issue = i.issue);
 --   end if;
