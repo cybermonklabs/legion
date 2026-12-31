@@ -44,6 +44,7 @@ const (
 	refusedRepositoryNotInProject    registrationRefusal = edgeRepositoryNotInProject
 	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
 	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
+	refusedRegistrationNotProven     registrationRefusal = "registration_not_proven"
 	refusedKnownRecordUnreadable     registrationRefusal = listenerwire.CodeKnownRecordUnreadable
 	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
 	refusedEdgeReleaseFailed         registrationRefusal = listenerwire.CodeEdgeReleaseFailed
@@ -94,6 +95,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedRepositoryNotInProject,
 	refusedRepositoriesUnknown,
 	refusedPrivateProjectsUnknown,
+	refusedRegistrationNotProven,
 	refusedKnownRecordUnreadable,
 	refusedEdgeBusUnavailable,
 	refusedEdgeReleaseFailed,

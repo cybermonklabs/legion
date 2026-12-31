@@ -67,7 +67,9 @@ func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
 	r.step("ownership", r.ownershipStep)
 	r.step("todo", r.todoStep)
 	r.step("blocker", r.blockerStep)
-	r.step("failure", r.failureStep)
+	var planner *subArchitectSession
+	r.step("failure", func() { planner = r.failureStep() })
+	r.step("terminal-retry", func() { r.terminalFailureStep(planner) })
 	r.step("rerun", r.rerunStep)
 }
 
@@ -283,7 +285,7 @@ func (r *subArchitectLive) blockerStep() {
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
 }
 
-func (r *subArchitectLive) failureStep() {
+func (r *subArchitectLive) failureStep() *subArchitectSession {
 	t := r.t
 	c := r.child
 	planner := r.register(c, claim.RolePlanner, "ses_c_planner", 0)
@@ -295,68 +297,51 @@ func (r *subArchitectLive) failureStep() {
 	if !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) || booted.Locator == nil {
 		t.Fatalf("%s is %s (inTurn %t) with locator %v before the failure, want ready on a process", architect, booted.State, booted.InTurn, booted.Locator)
 	}
-	refusal := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 22, Frame: 1 << 23}
-	r.rt.refuseResumes(architect, refusal)
+	r.rt.refuseResumes(architect, errors.New("the pod did not start"))
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
-	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
-	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || r.rt.refused(architect) != 1 {
-		t.Fatalf("%s failed as %+v after %d refused relaunches, want its session %s kept after one terminal refusal", architect, failed, r.rt.refused(architect), booted.Session)
+	limit := r.cfg.LaunchFailureLimit
+	r.waitClaim(architect, fmt.Sprintf("launching after %d launch failures", limit), func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateLaunching, nil) && held.Budgets.LaunchFailures == limit
+	})
+	hold := r.launchHeld(c)
+	failing := r.d.claim(architect)
+	if failing.Session != booted.Session || failing.SessionFile != booted.SessionFile || failing.Budgets.LaunchFailures != limit {
+		t.Fatalf("%s keeps launching as %+v, want its session %s kept with %d launch failures", architect, failing, booted.Session, limit)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after one terminal launch refusal, session %s kept", architect, failed.Session)
-	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
-		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, c)
-	})
-	if died.Failure == nil || !strings.Contains(died.Failure.StartFailure, refusal.Error()) ||
-		strings.Contains(strings.ToLower(died.Reason), "phase start") {
-		t.Fatalf("the parent heard %+v, want the original failure", died)
+	r.note("read back: %s is launching after %d refused relaunches, %d launch failures of %d, its launch held until %s, session %s kept",
+		architect, r.rt.refused(architect), failing.Budgets.LaunchFailures, limit, hold.DueAt.Format(time.RFC3339Nano), failing.Session)
+	failingReason := fmt.Sprintf("The last %d launches of the architect of %s failed", limit, c)
+	launchesFailing := func(n record.Notice) bool {
+		return record.LaunchesFailing(n) && strings.HasPrefix(n.Reason, failingReason) &&
+			n.Failure.LaunchFailures == record.FailureBudget{Count: limit, Limit: limit}
 	}
+	died := r.waitTold(r.tree, "the notice that the launches of "+c+"'s architect keep failing", launchesFailing)
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "worker-died" && n.Role == claim.RoleArchitect }) {
 		t.Fatalf("%s's own topic was told its architect's worker-died, want it told to the architect above", c)
 	}
-	r.note("read back: a worker-died notice about the architect on %s's architect topic, none on %s's — %s", r.tree, c, died.Reason)
+	r.note("read back: a worker-died notice about the architect's failing launches on %s's architect topic, none on %s's — %s", r.tree, c, died.Reason)
 
 	mark := len(r.rt.Calls())
-	plannerToken := r.token(c, claim.RolePlanner)
-	held := r.d.claim(plannerToken)
-	if held.Locator == nil {
-		t.Fatalf("%s records no process", plannerToken)
-	}
-	r.rt.refuseResumes(plannerToken, fmt.Errorf("the session store holds no %s: %w", held.SessionFile, runtime.ErrSessionFileMissing))
-	planner.end()
-	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
-	r.note("drove the end of %s's process, as for the architect, its session file found in no store at the relaunch", plannerToken)
-	fresh := r.launchSince(plannerToken, mark)
-	if fresh.ResumeSessionFile != "" || fresh.ResumeSessionID != "" {
-		t.Fatalf("%s relaunched with session %q and file %q after losing its transcript, want a fresh process",
-			plannerToken, fresh.ResumeSessionID, fresh.ResumeSessionFile)
-	}
-	r.rt.allowResumes(plannerToken)
-	lost := r.waitTold(r.tree, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
-		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.Contains(n.Reason, held.Session)
-	})
-	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "session-lost" }) {
-		t.Fatalf("%s's own failed architect was told its planner's session-lost, want it told to the architect above", c)
-	}
-	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q); its session-lost notice on %s's architect topic, none on %s's — %s",
-		fresh.Generation, fresh.ResumeSessionFile, r.tree, c, firstLine(lost.Reason))
-
-	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
-	task = planner.awaitPlanningTask()
-	r.waitClaim(plannerToken, "in its task turn", func(held api.OperatorClaim) bool {
-		return held.InTurn && held.Generation == fresh.Generation && held.Session == planner.session
-	})
-	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
+	planner = r.relaunchPlannerWithoutSession(planner, "ses_c_planner_fresh")
 	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
-		t.Fatalf("%s's architect was launched %v before its retry window allowed it, want nothing", c, launches)
+		t.Fatalf("%s's architect was launched %v while its launch was held, want nothing", c, launches)
 	}
-	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
-		t.Fatalf("%s is %s before its retry window allowed it, want still failed", architect, again.State)
+	again := r.d.claim(architect)
+	if !claimHeldIn(again, supervise.StateLaunching, nil) || again.Budgets.LaunchFailures != limit {
+		t.Fatalf("%s is %s with %d launch failures while its launch is held, want still launching with %d", architect, again.State, again.Budgets.LaunchFailures, limit)
 	}
-	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
+	if still := r.launchHeld(c); !still.DueAt.Equal(hold.DueAt) {
+		t.Fatalf("%s's launch is held until %s, want still until %s", architect, still.DueAt, hold.DueAt)
+	}
+	sessionLost := func(n record.Notice) bool { return n.Kind == "session-lost" }
+	if slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost) {
+		t.Fatalf("the session-lost of %s's planner was told while %s's own architect, which holds the role, waits for its held launch, want it held for that architect", c, c)
+	}
+	r.note("read back: no launch of %s since its launches failed; it is still launching, its launch held until %s, and the planner's session-lost waits for it",
+		architect, hold.DueAt.Format(time.RFC3339Nano))
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
@@ -366,29 +351,156 @@ func (r *subArchitectLive) failureStep() {
 	if err != nil {
 		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
-	mark = len(r.rt.Calls())
-	r.clock.pass(subArchitectClockLag)
+	r.clock.pass(hold.DueAt.Add(time.Second).Sub(r.clock.Now()) + time.Millisecond)
 	release()
-	r.note("advanced the daemon's clock by one hour to wall time so the terminal retry is due")
+	mark = len(r.rt.Calls())
+	r.clock.passTheHold(hold.DueAt)
+	r.note("advanced the daemon's clock past %s, the end of the hour of the failed launches, and fired the held launch's timer", hold.DueAt.Format(time.RFC3339Nano))
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
 	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the daemon's retry launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+	}
+	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d)", architect, relaunch.ResumeSessionFile, relaunch.Generation)
+	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
+	r.waitClaim(architect, "running again on its session with its launch failures cleared", func(held api.OperatorClaim) bool {
+		return held.Locator != nil && held.Session == booted.Session && held.SessionFile == booted.SessionFile && held.Budgets.LaunchFailures == 0
+	})
+	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 1 {
+		t.Fatalf("the end of the hold launched %s %d times, want once: %+v", architect, len(launches), launches)
+	}
+	if view := r.issue(c).Architect; view == nil || view.Wake != nil {
+		t.Fatalf("the state shows %s's architect as %+v after it runs again on its session, want it with no wake waiting", c, view)
+	}
+	ran := r.d.claim(architect)
+	r.note("registered and readied the relaunched %s's architect as its session %s: the claim %s with budgets %+v and no wake waiting",
+		c, booted.Session, ran.State, ran.Budgets)
+	r.catchUpNames(c, r.waitCatchUp(c, r.childArchitect.launch), c, r.grandchild)
+	r.catchUpOnItsOwnTopicAlone(c)
+	r.wantPlannerStillInTurn(planner)
+	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
+	lost := r.waitTold(c, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
+		return sessionLost(n) && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
+	})
+	if slices.ContainsFunc(r.told(r.tree), sessionLost) {
+		t.Fatalf("%s's architect was told the session-lost of %s's planner, want it told to %s's own architect alone", r.tree, c, c)
+	}
+	r.note("read back: the planner's session-lost notice on %s's architect topic once its architect runs again, none on %s's — %s", c, r.tree, firstLine(lost.Reason))
+	if told := slices.DeleteFunc(r.told(r.tree), func(n record.Notice) bool { return !launchesFailing(n) }); len(told) != 1 {
+		t.Fatalf("%s's architect topic was told the failing launches of %s's architect %d times, want once: %+v", r.tree, c, len(told), told)
+	}
+	r.note("read back: %s's architect topic was told once that the launches of %s's architect kept failing", r.tree, c)
+	return planner
+}
+
+func (r *subArchitectLive) terminalFailureStep(planner *subArchitectSession) {
+	t := r.t
+	c := r.child
+	architect := r.token(c, claim.RoleArchitect)
+	booted := r.d.claim(architect)
+	if booted.Locator == nil || !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) {
+		t.Fatalf("%s before the terminal refusal = %+v, want a running architect", architect, booted)
+	}
+	refusal := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 22, Frame: 1 << 23}
+	r.rt.refuseResumes(architect, refusal)
+	r.childArchitect.end()
+	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
+	r.waitClaim(architect, "failed after a terminal refusal", func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateFailed, nil)
+	})
+	failed := r.d.claim(architect)
+	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || r.rt.refused(architect) != 1 {
+		t.Fatalf("%s failed as %+v after %d refused relaunches, want its session %s kept after one terminal refusal", architect, failed, r.rt.refused(architect), booted.Session)
+	}
+	r.rt.allowResumes(architect)
+	r.note("read back: %s is failed after one terminal launch refusal, session %s kept", architect, failed.Session)
+	terminalNotice := func(n record.Notice) bool {
+		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, c+"'s own architect failed")
+	}
+	died := r.waitTold(r.tree, "the terminal worker-died of "+c+"'s architect", terminalNotice)
+	if died.Failure == nil || !strings.Contains(died.Failure.StartFailure, refusal.Error()) ||
+		strings.Contains(strings.ToLower(died.Reason), "phase start") {
+		t.Fatalf("the parent heard %+v, want the original terminal failure", died)
+	}
+	if slices.ContainsFunc(r.told(c), terminalNotice) {
+		t.Fatalf("%s's own topic was told its architect's terminal failure, want it told only to the parent", c)
+	}
+	r.note("read back: the terminal worker-died notice on %s's architect topic, none on %s's", r.tree, c)
+
+	mark := len(r.rt.Calls())
+	previousSession := planner.session
+	planner = r.relaunchPlannerWithoutSession(planner, "ses_c_planner_after_terminal_failure")
+	lostSession := func(n record.Notice) bool {
+		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.Contains(n.Reason, previousSession)
+	}
+	r.waitTold(r.tree, "the session-lost of the planner while its architect is failed", lostSession)
+	if slices.ContainsFunc(r.told(c), lostSession) {
+		t.Fatalf("%s's failed architect was told its planner's session-lost, want it told only to the parent", c)
+	}
+	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
+		t.Fatalf("%s launched before its terminal retry was due: %+v", architect, launches)
+	}
+	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
+		t.Fatalf("%s is %s before the terminal retry is due, want still failed", architect, again.State)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	defer cancel()
+	r.built.mu.Lock()
+	pool := r.built.store.Pool()
+	r.built.mu.Unlock()
+	release, err := pool.FactGate(ctx, true)
+	if err != nil {
+		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
+	}
+	r.clock.pass(subArchitectClockLag)
+	release()
+	relaunch := r.launchSince(architect, mark)
+	launches := launchesSince(r.rt.Runtime, architect, mark)
+	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
+		t.Fatalf("the terminal retry launched %s %+v, want one resume of %s", architect, launches, booted.SessionFile)
 	}
 	r.waitClaim(architect, "relaunched on its session with fresh budgets", func(held api.OperatorClaim) bool {
-		return !claimHeldIn(held, supervise.StateFailed, nil) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
+		return held.Locator != nil && held.Session == booted.Session && held.SessionFile == booted.SessionFile && held.Budgets == (api.BudgetsView{})
 	})
 	retried := r.d.claim(architect)
-	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d), the claim %s on session %s with budgets %+v",
-		architect, relaunch.ResumeSessionFile, relaunch.Generation, retried.State, retried.Session, retried.Budgets)
+	r.note("read back: the runtime resumed %s from %s at launch %d with budgets %+v", architect, relaunch.ResumeSessionFile, relaunch.Generation, retried.Budgets)
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
-	r.note("registered and readied the relaunched %s's architect as its session %s", c, booted.Session)
 	r.catchUpNames(c, r.waitCatchUp(c, r.childArchitect.launch), c, r.grandchild)
-	stillPlanning := r.d.claim(plannerToken)
-	if !stillPlanning.InTurn || stillPlanning.Generation != fresh.Generation || stillPlanning.Session != planner.session {
-		t.Fatalf("%s after its architect's retry = %+v, want the same planner still in its turn", plannerToken, stillPlanning)
-	}
 	r.catchUpOnItsOwnTopicAlone(c)
+	r.wantPlannerStillInTurn(planner)
+}
+
+func (r *subArchitectLive) relaunchPlannerWithoutSession(planner *subArchitectSession, session string) *subArchitectSession {
+	r.t.Helper()
+	mark := len(r.rt.Calls())
+	held := r.d.claim(planner.token)
+	if held.Locator == nil {
+		r.t.Fatalf("%s records no process", planner.token)
+	}
+	r.rt.refuseResumes(planner.token, fmt.Errorf("the session store holds no %s: %w", held.SessionFile, runtime.ErrSessionFileMissing))
+	planner.end()
+	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
+	fresh := r.launchSince(planner.token, mark)
+	if fresh.ResumeSessionFile != "" || fresh.ResumeSessionID != "" {
+		r.t.Fatalf("%s relaunched with session %q and file %q, want a fresh process", planner.token, fresh.ResumeSessionID, fresh.ResumeSessionFile)
+	}
+	r.rt.allowResumes(planner.token)
+	planner = r.register(planner.issue, claim.RolePlanner, session, mark)
+	task := planner.awaitPlanningTask()
+	r.waitClaim(planner.token, "in its task turn", func(held api.OperatorClaim) bool {
+		return held.InTurn && held.Generation == fresh.Generation && held.Session == planner.session
+	})
+	r.note("registered the fresh planner as session %s at launch %d, on its task %q", planner.session, fresh.Generation, firstLine(task.Message))
+	return planner
+}
+
+func (r *subArchitectLive) wantPlannerStillInTurn(planner *subArchitectSession) {
+	r.t.Helper()
+	stillPlanning := r.d.claim(planner.token)
+	if !stillPlanning.InTurn || stillPlanning.Generation != planner.launch || stillPlanning.Session != planner.session {
+		r.t.Fatalf("%s after its architect's recovery = %+v, want the same planner still in its turn", planner.token, stillPlanning)
+	}
 }
 
 func (r *subArchitectLive) rerunStep() {
@@ -482,6 +594,22 @@ func (r *subArchitectLive) launchSince(token claim.Token, since int) runtime.Spa
 func (r *subArchitectLive) waitClaim(token claim.Token, what string, want func(api.OperatorClaim) bool) {
 	r.t.Helper()
 	testwait.Eventually(r.t, string(token)+" "+what, func() bool { return want(r.d.claim(token)) })
+}
+
+// launchHeld waits for GET /legion/v1/state to show key's architect with its launch held for its failed
+// launches, and returns that wake. The state's own list of waiting wakes leaves held launches out.
+func (r *subArchitectLive) launchHeld(key string) api.WakeView {
+	r.t.Helper()
+	var held api.WakeView
+	testwait.Eventually(r.t, key+"'s architect's launch held for its failed launches", func() bool {
+		architect := r.issue(key).Architect
+		if architect == nil || architect.Wake == nil || architect.Wake.Kind != supervise.WakeLaunchHeld {
+			return false
+		}
+		held = *architect.Wake
+		return true
+	})
+	return held
 }
 
 func (r *subArchitectLive) recorded(key string) *record.Issue {

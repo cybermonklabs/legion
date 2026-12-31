@@ -33,10 +33,24 @@ interface PendingCommit {
   readonly release: () => void;
 }
 
+interface Reminder {
+  readonly prompt: string;
+  readonly prompted: Prompted;
+}
+
+type TurnReadOutcome = { readonly read: StaleAsksRead | null } | { readonly error: unknown };
+
+interface TurnRead {
+  readonly sessionID: string;
+  readonly controller: AbortController;
+  outcome: TurnReadOutcome | undefined;
+}
+
 interface SharedState {
   readonly claimed: WeakSet<object>;
   readonly pending: Map<string, PendingCommit>;
   readonly fallback: Map<string, Prompted>;
+  turnReads?: WeakMap<object, TurnRead>;
 }
 
 const STATE_KEY = Symbol.for("legion.pi-envoy.stale-asks-stop.v1");
@@ -53,6 +67,11 @@ function sharedState(): SharedState {
     store[STATE_KEY] = state;
   }
   return state;
+}
+
+function turnReadsOf(state: SharedState): WeakMap<object, TurnRead> {
+  state.turnReads ??= new WeakMap();
+  return state.turnReads;
 }
 
 function settlePending(state: SharedState, sessionID: string): PendingCommit | undefined {
@@ -75,6 +94,44 @@ function settledNormally(message: unknown): message is { readonly stopReason: "s
 export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void {
   const warnedSessionIDs = new Set<string>();
 
+  const warnUnread = (sessionID: string, error: unknown): void => {
+    if (warnedSessionIDs.has(sessionID)) return;
+    warnedSessionIDs.add(sessionID);
+    deps.logger.warn(
+      "envoy: the turn-end stale-ask check could not read the session's open asks; no reminder was sent",
+      { sessionID, error: messageFor(error) }
+    );
+  };
+
+  const startTurnRead = (event: unknown, context: SessionContext, sessionID: string): void => {
+    const state = sharedState();
+    if (typeof event === "object" && event !== null) {
+      if (state.claimed.has(event)) return;
+      state.claimed.add(event);
+    }
+    if (
+      !context.hasUI ||
+      deps.shuttingDown() ||
+      sessionID === "" ||
+      staleAskThresholdSeconds(deps.env) === 0
+    ) {
+      return;
+    }
+    const turnReads = turnReadsOf(state);
+    const current = turnReads.get(context.sessionManager);
+    if (current?.sessionID === sessionID && current.outcome === undefined) return;
+    current?.controller.abort();
+    const turnRead: TurnRead = { sessionID, controller: new AbortController(), outcome: undefined };
+    turnReads.set(context.sessionManager, turnRead);
+    void (async () => {
+      try {
+        turnRead.outcome = { read: await deps.readOpenAsks(sessionID, turnRead.controller.signal) };
+      } catch (error) {
+        turnRead.outcome = { error };
+      }
+    })();
+  };
+
   pi.on("session_stop", async (event, context): Promise<SessionStopEventResult | undefined> => {
     const state = sharedState();
     if (state.claimed.has(event)) return undefined;
@@ -93,39 +150,44 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     if (sessionID === "" || hasUpdateAnswered(sessionID)) return undefined;
     const thresholdSeconds = staleAskThresholdSeconds(deps.env);
     if (thresholdSeconds === 0) return undefined;
+    const due = (read: StaleAsksRead | null): Reminder | undefined => {
+      if (read === null) return undefined;
+      warnedSessionIDs.delete(sessionID);
+      if (!(read.snapshot.asks ?? []).some((ask) => ask.age_seconds >= thresholdSeconds)) {
+        return undefined;
+      }
+      const { prompt, nextLedger } = evaluateStaleAsks(
+        read.snapshot,
+        ledgerOf(context, sessionID, state.fallback.get(sessionID)),
+        { thresholdSeconds, linkBase: read.linkBase, nowMs: deps.now(), host: "omp" }
+      );
+      return prompt === null ? undefined : { prompt, prompted: nextLedger.prompted };
+    };
+    const turnRead = state.turnReads?.get(context.sessionManager);
+    if (turnRead?.sessionID !== sessionID || turnRead.outcome === undefined) return undefined;
+    if ("error" in turnRead.outcome) {
+      warnUnread(sessionID, turnRead.outcome.error);
+      return undefined;
+    }
+    if (due(turnRead.outcome.read) === undefined) return undefined;
     let read: StaleAsksRead | null;
     try {
       read = await deps.readOpenAsks(sessionID, event.signal);
     } catch (error) {
-      if (!event.signal.aborted && !warnedSessionIDs.has(sessionID)) {
-        warnedSessionIDs.add(sessionID);
-        deps.logger.warn(
-          "envoy: the turn-end stale-ask check could not read the session's open asks; no reminder was sent",
-          { sessionID, error: messageFor(error) }
-        );
-      }
+      if (!event.signal.aborted) warnUnread(sessionID, error);
       return undefined;
     }
     if (
-      read === null ||
       context.sessionManager.getSessionId() !== sessionID ||
       deps.shuttingDown() ||
       event.signal.aborted
     ) {
       return undefined;
     }
-    warnedSessionIDs.delete(sessionID);
-    if (!(read.snapshot.asks ?? []).some((ask) => ask.age_seconds >= thresholdSeconds)) {
-      return undefined;
-    }
-    const evaluation = evaluateStaleAsks(
-      read.snapshot,
-      ledgerOf(context, sessionID, state.fallback.get(sessionID)),
-      { thresholdSeconds, linkBase: read.linkBase, nowMs: deps.now(), host: "omp" }
-    );
-    if (evaluation.prompt === null) return undefined;
+    const reminder = due(read);
+    if (reminder === undefined) return undefined;
     settlePending(state, sessionID);
-    const prompted = evaluation.nextLedger.prompted;
+    const { prompted } = reminder;
     const { signal } = event;
     const drop = (): void => {
       if (state.pending.get(sessionID)?.prompted === prompted) state.pending.delete(sessionID);
@@ -136,7 +198,7 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
       release: () => signal.removeEventListener("abort", drop),
     });
     signal.addEventListener("abort", drop, { once: true });
-    return { continue: true, additionalContext: evaluation.prompt };
+    return { continue: true, additionalContext: reminder.prompt };
   });
 
   pi.on("agent_end", async (event, context) => {
@@ -157,10 +219,21 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     settlePending(sharedState(), context.sessionManager.getSessionId());
   });
 
-  pi.on("agent_start", async (_event, context) => {
+  const dropTurnRead = async (_event: unknown, context: SessionContext): Promise<void> => {
+    if (context.agent?.kind === "sub") return;
+    const turnReads = sharedState().turnReads;
+    turnReads?.get(context.sessionManager)?.controller.abort();
+    turnReads?.delete(context.sessionManager);
+  };
+  pi.on("session_switch", dropTurnRead);
+  pi.on("session_branch", dropTurnRead);
+  pi.on("session_shutdown", dropTurnRead);
+
+  pi.on("agent_start", async (event, context) => {
     if (context.agent?.kind === "sub") return;
     const sessionID = context.sessionManager.getSessionId();
     clearUpdateAnswered(sessionID);
+    startTurnRead(event, context, sessionID);
     const state = sharedState();
     const pending = settlePending(state, sessionID);
     if (pending === undefined || !pending.taken) return;
