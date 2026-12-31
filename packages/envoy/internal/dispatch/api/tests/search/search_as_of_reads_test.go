@@ -296,14 +296,44 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	const added = 1000
+	seed := func(what, query string, args ...any) {
+		t.Helper()
+		const projectSessions = `
+			insert into public.issue_sessions (issue_key, session_id, first_at)
+			select issue_key, actor->>'id', min(created_at) from public.events
+			where issue_key = $1 and xmin = pg_current_xact_id()::xid
+			  and actor->>'kind' = 'session' and actor->>'id' is not null
+			group by issue_key, actor->>'id'
+			on conflict (issue_key, session_id) do update set first_at = excluded.first_at
+			where excluded.first_at < issue_sessions.first_at`
+		ctx := context.Background()
+		if err := storetest.WithoutStatementTimeout(ctx, w.database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `alter table public.events disable trigger events_issue_sessions_inserted`); err != nil {
+				return fmt.Errorf("replace per-event issue-session projection: %w", err)
+			}
+			if _, err := tx.Exec(ctx, query, args...); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+				return fmt.Errorf("apply the other deferred checks and writes: %w", err)
+			}
+			if _, err := tx.Exec(ctx, projectSessions, other); err != nil {
+				return fmt.Errorf("project the seed's first event per issue and session: %w", err)
+			}
+			_, err := tx.Exec(ctx, `alter table public.events enable trigger events_issue_sessions_inserted`)
+			return err
+		}); err != nil {
+			t.Fatalf("seed %s: %v", what, err)
+		}
+	}
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			seed("asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			seed("messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
