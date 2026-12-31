@@ -356,11 +356,11 @@ func TestAnEdgeKeepsALossThatItsCopyOfTheEntryIsTooOldToPermit(t *testing.T) {
 	expiry := &session.KnownExpiry{}
 	expiry.Lose(session.ExpiryCandidate{StreamID: "notifications", Sequence: 7, AccessFacts: facts})
 	holds("INFRA")
-	if report, _ := expiry.Report(relays.permitsExpiry(reader), session.ExpiryReportKey(1)); report != nil {
+	if report, _ := expiry.Report(relays.permitsExpiry(reader), session.ExpiryReportKey(1), time.Time{}); report != nil {
 		t.Fatalf("the session is told of %+v while it holds INFRA alone", report.Losses)
 	}
 	holds("INFRA", "PRIV")
-	report, _ := expiry.Report(relays.permitsExpiry(reader), session.ExpiryReportKey(2))
+	report, _ := expiry.Report(relays.permitsExpiry(reader), session.ExpiryReportKey(2), time.Time{})
 	if want := []session.ExpiryKey{{StreamID: "notifications", Sequence: 7}}; report == nil || !slices.Equal(report.Losses, want) {
 		t.Fatalf("once it holds PRIV too the session is told %+v, want the losses %+v", report, want)
 	}
