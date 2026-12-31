@@ -57,6 +57,7 @@ func heldNews(c supervise.Claim, news []byte) (record.DeliveryNews, error) {
 type renderedNews struct {
 	task    string
 	news    []byte
+	words   string
 	says    bool
 	dropped []string
 }
@@ -73,7 +74,7 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 			body, round = cut, sentences
 		}
 	}
-	rendered := renderedNews{task: paragraphs(body, sent.text) + round, says: sent.says, dropped: sent.dropped}
+	rendered := renderedNews{task: paragraphs(body, sent.text) + round, words: sent.words, says: sent.says, dropped: sent.dropped}
 	switch {
 	case sent.kept.Empty():
 	case encoded != nil && !sent.rewritten && len(sent.kept.Items) == len(carried.Items) &&
@@ -89,6 +90,7 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 
 type newsAtSend struct {
 	text      string
+	words     string
 	kept      record.DeliveryNews
 	says      bool
 	rewritten bool
@@ -210,7 +212,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 	}
 	sent := newsAtSend{kept: record.DeliveryNews{Task: carried.Task}}
 	keep := map[int]bool{}
-	var texts []string
+	var texts, own []string
 	for _, heard := range listened {
 		standing := heard.issue.Phase
 		if heard.listener.audience == record.AudienceHolder {
@@ -244,6 +246,8 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		}
 		sent.says = sent.says || len(news.Items) > 0 || (heard.opening != nil && !heard.opening.Closed)
 		texts = append(texts, workflow.RenderNews(news))
+		news.Members = nil
+		own = append(own, workflow.RenderNews(news))
 	}
 	for i, item := range items {
 		if keep[i] {
@@ -260,7 +264,11 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			}
 		}
 	}
-	sent.text = paragraphs(texts...)
+	sent.text, sent.words = paragraphs(texts...), wordsDigest([]byte(paragraphs(own...)))
+	if carried.Words != "" {
+		sent.kept.Words = sent.words
+		sent.rewritten = sent.rewritten || sent.words != carried.Words
+	}
 	return sent, nil
 }
 

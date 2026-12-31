@@ -82,12 +82,16 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Right before the send the machine reads the news of the approved design that the message carries again, as it reads a typed task's news at its send: news that no longer stands drops out of the text, and a message of news alone ends unsent when none of its news stands.
   The same read gives the text that the plan has now and the working copy of the process that gets the words, as at a typed task's send.
   Words whose text or news changed since they were stored go out under a key of their own, because Envoy drops a second message under a key that it knows, and an earlier try can have been sent although its finish failed.
+  What the other issues of the tree put into the text, above all the list of what each of them is told, does not count as a change: it is a picture of the moment of the send, and a repeat with only that changed must not tell the agent its start twice.
+  So the news of a stored message keeps a digest of all its other words, and any newer word of them changes the key.
   The finish of the sent message keeps what it told of the design, so a start that comes later says only what the agent was not yet told.
-  Until then a waiting message counts as a queued start of the news that it carries, so the look at the owed news, also at boot, queues no second start of the same news.
+  At most one message with news waits for an agent: while it waits, the look at the owed news, also at boot, queues nothing for that agent, and a start with words of its own stores those words without news.
   While a person's or the controller's stop holds the claim, the look stores the news as a message too, in place of a start: it waits until the agent is started again, and it starts nobody.
   The look can read the claim just before the stop is saved, so a start of news that meets such a stop, or that the stop cuts short, starts nobody and queues one more look, which stores the news as that message.
-  A message of news alone ends unsent when a newer one waits for the same agent.
-  A message with news whose words no longer hold ends unsent and queues one more look at the owed news.
+  A message of news alone ends unsent when a newer version, or a newer opening of the gate, took the place of what it carries.
+  No message with news ends unsent while its claim is `failed`: the look passes over a failed agent, and a person's retry queues no look, so the message waits for the retry and is sent, or ends, after it.
+  Each end of a message that was stored with news, sent or unsent, queues one more look at the owed news, always as a new row: a look that already ran can still be in the table and then stands for nothing.
+  After a message that Envoy refuses for good, for example because its task is too long, that look gives the news a message of its own; only a refused message of news alone queues none, because it would come back as it was.
   Words that no longer hold end unsent with one line that says why; a check that fails keeps the message for its next try.
   Words of a claim that is over, or that a project release stopped, wait while work can start that claim again, by the rule that decides whether the next boot starts a claim that a release stopped, and words of a claim that is over end when no such work is left.
   The words of a retro carry the step guidance of a typed retro, added at the send.

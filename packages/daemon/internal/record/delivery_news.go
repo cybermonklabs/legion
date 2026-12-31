@@ -10,6 +10,7 @@ type DeliveryNews struct {
 	Task     string             `json:"task"`
 	Items    []DeliveryNewsItem `json:"items,omitempty"`
 	Openings []DeliveryOpening  `json:"openings,omitempty"`
+	Words    string             `json:"words,omitempty"`
 }
 
 func (n DeliveryNews) Empty() bool {
