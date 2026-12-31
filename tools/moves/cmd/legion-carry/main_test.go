@@ -57,11 +57,7 @@ var packageFixtures struct {
 }
 
 func TestMain(m *testing.M) {
-	carries := os.Getenv(nativeClockControl) != ""
-	for _, input := range nativeClockInputs {
-		carries = carries || os.Getenv(input.variable) != "" && os.Getenv("TEST_SRCDIR") != ""
-	}
-	if !carries {
+	if os.Getenv(nativeClockResultsOut) == "" {
 		testwait.SkipChildTests("TestNativeClockCarry")
 	}
 	setupBiomeTool()
