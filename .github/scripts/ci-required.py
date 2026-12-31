@@ -69,6 +69,7 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
+NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 GUIDE_TEST = 'bun_test_semantic_line_breaks_guides'
 DESIGN_TEST = 'check_biome_design'
@@ -161,6 +162,7 @@ def changed_inputs(base, head):
     script_tests = set()
     entries = False
     build_changed = False
+    notes_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -172,6 +174,7 @@ def changed_inputs(base, head):
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
+        notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
@@ -203,7 +206,7 @@ def changed_inputs(base, head):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, script_tests)
+            entries, build_changed, notes_changed, script_tests)
 
 
 def root_module(paths):
@@ -430,11 +433,13 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     script_tests) = changed_inputs(base, head)
+     notes_changed, script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
+        if notes_changed:
+            extra_tests.add(NOTE_CHECK)
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
         old_related = related_targets(changed, old_tree, script_tests, census)
