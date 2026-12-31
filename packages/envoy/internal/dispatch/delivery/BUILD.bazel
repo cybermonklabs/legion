@@ -14,6 +14,14 @@ CALLS_AT_TEN_TIMES = {
     "refresh": "TestTheWindowsRefreshCallsAtTenTimes",
 }
 
+# keep
+SWEEP_TURNS = {
+    "five_pages": "TestASweepWithFivePagesOfChecksTakesEachPullRequestInTurn",
+    "largest_load": "TestASweepTakesEachPullRequestInTurn",
+    "small_repository": "TestASweepBesideASmallRepositoryTakesEachPullRequestInTurn",
+    "without_events": "TestASweepWithoutEventsTakesEachPullRequestInTurn",
+}
+
 # gazelle:build_tags testhooks
 
 go_library(
@@ -411,7 +419,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + CALLS_AT_TEN_TIMES.values()),
+        anchored(WINDOW_UNREAD + CALLS_AT_TEN_TIMES.values() + SWEEP_TURNS.values()),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
@@ -539,6 +547,24 @@ go_test_part(
         tools = ["git"],
     )
     for what, test in CALLS_AT_TEN_TIMES.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = "delivery_sweep_turn_%s_test" % what,
+        size = "small",
+        timeout = "short",
+        of = "delivery_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["git"],
+    )
+    for what, test in SWEEP_TURNS.items()
 ]
 
 # keep

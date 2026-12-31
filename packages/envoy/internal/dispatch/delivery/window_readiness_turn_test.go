@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -368,7 +369,6 @@ type sweepEvent struct {
 }
 
 type sweepLoad struct {
-	name                 string
 	pulls, pages, others time.Duration
 	spread               float64
 	events               []sweepEvent
@@ -376,19 +376,37 @@ type sweepLoad struct {
 	incomplete           int
 	fivePages            bool
 	small                bool
+	turnAtAQuarter       time.Duration
+}
+
+func partOfTheSweepsLoad(t *testing.T) int {
+	t.Helper()
+	value := os.Getenv("DISPATCH_READINESS_LOAD_PART")
+	if value == "" {
+		return 4
+	}
+	part, err := strconv.Atoi(value)
+	if err != nil || part < 1 {
+		t.Fatalf("DISPATCH_READINESS_LOAD_PART=%q is not a divisor of the load", value)
+	}
+	return part
 }
 
 func readinessEventsTimesTen(t *testing.T, share float64) []sweepEvent {
 	t.Helper()
-	recorded, err := os.ReadFile("testdata/window-readiness-events.txt")
+	file, startsWithin := os.Getenv("DISPATCH_READINESS_EVENTS"), 5*time.Minute
+	if file == "" {
+		file, startsWithin = "testdata/window-readiness-events.txt", time.Hour
+	}
+	recorded, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const lasts, copies = 3 * time.Hour, 10
-	shifts, numbers := rand.New(rand.NewPCG(12, 30)), map[int]int{}
+	shifts, places, part := rand.New(rand.NewPCG(12, 30)), map[int]int{}, partOfTheSweepsLoad(t)
 	var events []sweepEvent
 	for copied := range copies {
-		shift := time.Duration(shifts.IntN(3600)) * time.Second
+		shift := time.Duration(shifts.IntN(int(startsWithin/time.Second))) * time.Second
 		for _, event := range strings.Fields(string(recorded)) {
 			var second, pull int
 			if _, err := fmt.Sscanf(event, "%d:%d", &second, &pull); err != nil {
@@ -398,54 +416,81 @@ func readinessEventsTimesTen(t *testing.T, share float64) []sweepEvent {
 			if float64(pull*7919%1000) >= share*1000 {
 				continue
 			}
-			if numbers[pull] == 0 {
-				numbers[pull] = len(numbers) + 1
+			place, known := places[pull]
+			if !known {
+				place = len(places)
+				places[pull] = place
 			}
-			events = append(events, sweepEvent{(time.Duration(second)*time.Second + shift) % lasts, numbers[pull]})
+			if place%part == 0 {
+				events = append(events, sweepEvent{(time.Duration(second)*time.Second + shift) % lasts / time.Duration(part), place/part + 1})
+			}
 		}
 	}
 	slices.SortStableFunc(events, func(a, b sweepEvent) int { return cmp.Compare(a.at, b.at) })
 	return events
 }
 
-// TestASweepTakesFiveThousandInTurn sweeps the pull requests of the largest load, each asked before
+func measuredSweepLoad(t *testing.T, share float64) sweepLoad {
+	t.Helper()
+	return sweepLoad{pulls: 4 * time.Second, pages: 4 * time.Second, others: 4 * time.Second, spread: 0.4,
+		events: readinessEventsTimesTen(t, share), lasts: 3 * time.Hour}
+}
+
+// TestASweepTakesEachPullRequestInTurn sweeps the pull requests of the largest load, each asked before
 // at a time of its own. A turn is the longest time between two answers about one pull request. No event
-// says that the review request of the last one is gone.
+// says that the review request of the last one is gone. As many pull requests as one query asks about
+// never get a complete answer.
 //
-// The case without events has the slowest answer that was measured. The others have the usual one, and the
-// events of three measured hours times ten: each copy has pull requests of its own and starts at another
-// second. No order can answer them with the slowest. In these cases the repair reads beside the sweep as
-// its loop does under load, after each wake and at each minute's edge. Only one of the two runs at a time:
-// the clock goes on while it waits, for GitHub or for its pace, and stops where the other one is due.
-// GitHub's time varies around four seconds. With one fixed time their pauses would be exact multiples,
-// and both would ask at the same moment for ever.
+// It has the events of three measured hours times ten: each copy has pull requests of its own and starts
+// at another second. The repair reads beside the sweep as its loop does under load, after each wake and at
+// each minute's edge. Only one of the two runs at a time: the clock goes on while it waits, for GitHub or
+// for its pace, and stops where the other one is due. GitHub's time varies around four seconds. With one
+// fixed time their pauses would be exact multiples, and both would ask at the same moment for ever.
 //
-// Those with more than one page of check runs are among the pull requests without an event, since the
-// installation with so many events has none. With five pages on some of them only the events of pull
-// requests that can wait for a read are counted, 3500 in the fullest hour.
-func TestASweepTakesFiveThousandInTurn(t *testing.T) {
+// It takes a quarter of the load: every fourth pull request with its events, a quarter of the time between
+// the events and of the run, and at most a quarter of the two hours for a turn (ARCHITECTURE.md). So as many
+// events come in an hour as with the whole load, and all that the product fixes stays: the queries of a
+// sweep, their pace, the minute. An event may wait five minutes at each size. DISPATCH_READINESS_LOAD_PART=1 gives the
+// whole load, which alone proves the two hours. The next day had a fuller hour. The whole load judges it too,
+// with DISPATCH_READINESS_EVENTS=testdata/window-readiness-events-31-december.txt. The copies of such a file
+// start within five minutes, since starts spread over an hour would make its fullest hour flatter.
+func TestASweepTakesEachPullRequestInTurn(t *testing.T) {
 	t.Parallel()
-	usual := sweepLoad{pulls: 4 * time.Second, pages: 4 * time.Second, others: 4 * time.Second, spread: 0.4,
-		events: readinessEventsTimesTen(t, 1), lasts: 3 * time.Hour}
-	incomplete, fivePages, small := usual, usual, usual
-	usual.name = "with the measured events times ten"
-	incomplete.name, incomplete.incomplete = "with twenty that never get a complete answer", 20
-	fivePages.name, fivePages.fivePages, fivePages.events = "with five pages of check runs in each sweep", true, readinessEventsTimesTen(t, 0.64)
-	small.name, small.small, small.lasts, small.events = "with a small repository beside the full one", true, time.Hour, nil
-	for _, event := range usual.events {
-		if event.at >= time.Hour {
-			small.events = append(small.events, sweepEvent{event.at - time.Hour, event.number})
-		}
+	load := measuredSweepLoad(t, 1)
+	load.incomplete, load.turnAtAQuarter = windowReadinessCheckBatch, 21*time.Minute
+	sweepUntilEachHadItsTurn(t, load)
+}
+
+// TestASweepWithoutEventsTakesEachPullRequestInTurn has the slowest answer that was measured. No order
+// can answer the measured events with it.
+func TestASweepWithoutEventsTakesEachPullRequestInTurn(t *testing.T) {
+	t.Parallel()
+	sweepUntilEachHadItsTurn(t, sweepLoad{pulls: 6700 * time.Millisecond, pages: 2 * time.Second, others: time.Second, lasts: 2 * time.Hour})
+}
+
+// TestASweepWithFivePagesOfChecksTakesEachPullRequestInTurn has pull requests with five pages of check
+// runs in each sweep. They are among those without an event, since the installation with so many events
+// has none. Here only the events of pull requests that can wait for a read are counted, 3500 in the
+// fullest hour.
+func TestASweepWithFivePagesOfChecksTakesEachPullRequestInTurn(t *testing.T) {
+	t.Parallel()
+	load := measuredSweepLoad(t, 0.64)
+	load.fivePages = true
+	sweepUntilEachHadItsTurn(t, load)
+}
+
+// TestASweepBesideASmallRepositoryTakesEachPullRequestInTurn has an event in a second repository every
+// seven minutes.
+func TestASweepBesideASmallRepositoryTakesEachPullRequestInTurn(t *testing.T) {
+	t.Parallel()
+	load := measuredSweepLoad(t, 1)
+	load.small, load.lasts = true, time.Hour
+	before := time.Hour / time.Duration(partOfTheSweepsLoad(t))
+	load.events = slices.DeleteFunc(load.events, func(event sweepEvent) bool { return event.at < before })
+	for i := range load.events {
+		load.events[i].at -= before
 	}
-	for _, load := range []sweepLoad{
-		{name: "without events", pulls: 6700 * time.Millisecond, pages: 2 * time.Second, others: time.Second, lasts: 2 * time.Hour},
-		usual, incomplete, fivePages, small,
-	} {
-		t.Run(load.name, func(t *testing.T) {
-			t.Parallel()
-			sweepUntilEachHadItsTurn(t, load)
-		})
-	}
+	sweepUntilEachHadItsTurn(t, load)
 }
 
 func (g *windowTestGitHub) pagesOfChecks(number, pages int) map[string]any {
@@ -462,9 +507,28 @@ func (g *windowTestGitHub) pagesOfChecks(number, pages int) map[string]any {
 	return page(1)
 }
 
+func fullest(times []time.Duration, within time.Duration) (most int, from time.Duration) {
+	for first, last := 0, 0; last < len(times); last++ {
+		for times[last]-times[first] >= within {
+			first++
+		}
+		if last-first+1 > most {
+			most, from = last-first+1, times[first]
+		}
+	}
+	return most, from
+}
+
 func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 	t.Helper()
-	const turnWithin, eventWithin = 2 * time.Hour, 5 * time.Minute
+	part := partOfTheSweepsLoad(t)
+	turnWithin, eventWithin := 2*time.Hour/time.Duration(part), 5*time.Minute
+	source := fmt.Sprintf("two hours for 1/%d of the load", part)
+	if part == 4 && load.turnAtAQuarter != 0 {
+		turnWithin = (load.turnAtAQuarter * 115 / 100).Truncate(time.Minute)
+		source = fmt.Sprintf("%s of the right order at a quarter of the load, and 15%% by which the sizes may differ", load.turnAtAQuarter)
+	}
+	load.lasts /= time.Duration(part)
 	const small, inSmall = "acme/gadgets", 17071
 	ctx := t.Context()
 	clock := &sweepClock{Fake: clocktest.New(windowTestStart)}
@@ -478,10 +542,10 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 	for _, event := range load.events {
 		hot = max(hot, event.number)
 	}
-	waiting := max(5190, hot+1)
+	waiting := max(5190/part, hot+1)
 	open := waiting + 100
 	if len(load.events) == 0 {
-		open = 17070
+		open = 17070 / part
 	}
 	var incomplete []int
 	for _, event := range load.events {
@@ -559,6 +623,7 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 	queries, sent, sweeps, events := 0, 0, 0, 0
 	askedAt, owedToSweep, unread := map[bool]time.Time{}, map[int]bool{}, map[int][]time.Time{}
 	batches, inBatches := 0, time.Duration(0)
+	queriesOf := map[bool][]time.Duration{}
 	fake.readinessQueryTime = func(_, query string) {
 		pulls, took := strings.Contains(query, "pullRequest(number:$n0)"), load.others
 		switch {
@@ -572,6 +637,7 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 			batches, inBatches = batches+1, inBatches+took
 		}
 		began, bySweep := clock.Now(), !clock.repairing
+		queriesOf[bySweep] = append(queriesOf[bySweep], began.Sub(start))
 		owed := map[int]bool{}
 		if bySweep {
 			queries++
@@ -710,17 +776,22 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 			longest[number == inSmall] = max(longest[number == inSmall], end.Sub(owed[0]))
 		}
 	}
-	fullest := 0
-	for first, last := 0, 0; last < events; last++ {
-		for load.events[last].at-load.events[first].at >= time.Hour {
-			first++
-		}
-		fullest = max(fullest, last-first+1)
+	hour, reached, inHour := time.Hour/time.Duration(part), []time.Duration{}, map[bool]int{}
+	for _, event := range load.events[:events] {
+		reached = append(reached, event.at)
 	}
-	t.Logf("%d members, %d events reached them in the fullest hour, %.2f s a query: %s at most between two answers about one pull request, and an event waited %s at most (in the small repository %s). The run: %s, %d sweeps with %d queries, %d events",
-		waiting, fullest, (inBatches / time.Duration(batches)).Seconds(), turn, longest[false], longest[true], end.Sub(start), sweeps, sent, events)
+	most, from := fullest(reached, hour)
+	for bySweep, times := range queriesOf {
+		for _, at := range times {
+			if at >= from && at < from+hour {
+				inHour[bySweep]++
+			}
+		}
+	}
+	t.Logf("1/%d of the load, %d members, %d events reached them in the fullest %s, where the sweep sent %d queries and the repair %d, %.2f s a query: %s at most between two answers about one pull request, and an event waited %s at most (in the small repository %s). The run: %s, %d sweeps with %.1f queries each, %d events",
+		part, waiting, most, hour, inHour[true], inHour[false], (inBatches / time.Duration(batches)).Seconds(), turn, longest[false], longest[true], end.Sub(start), sweeps, float64(sent)/float64(sweeps), events)
 	if turn > turnWithin {
-		t.Errorf("a pull request waited %s for its turn, want %s at most", turn, turnWithin)
+		t.Errorf("a pull request waited %s for its turn, want %s at most: %s", turn, turnWithin, source)
 	}
 	for _, wait := range longest {
 		if wait > eventWithin {

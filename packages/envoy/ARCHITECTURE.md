@@ -268,6 +268,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
   The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or a write fails, also where that write used up the time of the pass.
+
+- A pull request that waits for its readiness gets an answer from GitHub within two hours, at ten times the measured load, and an event within five minutes.
+  Only the tests of the sweep's turn at the whole load prove the two hours (`DISPATCH_READINESS_LOAD_PART=1`, `internal/dispatch/delivery/window_readiness_turn_test.go`).
+  In CI they take a quarter of the load, and a quarter of the two hours as the limit for a turn, with one exception.
+  The largest load has 24 minutes there: the 21 that the right order takes, and 15% by which the two sizes may differ.
+  If the repair took the oldest event of all, as the sweep does, a turn would take 28 minutes at a quarter and 2 hours 15 at the whole load, so a limit of 30 would not find that fault.
   The repository that has waited longest goes first, so failing repositories cannot keep the others out.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
