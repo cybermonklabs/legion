@@ -1,6 +1,7 @@
-# nats-loss-late-yes-is-a-failed-write: a yes that a loss overtook is taken for a failed write, so it is logged as one and ends the kept answer that there is no such project.
+# nats-loss-late-yes-is-a-failed-write: a yes that a loss overtook is taken for a failed write and logged as one.
 # package: ./internal/cipher/projectaccess/
-# must fail: TestALateYesIsNoFailedWrite
+# must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_after_there_was_no_such_project
+# must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
 @@ -389,10 +389,6 @@

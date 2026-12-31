@@ -23,10 +23,13 @@ const endOlderAnswersSQL = `with older as materialized (select person from proje
 		where project = $1 and person <> '' and asked_at < $2 order by person for update)
 	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
 
+const endMissingProjectSQL = `delete from project_standing
+	where person = '' and project = $1 and visibility is null and asked_at <= $2`
+
 // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
 // counts were counts. An answer that shows the project it keeps only while they still are those: a loss
-// can have hidden the project since, by a row with an older time. Else it keeps nothing and answers
-// accesscount.ErrMoved.
+// can have hidden the project since, by a row with an older time. Else it keeps no answer, ends the one
+// that there is no such project, since no loss takes that back, and answers accesscount.ErrMoved.
 func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
 	if standing.Visible {
 		return s.keepShownProject(ctx, person, project, standing, counts)
@@ -63,17 +66,23 @@ func (s *Store) keepShownProject(ctx context.Context, person, project string, st
 	if person != "" {
 		names = append(names, accesscount.Person(person))
 	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	moved := false
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		now, err := accesscount.Share(ctx, tx, names)
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }) {
-			return accesscount.ErrMoved
+		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }); moved {
+			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
+			return err
 		}
 		_, err = tx.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)
 		return err
 	})
+	if err == nil && moved {
+		return accesscount.ErrMoved
+	}
+	return err
 }
 
 const keepMissingProjectLock = "project-standing:missing"

@@ -3,10 +3,10 @@
 # must fail: TestAYesWaitsForALossThatIsUnderWay
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -64,7 +64,7 @@
- 		names = append(names, accesscount.Person(person))
+@@ -68,7 +68,7 @@
  	}
- 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+ 	moved := false
+ 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 -		now, err := accesscount.Share(ctx, tx, names)
 +		now, err := accesscount.Read(ctx, tx, names...)
  		if err != nil {
