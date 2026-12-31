@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, streamID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
@@ -20,8 +23,8 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	if subject == "" {
 		return msg, true, nil
 	}
-	var envelope contracts.Envelope
-	if json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
+	envelope, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil || envelope.Source != "envoy" {
 		return msg, true, nil
 	}
 	if envelope.Topic != msg.Subject {
@@ -50,7 +53,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
 		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
 	if !stored {
-		if m.receiptStands(run, streamID, bus.StoredMessage{Subject: msg.Subject, Sequence: msg.StreamSeq, Data: msg.Data}) {
+		if m.receiptStands(run, streamID, contracts.GitHubCICopyReceiptSubject(canonical), msg.StreamSeq) {
 			return msg, false, nil
 		}
 		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
@@ -64,7 +67,11 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	if err != nil {
 		return msg, false, err
 	}
-	switch m.edgeWithholds(run.sessionID, msg).action {
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return msg, false, fmt.Errorf("resolved CI frame: %s", refusal)
+	}
+	switch m.edgeCheckedWithholds(run.sessionID, msg, checked).action {
 	case framePass:
 		return msg, true, nil
 	case frameDrop:
@@ -74,13 +81,12 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	}
 }
 
-// receiptStands reports whether stored is a CI copy's reference and the session is sent the receipt behind it, and so
-// needs no copy without its body.
-func (m *sessionRelays) receiptStands(run *relayRun, streamID string, stored bus.StoredMessage) bool {
-	receipt := m.expiryReceiptSubject(stored)
+// receiptStands reports whether the session is sent the receipt, on the subject receipt, that is stored behind the CI
+// copy's reference at sequence, and so needs no copy without its body.
+func (m *sessionRelays) receiptStands(run *relayRun, streamID, receipt string, sequence uint64) bool {
 	if receipt == "" || !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt) }) {
 		return false
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
-	return !held || expiryReachOf(record).receiptStands(streamID, receipt, stored.Sequence)
+	return !held || expiryReachOf(record).receiptStands(streamID, receipt, sequence)
 }
