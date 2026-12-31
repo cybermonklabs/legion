@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -200,6 +201,7 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 		with aged as (
 			update delivery_intents
 			set created_at = case when starts_with(last_error, $2) then created_at
+			                      when starts_with(last_error, $3) then created_at - make_interval(secs => $4)
 			                      else created_at - interval '25 hours' end,
 			    first_tried_at = first_tried_at - interval '25 hours',
 			    next_attempt_at = now()
@@ -207,8 +209,39 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 			returning event_id)
 		update events set next_attempt_at = now()
 		where id in (select event_id from aged) and published_at is null
-	`, posts, contracts.NoLiveSession); err != nil {
+	`, posts, contracts.NoLiveSession, model.RoleVacancyRetryPrefix, (model.IntentSendWindow + time.Hour).Seconds()); err != nil {
 		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)
+	}
+	apitest.WakeTheRelay(t, database)
+}
+
+// AgeRoleWaitPastTheSendWindow waits until every pending delivery intent for target waits for a
+// role holder with failure as the listener's answer, then ages each past the send window and wakes
+// the relay, so its next try ends the wait.
+func AgeRoleWaitPastTheSendWindow(t *testing.T, database *store.Store, target, failure string) {
+	t.Helper()
+	waiting := model.RoleVacancyRetryPrefix + failure
+	testwait.Until(t, fmt.Sprintf("the relay to record that %s waits for a holder (%q)", target, waiting),
+		func() ([]model.DeliveryIntent, bool) {
+			intents, err := ReadDeliveryIntents(context.Background(), database.Pool,
+				`target = $1 and state = 'pending'`, target)
+			if err != nil {
+				t.Fatalf("read the pending delivery intents for %s: %v", target, err)
+			}
+			for _, intent := range intents {
+				if intent.LastError == nil || *intent.LastError != waiting || intent.NextAttemptAt == nil {
+					return intents, false
+				}
+			}
+			return intents, len(intents) > 0
+		})
+	tag, err := database.Pool.Exec(context.Background(), `
+		update delivery_intents
+		set created_at = created_at - make_interval(secs => $3), next_attempt_at = now()
+		where target = $1 and state = 'pending' and last_error = $2
+	`, target, waiting, (model.IntentSendWindow + time.Hour).Seconds())
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("age the delivery intents waiting for a holder of %s past the send window: %v (%d rows)", target, err, tag.RowsAffected())
 	}
 	apitest.WakeTheRelay(t, database)
 }
