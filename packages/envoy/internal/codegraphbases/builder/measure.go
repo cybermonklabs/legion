@@ -23,8 +23,18 @@ const (
 	jobCgroupMembership = "/proc/self/cgroup"
 )
 
-// nodeHeapSourceJobMemory is the heap limit's source when it derives from jobspec.JobMemory.
+// nodeHeapSourceJobMemory is the memory bound's source when it derives from jobspec.JobMemory.
 const nodeHeapSourceJobMemory = "job-memory"
+
+// The V8 isolates of `codegraph base build|update` that can be alive at once, with the engine
+// pinned to engineParseWorkers parse workers, no liveness watchdog and no store writer thread:
+// the main thread, and each parse worker with the replacement that the parse pool starts before
+// the old worker exits (every 250 parses, after a crash and after a hard timeout).
+const (
+	engineParseWorkers  = 1
+	engineParseIsolates = 2 * engineParseWorkers
+	engineIsolates      = 1 + engineParseIsolates
+)
 
 // cgroupV1Unlimited is the smallest value that cgroup v1's memory.limit_in_bytes holds for a
 // group with no limit: the largest whole number of pages in an int64, for pages up to 64 KiB.
@@ -36,8 +46,12 @@ type measurementReport struct {
 	CgroupPeakBytes     *int64           `json:"cgroupPeakBytes"`
 	CgroupFile          string           `json:"cgroupFile"`
 	CgroupError         string           `json:"cgroupError,omitempty"`
-	NodeHeapLimitBytes  int64            `json:"nodeHeapLimitBytes"`
-	NodeHeapLimitSource string           `json:"nodeHeapLimitSource"`
+	// The engine's memory bound, from engineMemoryBound, set before the engine starts.
+	NodeHeapLimitBytes  int64  `json:"nodeHeapLimitBytes"`
+	NodeHeapBudgetBytes int64  `json:"nodeHeapBudgetBytes"`
+	NodeIsolates        int64  `json:"nodeIsolates"`
+	ParseWorkers        int64  `json:"parseWorkers"`
+	NodeHeapLimitSource string `json:"nodeHeapLimitSource"`
 }
 
 type compressionRow struct {
@@ -111,13 +125,23 @@ func (report *measurementReport) readMemory(cgroupMount string, membership []byt
 	report.CgroupPeakBytes = &peak
 }
 
-// nodeHeapLimit returns the old-space limit that the builder gives the engine's Node, in bytes,
-// and the source of the memory limit it derives from (ruling 191 item 7: a base build ran out of
-// Node's default heap). The heap limit is three quarters of the Job's memory limit, rounded down
-// to whole MiB. The memory limit is that of the cgroup that membership names: cgroup v2
-// memory.max, or cgroup v1 memory.limit_in_bytes, and the source is that file's path. When the
-// file cannot be read or sets no limit, it is jobspec.JobMemory, and the source is "job-memory".
-func nodeHeapLimit(cgroupMount string, membership []byte) (int64, string) {
+// memoryBound is the bound on the V8 heaps of `codegraph base build|update` (ruling 191 item 7: a
+// base build ran out of Node's default heap). `--max-old-space-size` caps each isolate, so the
+// budget, three quarters of the Job's memory limit, is split evenly over the isolates that can be
+// alive at once.
+type memoryBound struct {
+	BudgetBytes  int64  // B, floor(0.75 × the Job's memory limit)
+	Isolates     int64  // N, the isolates that can be alive at once
+	ParseWorkers int64  // P, the engine's parse workers
+	LimitBytes   int64  // X, each isolate's old-space limit: floor(B / N) in whole MiB
+	Source       string // the memory limit's cgroup file, or "job-memory"
+}
+
+// engineMemoryBound returns the engine's memory bound. The memory limit is that of the cgroup that
+// membership names: cgroup v2 memory.max, or cgroup v1 memory.limit_in_bytes, and the source is
+// that file's path. When the file cannot be read or sets no limit, it is jobspec.JobMemory, and
+// the source is "job-memory".
+func engineMemoryBound(cgroupMount string, membership []byte) memoryBound {
 	jobMemory := resource.MustParse(jobspec.JobMemory)
 	limit, source := jobMemory.Value(), nodeHeapSourceJobMemory
 	if path, err := cgroupMemoryFile(cgroupMount, membership, "memory.max", "memory.limit_in_bytes"); err == nil {
@@ -129,9 +153,36 @@ func nodeHeapLimit(cgroupMount string, membership []byte) (int64, string) {
 		}
 	}
 	const mebibyte = 1 << 20
-	// floor(3 × limit / 4 MiB), split so that 3 × limit cannot overflow.
-	quarters, rest := limit/(4*mebibyte), limit%(4*mebibyte)
-	return (3*quarters + 3*rest/(4*mebibyte)) * mebibyte, source
+	// floor(3 × limit / 4), split so that 3 × limit cannot overflow.
+	budget := 3*(limit/4) + 3*(limit%4)/4
+	return memoryBound{
+		BudgetBytes: budget, Isolates: engineIsolates, ParseWorkers: engineParseWorkers,
+		LimitBytes: budget / (engineIsolates * mebibyte) * mebibyte, Source: source,
+	}
+}
+
+// environment is what `codegraph base build|update` runs with to stay within the bound: the
+// old-space limit of every isolate, and the pins that keep the isolates to Isolates.
+func (b memoryBound) environment() []string {
+	return []string{
+		"NODE_OPTIONS=--max-old-space-size=" + strconv.FormatInt(b.LimitBytes>>20, 10),
+		"CODEGRAPH_PARSE_WORKERS=" + strconv.FormatInt(b.ParseWorkers, 10),
+		"CODEGRAPH_NO_WATCHDOG=1",
+		"CODEGRAPH_NO_STORE_WORKER=1",
+	}
+}
+
+// String is the bound's line on the pod's stderr. It names B, then N split into the main thread,
+// the parse isolates for the parse workers, the store writer and the watchdog, then X.
+func (b memoryBound) String() string {
+	return fmt.Sprintf("codegraph memory bound: %d bytes for %d isolates (main 1, parse %d for %d worker counting the swap overlap, "+
+		"store writer 0, watchdog 0), %d bytes each (%s)",
+		b.BudgetBytes, b.Isolates, 2*b.ParseWorkers, b.ParseWorkers, b.LimitBytes, b.Source)
+}
+
+func (report *measurementReport) recordMemoryBound(b memoryBound) {
+	report.NodeHeapLimitBytes, report.NodeHeapBudgetBytes = b.LimitBytes, b.BudgetBytes
+	report.NodeIsolates, report.ParseWorkers, report.NodeHeapLimitSource = b.Isolates, b.ParseWorkers, b.Source
 }
 
 func (report *measurementReport) measureJobMemory() {
