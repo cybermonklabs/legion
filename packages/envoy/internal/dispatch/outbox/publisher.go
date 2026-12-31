@@ -1757,6 +1757,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+		if event.Notify && !model.DeclaresEventPayload(event.Type) {
+			return d, addRoute(d, item.routing.route)
+		}
 		return d, nil
 	}
 	message, _ := messageOf(event)
@@ -2375,7 +2378,7 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
 
-func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {
 		if _, held := fields[name]; !held {
 			continue
@@ -2389,12 +2392,6 @@ func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed 
 }
 
 func topicPayload(payload any) (any, error) {
-	if fields, object := payload.(map[string]any); object {
-		if kept, changed := withoutUnpublished(fields); changed {
-			return kept, nil
-		}
-		return payload, nil
-	}
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
 		raw, encoded = stored.StoredJSON(), true
@@ -2553,7 +2550,9 @@ func payloadSummary(event model.Event, slug string) string {
 		event.Type == "thread.follower_added", event.Type == "thread.follower_removed":
 		detail = followerSession(event)
 	case event.Type == model.CheckInChanged:
-		detail = model.StoredPayloadString(event.Payload, "change")
+		if change, err := model.CheckInChangedEvent.Payload(event); err == nil {
+			detail = change.Change
+		}
 	case event.Type == "issue.claimed", event.Type == "issue.released":
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
 		change, _ := claimChangeOf(event)

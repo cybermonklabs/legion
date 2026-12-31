@@ -90,6 +90,7 @@ type IssueWriteCall struct {
 	Key            string            `json:"-" dispatch:"private"`
 	Fields         UpdateIssueInput  `json:"-" dispatch:"private"`
 	Gates          []IssueDesignGate `json:"-" dispatch:"private"`
+	GatesOpen      *GatesOpen        `json:"-" dispatch:"private"`
 	CloseRead      *CloseCheckRead   `json:"-" dispatch:"private"`
 	closeRetry     *closeLockRetry
 	Outliving      context.Context     `json:"-" dispatch:"private"`
@@ -648,15 +649,21 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	if dependencyWrite || setsTreeFields {
+		if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
+			return IssueWriteResult{}, err
+		}
 		write := issueTreesOf(key, read, changesGraph || setsTreeFields)
 		write.TreesAlone = !dependencyWrite
-		if trees, err = scope.lockDependencies(ctx, tx, key, callerProject, targets, parentKey, write); err != nil {
+		if trees, err = scope.lockDependencies(ctx, tx, key, write); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
 	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
 	authorityChain := checkStatusRights || provenSessions || fold != nil
-	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+	// A write that holds a board rank key takes the owners of the projects whose order it publishes
+	// only by a try (tryRankOrders).
+	holdsRankKey := restoreRank || (input.Rank != nil && !rankPlan.Equal)
+	if holdsRankKey {
 		if err := boardrank.Lock(ctx, tx, project); err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -763,6 +770,7 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return IssueWriteResult{}, err
 		}
+		holdsRankKey = true
 	}
 	if step != nil && step.Fence != nil {
 		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
@@ -1051,7 +1059,7 @@ func (s *Server) PrepareIssueWrite(
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
+		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor, holdsRankKey); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1134,7 +1142,11 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if call.Gates != nil {
-			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, DesignGatePublication{By: actor}); err != nil {
+			publication := DesignGatePublication{By: actor}
+			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
+				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
+			}
+			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, publication); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1153,14 +1165,14 @@ func (s *Server) PrepareIssueWrite(
 			}
 			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
 		}
-		owners := []model.Event{IssueOwner(key).Event("", actor, nil)}
+		owners := []model.Event{IssueOwner(key).Event(actor)}
 		ownerKeys := map[string]bool{key: true}
 		addOwner := func(parentKey *string) {
 			if parentKey == nil || ownerKeys[*parentKey] {
 				return
 			}
 			ownerKeys[*parentKey] = true
-			owners = append(owners, IssueOwner(*parentKey).Event("", actor, nil))
+			owners = append(owners, IssueOwner(*parentKey).Event(actor))
 		}
 		if statusChanged {
 			addOwner(afterParent)
@@ -1403,7 +1415,7 @@ func (s *Server) PrepareIssueWrite(
 					by = ParentStatusRuleActor
 				}
 				for _, change := range restarted {
-					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(IssueOwner(opened).Event("", by, nil), by, change))
+					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(IssueOwner(opened).Event(by), by, change))
 					if err != nil {
 						return IssueWriteResult{}, err
 					}
@@ -1424,7 +1436,7 @@ func (s *Server) PrepareIssueWrite(
 		if parentChanged {
 			if before.Parent != nil {
 				removedEvent, err := s.QueueEvent(ledger, model.ChildRemoved.New(
-					IssueOwner(*before.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
+					IssueOwner(*before.Parent).Event(actor), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1433,7 +1445,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 			if after.Parent != nil {
 				addedEvent, err := s.QueueEvent(ledger, model.ChildAdded.New(
-					IssueOwner(*after.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
+					IssueOwner(*after.Parent).Event(actor), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1730,7 +1742,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event(actor), actor, payload))
 		if err != nil {
 			return nil, err
 		}

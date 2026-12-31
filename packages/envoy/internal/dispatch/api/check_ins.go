@@ -169,7 +169,7 @@ func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) 
 		return nil, err
 	}
 	return s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", actor, nil)); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event(actor)); err != nil {
 			return err
 		}
 		return requireVisibleIssue(ctx, tx, issueKey, credential)
@@ -743,7 +743,7 @@ func (s *server) checkInReminderTx(ctx context.Context, id string, session model
 	core.MarkReadCheckPassed(ctx)
 	var row checkins.Row
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", session, nil)); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event(session)); err != nil {
 			return err
 		}
 		row, err = checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+` `+visibleCheckInReminder+` for update of ci`,

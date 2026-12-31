@@ -41,7 +41,7 @@ func (s *Server) RemoveDeletedThreadCheckIn(ctx context.Context, tx pgx.Tx, queu
 		return nil, err
 	}
 	row.State = model.CheckInStateRemoved
-	return s.QueueEvent(queue, model.CheckInChangedEvent.New(IssueOwner(row.IssueKey).Event("", actor, nil), actor,
+	return s.QueueEvent(queue, model.CheckInChangedEvent.New(IssueOwner(row.IssueKey).Event(actor), actor,
 		CheckInChange(row, model.CheckInChangeRemoved, "")))
 }
 
@@ -56,7 +56,7 @@ func CheckInChange(row checkins.Row, change, previous string) model.CheckInChang
 func (s *Server) AppendCheckInChanges(ctx context.Context, tx pgx.Tx, actor model.Actor, issueKey string, changes ...model.CheckInChangedPayload) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(changes))
 	for _, change := range changes {
-		event, err := s.AppendEvent(ctx, tx, model.CheckInChangedEvent.New(IssueOwner(issueKey).Event("", actor, nil), actor, change))
+		event, err := s.AppendEvent(ctx, tx, model.CheckInChangedEvent.New(IssueOwner(issueKey).Event(actor), actor, change))
 		if err != nil {
 			return nil, err
 		}
