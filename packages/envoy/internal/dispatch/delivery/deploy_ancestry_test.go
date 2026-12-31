@@ -158,6 +158,17 @@ func (rig *attributionRig) merged(t *testing.T, repo string, number int, merge s
 	}
 }
 
+func (rig *attributionRig) reopened(t *testing.T, repo string, number int, at time.Time) {
+	t.Helper()
+	if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: commitNumbered(100), HeadRef: "change", BaseRef: "main", State: "open",
+		Title: "feat: a change", URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		EventAt: &at, FromEvent: true, Reopened: true,
+	}); err != nil {
+		t.Fatalf("reopen %s#%d: %v", repo, number, err)
+	}
+}
+
 func (rig *attributionRig) deployed(t *testing.T, repo, program, commit string, deployedAt time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -245,12 +256,10 @@ func TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge(t *testing.T) {
 		t.Fatalf("the pass lists %v (%v), want acme/widgets#1 alone", listed, err)
 	}
 
-	if _, err := rig.pool.Exec(rig.ctx, `delete from delivery_pull_requests where repo = 'acme/widgets' and number = 1`); err != nil {
-		t.Fatalf("delete the row, as the reopen does: %v", err)
-	}
+	rig.reopened(t, "acme/widgets", 1, merged.Add(90*time.Minute))
 	rig.merged(t, "acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour))
-	if err := attributePullRequest(rig.ctx, rig.pool, listed[0], ofFirst); err != nil {
-		t.Fatal(err)
+	if stored, err := attributePullRequest(rig.ctx, rig.pool, listed[0], ofFirst); err != nil || stored {
+		t.Errorf("the pass stored the deploy of the first merge: %t (%v), want that it stores nothing", stored, err)
 	}
 	if got := rig.shownDeploys(t)["acme/widgets"]; got != 0 {
 		t.Errorf("the second merge shows the deploy %d of the first, want none", got)
@@ -261,6 +270,47 @@ func TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge(t *testing.T) {
 	rig.pass(t)
 	if got := rig.shownDeploys(t)["acme/widgets"]; got != ofSecond {
 		t.Errorf("after the next pass the pull request shows the deploy %d, want %d, whose commit holds the second merge (%d holds the first)", got, ofSecond, ofFirst)
+	}
+}
+
+// TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst: a pull request stands under two
+// spellings of its repository, both with the deploy that holds its merge. The same merge stored again
+// changes nothing. Then its second merge is stored, and the reopen that came before it only after that.
+// No row shows the first merge's deploy any more, and the next pass finds the deploy that holds the second.
+func TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	spellings := []string{"acme/widgets", "Acme/Widgets"}
+	for _, repo := range spellings {
+		rig.merged(t, repo, 1, commitNumbered(101), merged)
+	}
+	ofFirst := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+	rig.pass(t)
+	rig.merged(t, "acme/widgets", 1, commitNumbered(101), merged)
+	for _, repo := range spellings {
+		if got := rig.shownDeploys(t)[repo]; got != ofFirst {
+			t.Fatalf("%s#1 shows the deploy %d after its first merge, want %d", repo, got, ofFirst)
+		}
+	}
+
+	rig.merged(t, "acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour))
+	for _, repo := range spellings {
+		if got := rig.shownDeploys(t)[repo]; got != 0 {
+			t.Errorf("%s#1 shows the deploy %d of the first merge after the second is stored, want none", repo, got)
+		}
+	}
+	if got := rig.deployOf(t, "acme/widgets", 1); got != 0 {
+		t.Errorf("the kept table holds the deploy %d of the first merge after the second is stored, want none", got)
+	}
+
+	rig.reopened(t, "acme/widgets", 1, merged.Add(90*time.Minute))
+	ofSecond := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(2), merged.Add(3*time.Hour))
+	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerBehind)
+	rig.pass(t)
+	if got := rig.shownDeploys(t); len(got) != 1 || got["acme/widgets"] != ofSecond {
+		t.Errorf("after the late reopen and the next pass the pull request shows the deploys %v, want acme/widgets alone with %d (%d holds the first merge)", got, ofSecond, ofFirst)
 	}
 }
 

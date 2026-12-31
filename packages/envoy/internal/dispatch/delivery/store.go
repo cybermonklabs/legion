@@ -295,6 +295,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			attribution_inputs_stale = delivery_pull_requests.attribution_inputs_stale or excluded.attribution_inputs_stale,
 			attribution_gone_since = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_gone_since end,
 			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
+			(deploy_id, deploy_merge_sha, deploy_attributed_at) = (
+				select delivery_pull_requests.deploy_id, delivery_pull_requests.deploy_merge_sha, delivery_pull_requests.deploy_attributed_at
+				where (nullif(delivery_pull_requests.deploy_merge_sha, '') <> excluded.merge_commit_sha) is not true
+			),
 			unfetchable_at = null,
 			unfetchable_reason = null,
 			updated_at = now()
