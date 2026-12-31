@@ -198,6 +198,7 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
+        "//:__pkg__",
         "//bazel/go:__pkg__",
         "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
@@ -208,6 +209,7 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+        "//tools/legion-cli-release/internal/release:__pkg__",
     ],
 )
 
