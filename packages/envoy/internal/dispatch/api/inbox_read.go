@@ -68,7 +68,12 @@ func inboxAgentRootsQuery(roots, replies, match string) string {
 func inboxSeenAgentRootsQuery(roots, replies, match string) string {
 	return inboxAgentRootsQuery(roots+`,
 	agent_visibility as materialized (select `+access.ResolveArgumentSQL("$5")+` as arg)`,
-		replies, match+` and `+inboxsql.ConversationSeen("r.root_id", "(select arg from agent_visibility)"))
+		replies, match+` and `+agentRootSeen("r.root_id", "(select arg from agent_visibility)"))
+}
+
+func agentRootSeen(root, viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then true else exists (
+			select from messages root where root.id = ` + root + ` and ` + access.MessageClause("root", viewer) + ` offset 0) end`
 }
 
 const (
