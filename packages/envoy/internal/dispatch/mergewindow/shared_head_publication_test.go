@@ -18,10 +18,9 @@ import (
 
 // The shared-head table: every combination of the window's inputs at one head that two pull
 // requests share. Each combination is evaluated twice, published (Evaluate) and judged
-// (EvaluateJudged, which leaves out render's publication of a base-settled run), and the rule
-// holds in each: the admissions are the judged ones, and each pull request's published verdict is
-// its judged one, but where it is judged Not judged and its own run is base-settled, which is
-// published as a conflict with main.
+// (EvaluateJudged, which leaves out the base-conflict overlay). The admissions and check
+// conclusions agree in both results. A base-settled member judged Not judged is published as a
+// conflict with main if it has no confirmed holder. A confirmed holder stays visible.
 //
 // The head hU is the upper layer of stack 5 (#6 below, #1 at hU) and either the upper layer of
 // stack 8 (#7 below, #4 at hU) or #4 alone on main (sib=single). #1 and #6 are at rank 20; #4
@@ -310,10 +309,7 @@ func stAdmissions(as []mergewindow.Admission) string {
 	return "[" + strings.Join(out, " ") + "]"
 }
 
-// stOutcome is one combination checked against the rule: where its admissions differ, each
-// member whose published verdict departs from its judged one other than by the rule, each
-// base-settled member left Not judged, whether a pull request is published or admitted Free that
-// was not judged so, and counts of what render published.
+// stOutcome records violations and which cases the fixture exercised.
 type stOutcome struct {
 	key        string
 	realized   [2]stRealized
@@ -322,6 +318,8 @@ type stOutcome struct {
 	violations []string
 	missed     []string
 	newlyFree  bool
+	// confirmed counts base-settled members whose unread judgment also names a known holder.
+	confirmed int
 	// published counts members judged Not judged and published as a conflict with main, unsettled
 	// those judged Not judged whose run is not base-settled, and strictGreen those of them whose
 	// conflict with main the window asked about and whose queue place is unread under strict head
@@ -369,6 +367,9 @@ func stCheck(c stCase) stOutcome {
 				jh.Head, jh.Kept, len(jh.PullRequests), ph.Head, ph.Kept, len(ph.PullRequests)))
 			continue
 		}
+		if ph.Conclusion != jh.Conclusion {
+			o.violations = append(o.violations, fmt.Sprintf("head %s published conclusion %q, judged %q", jh.Head, ph.Conclusion, jh.Conclusion))
+		}
 		for k, p := range ph.PullRequests {
 			j := jh.PullRequests[k]
 			if jh.Head == "hU" && j.Number == 1 {
@@ -378,6 +379,8 @@ func stCheck(c stCase) stOutcome {
 				o.v4 = stVerdict(j)
 			}
 			settled := c.baseSettled(j.Number)
+			baseOverlay := j.Kind == mergewindow.NotJudged && settled
+			confirmed := mergewindow.ConfirmedHoldersForTest(j)
 			if j.Kind == mergewindow.NotJudged && !settled {
 				o.unsettled++
 				if m, place, ok := c.member(j.Number); ok && jh.Head == "hU" && m.own == ownStrictGreen && realized[place].base {
@@ -387,7 +390,30 @@ func stCheck(c stCase) stOutcome {
 			switch {
 			case p.Number != j.Number:
 				o.violations = append(o.violations, fmt.Sprintf("at %s #%d published in the place of #%d", jh.Head, p.Number, j.Number))
-			case j.Kind == mergewindow.NotJudged && p.Kind == mergewindow.ConflictsWithBase && settled:
+			case baseOverlay && len(confirmed) > 0:
+				o.confirmed++
+				if !reflect.DeepEqual(p, j) || len(j.Unread) == 0 || ph.Conclusion != "failure" || ph.Title != jh.Title {
+					o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %q (%s), want failure with title %q and unchanged judged line %q",
+						j.Number, jh.Head, ph.Title, ph.Conclusion, jh.Title, j.Line))
+				}
+				if strings.TrimSpace(p.Line) == "" || !slices.Contains(strings.Split(ph.Summary, "\n"), p.Line) {
+					o.violations = append(o.violations, fmt.Sprintf("#%d at %s has no visible summary line for its confirmed hold", j.Number, jh.Head))
+				}
+				for _, fact := range j.Unread {
+					if !strings.Contains(p.Line, fact) {
+						o.violations = append(o.violations, fmt.Sprintf("#%d at %s is missing unread fact %q from its summary line", j.Number, jh.Head, fact))
+					}
+				}
+				titleWords := strings.Fields(strings.ReplaceAll(ph.Title, ",", " "))
+				lineWords := strings.Fields(p.Line)
+				for _, holder := range confirmed {
+					reference := fmt.Sprintf("#%d", holder.Number)
+					if !slices.Contains(titleWords, reference) || !slices.Contains(lineWords, reference) {
+						o.violations = append(o.violations, fmt.Sprintf("#%d at %s failed to name holder %s in the title and summary line",
+							j.Number, jh.Head, reference))
+					}
+				}
+			case baseOverlay && p.Kind == mergewindow.ConflictsWithBase:
 				o.published++
 			case !reflect.DeepEqual(p, j):
 				o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %s, judged %s, base-settled %t",
@@ -395,7 +421,7 @@ func stCheck(c stCase) stOutcome {
 				if p.Kind == mergewindow.Free && j.Kind != mergewindow.Free {
 					o.newlyFree = true
 				}
-			case j.Kind == mergewindow.NotJudged && settled:
+			case baseOverlay:
 				o.missed = append(o.missed, fmt.Sprintf("#%d at %s", j.Number, jh.Head))
 			}
 		}
@@ -450,7 +476,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	wg.Wait()
 
 	var blind, admissions, newlyFree, violations, missed []string
-	published, unsettled, strictGreen := 0, 0, 0
+	published, confirmed, unsettled, strictGreen := 0, 0, 0, 0
 	for k, c := range cases {
 		o := outcomes[k]
 		for m, member := range []stMember{c.top, c.sib} {
@@ -473,6 +499,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 			missed = append(missed, o.key+": "+v)
 		}
 		published += o.published
+		confirmed += o.confirmed
 		unsettled += o.unsettled
 		strictGreen += o.strictGreen
 	}
@@ -492,10 +519,10 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		t.Errorf("%d combinations whose published admissions are not the judged ones%s", len(admissions), first(admissions))
 	}
 	if len(violations) > 0 {
-		t.Errorf("%d pull requests whose published verdict is not the judged one, and not Not judged published as a conflict with main of a base-settled run%s", len(violations), first(violations))
+		t.Errorf("%d verdicts violate publication rules%s", len(violations), first(violations))
 	}
 	if len(missed) > 0 {
-		t.Errorf("%d base-settled pull requests judged Not judged and published so%s", len(missed), first(missed))
+		t.Errorf("%d base-settled pull requests without a confirmed holder were left Not judged%s", len(missed), first(missed))
 	}
 	// Controls: render published some base-settled run in these combinations, some run judged Not
 	// judged is not base-settled, so publishing every Not judged one would break the rule, and the
@@ -505,8 +532,11 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		t.Errorf("%d members published as a conflict with main, %d judged Not judged and not base-settled, %d of them conflicting runs whose queue place is unread under strict head checks with their required checks green; want some of each",
 			published, unsettled, strictGreen)
 	}
-	t.Logf("%d combinations under %s: %d members judged Not judged and published as a conflict with main, %d judged Not judged and not base-settled, %d of those strict with green required checks",
-		len(cases), sharedCapNames[queueCap], published, unsettled, strictGreen)
+	if queueCap != capNone && confirmed == 0 {
+		t.Errorf("no base-settled member had an unread judgment with a confirmed holder under %s", sharedCapNames[queueCap])
+	}
+	t.Logf("%d combinations under %s: %d unread members published as a conflict with main, %d base-settled members with a confirmed holder, %d judged Not judged and not base-settled, %d of those strict with green required checks",
+		len(cases), sharedCapNames[queueCap], published, confirmed, unsettled, strictGreen)
 	if queueCap != capNone {
 		return
 	}
@@ -556,7 +586,8 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 }
 
 // GitHub gives one check run to a head shared by several pull requests, so publishing one
-// member's base conflict must not change another member's judgement or the admission list.
+// member's base conflict must not change another member's judgement, the head's conclusion or the
+// admission list.
 //
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
