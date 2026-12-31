@@ -2,8 +2,6 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# Every file of the package but the build's outputs (dist/, legion/) and .cache/, as the whole-
-# package glob each target held before. No target takes it whole; the lists below pick from it.
 _PACKAGE_FILES = glob(
     ["**"],
     exclude = [
@@ -13,19 +11,12 @@ _PACKAGE_FILES = glob(
     ],
 )
 
-# The license and notice files at the package root, in any case. scripts/build.ts writes each
-# LICENSE*, LICENCE*, COPYING* and NOTICE* file there into THIRD_PARTY_NOTICES
-# (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
-# (scripts/pack-skills.sh) lists LICENSE* and LICENCE*, and `bun pm pack` ships the LICENSE and
-# LICENCE files whatever package.json's `files` names.
 _LICENSES = [
     path
     for path in _PACKAGE_FILES
     if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
 ]
 
-# The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
-# and `bun pm pack` ships each README file there whatever package.json's `files` names.
 _READMES = [
     path
     for path in _PACKAGE_FILES
@@ -67,9 +58,6 @@ _PACKED_SCRIPTS = glob(
     exclude = ["scripts/build.ts"],
 )
 
-# Every TypeScript file tsconfig.json's `include` names in this package, so :typecheck reads each
-# of them, this package's one `scripts/` TypeScript file among them. The one include outside the
-# package, ../pi-shared/src/omp-host.d.ts, comes with //packages/pi-shared:srcs.
 _TYPESCRIPT = glob([
     "bin/**/*.ts",
     "hooks/**/*.ts",
@@ -87,7 +75,6 @@ _TEST_FILES = glob(
     ],
 )
 
-# The guides package.json's `files` ships beside README.md, which _READMES holds.
 _GUIDES = [
     "AGENTS.md",
     "ARCHITECTURE.md",
@@ -135,11 +122,6 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//scripts:daemon-contract.sh",
 ]
 
-# test:main runs `bun test` with no file named, so Bun runs each file of the package whose name
-# ends in .test, _test, .spec or _spec, in any case, and then .js, .jsx, .ts, .tsx, .mjs, .cjs,
-# .mts or .cts. A `*.test.ts` file reaches the one target whose `srcs` hold it. Every other such
-# file reaches each test:main target here, as it did when each target held the whole package;
-# those under src/, tests/ and the other directories of _CODE already come with _TEST_DATA.
 _BUN_TEST_ENDINGS = tuple([
     kind + "." + extension
     for kind in [
@@ -213,10 +195,6 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    # `biome check src/ hooks/ scripts/` (package.json) walks those three directories, so :lint
-    # holds every file in them, not the TypeScript ones alone: _CODE holds src/ and hooks/ but for
-    # their `*.test.ts` files, which the glob here adds, and _PACKED_SCRIPTS holds the files of
-    # scripts/ beside scripts/build.ts, which _CODE holds.
     data = _CODE + _PACKED_SCRIPTS + glob(
         [
             "hooks/**/*.test.ts",
@@ -332,9 +310,9 @@ _CODEX_RECORD_DELIVERY_TESTS = [
 
 _CODEX_RECORD_DELIVERY_ROWS = {
     "cards": "a (card|command|run|server|shown) ",
-    "messages": "a (direct|message|person.s|session.s) ",
+    "messages": "a (message|person.s|session.s) ",
     "moves": "(after a kill, |cards |outside a pod|the |words )",
-    "turns": "after a kill during a turn",
+    "turns": "(a direct |after a kill during a turn)",
 }
 
 _CODEX_POD_SESSION_TESTS = [
