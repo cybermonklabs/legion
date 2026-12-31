@@ -1189,7 +1189,7 @@ jobs:
           fi
 
       - name: Check earlier attempts of this run for failed tests
-        if: hashFiles('.github/actions/earlier-attempts/action.yml')
+        if: always() && steps.package-check.outcome != 'failure' && hashFiles('.github/actions/earlier-attempts/action.yml')
         timeout-minutes: 10
         uses: ./.github/actions/earlier-attempts
 
