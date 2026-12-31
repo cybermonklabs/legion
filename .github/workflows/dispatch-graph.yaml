@@ -1,14 +1,13 @@
-# Keep the Bazel graph of the small tests of packages/dispatch at each commit of main.
+# Keep the Bazel graph of the small tests of packages/dispatch, and of the other tests that
+# GRAPH_TESTS names, for each commit of main.
 #
-# A pull request's required selection (.github/scripts/ci-required.py) selects each small test of
-# packages/dispatch that reads a changed file in this graph of the comparison base. Bazel takes about
-# two minutes to load the graph (126 s in ci run 53032607562), and a ci or package-part job sets
-# `cache-mode: read`, so it cannot keep the graph for the next run on the same base. This job keeps
-# each main commit's graph under that commit, and the selection of ci.yaml restores the graph of its
-# comparison base. When the graph of a base is not saved yet, the selection asks Bazel for it.
-#
-# An entry holds about 0.4 MB, so about six pushes an hour keep at most about 0.4 GB of cache for the
-# seven days that GitHub keeps an entry that no run reads.
+# A pull request's required selection (.github/scripts/ci-required.py) selects each of these tests
+# that reads a changed file in this graph of the comparison base. Bazel takes about two minutes to
+# load the graph, and a ci or package-part job sets `cache-mode: read`, so it cannot keep the graph
+# for the next run. This job keeps the graph under the key of the commit's inputs of the graph
+# (graph_inputs in ci-required.py), and the selection of ci.yaml restores the graph of its
+# comparison base's key. A commit with the inputs of a kept graph reuses that graph and starts no
+# Bazel. When no graph of a base's inputs is kept yet, the selection asks Bazel for it.
 name: Dispatch test graph
 
 on:
@@ -28,21 +27,45 @@ jobs:
         with:
           persist-credentials: false
 
-      # Bazel fetches the repositories that the query loads faster than the shared repository cache
-      # restores: in Dispatch test graph run 53035745204 the query took 110 s after a 3 min 39 s restore
-      # of that cache (12.2 GB), and it took 126 s with no restore in ci run 53032607562.
+      - name: Name this commit's inputs of the graph
+        id: inputs
+        run: echo "key=$(python3 -I .github/scripts/ci-required.py graph-key "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the newest graph of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: dispatch-graph-${{ steps.inputs.outputs.key }}-${{ github.sha }}
+          restore-keys: dispatch-graph-${{ steps.inputs.outputs.key }}-
+
+      # The restored graph serves this commit when the files that its repository rules read match too.
+      - name: Find whether the restored graph serves this commit
+        id: saved
+        env:
+          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
+        run: echo "graph=$(python3 -I .github/scripts/ci-required.py graph-saved "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
       - uses: ./.github/actions/setup-bazel
+        if: steps.saved.outputs.graph != 'true'
         with:
           restore-repository-cache: 'false'
 
-      # ci-required.py fails here when a row of its DISPATCH_TEST_INPUTS does not hold in the graph.
-      - name: Read the graph of the small tests of packages/dispatch
+      - name: Read the graph of the tests that the selection takes from it
+        if: steps.saved.outputs.graph != 'true'
         env:
           LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
         run: python3 -I .github/scripts/ci-required.py graph "$GITHUB_SHA"
 
-      - name: Keep the graph for selections on this commit
+      - name: Keep the graph for selections on commits with the same inputs
+        if: steps.saved.outputs.graph != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dispatch-graph
-          key: dispatch-graph-${{ github.sha }}
+          key: dispatch-graph-${{ steps.inputs.outputs.key }}-${{ github.sha }}
+
+      # A selection that finds a row broken selects each test that the graph serves. This step fails
+      # the job for the row.
+      - name: Check the graph against the tables of ci-required.py
+        env:
+          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
+        run: python3 -I .github/scripts/ci-required.py graph-check "$GITHUB_SHA"

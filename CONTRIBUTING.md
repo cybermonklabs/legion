@@ -31,12 +31,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
 
-- On a pull request, the selector also selects each small test of `packages/dispatch` that reads a changed file in Bazel's graph of that test's inputs at the comparison base.
-  An added file or a changed `BUILD` file counts as a change to each target of its package, and a changed `.bzl` file that a package of that graph loads selects every one of these tests.
-  Each test that `DISPATCH_TEST_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names for a tree must read that tree in the graph.
-  Where one does not, the selection prints an error and selects every small test of `packages/dispatch`.
-  `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` for the selections on that commit, and it fails where a row does not hold.
-  When the graph of the comparison base is not saved yet, the selection asks Bazel for it, which takes about two minutes.
+- On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base.
+  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
+  An added file or a changed `BUILD` file counts as a change to each target of its package, a changelog entry as no change, and a changed `.bzl` file that a package of that graph loads selects every one of these tests.
+  `GRAPH_GAPS` gives the tests that an input reaches only outside the graph, as the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` reach the tests that run the previous release.
+  Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` or `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
+  Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
+  `.github/workflows/dispatch-graph.yaml` keeps the graph of a commit of `main` under the key of the commit's inputs of the graph, and then fails where a row does not hold.
+  The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files or a module extension name, and `ci-required.py`.
+  The graph also records the files that repository rules read, and it serves a commit with its key only where those files match.
+  A push to `main` whose inputs a kept graph has starts no Bazel.
+  When no graph of the comparison base's inputs is kept yet, the selection asks Bazel for it, which takes about two minutes.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.

@@ -88,6 +88,7 @@ case "$*" in
         esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
+    'info output_base') printf '%s\n' "$PWD/output_base" ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -302,28 +303,55 @@ class RequiredTest(RequiredFixture):
 class DispatchGraphTest(RequiredFixture):
     WEB = 'packages/dispatch'
     BUS = 'packages/envoy/internal/bus'
-    TESTS = ('bun_test_web_main_list', 'e2e_embedder', 'heavy_bodies_digests_test', 'lint', 'typecheck_app')
+    LEGIOND = '//packages/daemon/cmd/legiond:legiond_test'
+    PREVIOUS = tuple(f'e2e_cross_build_previous{suffix}' for suffix in (
+        '', '_compatibility', '_safe_delete', '_transport', '_store', '_reload'))
+    TESTS = ('bun_test_web_main_list', 'e2e_embedder', 'heavy_bodies_digests_test', 'lint', 'typecheck_app', *PREVIOUS)
+    MODULE = ('deb_package(name = "shells", lock = "//bazel/deb:shells.lock.json")\n'
+              'fixture(name = "allow", paths = ["packages/test-fixtures/allow.json"])\n')
 
     def setUp(self):
         super().setUp()
         self.write('.github/scripts/ci-required.py', assigned(
             selector_text('//scripts:known_failure'), 'DISPATCH_TEST_INPUTS',
             "{'packages/contracts': {'heavy_bodies_digests_test'}}"))
-        for path in (f'{self.WEB}/BUILD.bazel', 'packages/contracts/BUILD.bazel', 'packages/contracts/src/a.ts',
+        for path in (f'{self.WEB}/BUILD.bazel', f'{self.WEB}/web/BUILD.bazel', f'{self.WEB}/web/main.ts',
+                     'packages/contracts/BUILD.bazel', 'packages/contracts/src/a.ts',
                      'packages/contracts/README.md', f'{self.BUS}/BUILD.bazel', f'{self.BUS}/server.sql',
-                     'packages/envoy/accesswire/BUILD.bazel', 'packages/envoy/accesswire/wire.sql',
-                     'macros/bun/BUILD.bazel', 'macros/bun/defs.bzl'):
+                     'packages/envoy/BUILD.bazel', 'packages/envoy/accesswire/BUILD.bazel',
+                     'packages/envoy/accesswire/wire.sql', 'packages/envoy/scripts/BUILD.bazel',
+                     'packages/envoy/scripts/dispatch-build-pins.txt', 'bazel/go/BUILD.bazel',
+                     'packages/daemon/BUILD.bazel', 'packages/daemon/go.mod', 'packages/daemon/go.sum',
+                     'packages/daemon/internal/app/BUILD.bazel', 'packages/daemon/internal/app/app.go',
+                     'packages/daemon/cmd/legiond/BUILD.bazel', 'macros/bun/BUILD.bazel', 'macros/bun/defs.bzl',
+                     'MODULE.bazel.lock', '.bazelrc', '.bazelversion', 'go.work', 'bazel/deb/shells.lock.json',
+                     'packages/test-fixtures/allow.json', 'bazel/runtime.lock.json'):
             self.write(path)
+        self.write('MODULE.bazel', self.MODULE)
+        self.write('bazel/runtime.bzl', 'runtime = module_extension(implementation = lambda ctx: ctx.read('
+                                        'Label("//bazel:runtime.lock.json")))\n')
         self.base = self.commit()
 
-    def heads(self, *changes, heavy_reads='//packages/contracts:srcs'):
+    def heads(self, *changes, heavy_reads='//packages/contracts:srcs', heavy=True, loads=True, go_work=True,
+              markers=True, reads=True):
+        """A commit for each change on the base, and the base's checkout and Bazel graph. A change is a list of paths
+        to change, or a function that changes the checkout."""
         heads = []
         for change in changes:
             self.git('checkout', '-q', '--detach', self.base)
-            for path in change:
+            if callable(change):
+                change()
+            for path in () if callable(change) else change:
                 self.write(path, 'changed')
             heads.append(self.commit())
         self.workspace = self.comparison('')
+        if markers:
+            pins = 'FILE:@@//packages/envoy/scripts/dispatch-build-pins.txt 2c26\n' if reads else ''
+            external = self.workspace / 'output_base/external'
+            external.mkdir(parents=True)
+            (external / '@+_repo_rules+dispatch_build_pins.marker').write_text(
+                f'5140dc55\n{pins}FILE:@@//packages 0\nDIRENTS:@@//packages 0\nFILE:@@//gone.txt 0\n'
+                'FILE:@@rules_go+//go:def.bzl 7d1a\nENV:HOME /root\n')
 
         def rule(name, kind, *inputs):
             return {'type': 'RULE', 'rule': {'name': name, 'ruleClass': kind, 'ruleInput': list(inputs)}}
@@ -331,68 +359,142 @@ class DispatchGraphTest(RequiredFixture):
         def source(name):
             return {'type': 'SOURCE_FILE', 'sourceFile': {'name': name}}
 
-        web, bus = f'//{self.WEB}', f'//{self.BUS}'
+        web, bus, app = f'//{self.WEB}', f'//{self.BUS}', '//packages/daemon/internal/app'
         entries = [
-            rule(f'{web}:heavy_bodies_digests_test', 'sh_test', *([heavy_reads] if heavy_reads else [])),
+            *([rule(f'{web}:heavy_bodies_digests_test', 'sh_test', *([heavy_reads] if heavy_reads else []))]
+              if heavy else []),
             rule(f'{web}:typecheck_app', 'sh_test', f'{web}:web_srcs', '@npm//:typescript'),
             rule(f'{web}:bun_test_web_main_list', 'sh_test', f'{web}:web_srcs'),
-            rule(f'{web}:web_srcs', 'filegroup', '//packages/contracts:srcs'),
-            rule(f'{web}:e2e_embedder', 'sh_test', f'{bus}:server'),
+            rule(f'{web}:web_srcs', 'filegroup', '//packages/contracts:srcs', f'{web}/web:main.ts'),
+            rule(f'{web}:e2e_embedder', 'sh_test', f'{bus}:server', '//packages/envoy:dispatch_e2e_binaries'),
             rule(f'{web}:lint', 'sh_test'),
+            *(rule(f'{web}:{name}', 'sh_test') for name in self.PREVIOUS),
             {'type': 'GENERATED_FILE', 'generatedFile': {'name': f'{bus}:server', 'generatingRule': f'{bus}:build'}},
             rule(f'{bus}:build', 'genrule', f'{bus}:server.sql'),
+            rule('//packages/envoy:dispatch_e2e_binaries', 'filegroup'),
             rule('//packages/contracts:srcs', 'filegroup', '//packages/contracts:src/a.ts'),
-            source('//packages/contracts:src/a.ts'), source(f'{bus}:server.sql'), source('//macros/bun:defs.bzl'),
-            source('@rules_go//go:def.bzl'),
+            rule(self.LEGIOND, 'go_test', '//:go_work', f'{app}:app'),
+            *([rule('//:go_work', 'filegroup', '//packages/daemon:go.mod', '//packages/daemon:go.sum')]
+              if go_work else []),
+            rule(f'{app}:app', 'go_library', f'{app}:app.go', '@org_golang_x_tools//go/analysis:analysis'),
+            source('//packages/contracts:src/a.ts'), source(f'{bus}:server.sql'), source(f'{web}/web:main.ts'),
+            source('//packages/daemon:go.mod'), source('//packages/daemon:go.sum'), source(f'{app}:app.go'),
+            *([source('//macros/bun:defs.bzl')] if loads else []), source('@rules_go//go:def.bzl'),
         ]
         (self.workspace / 'graph').write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
         return heads
 
     def selected(self, head, *pool, fails=False):
+        """The tests of packages/dispatch, by name, and legiond_test, by label, that the selection of head takes."""
         self.git('checkout', '-q', '--detach', head)
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in pool)
         if self.WEB in pool:
             rows += ''.join(f'sh_test rule //{self.WEB}:{name}\n' for name in self.TESTS)
+        if self.LEGIOND[2:].partition(':')[0] in pool:
+            rows += f'go_test rule {self.LEGIOND}\n'
         self.results(rows, path=self.workspace / 'results')
         result = self.select(head, rows, fails=fails)
         self.last = result
         if fails:
             return result
-        return {line.partition(':')[2] for line in result.stdout.splitlines() if line.startswith(f'//{self.WEB}:')}
+        return {line.removeprefix(f'//{self.WEB}:') for line in result.stdout.splitlines()
+                if line.startswith(f'//{self.WEB}:') or line == self.LEGIOND}
+
+    def run_graph(self, command, commit=None):
+        script = self.workspace / '.github/scripts/ci-required.py'
+        return subprocess.run([sys.executable, '-I', script, command, commit or self.base], env=self.env,
+                              cwd=self.workspace, capture_output=True, text=True)
 
     def keep(self):
-        script = self.workspace / '.github/scripts/ci-required.py'
-        return subprocess.run([sys.executable, '-I', script, 'graph', self.base], env=self.env, cwd=self.workspace,
-                              capture_output=True, text=True)
+        return self.run_graph('graph')
+
+    def check(self):
+        return self.run_graph('graph-check')
 
     def test_the_graph_selects_each_dispatch_test_that_reads_a_changed_file(self):
         contracts = 'packages/contracts'
-        source, added, readme, wire, server, macro = self.heads(
+        source, added, readme, wire, server, macro, web = self.heads(
             [f'{contracts}/src/a.ts'], [f'{contracts}/src/b.ts'], [f'{contracts}/README.md'],
-            ['packages/envoy/accesswire/wire.sql'], [f'{self.BUS}/server.sql'], ['macros/bun/defs.bzl'])
+            ['packages/envoy/accesswire/wire.sql'], [f'{self.BUS}/server.sql'], ['macros/bun/defs.bzl'],
+            [f'{self.WEB}/web/main.ts'])
         readers = {'heavy_bodies_digests_test', 'typecheck_app', 'bun_test_web_main_list'}
+        legiond = self.LEGIOND[2:].partition(':')[0]
         for head, pool, expected in (
             (source, (contracts, self.WEB), readers),
             (added, (contracts, self.WEB), readers),
             (readme, (contracts,), set()),
             (wire, ('packages/envoy/accesswire',), set()),
             (server, (self.BUS, self.WEB), {'e2e_embedder'}),
-            (macro, ('macros/bun', self.WEB, 'scripts'), set(self.TESTS)),
+            (macro, ('macros/bun', self.WEB, 'scripts', 'packages/daemon', legiond), {*self.TESTS, self.LEGIOND}),
+            # A package below packages/dispatch is not packages/dispatch, whose tests read it through the graph.
+            (web, (f'{self.WEB}/web', self.WEB), {'typecheck_app', 'bun_test_web_main_list'}),
         ):
             with self.subTest(pool=pool, expected=expected):
                 self.assertEqual(expected, self.selected(head, *pool))
 
-    def test_a_graph_that_loses_a_reader_the_table_names_selects_every_dispatch_test(self):
+    def test_a_change_that_legiond_test_reads_selects_it(self):
+        legiond = self.LEGIOND[2:].partition(':')[0]
+        app = 'packages/daemon/internal/app'
+        go_mod, go_sum, library, wire = self.heads(
+            ['packages/daemon/go.mod'], ['packages/daemon/go.sum'], [f'{app}/app.go'],
+            ['packages/envoy/accesswire/wire.sql'])
+        for head, pool, expected in (
+            (go_mod, ('packages/daemon', legiond), {self.LEGIOND}),
+            (go_sum, ('packages/daemon', legiond), {self.LEGIOND}),
+            (library, (app, legiond), {self.LEGIOND}),
+            (wire, ('packages/envoy/accesswire',), set()),
+        ):
+            with self.subTest(pool=pool, expected=expected):
+                self.assertEqual(expected, self.selected(head, *pool))
+
+    def test_a_changelog_entry_is_no_change_of_its_package(self):
+        wire = 'packages/envoy/accesswire/wire.sql'
+        entry, added = self.heads([wire, 'packages/envoy/.changes/unreleased/x.yaml'], [wire, 'packages/envoy/new.txt'])
+        self.assertEqual(set(), self.selected(entry, 'packages/envoy/accesswire'))
+        self.assertIn('//:changelog_fragments_test', self.last.stdout.splitlines())
+        self.assertEqual({'e2e_embedder'}, self.selected(added, 'packages/envoy/accesswire', 'packages/envoy', self.WEB))
+
+    def test_an_input_that_the_graph_cannot_show_selects_the_tests_it_reaches(self):
+        legiond = self.LEGIOND[2:].partition(':')[0]
+        pins, nogo = self.heads(['packages/envoy/scripts/dispatch-build-pins.txt'], ['bazel/go/BUILD.bazel'])
+        self.assertEqual(set(self.PREVIOUS), self.selected(pins, 'packages/envoy/scripts', self.WEB))
+        self.assertEqual({*self.TESTS, self.LEGIOND}, self.selected(nogo, 'bazel/go', 'scripts', self.WEB, legiond))
+
+    def test_a_graph_that_loses_a_reader_the_table_names_selects_every_test_of_the_graph(self):
+        legiond = self.LEGIOND[2:].partition(':')[0]
         head, = self.heads(['packages/contracts/src/a.ts'], heavy_reads=None)
         broken = "['//packages/dispatch:heavy_bodies_digests_test'], which DISPATCH_TEST_INPUTS says read it"
-        self.assertEqual(set(self.TESTS), self.selected(head, 'packages/contracts', self.WEB))
+        self.assertEqual({*self.TESTS, self.LEGIOND},
+                         self.selected(head, 'packages/contracts', self.WEB, legiond))
         self.assertIn(f"::error::Bazel's graph shows no input in //packages/contracts for {broken}", self.last.stderr)
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
-        self.env['LEGION_DISPATCH_GRAPH'] = str(Path(holder.name) / 'graph.json')
+        cache = Path(holder.name) / 'graph.json'
+        self.env['LEGION_DISPATCH_GRAPH'] = str(cache)
         kept = self.keep()
-        self.assertNotEqual(0, kept.returncode)
-        self.assertIn(broken, kept.stderr)
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        self.assertEqual(self.base, json.loads(cache.read_text())['base'])
+        checked = self.check()
+        self.assertNotEqual(0, checked.returncode)
+        self.assertIn(broken, checked.stderr)
+
+    def test_a_graph_that_loses_what_legiond_test_reads_selects_it(self):
+        legiond = self.LEGIOND[2:].partition(':')[0]
+        head, = self.heads(['packages/daemon/go.mod'], go_work=False)
+        self.assertEqual({*self.TESTS, self.LEGIOND}, self.selected(head, 'packages/daemon', self.WEB, legiond))
+        self.assertIn(f"::error::Bazel's graph shows no path from //packages/daemon:go.mod to ['{self.LEGIOND}']",
+                      self.last.stderr)
+
+    def test_a_graph_that_loses_a_test_still_selects_it(self):
+        legiond = self.LEGIOND[2:].partition(':')[0]
+        head, = self.heads(['packages/contracts/src/a.ts'], heavy=False)
+        self.assertEqual({*self.TESTS, self.LEGIOND},
+                         self.selected(head, 'packages/contracts', self.WEB, legiond))
+
+    def test_a_graph_without_a_loaded_file_stops_the_selection(self):
+        head, = self.heads(['packages/contracts/src/a.ts'], loads=False)
+        failed = self.selected(head, 'packages/contracts', self.WEB, fails=True)
+        self.assertIn('Bazel named no .bzl file', failed.stderr)
 
     def test_the_graph_of_a_base_serves_each_selection_on_that_base(self):
         head, = self.heads(['packages/contracts/src/a.ts'])
@@ -405,8 +507,12 @@ class DispatchGraphTest(RequiredFixture):
         (self.workspace / 'graph').unlink()
         self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
         graph = json.loads(cache.read_text())
-        cache.write_text(json.dumps(dict(graph, base='0' * 40)))
-        self.selected(head, 'packages/contracts', self.WEB, fails=True)
+        pins = 'packages/envoy/scripts/dispatch-build-pins.txt'
+        for other, reason in ((dict(graph, key='0' * 64), 'has other inputs than the commit'),
+                              (dict(graph, reads={**graph['reads'], pins: '0' * 40}), f"other content of ['{pins}']")):
+            with self.subTest(reason=reason):
+                cache.write_text(json.dumps(other))
+                self.assertIn(reason, self.selected(head, 'packages/contracts', self.WEB, fails=True).stderr)
 
     def test_the_graph_that_main_keeps_serves_each_selection_on_its_commit(self):
         head, = self.heads(['packages/contracts/src/a.ts'])
@@ -420,8 +526,72 @@ class DispatchGraphTest(RequiredFixture):
         self.assertEqual(0, kept.returncode, kept.stderr)
         self.assertEqual(self.base, json.loads(cache.read_text())['base'])
         (self.workspace / 'graph').unlink()
+        checked = self.check()
+        self.assertEqual(0, checked.returncode, checked.stderr)
         readers = {'heavy_bodies_digests_test', 'typecheck_app', 'bun_test_web_main_list'}
         self.assertEqual(readers, self.selected(head, 'packages/contracts', self.WEB))
+
+    def test_a_kept_graph_serves_each_commit_with_its_inputs_and_no_other(self):
+        selector = (self.root / '.github/scripts/ci-required.py').read_text()
+
+        def edit(path, data='changed'):
+            return lambda: self.write(path, data)
+
+        cases = {
+            # name: (change, same key, the kept graph serves the commit)
+            'a source file': (edit('packages/contracts/src/a.ts'), True, True),
+            'a document': (edit('packages/contracts/README.md'), True, True),
+            'a BUILD file': (edit('packages/contracts/BUILD.bazel'), False, False),
+            'a .bzl file': (edit('macros/bun/defs.bzl'), False, False),
+            'MODULE.bazel': (edit('MODULE.bazel', self.MODULE + '# changed\n'), False, False),
+            'MODULE.bazel.lock': (edit('MODULE.bazel.lock'), False, False),
+            '.bazelrc': (edit('.bazelrc'), False, False),
+            '.bazelversion': (edit('.bazelversion'), False, False),
+            'go.work': (edit('go.work'), False, False),
+            'a go.mod file': (edit('packages/daemon/go.mod'), False, False),
+            'a go.sum file': (edit('packages/daemon/go.sum'), False, False),
+            'a file that a module file labels': (edit('bazel/deb/shells.lock.json'), False, False),
+            'a path that a module file names': (edit('packages/test-fixtures/allow.json'), False, False),
+            'a file that a module extension labels': (edit('bazel/runtime.lock.json'), False, False),
+            'this script': (edit('.github/scripts/ci-required.py', selector + '# changed\n'), False, False),
+            'an added file': (edit('packages/contracts/src/b.ts'), False, False),
+            'a deleted file': (lambda: (self.root / 'packages/contracts/README.md').unlink(), False, False),
+            'a mode': (lambda: (self.root / 'packages/contracts/src/a.ts').chmod(0o755), False, False),
+            'a file that a repository rule read': (edit('packages/envoy/scripts/dispatch-build-pins.txt'), True, False),
+        }
+        commits = dict(zip(cases, self.heads(*(change for change, _, _ in cases.values()))))
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.env['LEGION_DISPATCH_GRAPH'] = str(Path(holder.name) / 'graph.json')
+        kept = self.keep()
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        key = self.run_graph('graph-key').stdout.strip()
+        self.assertRegex(key, '^[0-9a-f]{64}$')
+        self.assertEqual('true', self.run_graph('graph-saved').stdout.strip())
+        for name, (_, same_key, serves) in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.base, commits[name])
+                self.assertEqual(same_key, key == self.run_graph('graph-key', commits[name]).stdout.strip())
+                self.assertEqual(str(serves).lower(), self.run_graph('graph-saved', commits[name]).stdout.strip())
+
+    def test_a_graph_needs_what_repository_rules_read(self):
+        head, = self.heads(['packages/contracts/src/a.ts'], markers=False)
+        failed = self.selected(head, 'packages/contracts', self.WEB, fails=True)
+        self.assertIn('Bazel left no repository marker', failed.stderr)
+
+    def test_a_graph_that_records_no_read_of_the_pins_selects_every_test_of_the_graph(self):
+        legiond = self.LEGIOND[2:].partition(':')[0]
+        head, = self.heads(['packages/contracts/src/a.ts'], reads=False)
+        unread = "Bazel recorded no read of ['packages/envoy/scripts/dispatch-build-pins.txt'] by a repository rule"
+        self.assertEqual({*self.TESTS, self.LEGIOND}, self.selected(head, 'packages/contracts', self.WEB, legiond))
+        self.assertIn(f'::error::{unread}', self.last.stderr)
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.env['LEGION_DISPATCH_GRAPH'] = str(Path(holder.name) / 'graph.json')
+        self.assertEqual(0, self.keep().returncode)
+        checked = self.check()
+        self.assertNotEqual(0, checked.returncode)
+        self.assertIn(unread, checked.stderr)
 
 
 class SelectionGuardTest(RequiredFixture):
