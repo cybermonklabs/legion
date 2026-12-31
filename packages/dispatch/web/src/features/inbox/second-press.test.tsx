@@ -289,23 +289,19 @@ test("a click beside the first of a double click on a row does not send the ques
   expect(sent).toEqual([]);
 });
 
-test.each([
-  ["after going back", true],
-  ["straight from the list beside it", false],
-])(
-  "a click near an old Cancel, away from the one that opened a question %s, sends at once",
-  async (_, goesBack) => {
-    const { sent, show } = onePlace();
-    await press("Cancel first", { ...SPOT, clientX: 317 });
-    if (goesBack) show(undefined);
-    await tick(2_500);
-    await pressBeside(303);
-    show("second");
-    await tick(80);
-    await press("Answer second", { ...SPOT, clientX: 334 });
-    expect(sent).toEqual(["second"]);
-  }
-);
+test("slow clicks while the next question loads do not let one beside the click that sent through", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first", { ...SPOT, clientX: 309 });
+  await tick(1_600);
+  await pressBeside(311);
+  await tick(1_100);
+  await pressBeside(288);
+  await tick(200);
+  show("second");
+  await tick(900);
+  await press("Answer second", { ...SPOT, clientX: 323 });
+  expect(sent).toEqual(["first"]);
+});
 
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {
   const { sent, show } = onePlace();
