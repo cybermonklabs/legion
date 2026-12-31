@@ -54,6 +54,9 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	t.Run("a load, a held batch, the other process's write and its prune", func(t *testing.T) {
 		pair, decisions := resident(t)
 		loaded := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the load")
+		if !loaded.Recorded || loaded.Removed {
+			t.Fatalf("the load found the room head at %+v, want a recorded, present row", loaded)
+		}
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head, "after the load")
 
 		held := armCommitFailure(t, pair.database, pair.artifactID)

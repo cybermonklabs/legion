@@ -1437,6 +1437,7 @@ func TestConcurrentSignedCookieCommandUndoRecordsOneEffect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		waiting += w.Db.Pool.WritersInMemoryForTest()
 		return waiting, waiting == 2
 	})
 	if err := holder.Commit(ctx); err != nil {
