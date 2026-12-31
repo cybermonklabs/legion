@@ -427,9 +427,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			frame := standIn.receive(t, 1)[0]
 			rig.requireFrameNames(t, frame, lost...)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
-			expireReceiptWait(t, fake)
-			backoff := fake.Now().Add(relayPauseFirst)
-			fake.AwaitArmedAt(t, "the relay's pause backoff", backoff)
+			backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 			access.makePrivate(t, "PRIV")
 			fake.Set(backoff)
 			resent := standIn.receive(t, 1)[0]
@@ -520,9 +518,7 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 			frame := standIn.receive(t, 1)[0]
 			told := rig.requireFrameNames(t, frame, lost)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
-			expireReceiptWait(t, fake)
-			backoff := fake.Now().Add(relayPauseFirst)
-			fake.AwaitArmedAt(t, "the relay's pause backoff", backoff)
+			backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 				record.Expiry.Confirm(session.ExpiryKey(told))
 				return nil

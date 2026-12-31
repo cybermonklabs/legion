@@ -748,9 +748,7 @@ func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 	requireFrames(t, frames, item)
 	requireFrameGap(t, frames[0], false)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	return &probeMarkRig{outcomeRig: rig, sessionID: sessionID, standIn: standIn, frame: frames[0], backoff: backoff}
 }
 
@@ -814,9 +812,7 @@ func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
 		requireFrameGap(t, rig.probe(t, 2), true)
 		told := seriesValue(t, rig.met, gapSeries)
 		rig.awaitMarkCleared(t)
-		expireReceiptWait(t, rig.fake)
-		rig.backoff = rig.fake.Now().Add(2 * relayPauseFirst)
-		rig.fake.AwaitArmedAt(t, "the relay's second pause backoff", rig.backoff)
+		rig.backoff = expireReceiptWaitIntoPause(t, rig.fake, 2*relayPauseFirst)
 		rig.noteMark(t, mark)
 		requireFrameGap(t, rig.probe(t, 3), true)
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: told})
@@ -828,9 +824,7 @@ func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
 		requireFrameGap(t, rig.probe(t, 2), true)
 		told := seriesValue(t, rig.met, gapSeries)
 		rig.awaitMarkCleared(t)
-		expireReceiptWait(t, rig.fake)
-		rig.backoff = rig.fake.Now().Add(2 * relayPauseFirst)
-		rig.fake.AwaitArmedAt(t, "the relay's second pause backoff", rig.backoff)
+		rig.backoff = expireReceiptWaitIntoPause(t, rig.fake, 2*relayPauseFirst)
 		rig.noteMark(t, "mark-of-a-later-event")
 		requireFrameGap(t, rig.probe(t, 3), true)
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: told + 1})

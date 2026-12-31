@@ -4488,6 +4488,7 @@ The resumed session receives the original message through its own durable consum
 One function decides whether a stopped follower may be woken, whichever subject carried the message (`followedWakeRefusal`): it asks the rules of "Private projects' wakes" above, and then, for a message on a public subject, whether the session may read that message.
 It judges the session by the last scopes that were stored for it: the projects its token named, without those Dispatch refused then, whatever the age of that check.
 So a check that is too old for the session's mail holds back no wake, and the woken session registers again.
+A session that was narrowed off a private project before it stopped is woken by no event of that project after its person got the project back, because its stored scope still counts the project as refused; a message to its role, an event of no private project and the daemon's own start still wake it.
 A session whose last credential was no broker token, or of which nothing is recorded, is woken by the messages of public projects alone.
 A wake for a message on a public subject that the session may not read is not due, so the listener neither logs nor counts it.
 An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.

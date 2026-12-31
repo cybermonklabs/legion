@@ -316,9 +316,7 @@ func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID st
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, item)
 	awaitSessionConsumerStored(t, r.harness.client.Conn, sessionID)
-	expireReceiptWait(t, r.fake)
-	deadline := r.fake.Now().Add(relayPauseFirst)
-	r.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	deadline := expireReceiptWaitIntoPause(t, r.fake, relayPauseFirst)
 	return frames[0], deadline
 }
 
@@ -547,9 +545,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, rig.fake)
-	deadline := rig.fake.Now().Add(relayPauseFirst)
-	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	for _, item := range []contracts.Envelope{unanswered, answered} {
@@ -891,9 +887,7 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		unanswered := storePRIVEvent(t, rig.relayRig, sessionID, "silent-")
 		requireFrames(t, standIn.receive(t, 1), unanswered)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-		expireReceiptWait(t, rig.fake)
-		deadline := rig.fake.Now().Add(relayPauseFirst)
-		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+		deadline := expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 		rig.fake.Set(deadline)
 		awaitEnded(t, run)
@@ -1107,9 +1101,8 @@ func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T)
 		if len(copies) > 5 {
 			break
 		}
-		expireReceiptWait(t, rig.fake)
 		backoff = min(2*backoff, relayPauseMax)
-		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", rig.fake.Now().Add(backoff))
+		expireReceiptWaitIntoPause(t, rig.fake, backoff)
 	}
 	forgotten, current := copies[:5], copies[5]
 	kept := make([]bool, len(forgotten))
@@ -1178,10 +1171,8 @@ func TestAPauseProbeKeepsItsTokenLiveAndCountsEachResend(t *testing.T) {
 		if live, kept := rig.tokenHeld(paused); !live || kept {
 			t.Fatalf("after resend %d the probe's token is live %t and kept forgotten %t, want it live", resend, live, kept)
 		}
-		expireReceiptWait(t, rig.fake)
 		pause = min(2*pause, relayPauseMax)
-		backoff = rig.fake.Now().Add(pause)
-		rig.fake.AwaitArmedAt(t, "the relay's pause backoff after a resend", backoff)
+		backoff = expireReceiptWaitIntoPause(t, rig.fake, pause)
 	}
 	requireSameConsumer(t, "the pause's resends", consumer, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig.relayRig, sessionID)
@@ -1608,9 +1599,7 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 
 	standIn.silent.Store(true)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, rig.fake)
-	deadline := rig.fake.Now().Add(relayPauseFirst)
-	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 	standIn.silent.Store(false)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
@@ -2469,9 +2458,7 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 2), first, second)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 3})
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, rig.fake)
-	deadline := rig.fake.Now().Add(relayPauseFirst)
-	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	deadline := expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 	rig.fake.Set(deadline)
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, first)
@@ -2677,9 +2664,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"outcome/" + outcomeRedelivered: {"a copy a pause's probe sent again (probeNATS)", func(t *testing.T) {
 			rig, standIn, _ := sentFrame(t)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, "ses_outcome_source")
-			expireReceiptWait(t, rig.fake)
-			deadline := rig.fake.Now().Add(relayPauseFirst)
-			rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+			deadline := expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 			rig.fake.Set(deadline)
 			standIn.receive(t, 1)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeSent): 2})
