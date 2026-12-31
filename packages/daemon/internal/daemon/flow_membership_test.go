@@ -588,7 +588,7 @@ func (f *flowTaskFront) closedWithoutDelivery(blocker string) {
 func (f *flowTaskFront) deliver() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.blockedBy, f.shown = nil, 0
+	f.shown = 0
 	f.slot.Ready, f.slot.ReadinessRevision = true, 2
 }
 
