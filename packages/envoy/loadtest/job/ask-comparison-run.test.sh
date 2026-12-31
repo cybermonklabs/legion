@@ -132,6 +132,12 @@ case $* in
     : >"$data/settled"
     printf 'read what is owed\n' >>"$calls"
     ;;
+  *pg_terminate_backend*) [ ! -s "$data/sampler" ] || kill "$(<"$data/sampler")" ;;
+  *' -At')
+    printf '%s\n' "$$" | tee -a "$HOME/../../../../stand-ins" >"$data/sampler"
+    grep -o 'wait_event_type.*watch i=1'
+    exec sleep 60
+    ;;
 esac
 BASH
 chmod +x -- "$scratch/pg-bin/psql"
@@ -258,7 +264,7 @@ case_first() {
   called '^report .*-side head=20 .*-side base=20 .*-side control=20 .*-need comparisons-made,refusal,slow-control-median'
   called '^report .*16 CPUs.*4 CPUs'
   not_called '^report .*-judge'
-  for file in run.json first/report.md first/report.json first/head-1.json first/head-1.txt first/head-1.log.gz; do
+  for file in run.json first/report.md first/report.json first/head-1.json first/head-1.txt first/head-1.log.gz first/head-1.waits.gz; do
     [ -s "$saved/$file" ] || fail "run 1 saved no $file"
   done
 

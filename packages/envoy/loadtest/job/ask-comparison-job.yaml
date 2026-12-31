@@ -63,6 +63,14 @@ spec:
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: default   # on demand: a lost node costs the block it measured
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            namespaceSelector: {}
+            labelSelector:
+              matchExpressions:
+              - {key: batch.kubernetes.io/job-name, operator: Exists}
       volumes:
       - name: scratch
         ephemeral:
