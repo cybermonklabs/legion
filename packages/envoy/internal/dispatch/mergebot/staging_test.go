@@ -188,6 +188,7 @@ type stagingBuilder struct {
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 	changeTree    string           // the tree of a member built alone on a merge's parent, where set
 	changeOn      func(base string) string
+	changeFails   int // the member whose change git cannot build
 	last          conflicts.StageRequest
 }
 
@@ -209,6 +210,9 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
+	}
+	if !req.Push && g.changeFails != 0 && req.Members[0].Number == g.changeFails {
+		return conflicts.StageAnswer{}, fmt.Errorf("git cannot build #%d", g.changeFails)
 	}
 	if !req.Push && g.changeOn != nil {
 		if tree := cmp.Or(g.changeTree, g.changeOn(req.Base)); tree != "" {

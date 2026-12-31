@@ -100,6 +100,24 @@ func TestALandingComparesItsMergesBeforeItEnds(t *testing.T) {
 	}
 }
 
+// A difference is logged and told once, also while another layer of the same stack is not compared.
+func TestAStacksDifferenceIsToldOnceWhileAnotherLayerIsUnread(t *testing.T) {
+	r := newStagingRig(t)
+	r, g := finishLandingRig(t, r, 3, 2, 3)
+	w := waitingLandingOn(t, r, g)
+	w.pull(1).Draft = true
+	w.builder.changeFails, w.builder.changeTree = 2, "another-tree"
+	w.landSteps(t, g, 5)
+	if got := g.merges(); len(got) != 1 || !w.open(t) || len(departures(t, w.stagingRig, w.staging)) != 1 {
+		t.Fatalf("setup: merges=%v open=%t\n%s", got, w.open(t), w.logs.String())
+	}
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.step(t)
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine); len(got) != 1 || len(w.told) != 1 || w.told[0].Number != 3 {
+		t.Fatalf("told=%+v and %d errors, want one of each, of #3:\n%s", w.told, len(got), w.logs.String())
+	}
+}
+
 // One layer of a stack whose staging commit GitHub does not answer hides no difference of another.
 func TestAStacksUnreadLayerHidesNoDifferenceOfAnother(t *testing.T) {
 	r := newStagingRig(t)
