@@ -142,6 +142,7 @@ type call struct {
 	startedAt int64
 	endedAt   int64
 	stopped   bool
+	unnamed   bool
 }
 
 type stateFrame struct {
@@ -521,6 +522,7 @@ func (c *call) describe(u update) bool {
 	before := *c
 	name := cmp.Or(u.Name, u.Meta.Claude.ToolName)
 	if name == "" && c.name == "" {
+		c.unnamed = true
 		name = u.ToolKind
 		if name == "" || name == "other" {
 			name = u.Title

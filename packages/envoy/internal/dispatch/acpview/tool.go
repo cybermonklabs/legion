@@ -212,7 +212,7 @@ func diffOf(blocks []block, places []toolPlace) *diff {
 			continue
 		}
 		start := int64(0)
-		if b.OldText == nil {
+		if b.OldText == nil || b.Meta.Kind == "delete" {
 			start = 1
 		} else if number < len(places) && places[number].Path == b.Path {
 			start = places[number].Line

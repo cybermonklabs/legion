@@ -237,6 +237,7 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
         "fixtures/short-thumbprint.json",
@@ -713,6 +714,12 @@ exports_files(
 exports_files(
     ["fixtures/daemon-api/worker-events.json"],
     visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/acp-tool-calls.json"],
+    visibility = ["//packages/envoy/internal/dispatch/acpview:__pkg__"],
 )
 
 # keep

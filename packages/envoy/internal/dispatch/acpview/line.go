@@ -119,6 +119,9 @@ type block struct {
 	Path     string  `json:"path"`
 	OldText  *string `json:"oldText"`
 	NewText  string  `json:"newText"`
+	Meta     struct {
+		Kind string `json:"kind"`
+	} `json:"_meta"`
 }
 
 func readLine(params json.RawMessage) (line, bool) {

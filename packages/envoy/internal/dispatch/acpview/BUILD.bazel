@@ -43,7 +43,9 @@ go_test(
         "read_test.go",
         "relay_test.go",
         "settings_test.go",
+        "tool_test.go",
     ],
+    data = ["//packages/contracts:fixtures/acp-tool-calls.json"],  # keep
     embed = [":acpview"],
     race = "on",
     deps = [

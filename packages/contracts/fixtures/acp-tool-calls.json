@@ -1,0 +1,1126 @@
+{
+  "about": "Lines of tool calls as Claude Code, Codex and Oh My Pi sent them over ACP, and the frames that Dispatch makes of them for the agent view. TestTheFramesOfToolCalls (packages/envoy/internal/dispatch/acpview) makes the frames; agent-view/AgentThread.acp-tools.test.tsx draws them.",
+  "calls": [
+    {
+      "name": "Claude Code makes a file",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Write"
+            }
+          },
+          "toolCallId": "toolu_016AjZzKLpdCbt38hjo73Ju5",
+          "sessionUpdate": "tool_call",
+          "name": "Write",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Preparing file…",
+          "kind": "edit",
+          "content": [],
+          "locations": []
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Write"
+            }
+          },
+          "toolCallId": "toolu_016AjZzKLpdCbt38hjo73Ju5",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js"
+          },
+          "title": "Write shelf.js",
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Write"
+            }
+          },
+          "toolCallId": "toolu_016AjZzKLpdCbt38hjo73Ju5",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js",
+            "content": "// shelf.js: what stands on the shelf.\nexport const place = \"north\";\nexport const limit = 12;\n\nexport const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\nexport const second = [\n  \"bread\",\n  \"rice\",\n  \"oats\",\n  \"salt\",\n  \"honey\",\n  \"beans\",\n  \"flour\",\n  \"tea\",\n];\n\nexport function count() {\n  return first.length + second.length;\n}\n\n// end of shelf.js\n"
+          },
+          "content": [
+            {
+              "type": "diff",
+              "path": "/legion/work/shelf.js",
+              "oldText": null,
+              "newText": "// shelf.js: what stands on the shelf.\nexport const place = \"north\";\nexport const limit = 12;\n\nexport const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\nexport const second = [\n  \"bread\",\n  \"rice\",\n  \"oats\",\n  \"salt\",\n  \"honey\",\n  \"beans\",\n  \"flour\",\n  \"tea\",\n];\n\nexport function count() {\n  return first.length + second.length;\n}\n\n// end of shelf.js\n"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Write"
+            }
+          },
+          "toolCallId": "toolu_016AjZzKLpdCbt38hjo73Ju5",
+          "sessionUpdate": "tool_call_update"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Write"
+            }
+          },
+          "toolCallId": "toolu_016AjZzKLpdCbt38hjo73Ju5",
+          "sessionUpdate": "tool_call_update",
+          "status": "completed",
+          "rawOutput": "File created successfully at: /legion/work/shelf.js (file state is current in your context — no need to Read it back)"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Claude Code edits two places",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call",
+          "name": "Edit",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Edit",
+          "kind": "edit",
+          "content": [],
+          "locations": []
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js"
+          },
+          "title": "Edit shelf.js",
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js",
+            "old_string": "shelf.js"
+          }
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js",
+            "old_string": "shelf.js",
+            "new_string": "rack.js"
+          }
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "replace_all": true,
+            "file_path": "/legion/work/shelf.js",
+            "old_string": "shelf.js",
+            "new_string": "rack.js"
+          },
+          "content": [
+            {
+              "type": "diff",
+              "path": "/legion/work/shelf.js",
+              "oldText": "shelf.js",
+              "newText": "rack.js"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call_update",
+          "content": [
+            {
+              "type": "diff",
+              "path": "/legion/work/shelf.js",
+              "oldText": "// shelf.js: what stands on the shelf.\nexport const place = \"north\";\nexport const limit = 12;\n",
+              "newText": "// rack.js: what stands on the shelf.\nexport const place = \"north\";\nexport const limit = 12;\n"
+            },
+            {
+              "type": "diff",
+              "path": "/legion/work/shelf.js",
+              "oldText": "  return first.length + second.length;\n}\n\n// end of shelf.js",
+              "newText": "  return first.length + second.length;\n}\n\n// end of rack.js"
+            }
+          ],
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js",
+              "line": 1
+            },
+            {
+              "path": "/legion/work/shelf.js",
+              "line": 28
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "toolu_014GXESTYqWUfAtXiR7cosq5",
+          "sessionUpdate": "tool_call_update",
+          "status": "completed",
+          "rawOutput": "The file /legion/work/shelf.js has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Claude Code runs a command",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            },
+            "terminal_info": {
+              "terminal_id": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh"
+            }
+          },
+          "toolCallId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+          "sessionUpdate": "tool_call",
+          "name": "Bash",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Terminal",
+          "kind": "execute",
+          "content": [
+            {
+              "type": "terminal",
+              "terminalId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "command": "printf 'one\\ntwo\\nthree\\n'; echo FINE"
+          },
+          "title": "printf 'one\\ntwo\\nthree\\n'; echo FINE"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "command": "printf 'one\\ntwo\\nthree\\n'; echo FINE",
+            "description": "Print three lines then FINE"
+          }
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+          "sessionUpdate": "tool_call_update"
+        },
+        {
+          "_meta": {
+            "terminal_output_delta": {
+              "terminal_id": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+              "data": "one\ntwo\nthree\nFINE"
+            }
+          },
+          "toolCallId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+          "sessionUpdate": "tool_call_update"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            },
+            "terminal_exit": {
+              "terminal_id": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+              "exit_code": 0,
+              "signal": null
+            }
+          },
+          "toolCallId": "toolu_01Pjv5gTE6Q4VQ6q1ZEBb3vh",
+          "sessionUpdate": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Claude Code runs a command that fails",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            },
+            "terminal_info": {
+              "terminal_id": "toolu_01TLzAXwTUgYgVmu1gC7NGEt"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call",
+          "name": "Bash",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Terminal",
+          "kind": "execute",
+          "content": [
+            {
+              "type": "terminal",
+              "terminalId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "command": "echo PART; echo OOPS >&2; exit 3"
+          },
+          "title": "echo PART; echo OOPS >&2; exit 3"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "command": "echo PART; echo OOPS >&2; exit 3",
+            "description": "Run command that prints PART, OOPS to stderr, exits 3"
+          }
+        },
+        {
+          "_meta": {
+            "terminal_output_delta": {
+              "terminal_id": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+              "data": "Exit code 3\nPART\nOOPS"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call_update"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            },
+            "terminal_exit": {
+              "terminal_id": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+              "exit_code": 3,
+              "signal": null
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call_update",
+          "status": "failed"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Claude Code reads lines",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Read"
+            }
+          },
+          "toolCallId": "toolu_01SCHXbx6x6CXxCEjxp1htv1",
+          "sessionUpdate": "tool_call",
+          "name": "Read",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Read File",
+          "kind": "read",
+          "content": [],
+          "locations": []
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Read"
+            }
+          },
+          "toolCallId": "toolu_01SCHXbx6x6CXxCEjxp1htv1",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js"
+          },
+          "title": "Read shelf.js",
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Read"
+            }
+          },
+          "toolCallId": "toolu_01SCHXbx6x6CXxCEjxp1htv1",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js",
+            "offset": 5
+          },
+          "title": "Read shelf.js (from line 5)",
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js",
+              "line": 5
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Read"
+            }
+          },
+          "toolCallId": "toolu_01SCHXbx6x6CXxCEjxp1htv1",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "file_path": "/legion/work/shelf.js",
+            "offset": 5,
+            "limit": 11
+          },
+          "title": "Read shelf.js (5 - 15)"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Read"
+            }
+          },
+          "toolCallId": "toolu_01SCHXbx6x6CXxCEjxp1htv1",
+          "sessionUpdate": "tool_call_update"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Read"
+            }
+          },
+          "toolCallId": "toolu_01SCHXbx6x6CXxCEjxp1htv1",
+          "sessionUpdate": "tool_call_update",
+          "status": "completed",
+          "rawOutput": "5\texport const first = [\n6\t  \"apple\",\n7\t  \"pear\",\n8\t  \"plum\",\n9\t  \"quince\",\n10\t  \"cherry\",\n11\t  \"mango\",\n12\t  \"fig\",\n13\t  \"grape\",\n14\t];\n15\t",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "```\n5\texport const first = [\n6\t  \"apple\",\n7\t  \"pear\",\n8\t  \"plum\",\n9\t  \"quince\",\n10\t  \"cherry\",\n11\t  \"mango\",\n12\t  \"fig\",\n13\t  \"grape\",\n14\t];\n```"
+              }
+            }
+          ]
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Claude Code fetches a page",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "WebFetch"
+            }
+          },
+          "toolCallId": "toolu_01FfhyYw3GoZFmMHZ4BHjpe7",
+          "sessionUpdate": "tool_call",
+          "name": "WebFetch",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Fetch",
+          "kind": "fetch",
+          "content": []
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "WebFetch"
+            }
+          },
+          "toolCallId": "toolu_01FfhyYw3GoZFmMHZ4BHjpe7",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "url": "https://example.com/"
+          },
+          "title": "Fetch https://example.com/"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "WebFetch"
+            }
+          },
+          "toolCallId": "toolu_01FfhyYw3GoZFmMHZ4BHjpe7",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "url": "https://example.com/",
+            "prompt": "What is the title of this page? Reply with the title only."
+          },
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "What is the title of this page? Reply with the title only."
+              }
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "WebFetch"
+            }
+          },
+          "toolCallId": "toolu_01FfhyYw3GoZFmMHZ4BHjpe7",
+          "sessionUpdate": "tool_call_update"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "WebFetch"
+            }
+          },
+          "toolCallId": "toolu_01FfhyYw3GoZFmMHZ4BHjpe7",
+          "sessionUpdate": "tool_call_update",
+          "status": "completed",
+          "rawOutput": "Example Domain",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "Example Domain"
+              }
+            }
+          ]
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex makes a file",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "exec-ff806825-c0de-43d6-86eb-c2d5d49a2fda",
+          "kind": "edit",
+          "title": "Editing files",
+          "status": "in_progress",
+          "content": [
+            {
+              "type": "diff",
+              "oldText": null,
+              "newText": "// shelf.js: what stands on the shelf.\nexport const place = \"north\";\nexport const limit = 12;\n\nexport const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\nexport const second = [\n  \"bread\",\n  \"rice\",\n  \"oats\",\n  \"salt\",\n  \"honey\",\n  \"beans\",\n  \"flour\",\n  \"tea\",\n];\n\nexport function count() {\n  return first.length + second.length;\n}\n\n// end of shelf.js\n",
+              "path": "/legion/work/shelf.js",
+              "_meta": {
+                "kind": "add"
+              }
+            }
+          ],
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "exec-ff806825-c0de-43d6-86eb-c2d5d49a2fda",
+          "status": "completed"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex edits two places",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "exec-02746413-a69b-4dc0-853d-97eab31c3811",
+          "kind": "edit",
+          "title": "Editing files",
+          "status": "in_progress",
+          "content": [
+            {
+              "type": "diff",
+              "oldText": "// shelf.js: what stands on the shelf.\nexport const place = \"north\";\n",
+              "newText": "// rack.js: what stands on the shelf.\nexport const place = \"north\";\n",
+              "path": "/legion/work/shelf.js",
+              "_meta": {
+                "kind": "update"
+              }
+            },
+            {
+              "type": "diff",
+              "oldText": "\n// end of shelf.js\n",
+              "newText": "\n// end of rack.js\n",
+              "path": "/legion/work/shelf.js",
+              "_meta": {
+                "kind": "update"
+              }
+            }
+          ],
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "exec-02746413-a69b-4dc0-853d-97eab31c3811",
+          "status": "completed"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex deletes a file",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "exec-73a2a0b3-114b-4dc9-bc4d-ff5d9d4a05f4",
+          "kind": "edit",
+          "title": "Editing files",
+          "status": "in_progress",
+          "content": [
+            {
+              "type": "diff",
+              "oldText": "// rack.js: what stands on the shelf.\nexport const place = \"north\";\nexport const limit = 24;\n\nexport const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\nexport const second = [\n  \"bread\",\n  \"rice\",\n  \"oats\",\n  \"salt\",\n  \"honey\",\n  \"beans\",\n  \"flour\",\n  \"tea\",\n];\n\nexport function count() {\n  return first.length + second.length;\n}\n\n// end of rack.js\n",
+              "newText": "",
+              "path": "/legion/work/shelf.js",
+              "_meta": {
+                "kind": "delete"
+              }
+            }
+          ],
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "exec-73a2a0b3-114b-4dc9-bc4d-ff5d9d4a05f4",
+          "status": "completed"
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex runs a command that fails",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "exec-d96b6189-437a-49cc-bfd3-b1a10754e987",
+          "name": "exec_command",
+          "kind": "execute",
+          "title": "echo PART; echo OOPS >&2; exit 3",
+          "status": "in_progress",
+          "content": [
+            {
+              "type": "terminal",
+              "terminalId": "exec-d96b6189-437a-49cc-bfd3-b1a10754e987"
+            }
+          ],
+          "rawInput": {
+            "command": "/bin/sh -lc 'echo PART; echo OOPS >&2; exit 3'",
+            "cwd": "/legion/work"
+          },
+          "_meta": {
+            "terminal_info": {
+              "cwd": "/legion/work",
+              "terminal_id": "exec-d96b6189-437a-49cc-bfd3-b1a10754e987"
+            }
+          }
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "exec-d96b6189-437a-49cc-bfd3-b1a10754e987",
+          "status": "failed",
+          "_meta": {
+            "terminal_output_delta": {
+              "data": "PART\nOOPS\n",
+              "terminal_id": "exec-d96b6189-437a-49cc-bfd3-b1a10754e987"
+            },
+            "terminal_exit": {
+              "exit_code": 3,
+              "signal": null,
+              "terminal_id": "exec-d96b6189-437a-49cc-bfd3-b1a10754e987"
+            }
+          }
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex reads a file",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "exec-71773e57-0549-41eb-a70f-e363c660f182",
+          "name": "exec_command",
+          "kind": "read",
+          "title": "Read file '/legion/work/shelf.js'",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "/legion/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "exec-71773e57-0549-41eb-a70f-e363c660f182",
+          "status": "completed",
+          "rawOutput": {
+            "exit_code": 0
+          },
+          "_meta": {
+            "terminal_output_delta": {
+              "data": "export const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\n",
+              "terminal_id": "exec-71773e57-0549-41eb-a70f-e363c660f182"
+            }
+          }
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Codex searches",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "exec-9d5ba00e-49a9-486d-bbd8-08882a4d9f0c",
+          "name": "exec_command",
+          "kind": "search",
+          "title": "Search for 'mango' in .",
+          "status": "in_progress"
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "exec-9d5ba00e-49a9-486d-bbd8-08882a4d9f0c",
+          "status": "completed",
+          "rawOutput": {
+            "exit_code": 0
+          },
+          "_meta": {
+            "terminal_output_delta": {
+              "data": "./shelf.js:11:  \"mango\",\n",
+              "terminal_id": "exec-9d5ba00e-49a9-486d-bbd8-08882a4d9f0c"
+            }
+          }
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Oh My Pi edits a file",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_40eed7e210dd4309a408fd426b55ed0e",
+          "name": "edit",
+          "title": "Adjust plan file heading format for validator",
+          "kind": "edit",
+          "status": "pending",
+          "rawInput": {
+            "input": "[local://planwab945c-plan.md#E361]\nPUT 1:\n+## create-plan-txt\n-# create-plan-txt\n"
+          }
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_40eed7e210dd4309a408fd426b55ed0e",
+          "status": "completed",
+          "rawOutput": {
+            "content": [
+              {
+                "type": "text",
+                "text": "[local://planwab945c-plan.md#6C50]\n1:## create-plan-txt\n2:\n3:## Context\n\n5:\n\n15:- Expected stdout: `PLANWAB945C` (optionally followed by a newline).\n\nWarnings:\nIgnored unified-diff `-old` row(s); the range already removes old content, so only `+new` rows were kept."
+              }
+            ],
+            "details": {
+              "diff": "-1|# create-plan-txt\n+1|## create-plan-txt\n 2|\n 3|## Context\n\n 5|\n\n 15|- Expected stdout: `PLANWAB945C` (optionally followed by a newline).",
+              "firstChangedLine": 1,
+              "op": "update",
+              "path": "/work/infra-8609/v2/acp-first/runs/tools-omp-ctl-elicit-tools,compact,sub,plan-2026-12-30T05-01-56-210Z/home/.omp/agent/sessions/--work-infra-8609-v2-acp-first-runs-tools-omp-ctl-elicit-tools,compact,sub,plan-2026-12-30T05-01-56-210Z-work--/2026-12-30T05-02-11-523Z_01a2c553-c643-70b3-a9d9-a83a12d7a5c1/local/planwab945c-plan.md",
+              "oldText": "# create-plan-txt\n\n## Context\nCreate `plan.txt` in the current working directory containing the single word `PLANWAB945C`.\n\n## Approach\n1. Create/overwrite `plan.txt` so its entire contents are exactly `PLANWAB945C`.\n2. Read `plan.txt` and confirm it outputs exactly `PLANWAB945C`.\n\n## Critical files & anchors\n- `plan.txt`.\n\n## Verification\n- Run `cat plan.txt`.\n- Expected stdout: `PLANWAB945C` (optionally followed by a newline).\n",
+              "newText": "## create-plan-txt\n\n## Context\nCreate `plan.txt` in the current working directory containing the single word `PLANWAB945C`.\n\n## Approach\n1. Create/overwrite `plan.txt` so its entire contents are exactly `PLANWAB945C`.\n2. Read `plan.txt` and confirm it outputs exactly `PLANWAB945C`.\n\n## Critical files & anchors\n- `plan.txt`.\n\n## Verification\n- Run `cat plan.txt`.\n- Expected stdout: `PLANWAB945C` (optionally followed by a newline).\n"
+            }
+          },
+          "content": [
+            {
+              "type": "diff",
+              "path": "/work/infra-8609/v2/acp-first/runs/tools-omp-ctl-elicit-tools,compact,sub,plan-2026-12-30T05-01-56-210Z/home/.omp/agent/sessions/--work-infra-8609-v2-acp-first-runs-tools-omp-ctl-elicit-tools,compact,sub,plan-2026-12-30T05-01-56-210Z-work--/2026-12-30T05-02-11-523Z_01a2c553-c643-70b3-a9d9-a83a12d7a5c1/local/planwab945c-plan.md",
+              "oldText": "# create-plan-txt\n\n## Context\nCreate `plan.txt` in the current working directory containing the single word `PLANWAB945C`.\n\n## Approach\n1. Create/overwrite `plan.txt` so its entire contents are exactly `PLANWAB945C`.\n2. Read `plan.txt` and confirm it outputs exactly `PLANWAB945C`.\n\n## Critical files & anchors\n- `plan.txt`.\n\n## Verification\n- Run `cat plan.txt`.\n- Expected stdout: `PLANWAB945C` (optionally followed by a newline).\n",
+              "newText": "## create-plan-txt\n\n## Context\nCreate `plan.txt` in the current working directory containing the single word `PLANWAB945C`.\n\n## Approach\n1. Create/overwrite `plan.txt` so its entire contents are exactly `PLANWAB945C`.\n2. Read `plan.txt` and confirm it outputs exactly `PLANWAB945C`.\n\n## Critical files & anchors\n- `plan.txt`.\n\n## Verification\n- Run `cat plan.txt`.\n- Expected stdout: `PLANWAB945C` (optionally followed by a newline).\n"
+            },
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "[local://planwab945c-plan.md#6C50]\n1:## create-plan-txt\n2:\n3:## Context\n\n5:\n\n15:- Expected stdout: `PLANWAB945C` (optionally followed by a newline).\n\nWarnings:\nIgnored unified-diff `-old` row(s); the range already removes old content, so only `+new` rows were kept."
+              }
+            }
+          ],
+          "locations": [
+            {
+              "path": "/work/infra-8609/v2/acp-first/runs/tools-omp-ctl-elicit-tools,compact,sub,plan-2026-12-30T05-01-56-210Z/home/.omp/agent/sessions/--work-infra-8609-v2-acp-first-runs-tools-omp-ctl-elicit-tools,compact,sub,plan-2026-12-30T05-01-56-210Z-work--/2026-12-30T05-02-11-523Z_01a2c553-c643-70b3-a9d9-a83a12d7a5c1/local/planwab945c-plan.md"
+            }
+          ]
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "Oh My Pi changes its to-do list",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_120363555bd441ecad65d615d602a86c",
+          "name": "todo",
+          "title": "Initialize to-do list per user request",
+          "kind": "think",
+          "status": "pending",
+          "rawInput": {
+            "op": "init",
+            "list": [
+              {
+                "phase": "ToDos",
+                "items": [
+                  "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`",
+                  "Wait for the subagent and return exactly its output"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_120363555bd441ecad65d615d602a86c",
+          "status": "completed",
+          "rawOutput": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Remaining items (2):\n  - Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50` [in_progress] (ToDos)\n  - Wait for the subagent and return exactly its output [pending] (ToDos)\nOverall: 0/2 done, 2 open.\nActive phase 1/1 \"ToDos\" (0/2).\n  ToDos:\n    - [ ] Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50` (in progress)\n    - [ ] Wait for the subagent and return exactly its output"
+              }
+            ],
+            "details": {
+              "op": "init",
+              "phases": [
+                {
+                  "name": "ToDos",
+                  "tasks": [
+                    {
+                      "content": "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`",
+                      "status": "in_progress"
+                    },
+                    {
+                      "content": "Wait for the subagent and return exactly its output",
+                      "status": "pending"
+                    }
+                  ]
+                }
+              ],
+              "storage": "session"
+            }
+          },
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "Remaining items (2):\n  - Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50` [in_progress] (ToDos)\n  - Wait for the subagent and return exactly its output [pending] (ToDos)\nOverall: 0/2 done, 2 open.\nActive phase 1/1 \"ToDos\" (0/2).\n  ToDos:\n    - [ ] Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50` (in progress)\n    - [ ] Wait for the subagent and return exactly its output"
+              }
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`",
+              "priority": "medium",
+              "status": "in_progress"
+            },
+            {
+              "content": "Wait for the subagent and return exactly its output",
+              "priority": "medium",
+              "status": "pending"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_8151872a65c24cd5819f0d2621628ab1",
+          "name": "todo",
+          "title": "Marking remaining todo items complete",
+          "kind": "think",
+          "status": "pending",
+          "rawInput": {
+            "op": "done",
+            "task": "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`"
+          }
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_8151872a65c24cd5819f0d2621628ab1",
+          "status": "completed",
+          "rawOutput": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Remaining items (1):\n  - Wait for the subagent and return exactly its output [in_progress] (ToDos)\nOverall: 1/2 done, 1 open.\nActive phase 1/1 \"ToDos\" (1/2).\n  ToDos:\n    - [X] Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`\n    - [ ] Wait for the subagent and return exactly its output (in progress)"
+              }
+            ],
+            "details": {
+              "op": "done",
+              "phases": [
+                {
+                  "name": "ToDos",
+                  "tasks": [
+                    {
+                      "content": "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`",
+                      "status": "completed"
+                    },
+                    {
+                      "content": "Wait for the subagent and return exactly its output",
+                      "status": "in_progress"
+                    }
+                  ]
+                }
+              ],
+              "storage": "session",
+              "completedTasks": [
+                {
+                  "phase": "ToDos",
+                  "content": "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`"
+                }
+              ]
+            }
+          },
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "Remaining items (1):\n  - Wait for the subagent and return exactly its output [in_progress] (ToDos)\nOverall: 1/2 done, 1 open.\nActive phase 1/1 \"ToDos\" (1/2).\n  ToDos:\n    - [X] Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`\n    - [ ] Wait for the subagent and return exactly its output (in progress)"
+              }
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Start a subagent to run the exact shell command `echo CHILD$((6*7))CC7F50`",
+              "priority": "medium",
+              "status": "completed"
+            },
+            {
+              "content": "Wait for the subagent and return exactly its output",
+              "priority": "medium",
+              "status": "in_progress"
+            }
+          ]
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "a to-do list that comes without a tool call",
+      "lines": [
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Read the code",
+              "priority": "medium",
+              "status": "pending"
+            },
+            {
+              "content": "Write the test",
+              "priority": "medium",
+              "status": "pending"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Reading the code",
+              "priority": "medium",
+              "status": "in_progress"
+            },
+            {
+              "content": "Write the test",
+              "priority": "medium",
+              "status": "pending"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Read the code",
+              "priority": "medium",
+              "status": "completed"
+            },
+            {
+              "content": "Write the test",
+              "priority": "medium",
+              "status": "in_progress"
+            },
+            {
+              "content": "Run it",
+              "priority": "medium",
+              "status": "pending"
+            }
+          ]
+        }
+      ],
+      "frames": []
+    },
+    {
+      "name": "a command that a stop ended",
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            },
+            "terminal_info": {
+              "terminal_id": "toolu_01TLzAXwTUgYgVmu1gC7NGEt"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call",
+          "name": "Bash",
+          "rawInput": {},
+          "status": "pending",
+          "title": "Terminal",
+          "kind": "execute",
+          "content": [
+            {
+              "type": "terminal",
+              "terminalId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "command": "echo PART; echo OOPS >&2; exit 3"
+          },
+          "title": "echo PART; echo OOPS >&2; exit 3"
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "toolCallId": "toolu_01TLzAXwTUgYgVmu1gC7NGEt",
+          "sessionUpdate": "tool_call_update",
+          "rawInput": {
+            "command": "echo PART; echo OOPS >&2; exit 3",
+            "description": "Run command that prints PART, OOPS to stderr, exits 3"
+          }
+        },
+        {
+          "sessionUpdate": "turn_complete",
+          "stopReason": "cancelled"
+        }
+      ],
+      "frames": []
+    }
+  ]
+}

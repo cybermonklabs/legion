@@ -261,7 +261,7 @@ func (f *fold) shownRow(r *row, limit int) messageFrame {
 		if c.startedAt == 0 {
 			call.Status = incomplete
 		}
-		if call.Title == call.Tool {
+		if call.Title == call.Tool || c.unnamed && c.view.Path != "" {
 			call.Title = ""
 		}
 		message.Parts = append(message.Parts, call)
