@@ -82,6 +82,7 @@ type ResultsView struct {
 	NoComparisons  bool   `json:"-" dispatch:"private"`
 	ExcludeResults bool   `json:"-" dispatch:"private"`
 	QueueWriters   bool   `json:"-" dispatch:"private"`
+	EveryResult    bool   `json:"-" dispatch:"private"`
 	resultBases    bool
 }
 
@@ -157,6 +158,7 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -199,10 +201,20 @@ func (s *Server) discoverIssueChecks(
 		}
 		reader.headCI = headCI
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
-			if view.resultBases && checks[index].When == CheckWhenAfterMerge {
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
+		}
+	}
+	// These placements are no evidence for pass_stands, which withholdUnseenResults judges again.
+	if reader != nil && view.resultBases {
+		for index := range checks {
+			if checks[index].When == CheckWhenAfterMerge {
 				reader.placeAfterMergeResults(ctx, &checks[index])
 			}
 		}
@@ -613,7 +625,7 @@ func SessionOf(actor model.Actor) string {
 }
 
 func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{EveryResult: true})
 }
 
 func (s *Server) RequireIssueExists(ctx context.Context, key string) error {
