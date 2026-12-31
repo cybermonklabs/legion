@@ -27,7 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"toward its silence. Any other body changes session_id, prompt, interval_hours or state (200): a resume starts " +
 			"a new interval from now, and a change of the session, prompt or interval keeps the start of the interval, so " +
 			"the next due time moves with the interval. session_id names a session Dispatch knows from its roster or history, " +
-			"or one the Envoy listener lists now, else 400 CHECK_IN_INPUT. Each change appends one check_in.changed (created, " +
+			"or one the Envoy listener lists now, else 400 CHECK_IN_INPUT; a session the caller may not see answers as one nobody " +
+			"knows. Each change appends one check_in.changed (created, " +
 			"moved, agent, settings, paused or resumed); a body that changes nothing writes nothing. 400 " +
 			"CHECK_IN_THREAD_KIND where thread_id names no comment of the issue, a comment of an ask's thread, of a " +
 			"thread with no first comment, or of a thread whose first comment is deleted, where no answer can be posted. " +

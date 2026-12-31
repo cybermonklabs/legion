@@ -1235,6 +1235,41 @@ func TestAnIssuesCheckInReadsProjectAccessWithTheCheckIn(t *testing.T) {
 		testwait.Receive(t, "the read after its snapshot", answered), http.StatusNotFound, "ISSUE_NOT_FOUND")
 }
 
+func TestAnIssuesCheckInReadsItsSessionsTitleByTheAccessOfItsSnapshot(t *testing.T) {
+	t.Parallel()
+	gate := newStatementGate("begin isolation level repeatable read")
+	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{Tracer: gate})
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	f.clock.Advance(2 * time.Hour)
+	f.recorded(t, "the session records its reminder", view.ID, apitest.AnswersSession)
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	const title = "The private agent"
+	apitest.SeedExec(t, f.Database, "the title of the session", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
+		on conflict (session_id) do update set title = excluded.title`, apitest.AnswersSession, title)
+	apitest.SeedExec(t, f.Database, "place the session", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, apitest.AnswersSession)
+	requireTitles := func(step string, response *httptest.ResponseRecorder, want int) {
+		t.Helper()
+		requireStatus(t, step, response, http.StatusOK, "")
+		if got := strings.Count(response.Body.String(), title); got != want {
+			t.Fatalf("%s: the answer holds the session's title %d times, want %d: %s", step, got, want, response.Body.String())
+		}
+	}
+	read := func() *httptest.ResponseRecorder {
+		return f.send(t, http.MethodGet, checkInTarget(f.Issue), nil, "mallory")
+	}
+	requireTitles("the read while the session's project is open", read(), 2)
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	gate.armed.Store(true)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- read() }()
+	testwait.Receive(t, "the read's snapshot", gate.started)
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
+	release()
+	requireTitles("the read whose snapshot follows the change of the session's project", testwait.Receive(t, "the read after its snapshot", answered), 0)
+}
+
 func TestACheckInChangeAndDeleteReplayRecheckProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)

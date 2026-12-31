@@ -148,6 +148,14 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 		return nil
 	}
 	sessionID := *input.SessionID
+	visibility, err := s.AgentRosterVisibility(ctx, []string{sessionID}, false)
+	if err != nil {
+		return err
+	}
+	unknown := checkInInputError("session_id %q names no session Dispatch knows", sessionID)
+	if !visibility.Seen[sessionID] {
+		return unknown
+	}
 	known, err := s.KnownSessions(ctx, []string{sessionID})
 	if err != nil {
 		return err
@@ -163,7 +171,7 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 			}
 		}
 	}
-	return checkInInputError("session_id %q names no session Dispatch knows", sessionID)
+	return unknown
 }
 
 func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) (pgx.Tx, error) {
@@ -448,7 +456,10 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := issueCheckInView{Reminders: []checkInReminderView{}}
 	err = pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
-		ctx := r.Context()
+		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
+		if err != nil {
+			return err
+		}
 		if err := requireVisibleIssue(ctx, tx, key, credential); err != nil {
 			return err
 		}

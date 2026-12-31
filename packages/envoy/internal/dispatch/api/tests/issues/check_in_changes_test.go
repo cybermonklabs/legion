@@ -382,6 +382,47 @@ func TestACheckInRefusesASessionDispatchDoesNotKnow(t *testing.T) {
 	}
 }
 
+func TestACheckInRefusesAHiddenSessionAsAnUnknownOne(t *testing.T) {
+	t.Parallel()
+	const live, stranger = "session-only-envoy-knows", "session-no-one-has-seen"
+	f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
+			return false
+		}
+		_, _ = w.Write([]byte(`[{"session_id":"` + live + `","title":"Connected","state":"live"}]`))
+		return true
+	})
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	thread, target := f.thread(t, "Report here on the hour."), checkInTarget(f.Issue)
+	name := func(who, session string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.send(t, http.MethodPut, target, map[string]any{"thread_id": thread, "session_id": session}, who)
+	}
+	apitest.SeedExec(t, f.Database, "place the live session in the open project", `insert into session_projects (session_id, project_key) values ($1, 'ANS')`, live)
+	requireStatus(t, "mallory names a session of the open project", name("mallory", apitest.AnswersSession), http.StatusCreated, "")
+	requireStatus(t, "mallory names the live session of the open project", name("mallory", live), http.StatusOK, "")
+	requireStatus(t, "mallory names a session of no private project", name("mallory", apitest.AnswersOther), http.StatusOK, "")
+
+	apitest.SeedExec(t, f.Database, "place both sessions in the private project too", `insert into session_projects (session_id, project_key) values ($1, 'PRIV'), ($2, 'PRIV')`, apitest.AnswersSession, live)
+	unknown := name("mallory", stranger)
+	requireStatus(t, "mallory names a session that nobody knows", unknown, http.StatusBadRequest, "CHECK_IN_INPUT")
+	for _, hidden := range []string{apitest.AnswersSession, live} {
+		got := name("mallory", hidden)
+		requireStatus(t, "mallory names the hidden session "+hidden, got, http.StatusBadRequest, "CHECK_IN_INPUT")
+		if want := strings.ReplaceAll(unknown.Body.String(), stranger, hidden); got.Body.String() != want {
+			t.Fatalf("the hidden session %s answers %s, want %s as for an unknown one", hidden, got.Body.String(), want)
+		}
+	}
+	if got := f.issueCheckIn(t, f.Issue, thread).SessionID; got != apitest.AnswersOther {
+		t.Fatalf("after the refused changes the check-in names %q, want %q", got, apitest.AnswersOther)
+	}
+	requireStatus(t, "mallory removes the check-in", f.send(t, http.MethodDelete, target, nil, "mallory"), http.StatusOK, "")
+	requireStatus(t, "alice, who sees the project, names its session", name("alice", apitest.AnswersSession), http.StatusCreated, "")
+	requireStatus(t, "alice names its live session", name("alice", live), http.StatusOK, "")
+}
+
 func TestACheckInFindsSessionsInTheLiveRosterOnAMiss(t *testing.T) {
 	t.Parallel()
 	const live = "session-newly-connected"
