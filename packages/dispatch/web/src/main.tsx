@@ -23,6 +23,7 @@ import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
 import { routeAt } from "./route-loaders";
 import "./styles.css";
+import "./planted-late-roster-read";
 
 const notifications = oneTaskNotifications();
 notifyManager.setScheduler(notifications);
