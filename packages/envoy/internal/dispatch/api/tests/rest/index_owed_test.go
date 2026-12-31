@@ -103,6 +103,44 @@ func TestAnAnswerNamesTheDocumentsWhoseIndexIsOwed(t *testing.T) {
 		"r3 has no check", "r3 has no plan task")
 }
 
+// A document that the reader may not see is counted as behind, and its name, its issue and its id stay out.
+func TestAHiddenOwedDocumentIsCountedAndNotNamed(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
+	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Hidden", apitest.TwoRequirements)
+	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "secret-name.md",
+		apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+paragraphsOverTheBound())
+	read := func(path, who string) string {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, who)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", path, who, answer.Code, answer.Body.String())
+		}
+		return answer.Body.String()
+	}
+	coverage, tree := "/api/v1/issues/"+issue.Key+"/coverage", "/api/v2/issues/"+issue.Key+"/tree"
+	for _, path := range []string{coverage, tree} {
+		if body := read(path, "bob"); !strings.Contains(body, "secret-name-md") {
+			t.Fatalf("before the document is hidden, %s does not name it: %s", path, body)
+		}
+	}
+	apitest.WithHiddenDocument(t, database, issue.Key+"/secret-name-md", func() {
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, coverage, nil, "bob")
+		owed := apitest.DecodeBody[displaymodel.IssueCoverage](t, answer).IndexOwed
+		if owed == nil || len(owed.Documents) != 0 || owed.More != 1 {
+			t.Errorf("the coverage answers bob %+v, want no document named and one counted", owed)
+		}
+		for _, path := range []string{coverage, tree} {
+			body := read(path, "bob")
+			for _, secret := range []string{"secret-name", uploaded.Artifact.ID} {
+				if strings.Contains(body, secret) {
+					t.Errorf("%s tells bob %q of a document that he may not see", path, secret)
+				}
+			}
+		}
+	})
+}
+
 func TestAnAnswerCountsTheOwedDocumentsThatItDoesNotName(t *testing.T) {
 	t.Parallel()
 	const documents, named = 22, 20
