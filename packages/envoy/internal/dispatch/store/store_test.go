@@ -61,6 +61,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
+	store.FileSearch = FileSearchAll
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
@@ -1705,6 +1706,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
+	store.FileSearch = FileSearchAll
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `DISPATCH_FILE_SEARCH` decides which uploaded text files a Dispatch search finds: `off`, the value
+  when it is unset, `uploads` for the files uploaded or given a new version from then on, or `all`.
+  So a search finds no uploaded file by its text until a deployment sets `uploads` or `all`. Dispatch
+  still reads and stores the text of every file, and `all` brings the files that were left out into
+  the search table in the background. Any other value stops the boot.
+time: 2026-12-31T01:45:08Z
+custom:
+    Issue: INFRA-9261
