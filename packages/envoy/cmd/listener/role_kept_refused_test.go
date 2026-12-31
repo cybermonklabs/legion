@@ -93,7 +93,7 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 			keep := func() string {
 				return rig.route(t, rig.token, item, nil).require(t, "the message for a silent holder", http.StatusAccepted).taken.EventID
 			}
-			forwardID := bus.KeyedMsgID
+			forwardID, origin := bus.KeyedMsgID, item.Topic
 			switch row.key {
 			case daemon:
 				rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
@@ -112,7 +112,7 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 					return item.EventID
 				}
 			case post:
-				item = passPost(passRole)
+				item, origin = passPost(passRole), passDispatchSends
 				keep = func() string {
 					return rig.send(t, passOf(t, passDispatch(), item)).require(t, "Dispatch's post for a silent holder", http.StatusAccepted).taken.EventID
 				}
@@ -143,8 +143,8 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 				rig.requireDeadLetters(t, item, 1)
 				return
 			}
-			if len(sent) != 1 || sent[0].MsgID != msgID || sent[0].Keep.Origin != item.Topic {
-				t.Fatalf("the holder was sent %+v past the planted copy, want one message under %s with the origin %s", sent, msgID, item.Topic)
+			if len(sent) != 1 || sent[0].MsgID != msgID || sent[0].Keep.Origin != origin {
+				t.Fatalf("the holder was sent %+v past the planted copy, want one message under %s with the origin %s", sent, msgID, origin)
 			}
 			var got contracts.Envelope
 			if err := json.Unmarshal(sent[0].Data, &got); err != nil {
@@ -526,6 +526,26 @@ func eachMessageArrivesOncePastEachChain(t *testing.T, forgets bool, options ...
 	}
 }
 
+func TestARecordOfAnotherSessionsCopyIsNoDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.goesSilent()
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that the holder never got")
+	rig.sendsItsOwn(t, &item, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	elsewhere := roleForward{item: item, sessionID: passHolder}.forwarded()
+	elsewhere.DedupeKey = callersForwardKey(item)
+	planted := rig.plants(t, contracts.LegacyAgentSubject(passOther), marshalListenerEnvelope(t, elsewhere), "planted-"+id.New())
+	rig.deps.delivery.dedupeCache.Record(bus.MsgIDKey(item), passHolder)
+	rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, item.SourceSession, item.DedupeKey, item), passHolder, planted)
+	rig.comesBack(t)
+	rig.drainsItsLane(t)
+	if got := rig.forwards(t, passHolder); len(got) != 1 || got[0].EventID != item.EventID {
+		t.Fatalf("the holder's subject holds %+v, want the kept message", got)
+	}
+}
+
 func TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain(t *testing.T) {
 	t.Parallel()
 	withAndWithoutAMessageIDKey(t, testTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain)
@@ -552,6 +572,10 @@ func testTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain(t *testing.T, options
 	for n, msgID := 0, first; n < messages; n++ {
 		if want := plantedID(t, rig.harness.client, msgID); stored[n].MsgID != want {
 			t.Fatalf("message %d stands under %s, want %s, of %s", n+1, stored[n].MsgID, want, msgID)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored[n].Data, &item); err != nil || item.PayloadSummary != fmt.Sprintf("message %d", n+1) {
+			t.Fatalf("copy %d says %q (%v), want message %d", n+1, item.PayloadSummary, err, n+1)
 		}
 		msgID = fmt.Sprintf("%s:past-other:%d", first, stored[n].Sequence)
 	}
@@ -743,6 +767,35 @@ func testTheRouteAndTheDrainFindOneMessagePastWithdrawnCopies(t *testing.T, opti
 	}
 }
 
+func TestADaemonsNoticeIsKnownPastItsWithdrawnCopyThatNamesNoSender(t *testing.T) {
+	t.Parallel()
+	const role, holder = "daemon-past-nameless", "ses_daemon_past_nameless"
+	rig := newSizedRig(t)
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+	agent, keep := contracts.LegacyAgentSubject(holder), bus.Keep{Receipts: true}
+	item := listenerCopy(role, ciphertoken.LegionDaemonSessionPrefix+"CHAIN", "a daemon's notice")
+	item.DedupeKey = "legion-notice:" + id.New()
+	standing := roleForward{item: item, sessionID: holder}.forwarded()
+	standing.DedupeKey = callersForwardKey(item)
+	first := bus.KeyedMsgID(standing, agent)
+	nameless := standing
+	nameless.SourceSession = ""
+	withdrawn := plantWithdrawn(t, rig.writer, role, holder, nameless, first, owedReceipt(role, first, item.DedupeKey, item, keep))
+	rig.store(t, agent, standing, withdrawnForwardMsgID(first, withdrawn), item.Topic)
+	repeat := item
+	repeat.EventID = id.New()
+	keepUnderCallersKey(t, rig.writer, role, repeat, keep)
+	if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+		t.Fatalf("drain the notice: %v", err)
+	}
+	if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: role}); err != nil || head.left {
+		t.Fatalf("the drain left the lane %+v (%v), want it drained", head, err)
+	}
+	if stored, err := readStored(testwait.Context(t), rig.harness.client, agent); err != nil || len(stored) != 2 {
+		t.Fatalf("the holder has %d copies (%v), want the withdrawn one and the one that stands", len(stored), err)
+	}
+}
+
 func TestTheNoticesOfTwoDaemonsUnderOneKeyBothArrive(t *testing.T) {
 	t.Parallel()
 	withAndWithoutAMessageIDKey(t, testTheNoticesOfTwoDaemonsUnderOneKeyBothArrive)
@@ -766,7 +819,7 @@ func testTheNoticesOfTwoDaemonsUnderOneKeyBothArrive(t *testing.T, options ...bu
 		t.Fatalf("the holder has %d notices, want one of each daemon", len(got))
 	}
 	routed := rig.route(t, "other-daemon", passEnvelope(passRole, "agent", otherDaemon, key, words), map[string]any{"keep": false, "handoff": false}).require(t, "the other daemon's notice by the route", http.StatusOK)
-	if !routed.taken.Duplicate || routed.taken.EventID == first.taken.EventID {
-		t.Fatalf("the route answered the other daemon with %+v, want a duplicate that does not hand it the first daemon's message %s", routed.taken, first.taken.EventID)
+	if !routed.taken.Duplicate || routed.taken.EventID == "" || routed.taken.EventID == first.taken.EventID {
+		t.Fatalf("the route answered the other daemon with %+v, want a duplicate with an event of its own, not the first daemon's message %s", routed.taken, first.taken.EventID)
 	}
 }
