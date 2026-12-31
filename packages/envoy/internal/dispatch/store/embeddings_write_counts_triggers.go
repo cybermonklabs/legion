@@ -142,7 +142,7 @@ func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (cove
 		return time.Time{}, false, fmt.Errorf("begin the install of the write counts' triggers: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = '%dms'`, EmbeddingsWriteCountsTriggersLockTimeout.Milliseconds())); err != nil {
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = '%dms'`, (2 * time.Second).Milliseconds())); err != nil {
 		return time.Time{}, false, fmt.Errorf("bound the install's lock waits: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table public.embeddings in share row exclusive mode`); err != nil {
