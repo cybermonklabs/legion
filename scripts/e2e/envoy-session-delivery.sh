@@ -1140,7 +1140,7 @@ nats_url="nats://${nats_address}"
 nats_monitor="http://${monitor_address}"
 nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status == "ok"'; }
 await natsd "$work/logs/natsd.log" 30 nats_ready
-command "$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
+command "$fixturebuckets_bin" -url "$nats_url" -private-projects-synced >"$work/logs/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision $nats_url; see $work/logs/fixturebuckets.log"
 
 (isolated_exec "" -- "$oidc_issuer_bin" --token "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}") \

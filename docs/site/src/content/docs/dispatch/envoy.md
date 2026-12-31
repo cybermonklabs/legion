@@ -375,9 +375,11 @@ Slack's `url_verification` challenge included, and answers `401` to one that doe
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
-A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
-Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
-So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
+A session gets a mention only while the listener holds a finished list of private projects, since a
+Slack message names no project. Dispatch writes that list; on a hub that no Dispatch serves, such as the
+single-node compose below, `envoy-infra buckets create --empty-private-projects` writes one that names
+no private project. Until a list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
+So a listener with no finished list gives no session a mention, and `envoy_private_projects_unknown` reads 1 there.
 The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
@@ -2242,7 +2244,10 @@ answering `/healthz` `503` `waiting` and every route `503`
 ([Health and readiness](#health-and-readiness)), but for `envoy_known_sessions`, which it serves
 without. The `buckets` service runs that command for the
 four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
-`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`).
+`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). Since no
+Dispatch runs here, it also passes `--empty-private-projects`: it makes a fifth bucket,
+`envoy_private_projects`, and writes in it the completion marker alone, a finished list that names
+no private project, so the listener acts for each project as public. A later run leaves that list as it is.
 
 Every `up` runs `buckets` again, an upgrade's included. A bucket that is there at one copy with its
 own configuration is left as it is, and its log (`docker compose -f single-node.compose.yml logs

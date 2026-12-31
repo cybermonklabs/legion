@@ -35,6 +35,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
   beforeAll(async () => {
     stack = await startEnvoyStack({
       work: stackDirectory,
+      privateProjectsSynced: true,
       listenerEnv: {
         ENVOY_WEBHOOKS: "github",
         ENVOY_GITHUB_WEBHOOK_SECRET: webhookSecret,

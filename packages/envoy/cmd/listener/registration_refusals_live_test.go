@@ -380,7 +380,7 @@ func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 
 func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	uri := testnats.URL(t)
-	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: "refusals-open"})
+	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: "refusals-open", FinishedPrivateProjects: true})
 	open := &listenerProcess{Process: started.Process, port: started.Port}
 	open.waitHealthy(t)
 	origin := listenerOrigin(open.port)
@@ -783,7 +783,7 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const maxPayload = 64 << 10
 	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", maxPayload), []string{"-js"}, true)
-	listener := startListenerProcess(t, binary, uri, "refusals-small-payload")
+	listener := startListenerProcessFinished(t, binary, uri, "refusals-small-payload")
 	listener.waitHealthy(t)
 	rows.on(t, processMetrics(listener.port))
 	rows.row(t, refusedTooLarge, func(t *testing.T) map[registrationRefusal]int {
@@ -954,7 +954,7 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 			private.deps.registrationRefusals = refusals
 			const sessionID = "ses_refused_private_unread"
 			recorder := private.subscribe(t, private.namedToken(sessionID, "INFRA"), sessionID, privTopic)
-			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+privateProjectsUnknown+`"`)
+			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+wantUnknownReason+`"`)
 			rows.requireCode(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder.Body.String())
 		})
 		return oneRefusal(refusedPrivateProjectsUnknown)

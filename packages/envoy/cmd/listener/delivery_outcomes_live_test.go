@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -53,6 +54,7 @@ func newOutcomesProof(t *testing.T, binary string, recordAge time.Duration) *out
 	t.Helper()
 	_, uri := testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
 	provisionRecordAge(t, uri, recordAge)
+	bustest.FinishPrivateProjects(t, uri)
 	p := &outcomesProof{t: t, uri: uri, binary: binary, recordAge: recordAge}
 	p.a = p.listener(t, outcomesMachineA, false, readyLine, relayLogOn)
 	p.b = p.listener(t, outcomesMachineB, false, readyLine,

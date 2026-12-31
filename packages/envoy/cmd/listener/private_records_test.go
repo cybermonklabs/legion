@@ -186,6 +186,17 @@ func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, id
 	return item
 }
 
+// requireNoListAfterARead reads the private projects once and requires that the copy holds no list
+// it may act on: a bucket missing or without its completion marker from the first read on is no
+// list, never an empty one.
+func requireNoListAfterARead(t *testing.T, rig *privateRig) {
+	t.Helper()
+	rig.private.refresh(t.Context())
+	if _, ok := rig.private.current(); ok {
+		t.Fatal("the copy of the private projects holds a list after a read of a missing or unsynced bucket; want none")
+	}
+}
+
 func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -199,13 +210,13 @@ func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.
 			rig.makePrivate(t, "ELSE")
 		}},
 		{name: "initially_absent", options: privateRigOptions{noBucket: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.read(t)
+			requireNoListAfterARead(t, rig)
 		}},
 		{name: "initially_unsynced", options: privateRigOptions{unread: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
 			if err := rig.bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
 				t.Fatal(err)
 			}
-			rig.read(t)
+			requireNoListAfterARead(t, rig)
 		}},
 		{name: "static_empty", beforeSubscribe: func(t *testing.T, rig *privateRig) {
 			rig.private.static = true
@@ -216,8 +227,8 @@ func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.
 		}},
 		{name: "stale", afterSubscribe: func(_ *testing.T, rig *privateRig) {
 			rig.private.view.Store(&privateProjectsView{
-				projects: []string{"PRIV"}, known: true,
-				readAt: rig.private.now().Add(-privateProjectsStale - time.Second),
+				projects: []string{"PRIV"},
+				readAt:   rig.private.now().Add(-privateProjectsStale - time.Second),
 			})
 		}},
 		{name: "no_listing_object", beforeSubscribe: func(_ *testing.T, rig *privateRig) {
@@ -290,13 +301,16 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		}
 		return true
 	})
-	absent := listedCopy()
-	absent.view.Store(&privateProjectsView{known: true, absent: true, readAt: absent.now()})
+	// A bucket missing from the first read leaves the copy with no list, as any failed read does
+	// (privateProjects.refresh).
+	missing := listedCopy()
+	missing.view.Store(nil)
+	missing.failed(fmt.Errorf("the private projects bucket is missing: %w", natsgo.ErrBucketNotFound))
 	static := listedCopy()
 	static.static = true
 	static.refresh(t.Context())
 	stale := listedCopy("PRIV")
-	stale.view.Store(&privateProjectsView{projects: []string{"PRIV"}, known: true, readAt: stale.now().Add(-privateProjectsStale - time.Second)})
+	stale.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: stale.now().Add(-privateProjectsStale - time.Second)})
 	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
 	data := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), subject, "")
 	for _, listing := range []struct {
@@ -306,7 +320,7 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		{"listed_private", listedCopy("PRIV")},
 		{"lagging_other_project", listedCopy("ELSE")},
 		{"readable_empty", listedCopy()},
-		{"initially_absent", absent},
+		{"initially_missing_bucket", missing},
 		{"static_empty", static},
 		{"unknown", newPrivateProjects(nil, nil)},
 		{"stale", stale},

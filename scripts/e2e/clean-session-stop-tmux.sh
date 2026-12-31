@@ -547,7 +547,7 @@ nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client c
   fail "natsd logged no client address; see $evidence/logs/natsd.log"
 nats_url=nats://$nats_address
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -private-projects-synced
 
 keep_port listener_keeper listener_port
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"

@@ -695,7 +695,7 @@ func TestTheRoleLaneRefusesAMessageWhoseSubjectAloneNamesItsProject(t *testing.T
 func privateRelays(sessions *session.SessionRegistry) *sessionRelays {
 	private, now := newPrivateProjects(nil, nil), time.Now()
 	private.now = func() time.Time { return now }
-	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: now, known: true})
+	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: now})
 	return &sessionRelays{sessions: sessions, private: private}
 }
 

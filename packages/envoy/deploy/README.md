@@ -139,6 +139,14 @@ a listener starts and serves without it, `/healthz` 200 `degraded` naming it, an
 WARN. `compose/single-node.compose.yml`
 runs that command itself, as its `buckets` one-shot, since its NATS is its own.
 
+A listener also needs a finished list of private projects in `envoy_private_projects` before it acts for a project that its caller's broker token does not name.
+Until it has read one, it answers such a request `503 private_projects_unknown` and holds back the frames and mail that need the list, while `/readyz` answers 200.
+Dispatch writes the list; it does not make the bucket.
+So on a shared NATS keep this order: `envoy-infra topology apply` makes the bucket, then Dispatch's first sync writes the list, then the listener starts.
+A rollout in another order gives ready listener pods that answer 503 to project requests until Dispatch writes the list.
+`compose/single-node.compose.yml` runs no Dispatch, so its `buckets` one-shot passes `--empty-private-projects`: it makes the bucket and writes in it the completion marker alone, a finished list that names no private project.
+The marker lands only in a bucket that has never held a message. A bucket that holds the marker alone is left as it is, so the one-shot runs again at each start; one that holds anything else, such as a project's key, is left as it is and fails the one-shot.
+
 Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
 A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.
 

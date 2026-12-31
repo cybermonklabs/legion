@@ -36,7 +36,11 @@ connection, as `--nats` names the hub. It takes its replies under `--inbox-prefi
 prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
 clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
-what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
+what the command without `--empty-private-projects` and the restore after `check` send, and nothing
+more (`buckets.Grant`). With `--empty-private-projects`, `create` also reads and creates
+`KV_envoy_private_projects`, publishes its completion marker to `$KV.envoy_private_projects.synced`
+and reads that bucket; `buckets.Grant` does not cover these, so a run with that flag needs a user
+whose grant does. `buckets.Grant` holds:
 
 - publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
   `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`
@@ -112,7 +116,8 @@ run with exit 1, naming the request and the refusal. A grant just applied reache
 configuration reloader reloads `auth.conf`, which the apply that made it cannot see, so a run
 right after that apply can be refused for a while; a refused request changes nothing. The run
 says so once, on standard error, at the first refusal of each request, and its connection logs
-no line for each refused send.
+no line for each refused send. The completion marker that `--empty-private-projects` writes, and
+its read of a bucket that has held a message, are sent once.
 
 An interrupt or SIGTERM stops `create` where it is, its wait included: it exits 1 with
 `envoy-infra buckets create: stopped: <the signal>; it starts no create after this, but one it had

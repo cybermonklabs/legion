@@ -123,6 +123,33 @@ func TestFixturebucketsFinishesThePrivateProjectsListOnlyWhenAsked(t *testing.T)
 			if finished != row.finished {
 				t.Fatalf("the listener reads the list as finished: %t, want %t", finished, row.finished)
 			}
+			if !row.finished {
+				return
+			}
+			// Dispatch's writer stores the marker once and leaves an unchanged list as it is, so a
+			// second run on the provisioned server does not move it. A hand-written put would.
+			js, err := testnats.Connect(t, uri).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker, err := bucket.Get(bus.PrivateProjectsSyncedKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := run([]string{"-url", uri, row.flag}, io.Discard, noFixtureEnv); err != nil {
+				t.Fatalf("a second run on the provisioned server: %v", err)
+			}
+			again, err := bucket.Get(bus.PrivateProjectsSyncedKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.Revision() != marker.Revision() {
+				t.Fatalf("a second run moved the completion marker from revision %d to %d; Dispatch's writer moves it only for a changed list", marker.Revision(), again.Revision())
+			}
 		})
 	}
 }

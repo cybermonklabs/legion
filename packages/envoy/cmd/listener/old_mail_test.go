@@ -46,7 +46,7 @@ func TestMailUsesTheProjectCheckForNineMinutes(t *testing.T) {
 				t.Fatalf("access = %+v, want %v known %t", got, row.receives, row.known)
 			}
 			list := listedCopy("PRIV")
-			verdict := privateFrameVerdict(got, list.current, list.present, messageScope("ses_old_mail", bus.SessionMessage{Subject: privEvent}))
+			verdict := privateFrameVerdict(got, list.current, messageScope("ses_old_mail", bus.SessionMessage{Subject: privEvent}))
 			want := frameGiveBack
 			if row.known {
 				want = frameDrop

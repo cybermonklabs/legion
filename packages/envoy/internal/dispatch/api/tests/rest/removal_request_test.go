@@ -744,9 +744,6 @@ func newRemovalRig(t *testing.T) *removalRig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision the private-projects bucket: %v", err)
-	}
 	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}

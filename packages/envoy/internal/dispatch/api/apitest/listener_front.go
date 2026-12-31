@@ -20,7 +20,7 @@ import (
 // agent token token and the settings env, and returns its address once it is ready.
 func StartListener(t testing.TB, natsURL, token string, env ...string) string {
 	t.Helper()
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "removal", Token: token, Env: env})
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "removal", Token: token, Env: env, FinishedPrivateProjects: true})
 	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
 	return listener.URL
 }
