@@ -60,6 +60,41 @@ describe("the broker's refusals as it writes them", () => {
     expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
   });
 
+  test("a fixed session the broker allows prints whole", () => {
+    const before = (hint: string) => sentAs(hint).slice(0, -hint.length);
+    const account = before(
+      "system:serviceaccount:legion:worker's tokens name the session legion-broker."
+    );
+    const workflow = before("the session ci-results:cybermonklabs/legion/.github/workflows/ci.yaml.");
+    const several = before("the session example-probe or example-probe=sender,1.");
+    const pods = before(
+      "the session legion-broker, which every pod of it may use, so its pods are registered for no name."
+    );
+    const single = (fixed: string) => [
+      `${account}system:serviceaccount:legion:worker's tokens name the session ${fixed}.`,
+      `${account}box@fleet.iam.gserviceaccount.com's tokens name the session ${fixed}.`,
+      `${workflow}the session ${fixed}.`,
+    ];
+    const listed = (fixed: string) => [
+      `${account}system:serviceaccount:legion:worker's tokens name the session ${fixed}.`,
+      `${several}the session ${fixed}.`,
+      `${pods}the session ${fixed}, which every pod of it may use, so its pods are registered for no name.`,
+    ];
+    for (const fixed of ["OPS.Release", "ops@example.com/Release+1"]) {
+      for (const text of [...single(fixed), ...listed(fixed)]) {
+        expect(isKnownBrokerRefusal(text, sent), text).toBe(true);
+      }
+    }
+    for (const text of listed("Ops.Release or Ops.Canary")) {
+      expect(isKnownBrokerRefusal(text, sent), text).toBe(true);
+    }
+    for (const fixed of ["a".repeat(201), "ops release"]) {
+      for (const text of [...single(fixed), ...listed(fixed)]) {
+        expect(isKnownBrokerRefusal(text, sent), text).toBe(false);
+      }
+    }
+  });
+
   const LIBRARY =
     "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
   const token = randomBytes(30).toString("base64url");
