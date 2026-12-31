@@ -564,6 +564,19 @@ func (s *screen) apply(frames []json.RawMessage) *screen {
 	return s
 }
 
+func (s *screen) startsAgain(replay replayFrame) *screen {
+	for key, seq := range s.seqs {
+		row, isRow := strings.CutPrefix(key, "m:")
+		result, isResult := strings.CutPrefix(key, "t:")
+		if (isRow || isResult) && seq <= replay.Conversation.Seq {
+			delete(s.seqs, key)
+			delete(s.rows, row)
+			delete(s.results, result)
+		}
+	}
+	return s.apply(replay.Frames)
+}
+
 func (s *screen) text() string {
 	rows := make([]shownFrame, 0, len(s.rows))
 	for _, row := range s.rows {

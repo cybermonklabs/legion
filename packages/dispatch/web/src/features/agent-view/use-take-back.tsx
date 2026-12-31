@@ -1,6 +1,6 @@
 import type { AgentRewindResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 
 import { ApiError, agentRewindRequest, apiErrorMessage } from "../../api/client";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -25,11 +25,15 @@ function refusalWords(error: Error): string {
     : apiErrorMessage(error, "Could not take the message back.");
 }
 
+const newest = (applied: AgentConversation["applied"]) => Math.max(...Object.values(applied));
+
 export function useTakeBack(
   sessionId: string,
   { applied, messages }: Pick<AgentConversation, "applied" | "messages">
 ): { readonly ask: (cursor: string) => void; readonly dialog: ReactNode } {
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [question, setQuestion] = useState<{ cursor: string; seq?: number } | null>(null);
+  const shown = useRef(applied);
+  shown.current = applied;
   const [unmarked, setUnmarked] = useState<string | null>(null);
   const { data, error, isPending, mutate, reset } = useKeyedWrite<
     AgentRewindResponse,
@@ -42,9 +46,9 @@ export function useTakeBack(
     target: () => `take-back:${sessionId}`,
   });
   const ask = useCallback(
-    (picked: string) => {
+    (cursor: string) => {
       reset();
-      setCursor(picked);
+      setQuestion({ cursor, seq: newest(shown.current) });
     },
     [reset]
   );
@@ -71,8 +75,10 @@ export function useTakeBack(
       ),
     };
   }
+  if (question === null) return { ask, dialog: null };
+  const { cursor, seq } = question;
   const place = messages.findIndex(({ takeBackCursor }) => takeBackCursor === cursor);
-  if (cursor === null || place === -1) return { ask, dialog: null };
+  if (place === -1) return { ask, dialog: null };
   const later = messages.slice(place + 1).filter(({ author }) => author?.kind === "user").length;
   const also =
     later === 0
@@ -89,14 +95,15 @@ export function useTakeBack(
         body={`This message and everything after it leave the conversation${also}. The turn stops. What the agent has changed or sent stays.`}
         busyLabel={isPending ? "Taking back…" : undefined}
         confirmLabel="Take back"
-        onCancel={() => setCursor(null)}
+        onCancel={() => setQuestion(null)}
         onConfirm={() =>
           mutate(
-            { cursor, seq: Math.max(...Object.values(applied)) },
+            { cursor, seq: seq ?? newest(applied) },
             {
               onSuccess: (answer) => {
+                if (answer?.outcome === "refused") setQuestion({ cursor });
                 if (answer?.outcome !== "taken_back") return;
-                setCursor(null);
+                setQuestion(null);
                 setUnmarked(answer.reason ?? null);
               },
             }

@@ -107,16 +107,38 @@ func TestAnOpenPageStartsAgainWhenAMessageIsTakenBack(t *testing.T) {
 	if after.Conversation.ID == before.Conversation.ID {
 		t.Errorf("the conversation is still %q, so the page would keep what was taken back", after.Conversation.ID)
 	}
-	newScreen(t).apply(after.Frames).want(`
-user (message m-1) (user ana@example.com)
-  text: First
-assistant
-  text: One.`)
+	got.startsAgain(after).want(onlyTheFirstTurn)
 	if before.Earlier != nil {
 		t.Fatal("the first page was not all of the conversation")
 	}
 	if _, err := source.History(t.Context(), dispatchSession, old); !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Errorf("a place from before = %v, want %v", err, agentstream.ErrNoResponder)
+	}
+}
+
+const onlyTheFirstTurn = `
+user (message m-1) (user ana@example.com)
+  text: First
+assistant
+  text: One.`
+
+func TestAPageThatWasAwayWhileAMessageWasTakenBack(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	firstTurn(l)
+	l.say(programSession, turnStarted("t2"), person("m-2", "Second"), canBeTakenBack("m-2", "before:2"), said("a-2", "Two."))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	got := newScreen(t).apply(v.replay().Frames)
+	if got.state["turn"]["running"] != true {
+		t.Fatalf("before the page went away its turn is %v, want one that runs", got.state["turn"])
+	}
+	v.stop()
+	l.say(programSession, turnEnded("t2", "cancelled"))
+	l.takesBack(6)
+	got.startsAgain(watch(t, source).replay()).want(onlyTheFirstTurn)
+	if got.state["turn"]["running"] != false {
+		t.Errorf("after the page came back its turn is %v, want none that runs", got.state["turn"])
 	}
 }
 

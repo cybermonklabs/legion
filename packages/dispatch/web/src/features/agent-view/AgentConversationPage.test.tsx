@@ -7511,6 +7511,29 @@ test("a person takes a message back after the page has said what goes with it", 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
+test("a message that comes while the question is open is taken back only after a refusal named it", async () => {
+  const user = userEvent.setup();
+  const answers = [
+    { outcome: "refused" as const, reason: "Somebody else wrote to the agent after that." },
+    { outcome: "taken_back" as const },
+  ];
+  const { asked, view } = renderAConversationToTakeBack(async () => answers.shift() ?? null);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  view.frame(acpUserFrame(9, "Wait for me", undefined, "ana"));
+  await waitFor(() =>
+    expect(takeBackDialog().textContent).toContain("also 2 later messages from people")
+  );
+  const yes = () => within(takeBackDialog()).getByRole("button", { name: "Take back" });
+  await user.click(yes());
+  expect((await within(takeBackDialog()).findByRole("alert")).textContent).toBe(
+    "Somebody else wrote to the agent after that."
+  );
+  await user.click(yes());
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(asked.map(([, { seq }]) => seq)).toEqual([7, 9]);
+});
+
 test("a message that was taken back without its mark says so until a person closes it", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ outcome: "taken_back"; reason: string }>();
