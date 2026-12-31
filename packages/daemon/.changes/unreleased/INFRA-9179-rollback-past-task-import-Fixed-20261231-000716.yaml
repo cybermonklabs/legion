@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
   A rollback past 20261228153458_task_workflow_imports is refused (SQLSTATE LGW05) by the way back
-  of 20261228174929_open_check_claims_over while task_workflow_imports holds work that Dispatch took;
-  a store with no such import still rolls back. After a rollback below 20261222035058_tree_fence, the
-  roll forward makes again the fence triggers of the migrations above it that carry no way back
-  (task_workflow_imports and five more tables), so the store has a fresh database's fence triggers.
+  of 20261228174929_open_check_claims_over while Dispatch has or may have a project's task workflow
+  work: an answered or saved import, an import that sent nothing of an issue still in the workflow,
+  or a task take or launch. The new migration 20261231045510_task_fence_triggers makes the fence
+  triggers of the six task workflow tables where they are missing, so every roll forward after a
+  rollback below 20261222035058_tree_fence has them again.
 time: 2026-12-31T00:07:16Z
 custom:
   Issue: INFRA-9179

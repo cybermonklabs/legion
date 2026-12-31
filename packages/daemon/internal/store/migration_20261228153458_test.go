@@ -9,25 +9,27 @@ import (
 
 const taskWorkflowImportsVersion = 20261228153458
 
+const legacyGroupSeed = `
+	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	values ('LEGION-209', 'LEGION-209', 'LEGION', 'Check a recorded change', 'testing', 1, 'in_progress', 'A', 1);
+	insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+	values ('LEGION-209', 1, 1, 'owner', '13723ecd-e060-4e38-844d-c807b20cf201', 'legion-legion-legion-209-architect', now());
+	insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+	values ('LEGION-209', 1, 'change', 1, 'Change the entry and check it.', '{}', 'running', 'step', 2),
+	       ('LEGION-209', 1, 'publish', 1, 'Publish the result.', array['change'], 'waiting', '', 0);
+	insert into plan_steps (issue, generation, task, position, role, type, together)
+	values ('LEGION-209', 1, 'change', 1, 'implementer', 'implementation', false),
+	       ('LEGION-209', 1, 'change', 2, 'tester', 'testing', false),
+	       ('LEGION-209', 1, 'change', 3, 'reviewer', 'review', true),
+	       ('LEGION-209', 1, 'publish', 1, 'planner', 'planning', false);
+`
+
 func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, taskWorkflowImportsVersion-1)
 	ctx := t.Context()
-	if _, err := st.Pool().Exec(ctx, `
-		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-209', 'LEGION-209', 'LEGION', 'Check a recorded change', 'testing', 1, 'in_progress', 'A', 1);
-		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ('LEGION-209', 1, 1, 'owner', '13723ecd-e060-4e38-844d-c807b20cf201', 'legion-legion-legion-209-architect', now());
-		insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
-		values ('LEGION-209', 1, 'change', 1, 'Change the entry and check it.', '{}', 'running', 'step', 2),
-		       ('LEGION-209', 1, 'publish', 1, 'Publish the result.', array['change'], 'waiting', '', 0);
-		insert into plan_steps (issue, generation, task, position, role, type, together)
-		values ('LEGION-209', 1, 'change', 1, 'implementer', 'implementation', false),
-		       ('LEGION-209', 1, 'change', 2, 'tester', 'testing', false),
-		       ('LEGION-209', 1, 'change', 3, 'reviewer', 'review', true),
-		       ('LEGION-209', 1, 'publish', 1, 'planner', 'planning', false);
-	`); err != nil {
+	if _, err := st.Pool().Exec(ctx, legacyGroupSeed); err != nil {
 		t.Fatalf("seed legacy group: %v", err)
 	}
 	migrateThrough(t, st, taskWorkflowImportsVersion)
