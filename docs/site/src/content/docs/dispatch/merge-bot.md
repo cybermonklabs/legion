@@ -328,8 +328,17 @@ missing conflict result does not admit a head. The observation must name the
 current head and the target branch. To choose a group, the last observation
 before a push to the default branch counts until a newer one replaces it, and
 while GitHub answers `UNKNOWN`, its last conflict result at the same head and
-target branch counts. To land a member, and for a stacked layer, the
-observation must also name the target branch's current commit.
+target branch counts for about 10 minutes of such reads. To land a member, and
+for a stacked layer, the observation must also name the target branch's current
+commit.
+
+A landing waits while GitHub answers `UNKNOWN` for one of its members, since the
+repository has no other staging until the landing ends. After 10 minutes of such
+reads in a row (`mergewindow.ConflictAnswerLimit`), the member counts as not
+ready: the landing ends, the member leaves with a `not_ready` departure that
+says "GitHub gave no conflict answer for 10 minutes", and nothing merges on the
+unknown result. The next group leaves the member out until GitHub answers, and
+takes the others again.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
