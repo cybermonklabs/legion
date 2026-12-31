@@ -9,7 +9,8 @@ import { extname, join, sep } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { baseUrl, createIssue, createProject, editArtifact } from "./api";
+import { baseUrl, createComment, createIssue, createProject, editArtifact } from "./api";
+import { explainGap, type GapEvent } from "./card-gap";
 import { processPinCookie } from "./harness-processes";
 import { indexedBlockAsk } from "./editor";
 import { inboxAt } from "./inbox-pane-scroll";
@@ -259,18 +260,18 @@ async function sample(
     }
     if (profile.cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: profile.cpu });
     const cpuEvents: TraceEvent[] = [];
-    const tracingCpu = CPU_TRACE && run < 2;
+    const tracingCpu = CPU_TRACE && run < CPU_RUNS;
     if (tracingCpu) {
       cdp.on("Tracing.dataCollected", (event) => cpuEvents.push(...(event.value as unknown as TraceEvent[])));
       await cdp.send("Tracing.start", {
         categories:
-          "devtools.timeline,v8.execute,disabled-by-default-devtools.timeline,disabled-by-default-v8.compile",
+          "devtools.timeline,v8.execute,disabled-by-default-devtools.timeline,disabled-by-default-v8.compile,disabled-by-default-v8.cpu_profiler",
         transferMode: "ReportEvents",
       });
     }
     const trace = new Map<string, { end?: number; bytes?: number; priority: string; start: number; type: string; url: string }>();
     let origin: number | undefined;
-    if (run < 2) {
+    if (run < 2 || tracingCpu) {
       cdp.on("Network.requestWillBeSent", (event) => {
         origin ??= event.timestamp;
         trace.set(event.requestId, {
@@ -355,6 +356,15 @@ async function sample(
       console.log(
         `CARDCPU ${JSON.stringify({ dist: LABEL, page, profile: profile.name, run, ...summarizeCpu(cpuEvents, origin) })}`
       );
+      const zero = origin;
+      const gapRows = [...trace.values()].map((row) => ({
+        end: row.end === undefined ? -1 : (row.end - zero) * 1000,
+        path: new URL(row.url).pathname + new URL(row.url).search,
+        start: (row.start - zero) * 1000,
+      }));
+      console.log(
+        `CARDGAP ${JSON.stringify({ dist: LABEL, page, profile: profile.name, run, ...explainGap(cpuEvents as unknown as GapEvent[], origin, gapRows, read.card, dist === undefined ? undefined : DISTS[dist]) })}`
+      );
     }
     if (origin !== undefined) {
       const zero = origin;
@@ -389,6 +399,7 @@ interface TraceEvent {
 }
 
 const CPU_TRACE = process.env.CARD_TIME_CPU === "1";
+const CPU_RUNS = Number(process.env.CARD_TIME_CPU_RUNS ?? "2");
 const ONLY_PAGES = (process.env.CARD_TIME_PAGES ?? "").split(",").filter((name) => name !== "");
 const ONLY_PROFILES = (process.env.CARD_TIME_PROFILES ?? "").split(",").filter((name) => name !== "");
 
@@ -458,10 +469,19 @@ test("time until the decision's card is on the screen", async ({ browser }) => {
     { as: "agent" }
   );
   const asked = await indexedBlockAsk(issue.key, "ship-decision");
+  const talk = await createIssue({ project: "CORE", spec: "## Specification\n\nContext\n", title: "A comment" });
+  const comment = await createComment(
+    talk.key,
+    { body: "No quote, just a note on the plan." },
+    { actor: { id: "card-time-agent", kind: "session" as const }, as: "agent" as const }
+  );
+  const turn = `li[data-turn="comment:${comment.id}"]`;
   const pages = [
     { card: optionOf(asked.id, true), page: "inbox", path: inboxAt(asked.id) },
     { card: optionOf(asked.id, false), page: "issue", path: `/issues/${issue.key}` },
     { card: 'section[aria-label="Agents"] h1', page: "agents", path: "/agents" },
+    { card: turn, page: "conversation", path: `/issues/${talk.key}/conversation` },
+    { card: `${turn}[aria-current="true"]`, page: "comment", path: `/issues/${talk.key}/comments/${comment.id}` },
   ];
   for (let run = 0; run < SAMPLES; run++) {
     for (const profile of PROFILES) {

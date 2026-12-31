@@ -33,6 +33,30 @@ index e4423f2ab02..dc4773cd9fc 100644
          ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
            artifactPending ? (
              <p className={textMutedOnCanvas} role="status">
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.test.tsx b/packages/dispatch/web/src/features/issue/IssuePage.test.tsx
+index c98ffcf4192..ed4cf8e1c8b 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.test.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.test.tsx
+@@ -18,7 +18,7 @@ import {
+   fakeDocumentRuntime,
+   markedText,
+ } from "../../__tests__/document-runtime";
+-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
++import { onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+ import { afterFrameAndTasks } from "../../__tests__/frames";
+ import { graphNode } from "../../__tests__/graph-fixture";
+ import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
+@@ -3028,6 +3028,10 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
+ 
+   try {
+     await tick(0);
++    await onRealTurns(
++      () => screen.queryByLabelText("Upload artifact") !== null,
++      "the Artifacts tab's upload control"
++    );
+     await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+     await tick(0);
+     await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
 diff --git a/packages/dispatch/web/src/features/issue/IssuePage.tsx b/packages/dispatch/web/src/features/issue/IssuePage.tsx
 index 51268cf0a7a..2208255acc6 100644
 --- a/packages/dispatch/web/src/features/issue/IssuePage.tsx
