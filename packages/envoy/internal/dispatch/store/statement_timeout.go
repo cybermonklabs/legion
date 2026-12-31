@@ -141,6 +141,11 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 //
 // In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
 // such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
+// An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
+// instead, on a transaction and on a session alike, except the callers that still take through
+// store's helpers until they move to the registry: the take lifts the default by itself.
+// Send any other lock of a session, on a connection that holds no transaction, through
+// `ExecSessionLockWait`.
 // No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
