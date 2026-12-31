@@ -100,6 +100,11 @@ func TestAKeptRefusalOfAResultTellsNoCheckOfAHiddenParent(t *testing.T) {
 	t.Parallel()
 	rig, parent, child := openChildOfAHiddenParent(t)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
+	var document string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and slug = 'verification.md'`, parent).Scan(&document); err != nil {
+		t.Fatal(err)
+	}
+	testserver.AwaitSettled(t, rig.Database, document)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	ofParent := func(block string, pin int) string {
 		reference, ok := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: parent, ID: "verification.md", Block: block, Pin: pin})
