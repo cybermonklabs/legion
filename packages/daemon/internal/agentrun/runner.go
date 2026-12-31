@@ -130,12 +130,12 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		log:      settings.Log,
 		journal:  kept,
 		changed:  make(chan struct{}),
+		steps:    1,
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
 		messages: make(map[string]*message),
 		writers:  make(map[part]written),
-		claims:   make(map[string][]written),
 		saved:    make(map[string]bool),
 		passed:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
@@ -171,10 +171,11 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.findEarlier()
 		r.items = r.heldItems()
 	}
-	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
@@ -206,7 +207,7 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
-	past         int
+	steps        int
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -215,7 +216,6 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
-	claims       map[string][]written
 	saved        map[string]bool
 	played       part
 	untaken      map[string]bool
@@ -401,6 +401,10 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
+	}
+	if agent := conn.Agent(); string(agent.Meta[legionacp.KeyMessageID]) != "true" {
+		about := cmp.Or(agent.AgentInfo, &acp.Implementation{Name: "the adapter"})
+		return process, conn, exited, fmt.Errorf("%s %s: %w", about.Name, about.Version, ErrNoMessageID)
 	}
 	return process, conn, exited, r.open(ctx, conn)
 }
