@@ -13,7 +13,7 @@ import type {
   IssueReferenceSummary,
   MyReplyRow,
 } from "../../api/types";
-import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
+import { DismissControl, MuteControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -950,6 +950,7 @@ test("a #id in an Inbox thread subject projects as its question where the row na
     <RowDismissContext.Provider
       value={{ canMute: true, dismiss: () => {}, pending: new Map(), show: "inbox" }}
     >
+      <MuteControl place="head" thread={thread} />
       <DismissControl shown thread={thread} />
       <Line markdown={thread.subject} />
     </RowDismissContext.Provider>

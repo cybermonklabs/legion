@@ -19,7 +19,13 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import {
+  DismissControl,
+  MuteControl,
+  RowDismissContext,
+  useMutedInDone,
+  useMuteOffered,
+} from "./DismissControl";
 import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -318,15 +324,18 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
   );
 }
 
+const FROM_TIGHT = {
+  inHead: "md:not-empty:not-ask-tight:flex",
+  inMenu: "md:not-ask-tight:hidden",
+} as const;
+
 const GIVES_WAY = {
   assign: {
     inHead: "md:not-empty:@min-card-head-assign/askhead:flex",
     inMenu: "md:@min-card-head-assign/askhead:hidden",
   },
-  pin: {
-    inHead: "md:not-empty:not-ask-tight:flex",
-    inMenu: "md:not-ask-tight:hidden",
-  },
+  mute: FROM_TIGHT,
+  pin: FROM_TIGHT,
 } as const;
 
 function GivesWay({
@@ -341,6 +350,7 @@ function GivesWay({
     <span
       className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place].inHead}`}
       data-head-assign={place === "assign" ? "" : undefined}
+      data-head-mute={place === "mute" ? "" : undefined}
       data-head-pin={place === "pin" ? "" : undefined}
       onBlur={({ currentTarget, relatedTarget, target }) => {
         if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
@@ -459,6 +469,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
   const pin = actsOf === undefined || phone ? null : headActs(actsOf);
+  const mute = useMuteOffered(dismiss) ? dismiss : undefined;
+  const muted = useMutedInDone(dismiss);
   const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -496,18 +508,19 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         </span>
       )}
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
-      {status === undefined ? null : (
+      {status === undefined && !muted ? null : (
         <span
           className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold ask-tight:gap-1"
           data-ask-head-status=""
         >
-          {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
-          {status.record === undefined ? null : (
+          {status?.issue === undefined ? null : <StatusGlyph status={status.issue} />}
+          {status?.record === undefined ? null : (
             <span data-ask-state={status.record.state}>
               {status.record.word}
               {status.record.version === undefined ? null : ` v${status.record.version}`}
             </span>
           )}
+          {muted ? <span data-inbox-muted="">Muted</span> : null}
         </span>
       )}
       {replied === undefined ? null : (
@@ -541,6 +554,11 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           </GivesWay>
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
+        {mute === undefined ? null : (
+          <GivesWay place="mute">
+            <MuteControl place="head" thread={mute} />
+          </GivesWay>
+        )}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
         {pin === null ? null : <GivesWay place="pin">{pin}</GivesWay>}
         <AskMoreMenu
@@ -553,6 +571,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           assign={
             assign === undefined ? undefined : { className: GIVES_WAY.assign.inMenu, facts: assign }
           }
+          mute={mute === undefined ? undefined : { className: GIVES_WAY.mute.inMenu, thread: mute }}
           refusalIn={refusalHost}
         />
       </span>

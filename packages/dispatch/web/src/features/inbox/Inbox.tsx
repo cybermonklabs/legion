@@ -476,7 +476,7 @@ function AnsweredShortRow({
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
                   {reference === undefined ? null : <CopyRefButton route={reference} />}
                   {answered.thread === undefined ? null : (
-                    <DismissControl mute={false} shown={selected} thread={answered.thread} />
+                    <DismissControl shown={selected} thread={answered.thread} />
                   )}
                 </div>
               </>

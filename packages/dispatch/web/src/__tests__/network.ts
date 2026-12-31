@@ -252,7 +252,15 @@ async function answerMyInbox(
       })
     ),
   ];
-  return { answer: { counts, items, total: items.length }, asOf: threads.as_of };
+  return {
+    answer: {
+      counts,
+      items,
+      ...(threads.mute_held === undefined ? {} : { mute_held: threads.mute_held }),
+      total: items.length,
+    },
+    asOf: threads.as_of,
+  };
 }
 
 api.getMyInbox = answerMyInbox;
