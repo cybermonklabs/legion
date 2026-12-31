@@ -3,6 +3,8 @@ package core
 import (
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -18,5 +20,8 @@ const (
 
 // CopiedBucketCreateArgs runs the same create-only command on both clouds, for every copied bucket.
 func CopiedBucketCreateArgs(natsURL string, replicas int) []string {
+	if replicas == 0 {
+		replicas, _ = bus.ParseNATSReplicas("")
+	}
 	return []string{"buckets", "create", "--nats", natsURL, "--replicas", strconv.Itoa(replicas)}
 }

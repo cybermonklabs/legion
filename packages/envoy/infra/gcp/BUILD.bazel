@@ -210,19 +210,30 @@ go_test(
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-        }],
-        "command": "envoy-dispatch",
-    })},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+            }],
+            "command": "envoy-infra",
+        },
+    ])},  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/hubfile",

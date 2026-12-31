@@ -73,9 +73,11 @@ type WebhookListenerArgs struct {
 	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
 	Administrators       []string           `pulumi:"administrators,optional"`
 	BaseTags             map[string]string  `pulumi:"baseTags,optional"`
-	MetricNamespace      string             `pulumi:"metricNamespace,optional"`
-	NatsServiceArn       pulumi.StringInput `pulumi:"natsServiceArn,optional"`
-	Adopt                bool               `pulumi:"adopt,optional"`
+
+	MetricNamespace       string             `pulumi:"metricNamespace,optional"`
+	NatsServiceArn        pulumi.StringInput `pulumi:"natsServiceArn,optional"`
+	NatsTaskDefinitionArn pulumi.StringInput `pulumi:"natsTaskDefinitionArn,optional"`
+	Adopt                 bool               `pulumi:"adopt,optional"`
 }
 
 type WebhookListener struct {
@@ -459,8 +461,13 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return false, err
 	}
-	if args.BucketsSeedSecretArn != nil && args.NatsServiceArn == nil {
-		return false, core.InputErrorf("natsServiceArn", "natsServiceArn is required with bucketsSeedSecretArn so bucket provisioning waits for NATS")
+	if args.BucketsSeedSecretArn != nil {
+		if args.NatsServiceArn == nil {
+			return false, core.InputErrorf("natsServiceArn", "natsServiceArn is required with bucketsSeedSecretArn to locate the ECS service to wait for")
+		}
+		if args.NatsTaskDefinitionArn == nil {
+			return false, core.InputErrorf("natsTaskDefinitionArn", "natsTaskDefinitionArn is required with bucketsSeedSecretArn to wait for the NATS task definition being deployed")
+		}
 	}
 	if arn, ok := args.BucketsSeedSecretArn.(pulumi.String); ok {
 		if err := checkBucketsSeedARN(string(arn)); err != nil {

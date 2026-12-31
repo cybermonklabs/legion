@@ -2,7 +2,6 @@ package rendering
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -103,23 +102,9 @@ func (l Launch) monitorHost() string {
 }
 
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
-	if authorization == nil {
-		return Launch{}, core.InputErrorf("authorization", "authorization is required for the NATS client port")
-	}
-	script, err := authorization.StartScript(header, serverArgs, configPath)
+	script, err := authorization.AWSStartScript(header, serverArgs, configPath)
 	if err != nil {
 		return Launch{}, err
-	}
-	if authorization.NoAuthUser != "" {
-		for _, user := range authorization.Users {
-			if user.Name != authorization.NoAuthUser {
-				continue
-			}
-			if hasGlobalAllow(user.Publish) || hasGlobalAllow(user.Subscribe) {
-				return Launch{}, core.InputErrorf("authorization", "authorization.noAuthUser %q must scope its publish and subscribe allow rules to specific subjects", user.Name)
-			}
-			break
-		}
 	}
 	return Launch{
 		fields: []core.Field{
@@ -128,11 +113,4 @@ func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, 
 		},
 		monitorOnLoopback: authorization.PrivateProjects,
 	}, nil
-}
-
-func hasGlobalAllow(rules *core.Rules) bool {
-	return rules != nil && slices.ContainsFunc(rules.Allow, func(rule string) bool {
-		subject, _, _ := strings.Cut(rule, " ")
-		return subject == ">"
-	})
 }

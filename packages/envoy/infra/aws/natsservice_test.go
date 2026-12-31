@@ -768,7 +768,68 @@ func TestNatsServiceConstructRefusesOpenAuthorization(t *testing.T) {
 			test.edit(in)
 			m, _, err := construct(t, natsServiceType, "example-nats", in, true)
 			require.ErrorContains(t, err, "authorization")
+			if test.name == "omitted authorization" {
+				require.ErrorContains(t, err, "authorization is required for the NATS client port")
+			}
 			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+func TestNatsServiceConstructChecksAnonymousSubjectScope(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		publish   *envoynats.RulesArgs
+		subscribe *envoynats.RulesArgs
+		refuse    string
+	}{
+		{
+			name:      "wildcards covering all subject lengths",
+			publish:   &envoynats.RulesArgs{Allow: []string{"*", "*.>"}},
+			subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.public.reply"}},
+			refuse:    "publish.allow[0]",
+		},
+		{
+			name:      "unscoped queue subscription with a wildcard deny",
+			publish:   &envoynats.RulesArgs{Allow: []string{"envoy.public.request"}},
+			subscribe: &envoynats.RulesArgs{Allow: []string{"*.> workers"}, Deny: []string{"private.>"}},
+			refuse:    "subscribe.allow[0]",
+		},
+		{
+			name:      "scoped anonymous subjects with a wildcard deny",
+			publish:   &envoynats.RulesArgs{Allow: []string{"public.>"}, Deny: []string{"*.private.>"}},
+			subscribe: &envoynats.RulesArgs{Allow: []string{"public.* workers"}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := exampleArgs()
+			for i := range args.Authorization.Users {
+				u := &args.Authorization.Users[i]
+				switch u.Name {
+				case "example-listener":
+					u.Publish = &envoynats.RulesArgs{Allow: []string{">"}}
+				case "example-fallback":
+					u.Publish, u.Subscribe = row.publish, row.subscribe
+				}
+			}
+			m, _, err := construct(t, natsServiceType, "example-nats", inputs(t, args, fromUpstream), row.refuse != "")
+			if row.refuse != "" && err != nil {
+				require.ErrorContains(t, err, "authorization.noAuthUser")
+				require.ErrorContains(t, err, row.refuse)
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.NoError(t, err)
+			command := renderedContainerOf(t, childrenOf(t, m), "example-nats-task", "nats").Command
+			require.Len(t, command, 1)
+			if row.refuse != "" {
+				t.Fatalf("Construct accepted anonymous %s and registered this command:\n%s", row.refuse, command[0])
+			}
+			require.Contains(t, command[0], `no_auth_user: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"`)
+			require.Contains(t, command[0], `"publish": {"allow": ["public.>"], "deny": ["*.private.>"]}`)
+			require.Contains(t, command[0], `"subscribe": {"allow": ["public.* workers"]}`)
+			require.Contains(t, command[0], `"publish": {"allow": [">"]}`)
 		})
 	}
 }

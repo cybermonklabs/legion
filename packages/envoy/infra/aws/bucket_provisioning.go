@@ -1,9 +1,12 @@
 package aws
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-command/sdk/go/command/local"
@@ -27,7 +30,8 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 ) (*local.Command, error) {
 	definitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), logs.Name, seedARN, place.region).ApplyT(func(v []any) (string, error) {
 		urls, logGroup, arn, region := v[0].([]string), v[1].(string), v[2].(string), v[3].(string)
-		if _, err := args.environment(urls).Variables(); err != nil {
+		listener := args.environment(urls)
+		if _, err := listener.Variables(); err != nil {
 			return "", err
 		}
 		return core.PyJSON([]core.Object{{
@@ -35,7 +39,7 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{core.EnvoyInfraExecutable}},
-			{Key: "command", Value: core.CopiedBucketCreateArgs(urls[0], orInt(args.NatsReplicas, 1))},
+			{Key: "command", Value: core.CopiedBucketCreateArgs(urls[0], listener.NatsReplicas)},
 			{Key: "secrets", Value: []core.Object{secretFrom(core.EnvNATSSeed, arn)}},
 			{Key: "logConfiguration", Value: awslogs(logGroup, region, bucketsContainer)},
 		}}, core.PyJSONOptions{EnsureASCII: true}), nil
@@ -47,7 +51,68 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 	if err != nil {
 		return nil, err
 	}
-	return newRunOnce(ctx, name+"-buckets-create", place, task, logs,
-		onceTask{containerName: bucketsContainer, waitMinutes: int(core.BucketProvisioningTimeout / time.Minute)},
-		"15m", pulumi.Array{task.Arn, args.NatsServiceArn}, append(slices.Clip(opts), dependsOnInput(args.NatsServiceArn))...)
+	script := pulumi.All(place.cluster, task.Arn, place.securityGroup, logs.Name, place.subnets, place.region,
+		args.NatsServiceArn, args.NatsTaskDefinitionArn).ApplyT(func(v []any) (string, error) {
+		wait, err := bucketNATSWaitScript(v[6].(string), v[7].(string))
+		if err != nil {
+			return "", err
+		}
+		run := runOnceScript(onceTask{
+			cluster: v[0].(string), taskDefinitionArn: v[1].(string), securityGroup: v[2].(string),
+			logGroup: v[3].(string), subnets: v[4].([]string), region: v[5].(string),
+			containerName: bucketsContainer, waitMinutes: int(core.BucketProvisioningTimeout / time.Minute),
+		})
+		return wait + run, nil
+	}).(pulumi.StringOutput)
+	timeout := (core.NATSDeploymentWait + core.BucketProvisioningTimeout + 5*time.Minute).String()
+	opts = append(slices.Clip(opts), pulumi.DependsOn(place.waits),
+		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
+	return local.NewCommand(ctx, name+"-buckets-create", &local.CommandArgs{
+		Create: script, Update: script, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}),
+		Triggers: pulumi.Array{task.Arn, args.NatsServiceArn, args.NatsTaskDefinitionArn},
+	}, opts...)
+}
+
+func bucketNATSWaitScript(service, definition string) (string, error) {
+	ecsService, err := arn.Parse(service)
+	parts := strings.Split(ecsService.Resource, "/")
+	if err != nil || ecsService.Service != "ecs" || len(parts) != 3 || parts[0] != "service" || parts[1] == "" || parts[2] == "" {
+		return "", core.InputErrorf("natsServiceArn", "bucket provisioning requires the ECS service ARN with its cluster name")
+	}
+	taskDef, err := arn.Parse(definition)
+	if err != nil || taskDef.Service != "ecs" || taskDef.Partition != ecsService.Partition ||
+		taskDef.Region != ecsService.Region || taskDef.AccountID != ecsService.AccountID ||
+		!strings.HasPrefix(taskDef.Resource, "task-definition/") {
+		return "", core.InputErrorf("natsTaskDefinitionArn", "bucket provisioning requires the NATS task definition ARN in the ECS service's account and region")
+	}
+
+	return fmt.Sprintf(`set -euo pipefail
+nats_cluster=%s
+nats_service=%s
+nats_revision=%s
+nats_region=%s
+nats_deadline=$(( SECONDS + %d ))
+while (( SECONDS < nats_deadline )); do
+  nats_primary=$(aws ecs describe-services --cluster "$nats_cluster" --services "$nats_service" --region "$nats_region" \
+    --query "services[0].deployments[?status=='PRIMARY'] | [0].[id,taskDefinition]" --output text)
+  read -r nats_deployment nats_definition <<< "$nats_primary"
+  if [[ "$nats_definition" == "$nats_revision" ]]; then
+    nats_task=$(aws ecs list-tasks --cluster "$nats_cluster" --started-by "$nats_deployment" --region "$nats_region" \
+      --query 'taskArns[0]' --output text)
+    if [[ -n "$nats_task" && "$nats_task" != None ]]; then
+      nats_status=$(aws ecs describe-tasks --cluster "$nats_cluster" --tasks "$nats_task" --region "$nats_region" \
+        --query 'tasks[0].[startedBy,lastStatus,desiredStatus,healthStatus]' --output text)
+      if [[ "$nats_status" == "$nats_deployment"$'\tRUNNING\tRUNNING\tHEALTHY' ]]; then
+        break
+      fi
+    fi
+  fi
+  sleep 15
+done
+if (( SECONDS >= nats_deadline )); then
+  echo "NATS service $nats_service did not report a healthy task for $nats_revision before bucket provisioning timed out" >&2
+  exit 1
+fi
+`, core.ShellQuote(parts[1]), core.ShellQuote(service), core.ShellQuote(definition), core.ShellQuote(ecsService.Region),
+		int(core.NATSDeploymentWait/time.Second)), nil
 }

@@ -607,6 +607,11 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 			want: "refused: --authorization-file: authorization: users: an authorization needs at least one user",
 		},
 		{
+			name: "a null authorization",
+			args: with(writeFile(t, `null`)),
+			want: "refused: --authorization-file: authorization is required for the NATS client port",
+		},
+		{
 			name: "an empty --config-path",
 			args: []string{"nats-start-script", "--authorization-file", valid, "--config-path", ""},
 			want: "refused: --config-path: configPath is required with authorization",
@@ -622,6 +627,45 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 			want: "refused: --server-arg: serverArgs[1] sets nats-server's -pass, which sets a password beside the rendered nkey users",
 		},
 	})
+}
+
+func TestNatsStartScriptChecksAnonymousSubjectScope(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		publish   string
+		subscribe string
+		refuse    string
+	}{
+		{"unrestricted anonymous user", `{"allow":[">"]}`, `{"allow":["envoy.public.reply"]}`, "publish.allow[0]"},
+		{"wildcards covering all subject lengths", `{"allow":["*","*.>"]}`, `{"allow":["envoy.public.reply"]}`, "publish.allow[0]"},
+		{"unscoped queue subscription with a wildcard deny", `{"allow":["envoy.public.request"]}`, `{"allow":["*.> workers"],"deny":["private.>"]}`, "subscribe.allow[0]"},
+		{"scoped anonymous subjects with a wildcard deny", `{"allow":["public.>"],"deny":["*.private.>"]}`, `{"allow":["public.* workers"]}`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			file := writeFile(t, fmt.Sprintf(`{
+  "users": [
+    {"name":"example-authenticated","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","publish":{"allow":[">"]},"subscribe":{"allow":[">"]},"hasSeed":true},
+    {"name":"example-fallback","nkey":"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD","publish":%s,"subscribe":%s}
+  ],
+  "noAuthUser":"example-fallback"
+}`, row.publish, row.subscribe))
+			stdout, stderr, code := run("nats-start-script", "--authorization-file", file, "--config-path", "/tmp/nats-server.conf")
+			if row.refuse != "" {
+				require.Equal(t, 2, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
+				require.Empty(t, stdout)
+				require.Contains(t, stderr, "refused: --authorization-file: authorization.noAuthUser")
+				require.Contains(t, stderr, row.refuse)
+				return
+			}
+			require.Zero(t, code, stderr)
+			require.Empty(t, stderr)
+			require.Contains(t, stdout, `no_auth_user: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"`)
+			require.Contains(t, stdout, `"publish": {"allow": ["public.>"], "deny": ["*.private.>"]}`)
+			require.Contains(t, stdout, `"subscribe": {"allow": ["public.* workers"]}`)
+			require.Contains(t, stdout, `"publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}`)
+		})
+	}
 }
 
 func listenerFlags(drop []string, set ...string) []string {

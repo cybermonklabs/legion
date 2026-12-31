@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
@@ -1196,7 +1197,7 @@ func TestTheStartCommandAsRendered(t *testing.T) {
 	start := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
 	r := newScriptRig(t)
 	executable := r.paths.Replace("/usr/local/bin/envoy-dispatch")
-	require.NoError(t, os.WriteFile(executable, []byte(`#!/bin/sh
+	require.NoError(t, testexec.WriteFile(executable, []byte(`#!/bin/sh
 test "$#" -eq 0 || exit 2
 printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
 `), 0o755))

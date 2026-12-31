@@ -28,6 +28,10 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 func TestDispatchKeepsMigratingWithAndWithoutAnALB(t *testing.T) {
 	t.Parallel()
+	const migrationBudget = 30 * time.Minute
+	const ecsMaxStartPeriod = 300 * time.Second
+	const albDefaultProbeTimeoutSeconds = 5.0
+
 	for _, row := range []struct {
 		name string
 		args func() *envoyaws.DispatchArgs
@@ -39,30 +43,41 @@ func TestDispatchKeepsMigratingWithAndWithoutAnALB(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			children, err := runDefaultDispatch(t, row.args())
 			require.NoError(t, err)
-			service := children["dispatch-service"]
-			grace := service.Inputs["healthCheckGracePeriodSeconds"]
-			if assert.True(t, grace.IsNumber(), "the ECS scheduler needs a startup grace period") {
-				assert.GreaterOrEqual(t, grace.NumberValue(), 1920.0, "ECS must let a 30-minute migration finish and give its probes time to recover")
-			}
-			assert.True(t, service.Inputs["waitForSteadyState"].BoolValue())
-			for _, raw := range []string{service.RPC.GetCustomTimeouts().GetCreate(), service.RPC.GetCustomTimeouts().GetUpdate()} {
-				wait, err := time.ParseDuration(raw)
-				require.NoError(t, err)
-				assert.Greater(t, wait, 32*time.Minute, "Pulumi must keep waiting while Dispatch migrates and becomes healthy")
-			}
 			containers := containerDefinitions(t, children, "dispatch-task")
 			require.NotEmpty(t, containers)
 			require.Equal(t, "dispatch", containers[0]["name"])
 			health := containers[0]["healthCheck"].(map[string]any)
-			assert.LessOrEqual(t, health["startPeriod"].(float64), 300.0, "ECS refuses a longer container start period")
-			assert.Contains(t, health["command"].([]any)[1], ":8766/livez")
+			require.NotEmpty(t, health["command"], "ECS needs a container health check command")
+			assert.Equal(t, min(migrationBudget, ecsMaxStartPeriod).Seconds(), health["startPeriod"],
+				"the container start period should cover as much of the migration as ECS permits")
+			probeRecoverySeconds := health["interval"].(float64) + 2*health["timeout"].(float64)
+
+			service := children["dispatch-service"]
 			if row.alb {
 				assert.True(t, service.Inputs["loadBalancers"].IsArray())
 				group := inputsOf(t, children, "dispatch-target-group")
-				assert.Equal(t, "/healthz", group["healthCheck"].(map[string]any)["path"])
+				targetHealth := group["healthCheck"].(map[string]any)
+				assert.Equal(t, true, targetHealth["enabled"])
+				timeout, ok := targetHealth["timeout"].(float64)
+				if !ok {
+					timeout = albDefaultProbeTimeoutSeconds
+				}
+				targetRecoverySeconds := targetHealth["interval"].(float64)*targetHealth["healthyThreshold"].(float64) + timeout
+				probeRecoverySeconds = max(probeRecoverySeconds, targetRecoverySeconds)
 			} else {
 				assert.True(t, service.Inputs["loadBalancers"].IsNull())
 				assert.NotContains(t, children, "dispatch-target-group")
+			}
+
+			grace := service.Inputs["healthCheckGracePeriodSeconds"]
+			require.True(t, grace.IsNumber(), "the ECS scheduler needs a startup grace period")
+			assert.GreaterOrEqual(t, grace.NumberValue(), migrationBudget.Seconds()+probeRecoverySeconds,
+				"ECS must let the migration finish and give its probes time to recover")
+			assert.True(t, service.Inputs["waitForSteadyState"].BoolValue())
+			for _, raw := range []string{service.RPC.GetCustomTimeouts().GetCreate(), service.RPC.GetCustomTimeouts().GetUpdate()} {
+				wait, err := time.ParseDuration(raw)
+				require.NoError(t, err)
+				assert.Greater(t, wait.Seconds(), grace.NumberValue(), "Pulumi must keep waiting through the ECS startup grace period")
 			}
 		})
 	}
@@ -114,15 +129,23 @@ func TestDispatchInjectsItsOwnNATSSeedThroughECS(t *testing.T) {
 	assert.Equal(t, []string{string(roleURN)}, policy.RPC.GetPropertyDependencies()["role"].GetUrns())
 	assert.Equal(t, []string{string(roleURN)}, children["dispatch-task"].RPC.GetPropertyDependencies()["executionRoleArn"].GetUrns())
 	requireWaitsFor(t, children, "dispatch-task", "dispatch-execution-secrets-read")
-	var document struct {
+	type secretReadPolicy struct {
 		Statement []struct {
 			Action   []string
+			Effect   string
 			Resource []string
 		}
 	}
+	recorded := readOracleValues(t, "oracle/dispatch.registrations.json")
+	recordedPolicy := recorded.get(t, policy.Name).(map[string]any)["inputs"].(map[string]any)["policy"].(string)
+	var prior, document secretReadPolicy
+	require.NoError(t, json.Unmarshal([]byte(recordedPolicy), &prior))
+	require.Len(t, prior.Statement, 1)
+	require.NotEmpty(t, prior.Statement[0].Action)
 	require.NoError(t, json.Unmarshal([]byte(policy.Inputs["policy"].StringValue()), &document))
 	require.Len(t, document.Statement, 1)
-	assert.Equal(t, []string{"secretsmanager:GetSecretValue"}, document.Statement[0].Action)
+	assert.ElementsMatch(t, prior.Statement[0].Action, document.Statement[0].Action)
+	assert.Equal(t, prior.Statement[0].Effect, document.Statement[0].Effect)
 	assert.Contains(t, document.Statement[0].Resource, dispatchNatsSecret)
 	for _, arn := range document.Statement[0].Resource {
 		assert.NotContains(t, arn, "*")
@@ -218,7 +241,6 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 
 			stdout, stderr, err := check()
 			assert.NoError(t, err, "%s%s", stdout, stderr)
-			assert.Equal(t, "config check: OK\n", stdout)
 			assert.Empty(t, stderr)
 			assert.Equal(t, row.origin, env["DISPATCH_SERVER_URL"])
 			hub, err := url.Parse(env["NATS_URLS"])

@@ -71,6 +71,10 @@ type NatsServiceArgs struct {
 	Adopt                         bool              `pulumi:"adopt,optional"`
 }
 
+func (a *NatsServiceArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
+}
+
 type AuthorizationArgs struct {
 	Users           []UserArgs            `pulumi:"users"`
 	NoAuthUser      string                `pulumi:"noAuthUser,optional"`

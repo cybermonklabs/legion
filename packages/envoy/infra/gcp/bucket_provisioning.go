@@ -80,7 +80,7 @@ func newClusteredHubBucketJob(ctx *pulumi.Context, s clusteredHubSettings, opts 
 		Name:            pulumi.String("buckets"),
 		Image:           pulumi.String(s.listener.image),
 		Command:         pulumi.StringArray{pulumi.String(core.EnvoyInfraExecutable)},
-		Args:            pulumi.ToStringArray(core.CopiedBucketCreateArgs(s.serviceURL, max(s.natsReplicas, 1))),
+		Args:            pulumi.ToStringArray(core.CopiedBucketCreateArgs(s.serviceURL, s.natsReplicas)),
 		Env:             corev1.EnvVarArray{natsSeedEnv()},
 		VolumeMounts:    corev1.VolumeMountArray{natsCredentialMount(volume)},
 		Resources:       resources(defaultClusteredHubListenerCPU, defaultClusteredHubListenerMemory),

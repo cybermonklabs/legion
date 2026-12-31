@@ -234,6 +234,20 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	hub, ok := s.Resources["envoy-infra:gcp:ClusteredNatsHub"]
 	require.True(t, ok, "the schema lists envoy-infra:gcp:ClusteredNatsHub")
 	require.True(t, hub.IsComponent)
+	const bucketInput = "bucketProvisioning"
+	bucket, ok := hub.InputProperties[bucketInput]
+	require.True(t, ok, "the schema admits the installer's bucket operator")
+	require.True(t, strings.HasPrefix(bucket.Ref, "#/types/"))
+	bucketType, ok := s.Types[strings.TrimPrefix(bucket.Ref, "#/types/")]
+	require.True(t, ok, "the schema resolves the bucket operator input")
+	for _, field := range bucketType.Required {
+		require.Equal(t, "string", bucketType.Properties[field].Type)
+		require.False(t, bucketType.Properties[field].Secret, "pass a Kubernetes Secret reference, not the seed")
+	}
+	require.Len(t, bucketType.Required, 2, "the reference needs a Secret name and a key")
+
+	existingInputs := maps.Clone(hub.InputProperties)
+	delete(existingInputs, bucketInput)
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "gkeCluster", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "waitingItemsMetricsImage",
 		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
@@ -241,7 +255,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"authCallout", "websocket", "privateProjects", "privateProjectsDaemon", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
 		"staticPublishDeny", "protectedConsumers", "loginLevel",
-	}, slices.Collect(maps.Keys(hub.InputProperties)))
+	}, slices.Collect(maps.Keys(existingInputs)))
 	require.ElementsMatch(t, []string{
 		"namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
 	}, hub.RequiredInputs)

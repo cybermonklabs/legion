@@ -1,8 +1,15 @@
 package gcp_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
@@ -10,8 +17,14 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/buckets"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const hubBucketsJobType = "kubernetes:batch/v1:Job"
@@ -30,6 +43,7 @@ func clusteredBucketInputs() map[string]property.Value {
 }
 
 func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
+	t.Parallel()
 	m, resp, err := constructClustered(t, clusteredBucketInputs(), false)
 	require.NoError(t, err)
 	job := m.One(t, hubBucketsJobType)
@@ -43,12 +57,20 @@ func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 	require.Equal(t, "nats://example-nats.envoy.svc.cluster.local:4222", resp.State.Get("serviceUrl").AsString())
 
 	jobSpec := job.Inputs.Mappable()["spec"].(map[string]any)
+	annotations := job.Inputs.Mappable()["metadata"].(map[string]any)["annotations"].(map[string]any)
+	require.NotContains(t, annotations, "pulumi.com/skipAwait", "Pulumi must wait for Job completion")
+	deadline := time.Duration(jobSpec["activeDeadlineSeconds"].(float64)) * time.Second
+	require.Positive(t, deadline, "the Job must have a deadline even if no pod can complete")
+	timeouts := job.RPC.GetCustomTimeouts()
+	for _, timeout := range []string{timeouts.GetCreate(), timeouts.GetUpdate()} {
+		wait, err := time.ParseDuration(timeout)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, wait, deadline, "Pulumi must give the Job its active deadline")
+	}
 	template := jobSpec["template"].(map[string]any)
 	podSpec := template["spec"].(map[string]any)
 	c := podSpec["containers"].([]any)[0].(map[string]any)
 	require.Equal(t, listenerImage, c["image"])
-	require.Equal(t, []any{"/usr/local/bin/envoy-infra"}, c["command"])
-	require.Equal(t, []any{"buckets", "create", "--nats", "nats://example-nats.envoy.svc.cluster.local:4222", "--replicas", "3"}, c["args"])
 	volumes := podSpec["volumes"].([]any)
 	require.Len(t, volumes, 1)
 	secret := volumes[0].(map[string]any)["secret"].(map[string]any)
@@ -59,7 +81,8 @@ func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 	mounts := c["volumeMounts"].([]any)
 	require.Len(t, mounts, 1)
 	mount := mounts[0].(map[string]any)
-	require.Equal(t, mount["mountPath"].(string)+"/"+seed["path"].(string), containerEnv(t, c)["NATS_NKEY_SEED_FILE"])
+	require.Equal(t, volumes[0].(map[string]any)["name"], mount["name"])
+	runRenderedBucketJob(t, c, mount["mountPath"].(string), seed["path"].(string), resp.State.Get("serviceUrl").AsString())
 
 	labelValues := template["metadata"].(map[string]any)["labels"].(map[string]any)
 	labels := make(map[string]string, len(labelValues))
@@ -74,6 +97,61 @@ func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, matchingRules, "a restrictive hub policy must still admit the Job")
+}
+
+func runRenderedBucketJob(t *testing.T, container map[string]any, mountPath, keyPath, serviceURL string) {
+	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: filepath.Join("..", "cmd", "envoy-infra")})
+	raw, err := json.Marshal(container)
+	require.NoError(t, err)
+	var process struct {
+		Command []string `json:"command"`
+		Args    []string `json:"args"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &process))
+	require.NotEmpty(t, process.Command)
+	require.Equal(t, filepath.Base(binary), filepath.Base(process.Command[0]))
+
+	operatorSeed, operator := testnats.User(t)
+	readerSeed, reader := testnats.User(t)
+	publish, subscribe := buckets.Grant()
+	full := &core.Rules{Allow: []string{">"}}
+	conf, err := (core.Authorization{Users: []core.User{
+		{Name: "bucket-operator", NKey: operator, Publish: &core.Rules{Allow: publish}, Subscribe: &core.Rules{Allow: subscribe}},
+		{Name: "test-inspector", NKey: reader, Publish: full, Subscribe: full},
+	}}).Render(nil)
+	require.NoError(t, err)
+	cluster := testnats.StartClusterConfigWithSeed(t, 3, conf, readerSeed)
+	uri := cluster.Servers[0].URL()
+	args := append(process.Command[1:], process.Args...)
+	endpoint := slices.Index(args, serviceURL)
+	require.NotEqual(t, -1, endpoint, "the Job must target the hub's service")
+	args[endpoint] = uri
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	mounted := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(mounted, keyPath), []byte(operatorSeed), 0600))
+	cmd.Env = []string{}
+	for name, data := range containerEnv(t, container) {
+		value := strings.Replace(data.(string), mountPath+"/", mounted+"/", 1)
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	conn, err := testnats.ConnectSeed(t, uri, readerSeed)
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	copied := bus.CopiedBuckets()
+	require.NotEmpty(t, copied)
+	for _, bucket := range copied {
+		info, err := js.StreamInfo("KV_" + bucket)
+		require.NoError(t, err, "the Job must create %s", bucket)
+		require.Equal(t, len(cluster.Servers), info.Config.Replicas, bucket)
+		require.NotNil(t, info.Cluster, bucket)
+		require.Len(t, info.Cluster.Replicas, len(cluster.Servers)-1, bucket)
+	}
 }
 
 func TestClusteredHubOutputLetsAGoConsumerWaitForTheNotificationStream(t *testing.T) {
@@ -139,4 +217,8 @@ func TestClusteredHubConstructFailsWhenBucketJobFails(t *testing.T) {
 	}
 	_, err := pulumitest.Construct(t, m, clusteredHubType, "example-clustered-hub", clusteredBucketInputs(), false, nil)
 	require.ErrorContains(t, err, "bucket operator was refused STREAM.CREATE")
+	for _, r := range m.Registrations() {
+		require.False(t, r.Type == deploymentType && r.Name == clusteredListenerName,
+			"the listener Deployment was submitted after the bucket Job failed")
+	}
 }
