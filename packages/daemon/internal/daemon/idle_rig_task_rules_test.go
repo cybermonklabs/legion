@@ -127,6 +127,9 @@ func taskFakeMissingTaskRefusal(operation, task string, asked idleRigTaskRelease
 	if operation == "close" && asked.TeamRun == "" && asked.Attempt == "" && asked.ReleaseID != "" {
 		return http.StatusBadRequest, "release_id requires a held task attempt"
 	}
+	if operation == "close" && asked.TeamRun == "" && asked.Attempt != "" {
+		return http.StatusBadRequest, "team_run is required with attempt"
+	}
 	return http.StatusNotFound, fmt.Sprintf("the workflow has no task %s, so it has no release of it", task)
 }
 

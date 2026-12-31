@@ -1391,6 +1391,7 @@ func TestTheIdleRigsDispatchFakeRefusesAReleaseOfATaskTheWorkflowDoesNotHave(t *
 	}{
 		{"a close that names no team run", "close", dispatch.TaskReleaseClose{}, http.StatusNotFound},
 		{"a close that names a release and no team run", "close", dispatch.TaskReleaseClose{ReleaseID: "r-1"}, http.StatusBadRequest},
+		{"a close that names an attempt and no team run", "close", dispatch.TaskReleaseClose{Attempt: "a-1"}, http.StatusBadRequest},
 		{"a close of a team run's attempt", "close", dispatch.TaskReleaseClose{TeamRun: team, Attempt: "a-1", ReleaseID: "r-1"}, http.StatusNotFound},
 		{"an open that names no team run", "open", dispatch.TaskReleaseOpen{ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}}, http.StatusNotFound},
 		{"an open of a team run's release", "open", dispatch.TaskReleaseOpen{TeamRun: team, ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}}, http.StatusNotFound},
