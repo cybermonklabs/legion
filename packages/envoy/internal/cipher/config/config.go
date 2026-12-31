@@ -1166,7 +1166,7 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
+	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
@@ -1219,8 +1219,9 @@ type Config struct {
 	// takes no machine id, requires * and uses the CONNECT user role-service
 	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
 	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
-	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
-	// name;
+	// and asks who holds one under its machine id (natsgrant.RoleDispatch), which two accounts of
+	// one Dispatch may both name. Each listener entry calls the role service under its machine id
+	// and the projects of its entry (natsgrant.RoleListener);
 	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
 	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
 	// its account may also hold the entry of the role service's other sign-in;
