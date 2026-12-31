@@ -422,7 +422,8 @@ fn a_half_of_a_living_engine_stays() {
     let scratch = project();
     let store = scratch.store();
     let half = scratch.path(".out.incremental-1");
-    let note = store.halves().join("note");
+    // Each engine names it so.
+    let note = store.halves().join(incremental::world::digest(half.to_str().unwrap().as_bytes()));
     fs::write(&half, "half").unwrap();
     fs::write(&note, half.to_str().unwrap()).unwrap();
     let living = fs::File::open(&note).unwrap();

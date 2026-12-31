@@ -310,6 +310,12 @@ fn came_into_sub(from: &Path, _: &Path) {
     let _ = fs::write(from.join("sub/came"), "CAME");
 }
 
+/// By another file with that name, as most editors save.
+fn saves_the_next_one(path: &Path, _: &Path) {
+    let _ = fs::write(path.with_file_name("save.tmp"), "PERSON");
+    let _ = fs::rename(path.with_file_name("save.tmp"), path.with_file_name("b"));
+}
+
 fn came_beside(path: &Path, _: &Path) {
     let _ = fs::write(path.with_file_name("came"), "CAME");
 }
@@ -514,6 +520,52 @@ fn a_file_put_into_a_directory_while_it_goes_brings_what_is_left_back() {
     scratch.holds_only(&["d"]);
 }
 
+/// A program that works in the directory still finds the files there by their names after it was moved.
+#[test]
+fn a_file_saved_in_a_directory_while_it_goes_stays_with_all_that_is_left() {
+    let _turn = turn();
+    for expect in [by_look, by_both, |at: &Path| Expect { look: None, ..by_both(at) }] {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.at("d")).expect("d");
+        ["a", "b", "c"].iter().for_each(|name| fs::write(scratch.at("d").join(name), "AS LEFT").expect("file"));
+        let there = expect(&scratch.at("d"));
+        // As `a` goes, `b` was looked at with the whole directory already.
+        arm(Call::Unlink, When::Before, saves_the_next_one, 1);
+        let refused = away::take_away(&scratch.at("d"), &scratch.notes(), &there).unwrap_err();
+        disarm();
+        assert_eq!(text(&scratch.at("d/b")), "PERSON", "LOST FILE: what somebody saved in the directory while it went");
+        assert_eq!((text(&scratch.at("d/c")), Look::at(&scratch.at("d/a")).expect("a")), ("AS LEFT".to_owned(), None));
+        assert!(refused.to_string().contains("somebody changed b in it"), "{refused}");
+        scratch.holds_only(&["d"]);
+        // The same as ours comes in for it: what is left of it lies beside.
+        fs::write(scratch.at("d/a"), "AS LEFT").expect("a");
+        let there = expect(&scratch.at("d"));
+        arm(Call::Unlink, When::Before, saves_the_next_one, 1);
+        let outcome = scratch.put("d", "NEW", &there, Other::Beside);
+        disarm();
+        assert_eq!(
+            text(&scratch.at("d.saved-1/b")),
+            "PERSON",
+            "LOST FILE: what somebody saved in the directory while it went"
+        );
+        assert_eq!(outcome, Outcome { done: true, beside: Some(scratch.at("d.saved-1")), moved: None });
+        scratch.holds_only(&["d", "d.saved-1"]);
+    }
+}
+
+/// As one name of a file goes, the time of its last change moves by that, and its other names are still as they were left.
+#[test]
+fn a_directory_with_two_names_of_one_file_goes_whole() {
+    let _turn = turn();
+    let scratch = Scratch::new();
+    dir_as_left(&scratch.at("d"));
+    fs::hard_link(scratch.at("d/a"), scratch.at("d/sub/a")).expect("a second name");
+    fs::hard_link(scratch.at("d/a"), scratch.at("d/z")).expect("a third name");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(scratch.take("d", &by_look(&scratch.at("d"))), DONE);
+    scratch.holds_only(&[]);
+}
+
 #[test]
 fn a_link_goes_as_it_was_left_and_is_back_where_it_leads_elsewhere() {
     let _turn = turn();
@@ -620,6 +672,31 @@ fn a_file_of_the_person_s_own_comes_back_and_ours_goes() {
     assert_eq!(text(&scratch.at("p.saved-1")), "EDITED", "LOST FILE: what somebody wrote into ours");
     assert_eq!(outcome, Outcome { done: false, beside: Some(scratch.at("p.saved-1")), moved: None });
     scratch.holds_only(&["p", "p.saved-1"]);
+}
+
+/// As on a full disk. The caller must not take what is at the place for the person's own file.
+#[test]
+fn where_a_person_s_file_can_not_come_back_the_outcome_says_that_ours_is_at_the_place() {
+    let _turn = turn();
+    let scratch = Scratch::new();
+    let ours = world::digest(b"NEW");
+    fs::write(scratch.at("p"), "PERSON").expect("person");
+    // The first exchange does it, and the one back is refused.
+    let only_once = |_: &Path, _: &Path| arm(EXCHANGE, When::Refuse, |_, _| {}, 1);
+    arm(EXCHANGE, When::After, only_once, 1);
+    let outcome = scratch.put("p", "NEW", &by_content("MADE"), Other::Back(&ours));
+    disarm();
+    assert_eq!(text(&scratch.at("p.saved-1")), "PERSON", "LOST FILE: somebody's file");
+    assert_eq!(text(&scratch.at("p")), "NEW");
+    assert_eq!(outcome, Outcome { done: true, beside: Some(scratch.at("p.saved-1")), moved: None });
+    scratch.holds_only(&["p", "p.saved-1"]);
+    // Somebody took ours away meanwhile, so his is back.
+    fs::rename(scratch.at("p.saved-1"), scratch.at("p")).expect("again");
+    arm(EXCHANGE, When::After, |_, at| fs::remove_file(at).expect("ours"), 1);
+    assert_eq!(scratch.put("p", "NEW", &by_content("MADE"), Other::Back(&ours)), NOT_DONE);
+    disarm();
+    assert_eq!(text(&scratch.at("p")), "PERSON", "LOST FILE: somebody's file");
+    scratch.holds_only(&["p"]);
 }
 
 #[test]
@@ -820,6 +897,27 @@ fn what_can_not_be_looked_at_after_a_kill_keeps_its_note() {
     fs::rename(&moved, &dir).expect("back");
     assert_eq!(scratch.found(), [Found { at: at.clone(), beside: None }]);
     assert_eq!((text(&at).as_str(), scratch.notes_left()), ("PERSON", 0));
+}
+
+/// What is left of a path can be the name of another thing, which goes as a half by it.
+#[test]
+fn a_note_that_was_cut_short_says_nothing_of_another_thing() {
+    let _turn = turn();
+    let scratch = Scratch::new();
+    let (whole, other) = (scratch.at(".incremental-1-45"), scratch.at(".incremental-1-4"));
+    fs::write(&other, "ANOTHER").expect("another");
+    let note = scratch.notes().join(world::digest(whole.as_os_str().as_bytes()));
+    fs::write(&note, other.as_os_str().as_bytes()).expect("note");
+    assert_eq!(
+        (scratch.found(), text(&other).as_str()),
+        (Vec::new(), "ANOTHER"),
+        "LOST FILE: by a note of another one"
+    );
+    // With its whole path it is a note of a half.
+    fs::write(&whole, "HA").expect("half");
+    fs::write(&note, whole.as_os_str().as_bytes()).expect("note");
+    assert_eq!(scratch.found(), Vec::new());
+    scratch.holds_only(&[".incremental-1-4"]);
 }
 
 /// The note of an older engine is that of a half. That engine takes all that is in a note for one path: it has to leave what a
