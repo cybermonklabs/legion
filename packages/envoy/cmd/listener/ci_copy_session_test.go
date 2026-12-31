@@ -20,6 +20,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -32,12 +33,13 @@ import (
 )
 
 type ciCopyState struct {
-	name        string
-	expired     bool
-	unresolved  bool
-	denied      bool
-	forged      bool
-	sourceCheck bool
+	name             string
+	expired          bool
+	unresolved       bool
+	denied           bool
+	forged           bool
+	sourceCheck      bool
+	sendBeforeResume bool
 }
 
 func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T) {
@@ -61,10 +63,56 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 		{name: "forged copy with the rule off", forged: true},
 		{name: "publisher copy with the rule on", sourceCheck: true},
 		{name: "forged copy after an unknown final proof", unresolved: true, forged: true, sourceCheck: true},
+		{name: "retained copy after an unacknowledged send", sendBeforeResume: true},
+		{name: "expired copy after an unacknowledged send", expired: true, sendBeforeResume: true},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			testCICopyReferenceResumeStream(t, "unrestricted", state)
 		})
+	}
+}
+
+// The copy the listener stores of each of cybermonklabs/legion's CI deliveries, sent without the
+// repository's full name, names its repository to the session relay as the body does, by the
+// owner's login and the repository's name: resolveCICopy drops a copy it cannot name, so a session
+// following the topic would receive none. Mutant: a repository shape without the owner and name.
+func TestACICopyNamesItsRepositoryToTheRelayAsItsBodyDoes(t *testing.T) {
+	t.Parallel()
+	for event, name := range map[string]string{
+		"check_run":    "legion-check_run-completed",
+		"check_suite":  "legion-check_suite-completed",
+		"workflow_job": "legion-workflow_job-completed",
+		"workflow_run": "legion-workflow_run-completed",
+		"status":       "legion-status-failure",
+		"merge_group":  "legion-merge_group-checks_requested",
+		"pull_request": "legion-pull_request-enqueued",
+	} {
+		var body map[string]any
+		dec := json.NewDecoder(bytes.NewReader(recordedDelivery(t, name)))
+		dec.UseNumber()
+		if err := dec.Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		repository, _ := body["repository"].(map[string]any)
+		if _, ok := repository["full_name"]; !ok {
+			t.Fatalf("UNKNOWN: the %s fixture names no full name to remove", name)
+		}
+		delete(repository, "full_name")
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, named, err := ciFrameRepository(raw)
+		if err != nil || !named {
+			t.Fatalf("UNKNOWN: the %s body without its full name names no repository (%v)", name, err)
+		}
+		copied, err := githubbody.ProjectCICopy(event, raw)
+		if err != nil {
+			t.Fatalf("%s: project: %v", name, err)
+		}
+		if got, named, err := ciFrameRepository([]byte(copied)); err != nil || !named || got != want {
+			t.Errorf("the %s copy %s names repository %q (named %t, %v) to the relay, the body %q", name, copied, got, named, err, want)
+		}
 	}
 }
 
@@ -98,6 +146,10 @@ func testCICopyReferenceResumeStream(t *testing.T, grant string, state ciCopySta
 		})
 		return info.URL()
 	})
+	if state.sendBeforeResume {
+		rig.relays.receiptWait = math.MaxInt64
+		rig.relays.setOwned(true)
+	}
 	maxAge := 12 * time.Hour
 	if expired {
 		maxAge = 100 * time.Millisecond
@@ -129,6 +181,10 @@ func testCICopyReferenceResumeStream(t *testing.T, grant string, state ciCopySta
 		raw.SourceSession = "Slack"
 	}
 	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+	var unanswered *sessionStandIn
+	if state.sendBeforeResume {
+		unanswered = startSessionStandIn(t, rig.url, follower, receiveCIReceiptWithoutAck)
+	}
 	store := func(item contracts.Envelope) uint64 {
 		t.Helper()
 		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
@@ -146,6 +202,9 @@ func testCICopyReferenceResumeStream(t *testing.T, grant string, state ciCopySta
 	receiptSeq := store(receipt)
 	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
 	_, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(follower))
+	if unanswered != nil {
+		unanswered.closeOnceSent(t, fenceSeq)
+	}
 	if expired {
 		testwait.Until(t, "the raw copy to age out", func() (error, bool) {
 			_, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, testnats.MaxWait(t))
@@ -217,6 +276,14 @@ func testCICopyReferenceResumeStream(t *testing.T, grant string, state ciCopySta
 	if got := sourceRuleCountOn(t, rig.harness, "forged_source", "github", "relay"); got != want {
 		t.Errorf("the resolved copy counts %d source refusals, want %d", got, want)
 	}
+}
+
+func receiveCIReceiptWithoutAck(frame relayedFrame) []string {
+	if contracts.IsGitHubCIReceiptSubject(frame.item.Topic) {
+		// Open the next pull without settling the receipt, and leave its copy unanswered.
+		return []string{bus.RelayReplyReceived}
+	}
+	return nil
 }
 
 func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo, sourceCheck bool, resolverURL func(string) string) *relayRig {
@@ -993,10 +1060,26 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 		receiptTopic = "notifications.github.acme.widgets.ci.receipt"
 		body         = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	)
-	for _, row := range []string{"just registered", "disconnected", "live-only control"} {
-		t.Run(row, func(t *testing.T) {
+	for _, test := range []struct {
+		row              string
+		sendBeforeResume bool
+	}{
+		{row: "just registered"},
+		{row: "disconnected"},
+		{row: "live-only control"},
+		{row: "just registered", sendBeforeResume: true},
+		{row: "disconnected", sendBeforeResume: true},
+	} {
+		row, name := test.row, test.row
+		if test.sendBeforeResume {
+			name += " after an unacknowledged send"
+		}
+		t.Run(name, func(t *testing.T) {
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-			if row == "live-only control" {
+			if test.sendBeforeResume {
+				rig.relays.receiptWait = math.MaxInt64
+			}
+			if row == "live-only control" || test.sendBeforeResume {
 				rig.relays.setOwned(true)
 			}
 			js := rig.harness.client.JS()
@@ -1024,6 +1107,10 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 				awaitSessionConsumerStored(t, rig.harness.client.Conn, session)
 				putWakeFollower(t, rig.harness, session, filter, true)
 			}
+			var unanswered *sessionStandIn
+			if test.sendBeforeResume {
+				unanswered = startSessionStandIn(t, rig.url, session, receiveCIReceiptWithoutAck)
+			}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook/github", bytes.NewBufferString(body))
 			req.Header.Set("X-GitHub-Event", "workflow_job")
 			req.Header.Set("X-GitHub-Delivery", "10dc29af-4aa0-4c49-aaa4-e9856ae38605")
@@ -1047,6 +1134,9 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			if held.State.Msgs != 2 {
 				t.Fatalf("the registered session is owed a receipt and a reference, stream holds %d notifications", held.State.Msgs)
+			}
+			if unanswered != nil {
+				unanswered.closeOnceSent(t, held.State.LastSeq)
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
