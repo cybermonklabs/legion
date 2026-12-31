@@ -258,11 +258,14 @@ func apply(ctx context.Context, exec func(ctx context.Context, statement string)
 	if err != nil {
 		return err
 	}
+	const insertVersion = "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum)"
+	insert := insertVersion
 	if probe {
-		fmt.Printf("TELEMETRY_MIGRATION_BEGIN version=%d record\n", migration.Version)
+		insert += " SETTINGS async_insert = 0"
+		fmt.Printf("TELEMETRY_MIGRATION_BEGIN version=%d record async_insert=0\n", migration.Version)
 	}
 	startedRecord := time.Now()
-	if err := exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
+	if err := exec(ctx, insert+" FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
 	if probe {
