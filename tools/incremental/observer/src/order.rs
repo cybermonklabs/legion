@@ -264,6 +264,13 @@ pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
     })
 }
 
+/// In this time most calls are where another one waits for them, and a sleep takes longer.
+const SOON: Duration = Duration::from_micros(200);
+
+/// What the recorder itself still reads of a call needs no other thread to serve, unless the one that reads it waits too. To wake one for
+/// each such wait would spread the work over ever more threads.
+const READ: Duration = Duration::from_millis(5);
+
 impl Heard {
     fn is_over(&self) -> bool {
         self.is_over.load(SeqCst)
@@ -315,7 +322,6 @@ impl Heard {
     /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
     /// longer than that. Where it does not, another thread serves meanwhile.
     fn until(&self, kind: usize, is_so: impl Fn() -> bool) -> bool {
-        const SOON: Duration = Duration::from_micros(200);
         if self.is_over() || is_so() {
             return true;
         }
@@ -329,7 +335,9 @@ impl Heard {
             if waited < SOON {
                 std::thread::yield_now();
             } else {
-                aside.get_or_insert_with(notify::stands_aside);
+                if kind == 3 || waited >= READ {
+                    aside.get_or_insert_with(notify::stands_aside);
+                }
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
             }
         }
