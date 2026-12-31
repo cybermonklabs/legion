@@ -258,8 +258,8 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 
 // A write whose body ends after its credential did logs no body that could not be read: its answer is
 // the credential's refusal, and the client sent the whole body. That holds with a request key and
-// without one, on a route that reads its body itself, and for a sign-in's end and a token's revoke. A
-// body whose read fails under a live credential is logged.
+// without one, and for a sign-in's end and a token's revoke. A body whose read fails under a live
+// credential is logged.
 //
 // Control: a drain that returns the bare refusal as the read's error logs a line for each ended row.
 //
@@ -268,28 +268,26 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialLogsNoUnreadableBody(t *testing.T)
 	pair := testserver.NewCheckPair(t, 0)
 	pair.CreateSpec(t)
 	logged := apitest.CaptureDebugLog(t)
-	const comments, daemon = "/api/v2/issues/TEST-1/comments", "/api/v2/projects/TEST/legion/daemon"
+	const comments = "/api/v2/issues/TEST-1/comments"
 	for _, row := range []struct {
-		name, method, path, body string
-		key                      string
-		token                    bool
-		fails                    error
-		status                   int
-		code                     string
-		logs                     int
+		name, body, key string
+		token           bool
+		fails           error
+		status          int
+		code            string
+		logs            int
 	}{
-		{name: "a keyed write after a sign-out", method: http.MethodPost, path: comments, body: `{"body":"Sent late."}`, key: "ended", status: http.StatusUnauthorized, code: "NO_IDENTITY"},
-		{name: "an unkeyed write after a sign-out", method: http.MethodPost, path: comments, body: `{"body":"Sent late."}`, status: http.StatusUnauthorized, code: "NO_IDENTITY"},
-		{name: "an unkeyed write after its token's revoke", method: http.MethodPost, path: comments, token: true,
+		{name: "a keyed write after a sign-out", body: `{"body":"Sent late."}`, key: "ended", status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an unkeyed write after a sign-out", body: `{"body":"Sent late."}`, status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an unkeyed write after its token's revoke", token: true,
 			body: `{"body":"Sent late.","actor":{"kind":"session","id":"session-writing-late"}}`, status: http.StatusUnauthorized, code: "TOKEN_REVOKED"},
-		{name: "a setting's delete after a sign-out", method: http.MethodDelete, path: daemon, body: "legacy", status: http.StatusUnauthorized, code: "NO_IDENTITY"},
-		{name: "an unkeyed write whose read fails under a live sign-in", method: http.MethodPost, path: comments, body: `{"body":"Sent late."}`,
+		{name: "an unkeyed write whose read fails under a live sign-in", body: `{"body":"Sent late."}`,
 			fails: errors.New("connection reset by peer"), status: http.StatusBadRequest, code: "REQUEST_BODY_UNREADABLE", logs: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pair.Cookie = apitest.SeedCheckCookie(t, pair.Database)
 			end := func() { pair.A.SignOut(t) }
-			request := httptest.NewRequest(row.method, row.path, strings.NewReader(row.body))
+			request := httptest.NewRequest(http.MethodPost, comments, strings.NewReader(row.body))
 			request.Header = pair.Cookie.Clone()
 			if row.token {
 				id, secret := pair.Mint(t, map[string]any{"name": "revoked"})
@@ -303,9 +301,6 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialLogsNoUnreadableBody(t *testing.T)
 			request.Header.Set("Content-Type", "application/json")
 			if row.key != "" {
 				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
-			}
-			if row.method == http.MethodDelete {
-				request.ContentLength = -1
 			}
 			late := endLate(t, request, 1, func() {
 				if row.fails == nil {

@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -28,8 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: core.UploadPreconditionRefusalAnswers(),
 		},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
-		Replay: core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
-		Refusals: core.UploadBodyRefusals(sessionIDMalformedRefusal, core.DocumentPreconditionRefusal,
-			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
+		Replay:   core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
+		Refusals: core.UploadBodyRefusals(sessionIDMalformedRefusal, core.DocumentPreconditionRefusal),
 	}
 })
