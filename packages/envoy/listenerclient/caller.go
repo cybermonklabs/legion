@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -56,9 +57,11 @@ func (Options) GoString() string { return "listenerclient.Options" }
 // could not be confirmed. Code is the listener's code, or one of this package's (KEPT, KEY_TAKEN,
 // TRANSPORT, INVALID_ANSWER, NOT_SIGNED_IN, FORBIDDEN, SERVER_LACKS_OPERATION, SERVER_REFUSED,
 // RATE_LIMITED, CREDENTIAL_SESSION_MISMATCH, INVALID_IDEMPOTENCY_KEY, INVALID_INVOCATION_ID,
-// INVALID_LISTENER_URL, INVALID_REQUEST, INVALID_SESSION_TOTAL). RequestID is the answer's
-// X-Request-Id header, which the listener itself does not set; a proxy in front of it may. Kept is
-// the 202 answer of a send.
+// INVALID_LISTENER_URL, INVALID_REQUEST, INVALID_SESSION_TOTAL, CANCELLED). RequestID is the
+// answer's X-Request-Id header, which the listener itself does not set; a proxy in front of it may.
+// Kept is the 202 answer of a send. CANCELLED is a call whose context ended before the listener's
+// whole answer was read: it is not tried again, Unwrap gives the context's error (context.Canceled or
+// context.DeadlineExceeded), and Applied is no unless a write reached the listener (answer_lost).
 type Error struct {
 	Code           string
 	Detail         string
@@ -69,9 +72,13 @@ type Error struct {
 	Retryable      bool
 	IdempotencyKey string
 	Kept           *listenerwire.KeptSendResponse
+	cause          error
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("envoy listener: %s: %s", e.Code, e.Detail) }
+
+// Unwrap gives the context's error of a CANCELLED call, and nil for any other code.
+func (e *Error) Unwrap() error { return e.cause }
 
 // Result is one answer: the decoded value, the body as it came, the status and the headers.
 type Result[T any] struct {
@@ -97,6 +104,9 @@ type Result[T any] struct {
 // "conflict". The same caller reusing its own key gets its earlier message back with duplicate set,
 // which is done. Unknown: a write whose request may have reached the listener and whose answer was
 // lost, or was a 5xx or 408 after the last attempt (Applied "unknown", with the key to send again).
+// No receipt: a 2xx answer to a send or publish that is no listener receipt, because it names no
+// event_id or cannot be read, is code INVALID_ANSWER, Applied "answer_lost", with the key, and is
+// neither done nor kept.
 //
 // Each request is a Client's: Client's code builds it with the bearer, sends it and reads its
 // answer. The Caller adds its User-Agent and, on a keyed write, the Envoy-Reads header; its own Doer
@@ -197,7 +207,10 @@ func (c *Caller) checkOwner(source string) error {
 	return nil
 }
 
-const sendRoute = "/v1/messages/send"
+const (
+	sendRoute    = "/v1/messages/send"
+	publishRoute = "/v1/messages/publish"
+)
 
 // Send sends one direct message (POST /v1/messages/send) with source "agent" and an idempotency
 // key (a random one when the request has none).
@@ -214,7 +227,7 @@ func (c *Caller) Publish(ctx context.Context, body listenerwire.PublishRequest) 
 	if err := c.prepare(&body.MessageBody); err != nil {
 		return Result[listenerwire.PublishResponse]{}, err
 	}
-	return call[listenerwire.PublishResponse](ctx, c, http.MethodPost, "/v1/messages/publish", body, body.IdempotencyKey)
+	return call[listenerwire.PublishResponse](ctx, c, http.MethodPost, publishRoute, body, body.IdempotencyKey)
 }
 
 // Subscribe adds the named topics to the session's topics (POST /v1/interests/subscribe).
@@ -294,9 +307,19 @@ func (c *Caller) request(ctx context.Context, method, path string, body []byte, 
 		if sent && method != http.MethodGet && key == "" {
 			break
 		}
-		if attempt >= attempts || !pause(ctx) {
+		if attempt >= attempts {
 			break
 		}
+		if !pause(ctx) {
+			fault = cancelled(method, key, ctx.Err(), false)
+			break
+		}
+	}
+	if fault != nil && fault.Code == "CANCELLED" {
+		if fault.Applied == AppliedNo && unknown != nil {
+			fault.Applied, fault.IdempotencyKey = AppliedUnknown, key
+		}
+		return latest, fault
 	}
 	if fault != nil && fault.Applied == AppliedNo && unknown != nil {
 		return latest, unknown
@@ -343,6 +366,10 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	got, err := c.listener.exchange(request)
+	if err != nil && ctx.Err() != nil {
+		connected := trace.connected.Load()
+		return Result[struct{}]{}, cancelled(method, key, ctx.Err(), connected), connected
+	}
 	if err != nil && c.traded && !trace.reached.Load() {
 		e := localError("NOT_SIGNED_IN", "the broker did not trade a new listener credential for session "+c.session+" during the call")
 		e.Retryable = true
@@ -355,7 +382,9 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 	result := Result[struct{}]{Raw: got.body, Status: got.status, Headers: got.header}
 	if got.unread != nil && got.status/100 == 2 {
 		e := transportFault(method, key, true)
-		if method != http.MethodGet {
+		if cause := ctx.Err(); cause != nil {
+			e = cancelled(method, key, cause, true)
+		} else if method != http.MethodGet {
 			e.Applied, e.Retryable = AppliedAnswerLost, false
 		}
 		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
@@ -373,12 +402,29 @@ func transportFault(method, key string, connected bool) *Error {
 	return e
 }
 
+func cancelled(method, key string, cause error, connected bool) *Error {
+	detail := "the caller cancelled the call before the listener's answer was read"
+	if errors.Is(cause, context.DeadlineExceeded) {
+		detail = "the call's deadline passed before the listener's answer was read"
+	}
+	e := &Error{Code: "CANCELLED", Detail: detail, Applied: AppliedNo, cause: cause}
+	if method != http.MethodGet && connected {
+		e.Applied, e.IdempotencyKey = AppliedAnswerLost, key
+	}
+	return e
+}
+
 func (c *Caller) classify(method, path, key string, result Result[struct{}]) *Error {
 	status := result.Status
 	id := c.redact(requestID(result.Headers))
 	if status >= 200 && status < 300 {
 		if key != "" && keyTaken(result.Raw) {
 			return &Error{Code: "KEY_TAKEN", Detail: "another sender's message holds this idempotency key", Applied: AppliedConflict, Status: status, RequestID: id, IdempotencyKey: key}
+		}
+		if path == sendRoute || path == publishRoute {
+			if problem := receiptProblem(result.Raw); problem != "" {
+				return &Error{Code: "INVALID_ANSWER", Detail: problem, Applied: AppliedAnswerLost, Status: status, RequestID: id, IdempotencyKey: key}
+			}
 		}
 		if status != http.StatusAccepted {
 			return nil
@@ -414,6 +460,19 @@ func (c *Caller) classify(method, path, key string, result Result[struct{}]) *Er
 func keyTaken(raw []byte) bool {
 	var held listenerwire.SendResponse
 	return json.Unmarshal(raw, &held) == nil && held.Duplicate && held.EventID != "" && held.Source == "" && held.SourceSession == "" && held.PayloadSummary == ""
+}
+
+func receiptProblem(raw []byte) string {
+	var receipt struct {
+		EventID string `json:"event_id"`
+	}
+	if json.Unmarshal(raw, &receipt) != nil {
+		return "the listener's answer could not be read"
+	}
+	if strings.TrimSpace(receipt.EventID) == "" {
+		return "the listener's answer is no receipt of a stored message: it names no event_id"
+	}
+	return ""
 }
 
 func (c *Caller) redact(text string) string { return c.credentials.redact(text) }

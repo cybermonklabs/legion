@@ -42,7 +42,7 @@ func NewCredentialCase(t testing.TB) CredentialCase {
 		ControlSession: "other",
 	}
 	c.Accepted = []string{c.Owner, TaskAlias(c.Owner, "task")}
-	c.Listener.Script(http.MethodPost, "/v1/messages/send", Answer{Body: `{"recipient":"target","state":"connected"}`})
+	c.Listener.Script(http.MethodPost, "/v1/messages/send", Answer{Body: `{"event_id":"e-1","recipient":"target","state":"connected"}`})
 	c.Listener.Credential("DPoP "+c.Broker.Token, c.Owner)
 	c.Listener.Credential("Bearer "+c.ControlBearer, c.ControlSession)
 	return c
@@ -60,4 +60,40 @@ type KeepCase struct {
 func KeepCases() []KeepCase {
 	no, yes := false, true
 	return []KeepCase{{"no flag", nil, ""}, {"keep false", &no, "false"}, {"keep true", &yes, "true"}}
+}
+
+// ReceiptCase is one 2xx answer of the listener to a message write: the Route written, the
+// answer's Status and Body.
+type ReceiptCase struct {
+	Name   string
+	Route  string
+	Status int
+	Body   string
+}
+
+// ReceiptsWithoutFields are 2xx answers to a send or publish that carry no listener receipt.
+// Every receipt the listener writes embeds the stored message's envelope, whose event_id names
+// the stored message; these have none, so a client takes none of them as a delivered (200) or
+// kept (202) message.
+func ReceiptsWithoutFields() []ReceiptCase {
+	var cases []ReceiptCase
+	for _, route := range []string{"/v1/messages/send", "/v1/messages/publish"} {
+		for _, status := range []int{http.StatusOK, http.StatusAccepted} {
+			for _, body := range []string{`{}`, `null`, `{"event_id":""}`, `{"recipient":"target","state":"connected","kept":true}`} {
+				cases = append(cases, ReceiptCase{Name: route + " " + http.StatusText(status) + " " + body, Route: route, Status: status, Body: body})
+			}
+		}
+	}
+	return cases
+}
+
+// Receipts are 2xx answers that are listener receipts, the controls of ReceiptsWithoutFields: a
+// delivered send (200), a kept send (202), a delivered publish (200) and a kept publish (202).
+func Receipts() []ReceiptCase {
+	return []ReceiptCase{
+		{"a delivered send", "/v1/messages/send", http.StatusOK, `{"event_id":"e-1","recipient":"target","state":"connected"}`},
+		{"a kept send", "/v1/messages/send", http.StatusAccepted, `{"event_id":"e-1","recipient":"target","holder":"held-by","kept":true,"kept_until":99}`},
+		{"a delivered publish", "/v1/messages/publish", http.StatusOK, `{"event_id":"e-2","topic":"notifications.team.test","recipients":1}`},
+		{"a kept publish", "/v1/messages/publish", http.StatusAccepted, `{"event_id":"e-2","topic":"notifications.team.test","kept":true}`},
+	}
 }

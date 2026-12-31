@@ -29,7 +29,7 @@ func retryCalls() []retryCall {
 		{"a keyed send", http.MethodPost, "/v1/messages/send", true, func(ctx context.Context, c *listenerclient.Caller) error {
 			_, err := c.Send(ctx, listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one"}})
 			return err
-		}, `{"recipient":"target","state":"connected"}`},
+		}, `{"event_id":"e-1","recipient":"target","state":"connected"}`},
 		{"an unkeyed subscribe", http.MethodPost, "/v1/interests/subscribe", false, func(ctx context.Context, c *listenerclient.Caller) error {
 			_, err := c.Subscribe(ctx, listenerwire.SubscribeRequest{SessionID: "owner", Topics: []string{"notifications.team.test"}})
 			return err

@@ -50,9 +50,16 @@ var BrokerVariables = []string{"AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_
 // "go-harness" sets ENVOY_AGENT_SOCKET_KIND.
 func (r *Rig) WithSocket(t testing.TB, kind string, session ...agentsockettest.Answer) *Rig {
 	t.Helper()
-	r.Socket = agentsockettest.New(t)
+	r.WithServer(agentsockettest.New(t), kind)
 	r.Socket.Script(http.MethodGet, "/session", session...)
-	r.Env["ENVOY_AGENT_SOCKET"] = r.Socket.Path
+	return r
+}
+
+// WithServer points the caller at socket, such as the socket of an agentsockettest case. kind
+// "go-harness" sets ENVOY_AGENT_SOCKET_KIND.
+func (r *Rig) WithServer(socket *agentsockettest.Server, kind string) *Rig {
+	r.Socket = socket
+	r.Env["ENVOY_AGENT_SOCKET"] = socket.Path
 	if kind != "" {
 		r.Env["ENVOY_AGENT_SOCKET_KIND"] = kind
 	}
