@@ -24,6 +24,7 @@ import (
 const replayDSN = "LEGION_ROLLBACK_MIGRATION_DSN"
 const replayMarker = "rollback replay applied candidate migrations: "
 const replayClone = "rollback replay used a candidate-migrated clone"
+const replayDatabase = "rollback replay database "
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
@@ -285,6 +286,18 @@ func prepareReplayOverlay(base, previousTree string) (string, error) {
 		return "", err
 	}
 	replacements := map[string]string{original: replacement}
+	names := filepath.Join(previousTree, daemon, "internal/testpg/testdb/testdb.go")
+	source, err = os.ReadFile(names)
+	if err != nil {
+		return "", fmt.Errorf("read the previous daemon's PostgreSQL test database names: %w", err)
+	}
+	if body, err = injectReplayDatabases(string(source)); err != nil {
+		return "", err
+	}
+	replacements[names] = filepath.Join(base, "testdb.go")
+	if err := os.WriteFile(replacements[names], []byte(body), 0o600); err != nil {
+		return "", err
+	}
 	historical := filepath.Join(previousTree, daemon, "internal/store/migration_20261225235305_test.go")
 	switch fixture, err := os.ReadFile(historical); {
 	case err == nil:
@@ -363,7 +376,14 @@ func injectReplay(source string) (string, error) {
 }
 
 func injectReplayDatabases(source string) (string, error) {
-	return source, nil
+	const named = "\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n"
+	if strings.Count(source, named) != 1 {
+		return "", errors.New("the previous daemon's test database names have no recognized hook")
+	}
+	return strings.Replace(source, named, `	name := prefix + "_" + hex.EncodeToString(suffix[:])
+	fmt.Fprintf(os.Stderr, "`+replayDatabase+`%s\n", name)
+	return name, nil
+`, 1), nil
 }
 
 var replayPackages = []string{
@@ -377,14 +397,13 @@ type replayCase struct {
 	lines   []string
 	reports []string
 	clone   bool
-	logging bool
 	partial string
-	trace   bool
 }
 
 type replaySuite struct {
-	cases    map[string]*replayCase
-	packages map[string]*replayCase
+	cases     map[string]*replayCase
+	packages  map[string]*replayCase
+	databases map[string]bool
 }
 
 func (suite replaySuite) hasTestFailures() bool {
@@ -399,12 +418,22 @@ func (suite replaySuite) hasTestFailures() bool {
 var replayTraceCount = regexp.MustCompile(`^sqlcheck: [0-9]+ statements sent under a tree scope; `)
 
 var (
-	replayTestLine = regexp.MustCompile(`^\s*\S+\.go:\d+:(?:\s|$)`)
-	replayReport   = regexp.MustCompile(`^--- (?:FAIL|PASS): `)
-	replayCrash    = regexp.MustCompile(`^(?:panic: |fatal error: |SIGQUIT: |\*\*\* Test killed)`)
+	replayDatabaseLine = regexp.MustCompile(`^` + regexp.QuoteMeta(replayDatabase) + `(\S+)$`)
+	replayCloneLine    = regexp.MustCompile(`^\s*\S+\.go:\d+: ` + regexp.QuoteMeta(replayClone) + `$`)
+	replayReport       = regexp.MustCompile(`^\s*--- (FAIL|PASS|SKIP): (\S+) \(\d+\.\d+s\)$`)
+	replayNoise        = regexp.MustCompile(strings.ReplaceAll(`^(?:`+
+		`=== (?:RUN|PAUSE|CONT|NAME)(?: .*)?`+
+		`|`+regexp.QuoteMeta(replayMarker)+`\d+`+
+		`|testdb: migrated template \S+ in \S+`+
+		`|sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none`+
+		`|sqlcheck: \d+ statements sent under a tree scope; \d+ of them the daemon's reads of tree state across the project, or not classed`+
+		`|\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (?:`+
+		`INFO outbox notice queued row=-?\d+ (?:kind=<value> issue=<value>|issue=<value> error=<value>)`+
+		`|ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back callers=<value>`+
+		`))$`, "<value>", `(?:"(?:[^"\\]|\\.)*"|[^\s"=]+)`))
 )
 
-func (test *replayCase) read(output string) {
+func (test *replayCase) read(output string, databases map[string]bool) {
 	test.partial += output
 	for {
 		line, rest, found := strings.Cut(test.partial, "\n")
@@ -412,40 +441,35 @@ func (test *replayCase) read(output string) {
 			return
 		}
 		test.partial = rest
-		test.classify(line)
+		test.classify(line, databases)
 	}
 }
 
-func (test *replayCase) finish() {
+func (test *replayCase) finish(databases map[string]bool) {
 	if line := test.partial; line != "" {
 		test.partial = ""
-		test.classify(line)
+		test.classify(line, databases)
 	}
 }
 
-func (test *replayCase) classify(physical string) {
-	raw := strings.TrimRight(physical, "\r")
-	line := strings.TrimSpace(raw)
-	continued := test.logging && strings.HasPrefix(raw, "        ")
-	test.logging = false
+func (test *replayCase) classify(physical string, databases map[string]bool) {
+	line := strings.TrimSuffix(physical, "\r")
+	database := replayDatabaseLine.FindStringSubmatch(line)
+	report := replayReport.FindStringSubmatch(line)
 	switch {
-	case strings.Contains(line, replayClone):
+	case database != nil:
+		databases[database[1]] = true
+	case replayCloneLine.MatchString(line):
 		test.clone = true
-	case test.trace, replayCrash.MatchString(line):
-		test.trace = true
-		if line != "" {
-			test.lines = append(test.lines, line)
-		}
-	case replayReport.MatchString(line):
-		test.reports = append(test.reports, line)
-	case continued, replayTestLine.MatchString(raw):
-		test.logging = true
+	case report != nil:
+		test.reports = append(test.reports, "--- "+report[1]+": "+report[2]+" (<duration>)")
+	case !replayNoise.MatchString(line):
 		test.lines = append(test.lines, line)
 	}
 }
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
-	suite := replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}}
+	suite := replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}, databases: map[string]bool{}}
 	var problems []error
 	scan := bufio.NewScanner(stream)
 	scan.Buffer(make([]byte, 4096), 1<<20)
@@ -477,16 +501,19 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		switch event.Action {
 		case "pass", "fail", "skip":
 			test.result = event.Action
-			test.finish()
+			test.finish(suite.databases)
 		}
 		if event.Test != "" {
 			if event.Action == "output" {
-				test.read(event.Output)
+				test.read(event.Output, suite.databases)
 			}
 			continue
 		}
 		line := strings.TrimSpace(event.Output)
+		database := replayDatabaseLine.FindStringSubmatch(line)
 		switch {
+		case database != nil:
+			suite.databases[database[1]] = true
 		case strings.Contains(line, replayClone):
 			test.clone = true
 		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, "testdb: migrated template "):
@@ -500,7 +527,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		_, _ = io.Copy(io.Discard, stream)
 	}
 	for _, test := range suite.cases {
-		test.finish()
+		test.finish(suite.databases)
 	}
 	return suite, errors.Join(append(problems, scan.Err())...)
 }
@@ -539,7 +566,29 @@ func (suite replaySuite) diagnostic(name string) string {
 		_, b, _ = strings.Cut(b, ": ")
 		return strings.Compare(a, b)
 	})
-	return replayDiagnostic(append(slices.Clone(suite.cases[name].lines), reports...))
+	message := strings.Join(append(slices.Clone(suite.cases[name].lines), reports...), "\n")
+	if message == "" {
+		return "no direct diagnostic (see any failing subtests)"
+	}
+	names := make([]string, 0, len(suite.databases))
+	for database := range suite.databases {
+		names = append(names, database)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	pairs := make([]string, 0, 2*len(names))
+	for _, database := range names {
+		id := "<database>"
+		if end := strings.LastIndexByte(database, '_'); end >= 0 {
+			id = database[:end] + "_<database-id>"
+		}
+		pairs = append(pairs, database, id)
+	}
+	return strings.NewReplacer(pairs...).Replace(message)
 }
 
 func (suite replaySuite) validate(schema string) error {
