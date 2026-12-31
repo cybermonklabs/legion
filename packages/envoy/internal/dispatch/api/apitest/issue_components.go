@@ -30,9 +30,5 @@ func CreateComponentIssue(t *testing.T, handler http.Handler, title string, pare
 	if components != nil {
 		body["components"] = components
 	}
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
+	return CreateIssue(t, handler, body, "alice")
 }

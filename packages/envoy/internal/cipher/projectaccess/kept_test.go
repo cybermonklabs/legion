@@ -555,8 +555,9 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 		{http.StatusRequestTimeout, `{"code":"REQUEST_TIMEOUT","error":"not taken in time"}`},
 		{http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"later"}`},
 		{http.StatusServiceUnavailable, `{"error":"a gateway's page"}`},
+		{http.StatusServiceUnavailable, `{"code":"DATABASE_BUSY","error":"later"}`},
 	} {
-		t.Run(strconv.Itoa(outage.status), func(t *testing.T) {
+		t.Run(strconv.Itoa(outage.status)+" "+outage.body, func(t *testing.T) {
 			st := storetest.Open(t)
 			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 			r := keepingClientOf(dispatch, st)
