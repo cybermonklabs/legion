@@ -128,11 +128,7 @@ func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
 			}
 			continue
 		}
-		switch strict := strictKeyIn(pair); strict {
-		case "":
-		case SessionsLimitKey:
-			return SessionsQuery{}, limitRefusal()
-		default:
+		if strict := strictKeyIn(pair); strict != "" {
 			return SessionsQuery{}, &SessionsQueryError{Key: strict, Reason: strict + " is not one query value: its escape does not decode, or a semicolon joins it to another pair"}
 		}
 	}
@@ -190,14 +186,10 @@ func parseSessionsValues(values url.Values) (SessionsQuery, error) {
 			return SessionsQuery{}, err
 		}
 		if q.Limit, err = strconv.Atoi(limit); err != nil || q.Limit < 1 || q.Limit > MaxSessionPageLimit {
-			return SessionsQuery{}, limitRefusal()
+			return SessionsQuery{}, &SessionsQueryError{Key: SessionsLimitKey, Reason: fmt.Sprintf("%s takes a whole number from 1 to %d", SessionsLimitKey, MaxSessionPageLimit)}
 		}
 	}
 	return q, nil
-}
-
-func limitRefusal() *SessionsQueryError {
-	return &SessionsQueryError{Key: SessionsLimitKey, Reason: fmt.Sprintf("%s takes a whole number from 1 to %d", SessionsLimitKey, MaxSessionPageLimit)}
 }
 
 func sessionsValue(values url.Values, key string) (string, error) {

@@ -1525,7 +1525,11 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeBusUnavailable(w, err)
 			return
 		}
-		result := make([]listenerwire.SessionInfo, 0, len(entries))
+		room := len(entries)
+		if query.Limit > 0 {
+			room = min(room, query.Limit)
+		}
+		result := make([]listenerwire.SessionInfo, 0, room)
 		matched := 0
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
