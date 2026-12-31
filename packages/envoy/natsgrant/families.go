@@ -203,9 +203,9 @@ func (t familyTable) near(entries []string, overlap subjectOverlap) []string {
 type subjectOverlap func(a, b string) bool
 
 // fanoutServiceKeys are the keys of fan-out's store but sign.*, the note that the operator keeps there
-// outside a hold too while each server leads in turn. No program writes mail.> or projects.>: they stay
-// because the record of login level 4 denies them, and a release answers at a level only while it keeps
-// each of the level's denies (natslevel.MayOffer).
+// outside a hold too while each server leads in turn. No program writes mail.> or projects.>. The record of
+// login level 4 denies them, and a release answers at a level only while it keeps each of the level's
+// denies (natslevel.MayOffer).
 func fanoutServiceKeys() []string {
 	return []string{
 		"newest.>", "behind.>", "place.>", "owner.>", "loss.>", "mail.>", "projects.>",

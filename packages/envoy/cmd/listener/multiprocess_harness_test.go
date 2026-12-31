@@ -319,6 +319,7 @@ type mpNATSSession struct {
 	splits        map[string]*mpFrameSplit
 	before        map[string]func()
 	resumes       map[string]listenerwire.SubscribeResume
+	gaps          map[string][]listenerwire.GapKey
 	unexpected    []string
 }
 
@@ -332,7 +333,7 @@ func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	t.Helper()
 	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, failing: map[string]bool{}, failed: map[string]int{},
 		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){},
-		resumes: map[string]listenerwire.SubscribeResume{}}
+		resumes: map[string]listenerwire.SubscribeResume{}, gaps: map[string][]listenerwire.GapKey{}}
 	conn, err := natsgo.Connect(uri, natsgo.Name("mp-sessions"))
 	if err != nil {
 		t.Fatalf("connect the row's sessions to NATS: %v", err)
@@ -417,6 +418,9 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		s.reply(msg, bus.RelayReplyReceived)
 		s.reply(msg, bus.RelayReplyDone)
 		seq := s.answeredDone(sessionID, msg.Header)
+		if key, told := mpFrameGap(msg.Header); told {
+			s.hearGap(sessionID, key)
+		}
 		taken := time.Now()
 		s.took(sessionID, event, seq, taken)
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken, relay: relay})
@@ -447,6 +451,35 @@ func (s *mpNATSSession) resumePoint(sessionID string) (listenerwire.SubscribeRes
 	defer s.mu.Unlock()
 	point, known := s.resumes[sessionID]
 	return point, known
+}
+
+func mpFrameGap(header natsgo.Header) (key *listenerwire.GapKey, told bool) {
+	if header.Get(bus.RelayHeaderGap) != "true" {
+		return nil, false
+	}
+	sequence, err := strconv.ParseUint(header.Get(bus.RelayHeaderGapStreamSeq), 10, 64)
+	if err != nil {
+		return nil, true
+	}
+	return &listenerwire.GapKey{StreamID: header.Get(bus.RelayHeaderGapStreamID), Sequence: sequence}, true
+}
+
+func (s *mpNATSSession) hearGap(sessionID string, key *listenerwire.GapKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	heard := listenerwire.GapKey{StreamID: "a notice with no key", Sequence: uint64(len(s.gaps[sessionID]))}
+	if key != nil {
+		heard = *key
+	}
+	if !slices.Contains(s.gaps[sessionID], heard) {
+		s.gaps[sessionID] = append(s.gaps[sessionID], heard)
+	}
+}
+
+func (s *mpNATSSession) gapsHeard(sessionID string) []listenerwire.GapKey {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.gaps[sessionID])
 }
 
 func mpRelayOf(reply, sessionID string) string {
@@ -647,6 +680,7 @@ type mpPublisher struct {
 	t        *testing.T
 	client   *bus.Client
 	consumer string
+	mark     string
 
 	mu   sync.Mutex
 	sent []mpMessage
@@ -679,7 +713,7 @@ func (p *mpPublisher) publish(sessionID string) (mpMessage, error) {
 func (p *mpPublisher) publishOn(target mpTarget) (mpMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	event := fmt.Sprintf("evt-mp-%04d", len(p.sent)+1)
+	event := fmt.Sprintf("evt-mp-%s%04d", p.mark, len(p.sent)+1)
 	item := contracts.Envelope{
 		EventID:        event,
 		Source:         "agent",
