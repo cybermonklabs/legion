@@ -974,6 +974,27 @@ function measuredLoad<T>(
   );
 }
 
+function phaseProfile(label: string) {
+  const totals = new Map<string, { count: number; ms: number }>();
+  const started = performance.now();
+  return {
+    async time<T>(phase: string, work: () => Promise<T>): Promise<T> {
+      const start = performance.now();
+      try {
+        return await work();
+      } finally {
+        const sample = totals.get(phase) ?? { count: 0, ms: 0 };
+        sample.count += 1;
+        sample.ms += performance.now() - start;
+        totals.set(phase, sample);
+      }
+    },
+    print() {
+      console.log(`phase profile ${label} ${JSON.stringify({ total: performance.now() - started, phases: Object.fromEntries(totals) })}`);
+    },
+  };
+}
+
 const assetTrailKept = 6;
 
 const missedReported = 20;
@@ -984,8 +1005,9 @@ async function walk(
   assetProcess: DispatchProcess,
   part: WalkPart
 ): Promise<void> {
+  const profile = phaseProfile(`walk ${pageProcess} ${part}`);
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(await profile.time("seed", seedEveryRoute), dist).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -1077,10 +1099,11 @@ async function walk(
             page.goto(visit.url)
           );
         } else {
-          await page.goto(visit.url);
+          await profile.time("navigate", () => page.goto(visit.url));
         }
-        await pressFor(page, visit);
-        await expect
+        await profile.time("press", () => pressFor(page, visit));
+        await profile.time("landmarks", () =>
+  expect
           .poll(
             async () => {
               if (problems.length > 0) return true;
@@ -1089,14 +1112,15 @@ async function walk(
             },
             { intervals: [20, 50, 100] }
           )
-          .toBe(true);
+          .toBe(true)
+        );
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
-          await expect.poll(() => pending.size).toBe(0);
+          await profile.time("after", async () => visit.after?.(page));
+          await profile.time("assets idle", () => expect.poll(() => pending.size).toBe(0));
         }
       } catch (error) {
         for (const locator of shows) {
@@ -1108,6 +1132,7 @@ async function walk(
     }
   } finally {
     await context.close();
+    profile.print();
   }
 
   expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
@@ -1305,7 +1330,8 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const profile = phaseProfile(`roll ${direction}`);
+  const planned = walkOf(await profile.time("seed", seedEveryRoute), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1358,7 +1384,7 @@ async function roll(
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
     stopped = true;
-    await stopProcess(outgoing);
+    await profile.time("stop", () => stopProcess(outgoing));
     const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
@@ -1388,7 +1414,7 @@ async function roll(
       `${survivorName} answers /healthz`
     ).toBe(200);
 
-    const fetched = await page.evaluate(async (files) => {
+    const fetched = await profile.time("fetch and digest", () => page.evaluate(async (files) => {
       const answers: Fetched[] = [];
       for (const file of files) {
         const response = await fetch(file, { cache: "no-store" });
@@ -1403,7 +1429,7 @@ async function roll(
         });
       }
       return answers;
-    }, lazy);
+    }, lazy));
     const wrong = fetched.flatMap(({ file, sha256, status, type }) => {
       const kind = file.endsWith(".css") ? "text/css" : "text/javascript";
       const problems = [
@@ -1443,9 +1469,10 @@ async function roll(
             window.localStorage.setItem("dispatch.issue.page:alice", "outline")
           );
         }
-        await navigateInApp(page, visit.url);
-        await pressFor(page, visit);
-        await expect
+        await profile.time("navigate", () => navigateInApp(page, visit.url));
+        await profile.time("press", () => pressFor(page, visit));
+        await profile.time("landmarks", () =>
+  expect
           .poll(
             async () => {
               if (refused.length > before.refused) return true;
@@ -1454,8 +1481,9 @@ async function roll(
             },
             { intervals: [20, 50, 100] }
           )
-          .toBe(true);
-        if (refused.length === before.refused) await visit.after?.(page);
+          .toBe(true)
+        );
+        if (refused.length === before.refused) await profile.time("after", async () => visit.after?.(page));
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
@@ -1488,6 +1516,7 @@ async function roll(
     console.log(walked);
   } finally {
     await context.close();
+    profile.print();
   }
 }
 
