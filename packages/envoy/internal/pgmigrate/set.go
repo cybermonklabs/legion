@@ -75,7 +75,8 @@ type Migration struct {
 // 1 to the file its series closed at (recorded once in migrationid), each taken once,
 // and that every version above them is a real UTC instant is the repository's rule about handing
 // identifiers out, which migrationid.Check holds Dispatch's set to and
-// pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
+// pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout: a version that a
+// withdrawn migration keeps taken (cmd/edited-migrations) counts as taken, and no file takes it again.
 //
 // A Postgres runner reads its set with LoadBuilt rather than this, and reads a marked migration's
 // statement when it applies it with this package's own scanner (ExecNonTransactional,
@@ -249,7 +250,7 @@ func collisionRemedy(migrations []Migration) string {
 	if numbered {
 		return fmt.Sprintf("the next number in this set, starting at %d, so the versions stay numbered 1 to N with no gap (pgmigratetest.CheckNumberedOneToN)", next)
 	}
-	return "a version under this set's naming guard: pgmigratetest.CheckNumberedOneToN requires the next free number on main, keeping 1 to N with no gap; migrationid.Check requires " + timestamp
+	return "a version under this set's naming guard: pgmigratetest.CheckNumberedOneToN requires the next free number on main, keeping 1 to N with no gap but the versions of withdrawn migrations; migrationid.Check requires " + timestamp
 }
 
 func parseVersion(stem string) (int, error) {
