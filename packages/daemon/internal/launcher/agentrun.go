@@ -680,6 +680,9 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
 	}
+	for _, command := range order.Beside {
+		named = append(named, struct{ what, path string }{"a program beside the agent", command[0]})
+	}
 	for _, each := range named {
 		if each.path == "" {
 			continue

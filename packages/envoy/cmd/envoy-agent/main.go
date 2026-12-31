@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -45,9 +44,6 @@ func run(log *slog.Logger) error {
 	var err error
 	if settings.Dir, err = os.Getwd(); err != nil {
 		return err
-	}
-	if settings.Title == "" {
-		settings.Title = filepath.Base(settings.Dir)
 	}
 	return beside.Run(context.Background(), settings)
 }

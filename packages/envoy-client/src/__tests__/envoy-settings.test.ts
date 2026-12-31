@@ -956,9 +956,20 @@ describe("which inbound a session takes", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("another value is refused naming the setting and its two values, not the value", async () => {
+  test("another value is refused naming the setting and its values, not the value", async () => {
     expect((await settings({ ...pod(), ENVOY_INBOUND: "Listener" })).resolved.inbound).toEqual({
-      off: "ENVOY_INBOUND is neither nats nor listener",
+      off: "ENVOY_INBOUND is neither nats, listener nor off",
+    });
+  });
+
+  test("ENVOY_INBOUND=off is a choice, and wins over the servers and the file", async () => {
+    const env = { ...pod(), ENVOY_NATS_URL: "nats://nats.internal.example:4222" };
+    const { inbound } = (
+      await settings({ ...env, ENVOY_INBOUND: "off" }, { envoy: { inbound: "nats" } })
+    ).resolved;
+    expect(inbound).toEqual({
+      off: expect.stringMatching(/^ENVOY_INBOUND is off: .*the envoy command/),
+      chosen: true,
     });
   });
 
