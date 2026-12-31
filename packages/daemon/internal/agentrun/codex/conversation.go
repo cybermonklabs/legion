@@ -44,16 +44,24 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
 	files, err := c.files(id)
 	found := false
 	for i := len(files) - 1; i >= 0 && !found && err == nil; i-- {
-		there, seen := false, false
+		there, seen, before, turns := false, false, false, false
 		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			if found = seen && line.Type != "compacted"; found {
-				return false
+			switch {
+			case line.starts():
+				before, turns = seen, true
+			case line.Type == "compacted":
+				seen = before
+			case line.seen():
+				if !turns {
+					before = seen
+				}
+				seen = seen || there
+			default:
+				there = there || line.is(sought)
 			}
-			there = there || line.is(sought)
-			seen = there && (!sought.Seen || line.seen())
-			return true
+			return sought.Seen || !there
 		})
-		found = found || seen
+		found = there && (seen || !sought.Seen)
 	}
 	return found, err
 }
@@ -61,11 +69,14 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
 // seen says whether the model saw each message that is in the conversation before this row. At the end of a
 // turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
 // to a request after it does say it, and so does a person's stop after it: the request that was stopped had the
-// message, or else the next one has it. But the request right before the row of a compaction only wrote the summary,
-// and the agent does nothing on it.
+// message, or else the next one has it. But a request of a compaction only wrote the summary, and the agent does
+// nothing on it. So the row of a compaction takes back what was seen since its turn began, or since the last request
+// where Codex writes no row for the start of a turn.
 func (r row) seen() bool {
 	return r.Type == "token_usage_record" || r.Payload.Type == "turn_aborted"
 }
+
+func (r row) starts() bool { return r.Payload.Type == "task_started" }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
 // message, and the runner then gives it the whole message again.
@@ -303,17 +314,21 @@ func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 		return false
 	}
 	files, err := c.files(agent)
-	waiting, seen, before := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	waiting, seen, before, turns := make(map[string]bool), make(map[string]bool), make(map[string]bool), false
 	for _, file := range files {
 		if err != nil {
 			return false
 		}
 		_, err = rows.Read(file, 0, results, func(line row) bool {
 			switch {
+			case line.starts():
+				before, turns = maps.Clone(seen), true
 			case line.Type == "compacted":
-				seen = before
+				seen = maps.Clone(before)
 			case line.seen():
-				before = maps.Clone(seen)
+				if !turns {
+					before = maps.Clone(seen)
+				}
 				maps.Copy(seen, waiting)
 			case line.Payload.Type == "agent_message" && line.Payload.Author == path && line.Timestamp.After(since) &&
 				len(line.Payload.Content) > 0 && strings.HasPrefix(line.Payload.Content[0].Text, "Message Type: FINAL_ANSWER"):
@@ -365,8 +380,8 @@ func link(name, uri string) string {
 }
 
 var (
-	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
-	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"task_started"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"task_started"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
 	// Only at the start of an answer: a command can print these words too.
