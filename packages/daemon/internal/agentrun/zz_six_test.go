@@ -27,7 +27,7 @@ func lose(t *testing.T, silent bool, kind string) (*held6, func() int64) {
 	r, s, looks := scriptedFor(t, silent)
 	r.settings.NewTries = 0
 	h := &held6{rig: r, s: s, next: make(chan struct{}, 100), turn: make(chan string, 100)}
-	first := true
+	first := kind != "steered and stopped" // else the first prompt with these words is the repeat
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		switch text := turn.Text(); {
 		case text == "Do it.":
