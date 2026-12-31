@@ -66,7 +66,7 @@ export type IconName = keyof typeof ICONS;
 
 export const ICON_NAMES = Object.keys(ICONS) as readonly IconName[];
 
-export const DOT_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25 };
+export const OWN_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25, pin: 1.25 };
 
 export const SOLID_ICONS: ReadonlySet<IconName> = new Set([
   "dots",
