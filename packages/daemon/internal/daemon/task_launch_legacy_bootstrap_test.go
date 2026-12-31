@@ -135,29 +135,38 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	}
 }
 
+// TestTaskImportOrdersCustodyWithAReleasedArchitectStart imports a captured launch against each state its claim can hold
+// at the import. A located claim carries the working repository its launch wrote: supervise.Machine sets it at each
+// start (machine.go:1267-1268 and :2783-2784), workingRepository (machine.go:3448-3466) returns one on every path, and
+// the machine clears it only together with the locator (machine.go:3919-3922). So the rows model a located claim with a
+// working repository, in tmux and in a pod, and a launching claim with neither, never a located claim without one.
 func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		continuation bool
-		delivery     bool
-		retired      bool
-		unrelated    bool
-		settles      bool
-		unproved     string
-		live         string
-		release      string
-		laterDelete  bool
-		refused      bool
-		admission    string
-		worker       bool
-		over         string
-		bootWake     bool
-		daemonStop   bool
-		retried      bool
-		cluster      string
-		workingFirst bool
-		unread       bool
+		name           string
+		continuation   bool
+		delivery       bool
+		retired        bool
+		unrelated      bool
+		settles        bool
+		unproved       string
+		live           string
+		release        string
+		laterDelete    bool
+		refused        bool
+		admission      string
+		worker         bool
+		over           string
+		bootWake       bool
+		daemonStop     bool
+		retried        bool
+		cluster        string
+		workingFirst   bool
+		unread         bool
+		repositoryless bool
+		pod            bool
+		registers      bool
+		owed           bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "boot_wake_of_an_unfinished_release_restart", delivery: true, bootWake: true},
@@ -180,6 +189,16 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "live_first_import_on_the_captured_generation_keeps_its_process", live: "held"},
 		{name: "worker_live_first_import_on_the_captured_generation_keeps_its_process", worker: true, live: "held"},
 		{name: "worker_live_continuation_on_the_captured_generation_keeps_its_process", worker: true, continuation: true, live: "held"},
+		{name: "live_first_import_after_same_session_advances_in_a_pod", live: "advanced", pod: true},
+		{name: "worker_live_first_import_after_same_session_advances_in_a_pod", worker: true, live: "advanced", pod: true},
+		{name: "worker_live_continuation_after_same_session_advances_in_a_pod", worker: true, continuation: true, live: "advanced",
+			pod: true},
+		{name: "control_worker_live_first_import_while_the_same_session_launches_again_with_no_working_repository", worker: true,
+			live: "relaunching", repositoryless: true},
+		{name: "control_worker_live_first_import_while_the_same_session_launches_again_then_the_roster_resumes_it",
+			worker: true, live: "relaunching", repositoryless: true, registers: true},
+		{name: "worker_live_first_import_while_the_boot_owes_the_same_session_a_relaunch", worker: true, live: "relaunching",
+			repositoryless: true, registers: true, owed: true},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true, daemonStop: true},
@@ -266,8 +285,17 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if tc.live == "behind" {
 					current.Generation = owner.Generation - 1
 				}
-				working := ghrepo.MustParse(repository)
-				current.WorkingRepository = &working
+				if !tc.repositoryless {
+					working := ghrepo.MustParse(repository)
+					current.WorkingRepository = &working
+				}
+				if tc.pod {
+					pod := "pod-" + strings.ToLower(owner.Issue)
+					current.Locator = &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: owner.Token,
+						Incarnation: runtime.SandboxIncarnation(pod, current.Generation),
+						Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "sandbox-" + strings.ToLower(owner.Issue), PodUID: pod,
+							Container: runtime.IssuePodContainer, Generation: current.Generation}}
+				}
 				if tc.live == "replaced" {
 					current.Session = "ses-replacement"
 				}
@@ -549,6 +577,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				return
 			}
 			if tc.live == "relaunching" {
+				if tc.owed {
+					if released, err := machine.ReleaseUnfinishedLaunch(ctx); err != nil || !released {
+						t.Fatalf("the premise: the boot requeues the unfinished launch it owes again: %t, %v", released, err)
+					}
+				}
 				for range 2 {
 					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
 						t.Fatalf("import the captured launch while its claim launches the captured session again: %v", err)
@@ -559,9 +592,50 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if err != nil || !found || held.Launch != owner.Generation || held.Claim != owner.Token || held.Session != owner.Session ||
 					held.BindingID != binding || held.ProcessGeneration != 0 || held.ProcessLocator != nil || held.EndedAt != nil ||
 					imports.Load() != 1 || starts() != 0 || got.Session != current.Session || got.Generation != current.Generation ||
-					got.State != supervise.StateLaunching || got.Locator != nil {
+					!tc.owed && got.State != supervise.StateLaunching ||
+					tc.owed && (got.State != supervise.StateQueued || !got.BootRelaunchOwed) || got.Locator != nil {
 					t.Fatalf("a claim that launches the captured session again must hold the captured launch for the process that resumes it: "+
 						"launch %+v (found %t, %v), claim %+v, starts %d, imports %d", held, found, err, got, starts(), imports.Load())
+				}
+				if !tc.registers {
+					return
+				}
+				if !tc.owed {
+					if released, err := machine.ReleaseUnfinishedLaunch(ctx); err != nil || !released {
+						t.Fatalf("the boot requeues the unfinished launch it owes again: %t, %v", released, err)
+					}
+				}
+				relaunch := supervise.RequestSpawn{Claim: owner.Token, Unfinished: true, UnfinishedGeneration: new(current.Generation)}
+				if err := machine.Handle(ctx, relaunch); err != nil && !errors.Is(err, supervise.ErrLaunchWaits) || starts() != 0 {
+					t.Fatalf("the boot's relaunch must leave the claim to the task custody that holds the captured launch: %v, starts %d",
+						err, starts())
+				}
+				client.holdsCaptured = true
+				snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: owner.Generation, Session: owner.Session,
+					Agent: string(owner.Token), BindingID: binding}}
+				boots, unknown := forecastStarts(t)
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatalf("roster pass that resumes the captured session on the held launch: %v", err)
+				}
+				snapshot.Attempts[0].Launches[0].Placement = client.placement
+				snapshot.Attempts[0].Launches[0].ReportWriteRoute = report.DurableWriteRoute
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatalf("roster pass after Dispatch placed the captured launch: %v", err)
+				}
+				kept, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got = machine.Claim()
+				resumes := r.rt.CallsOf("Resume")
+				if err != nil || !found || kept.TaskLaunch != held.TaskLaunch || kept.Claim != owner.Token || kept.Session != owner.Session ||
+					kept.EndedAt != nil || got.Generation != current.Generation+1 || kept.ProcessGeneration != got.Generation ||
+					got.Session != owner.Session || got.Locator == nil || imports.Load() != 1 || starts() != 1 || len(resumes) != 1 ||
+					resumes[0].Spec.ResumeSessionID != owner.Session || client.retired || client.confirmations == 0 {
+					t.Fatalf("the roster must resume the captured session once, on the launch the import held: "+
+						"held %+v, kept %+v (found %t, %v), claim %+v, starts %d, resumes %d, retired %t, confirmations %d, imports %d",
+						held, kept, found, err, got, starts(), len(resumes), client.retired, client.confirmations, imports.Load())
+				}
+				if rosterStarts := found && kept.Claim == owner.Token; boots != rosterStarts || unknown != "" {
+					t.Fatalf("the release's forecast of the next boot (%t, %q) must match the roster, which gave the claim the task: %t",
+						boots, unknown, rosterStarts)
 				}
 				return
 			}
@@ -577,10 +651,57 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					held.BindingID != binding || held.ProcessGeneration != current.Generation || held.ProcessLocator == nil ||
 					held.ProcessLocator.Claim != current.Locator.Claim || held.ProcessLocator.Incarnation != current.Locator.Incarnation ||
 					held.EndedAt != nil || imports.Load() != 1 || starts() != 0 || got.Generation != current.Generation || got.Locator == nil {
-					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process; a held "+
-						"process with a located claim is always at the captured generation, because released and relaunching both "+
-						"require no locator: launch %+v (found %t, %v), claim %+v, starts %d, imports %d",
+					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process; the "+
+						"import binds a held launch only to a process at the captured generation, and holds it unbound, at process "+
+						"generation 0, where the claim runs the captured session at a later generation: launch %+v (found %t, %v), "+
+						"claim %+v, starts %d, imports %d",
 						held, found, err, got, starts(), imports.Load())
+				}
+				return
+			}
+			if tc.live == "advanced" {
+				for range 2 {
+					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+						t.Fatalf("import the captured launch while its claim runs the captured session again: %v", err)
+					}
+				}
+				imported, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got := machine.Claim()
+				if err != nil || !found || imported.Launch != owner.Generation || imported.Claim != owner.Token ||
+					imported.Session != owner.Session || imported.BindingID != binding || imported.ProcessGeneration != 0 ||
+					imported.ProcessLocator != nil || imported.EndedAt != nil || imports.Load() != 1 || starts() != 0 ||
+					got.Session != current.Session || got.Generation != current.Generation || got.State != current.State ||
+					got.ProjectReleaseStopped || got.Locator == nil || got.Locator.Incarnation != current.Locator.Incarnation {
+					t.Fatalf("a claim that runs the captured session again at a later generation must hold the captured launch "+
+						"open for that process: launch %+v (found %t, %v), claim %+v, starts %d, imports %d",
+						imported, found, err, got, starts(), imports.Load())
+				}
+				client.holdsCaptured = true
+				snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: owner.Generation, Session: owner.Session,
+					Agent: string(owner.Token), BindingID: binding}}
+				boots, unknown := forecastStarts(t)
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatalf("roster pass after the import: %v", err)
+				}
+				snapshot.Attempts[0].Launches[0].Placement = client.placement
+				snapshot.Attempts[0].Launches[0].ReportWriteRoute = report.DurableWriteRoute
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatalf("roster pass after Dispatch placed the captured launch: %v", err)
+				}
+				kept, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got = machine.Claim()
+				if err != nil || !found || kept.TaskLaunch != imported.TaskLaunch || kept.Claim != owner.Token ||
+					kept.Session != current.Session || kept.ProcessGeneration != current.Generation || kept.EndedAt != nil ||
+					imports.Load() != 1 || starts() != 0 || client.retired || client.confirmations != 1 ||
+					got.Session != current.Session || got.Generation != current.Generation ||
+					got.Pending == nil || got.Pending.TaskLaunch == nil || *got.Pending.TaskLaunch != kept.TaskLaunch {
+					t.Fatalf("the live claim must take the captured launch it runs again, with no second start: "+
+						"captured %+v, kept %+v (found %t, %v), claim pending %+v, starts %d, retired %t, confirmations %d, imports %d",
+						imported, kept, found, err, got.Pending, starts(), client.retired, client.confirmations, imports.Load())
+				}
+				if rosterStarts := found && kept.Claim == owner.Token; boots != rosterStarts || unknown != "" {
+					t.Fatalf("the release's forecast of the next boot (%t, %q) must match the roster, which gave the claim the task: %t",
+						boots, unknown, rosterStarts)
 				}
 				return
 			}
@@ -880,11 +1001,16 @@ type releasedImportRosterClient struct {
 	generation    uint64
 	oldBinding    string
 	retired       bool
+	holdsCaptured bool
 	confirmations int
 	placement     *report.Placement
 }
 
 func (c *releasedImportRosterClient) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if c.holdsCaptured {
+		c.retired = true
+		return report.Retirement{}, fmt.Errorf("retire launch %d of %s attempt %s, which the live claim holds", number, issue, attempt)
+	}
 	old, found, err := c.store.LatestTaskLaunch(ctx, issue, "build", attempt)
 	if err != nil || !found || number != c.generation || old.Launch != number || old.ProcessGeneration != c.generation ||
 		old.Claim != c.claim || old.Session != c.session || old.BindingID != c.oldBinding || old.EndedAt == nil || c.retired {
@@ -896,7 +1022,12 @@ func (c *releasedImportRosterClient) RetireReportLaunch(ctx context.Context, iss
 
 func (c *releasedImportRosterClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	next, found, err := c.store.LatestTaskLaunch(ctx, issue, "build", attempt)
-	if err != nil || !found || next.Claim != c.claim || next.Launch != number || number != c.generation+1 ||
+	if c.holdsCaptured {
+		if err != nil || !found || next.Claim != c.claim || next.Launch != number || number != c.generation || next.EndedAt != nil ||
+			binding.TeamRun != c.team || binding.BindingID != c.oldBinding || binding.ReadinessRevision != 6 || c.retired {
+			return report.Confirmation{}, fmt.Errorf("confirm launch %d other than the held captured launch: %+v, found %t, %v", number, next, found, err)
+		}
+	} else if err != nil || !found || next.Claim != c.claim || next.Launch != number || number != c.generation+1 ||
 		binding.TeamRun != c.team || binding.BindingID != next.BindingID || binding.BindingID == c.oldBinding ||
 		binding.ReadinessRevision != 6 || !c.retired {
 		return report.Confirmation{}, fmt.Errorf("confirm launch %d before exact retirement or reservation: %+v, found %t, %v", number, next, found, err)
