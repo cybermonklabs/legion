@@ -704,7 +704,7 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 
 type ownReviews struct{ issue, seen, byParent, hidden string }
 
-var hiddenArchitect = model.Actor{Kind: "session", ID: "ses-parent-architect", Project: new(apitest.SightHidden)}
+var hiddenArchitect = model.Actor{Kind: "session", ID: apitest.SightHiddenSession, Project: new(apitest.SightHidden)}
 
 func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
 	t.Helper()
