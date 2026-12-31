@@ -468,3 +468,54 @@ func TestARepairAppliesAForcePushParkedDuringItsRead(t *testing.T) {
 			parked, sha, marked, owed, current)
 	}
 }
+
+// A parked force push whose record cannot be written does not keep a repair pass from reading the
+// queue: the pass reads it, as it did before it applied owed moves ahead of its GitHub reads, and
+// fails where it applies them again after those reads, so the move stays owed. The next pass, with
+// the record writable, applies it.
+//
+// Fails where a failure to apply owed moves before the GitHub reads ends the pass: GitHub is asked
+// for no queue.
+func TestAForcePushThatCannotBeRecordedLeavesTheRepairReadingTheQueue(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	if _, err := in.parkWindowSource(ctx, windowSource{repo: "acme/widgets"}, windowRepairNotApplied,
+		&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}); err != nil {
+		t.Fatalf("park the release force push: %v", err)
+	}
+	if _, err := r.pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'release')`); err != nil {
+		t.Fatal(err)
+	}
+	state := func() (marked, owed int) {
+		t.Helper()
+		if err := r.pool.QueryRow(ctx, `select
+			(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
+			(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets')`).Scan(&marked, &owed); err != nil {
+			t.Fatal(err)
+		}
+		return marked, owed
+	}
+	fake.mu.Lock()
+	before := fake.queueReads
+	fake.mu.Unlock()
+	err := r.Repair(ctx)
+	if want := "merge window acme/widgets: base moves: "; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the pass with the force push's record refused: %v, want a failure naming %q", err, want)
+	}
+	fake.mu.Lock()
+	read := fake.queueReads - before
+	fake.mu.Unlock()
+	if marked, owed := state(); read != 1 || marked != 0 || owed != 1 {
+		t.Fatalf("the pass with the force push's record refused read the queue %d times and left %d records and %d owed; want once, none and one", read, marked, owed)
+	}
+	if _, err := r.pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass with the record writable: %v", err)
+	}
+	if marked, owed := state(); marked != 1 || owed != 0 {
+		t.Fatalf("after the pass with the record writable: %d records and %d owed; want one and none", marked, owed)
+	}
+}
