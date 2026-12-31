@@ -613,7 +613,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if len(brokers) > 0 {
 		broker = brokers[0]
 	}
-	stale, refused := false, false
+	stale, refused, replaced := false, false, false
 	pr.IssueKey = ownerIssue
 	if headRepo != nil {
 		pr.IssueKey = headIssue
@@ -623,8 +623,11 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		// GitHub answered another pull request at this number (an id the head row does not hold):
 		// its head repository and inputs say nothing of the row's pull request. The completion
 		// neither stamps nor clears the row's refusal and judges no credit; the delivery row takes
-		// the answer, as on main, whose completion wrote no head row.
-		replaced := differentPullRequestIDs(observed.pullID, head.pullID)
+		// the answer, as on main, whose completion wrote no head row. Its inputs are not marked
+		// stale: a read of them asks GitHub for the head row's pull request, which the number no
+		// longer serves (fetchAttributionFacts answers ErrPullRequestNotFound), and the gone back-off
+		// lists a stale row again each day (attributionGoneBackOff).
+		replaced = differentPullRequestIDs(observed.pullID, head.pullID)
 		if attributionHeadRepo == nil {
 			attributionHeadRepo = &pr.Repo
 		}
@@ -648,7 +651,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		if refused {
 			pr.IssueKey = nil
 		}
-		stale = overtaken || refused
+		stale = !replaced && (overtaken || refused)
 		if !stale && !replaced && pr.Attribution != nil {
 			verdict, err := a.completedAttribution(ctx, tx, pr, out, heldID, headSource, headIssue)
 			if err != nil {
@@ -660,7 +663,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {
 		return false, err
 	}
-	if refused {
+	if refused && !replaced {
 		if _, err := tx.Exec(ctx, followHeadIssue, *headRepo, pr.Number, nil); err != nil {
 			return false, err
 		}
