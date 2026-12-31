@@ -930,6 +930,7 @@ func (flow *goFlow) settleEffects() {
 		flow.closeOutside(flow.decoded)
 		pending := flow.pendingReach
 		flow.pendingReach = nil
+		debugPhase(fmt.Sprintf("pending %d", len(pending)))
 		if len(pending) == 0 {
 			break
 		}

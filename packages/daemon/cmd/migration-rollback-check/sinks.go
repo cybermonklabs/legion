@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -623,12 +624,16 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		makes:        map[*ast.CallExpr]makeAt{},
 		fillStores:   map[*types.Var][]fillAt{},
 	}
+	debugPhase("start")
 	flow.walk(flow.index)
+	debugPhase("index")
 	flow.settleListBuilders()
 	flow.settleFills()
+	debugPhase("builders")
 	if len(flow.builders) > 0 {
 		flow.walk(flow.indexBuilder)
 	}
+	debugPhase("indexBuilder")
 	for _, pending := range flow.decodes {
 		marks := flow.outside
 		if flow.isDecoder(pending.info, ast.Unparen(pending.call.Fun).(*ast.SelectorExpr).X, 0) {
@@ -636,9 +641,19 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		}
 		flow.passedOutside(pending.info, pending.call, nil, marks)
 	}
+	debugPhase("decodes")
 	flow.settleEffects()
+	debugPhase("settleEffects")
 	flow.settle()
+	debugPhase("settle")
 	return flow, nil
+}
+
+var debugStarted = time.Now()
+
+// debugPhase is a scratch print (not for merge).
+func debugPhase(name string) {
+	fmt.Printf("PHASE %s at %v\n", name, time.Since(debugStarted).Round(time.Millisecond))
 }
 
 // walk visits each node of the source with the nodes that hold it, outermost first, ending with it.
@@ -1650,6 +1665,7 @@ func (flow *goFlow) settle() {
 			sink.reads = flow.reading[len(flow.reading)-1]
 			flow.reading = flow.reading[:len(flow.reading)-1]
 		}
+		debugPhase(fmt.Sprintf("round %d growing=%d", round, len(flow.growing)))
 		if !flow.grew {
 			flow.frozenReach()
 			return
