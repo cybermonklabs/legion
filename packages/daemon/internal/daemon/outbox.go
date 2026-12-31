@@ -3927,6 +3927,12 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 }
 
 func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
+	// The machine publishes the tree of a start before the start reaches the runtime, so a claim that moved and starts
+	// in the issue's tree has nothing for this stop to end, and the stop answers without waiting for the machine that
+	// the start holds (Machine.Claim) until the start ends.
+	if seen := machine.View().Claim; seen.Tree == issue.Tree {
+		return "", false, nil
+	}
 	held := machine.Claim()
 	request = request.Of(held)
 	token := held.Token
