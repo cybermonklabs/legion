@@ -450,7 +450,7 @@ const untriedCommentAttemptSQL = `exists (
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,
 ) (model.CommentDelivery, error) {
-	return settleDeliveryAttempt(ctx, s, bound,
+	return settleDeliveryAttempt(ctx, s, comment.ID, bound,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			return core.ScanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries set state = 'failed', claimed_at = null,
@@ -1068,12 +1068,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

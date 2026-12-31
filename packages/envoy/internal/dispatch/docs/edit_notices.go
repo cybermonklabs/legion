@@ -244,21 +244,30 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if s.afterEditNoticeRead != nil {
 		s.afterEditNoticeRead(artifactID)
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin edit notice transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if schemaMovedFrom(schema) != nil {
-		return false, nil
-	}
+	var owner artifactOwner
+	var open, gone, sent bool
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if gone = errors.Is(err, pgx.ErrNoRows); gone {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			defer tx.Rollback(ctx)
+			if gone || schemaMovedFrom(schema) != nil {
+				return nil
+			}
+			sent, err = s.sendEditNoticeTx(ctx, tx, artifactID, owner, open, notice)
+			return err
+		},
+	})
+	return sent, err
+}
+
+func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, open bool, notice editNotice) (bool, error) {
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)

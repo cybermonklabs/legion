@@ -205,6 +205,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   },
@@ -425,6 +426,7 @@
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
       "EARLIER_PAGE_REFUSED": 409,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "FILE_STORE_UNAVAILABLE": 502,
@@ -465,6 +467,7 @@
       "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "project"

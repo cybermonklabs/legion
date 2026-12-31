@@ -44,6 +44,21 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
+func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, err
+	}
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return nil, errDocUnloaded
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { instance.catchUp.Release(1) }), nil
+}
+
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
 // build's manifest names it.
 const UnknownElementForTest = "test_newer_block"
@@ -340,31 +355,6 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
-}
-
-// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
-// has ended, stored or refused, and before acquireEditTurn returns to the
-// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
-// api/tests/legion read the document's queue rows there, to see whether an admission a raise of
-// the Legion fence refused stored anything, which the request's later release would hide. It is
-// set before the service admits any edit, since an admission reads it unlocked.
-func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
-	s.afterConditionalEditAdmission = hook
-}
-
-// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
-// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
-// no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
-// that a refused edit's release sets both back.
-func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
-	value, held := s.editGates.Load(artifactID)
-	if !held {
-		return 0
-	}
-	gate := value.(*editGate)
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.queued
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption

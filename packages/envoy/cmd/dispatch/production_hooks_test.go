@@ -106,7 +106,7 @@ func TestTheProductionBinaryHoldsNoHookPath(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("no documented hook has a path under /api/v1")
 	}
-	texts := append(paths, "dispatch: test hook", "roombus: a fault")
+	texts := append(paths, "dispatch: test hook", "roombus: a fault", ", which its opening did not lock")
 	for _, build := range []struct {
 		name  string
 		tags  []string

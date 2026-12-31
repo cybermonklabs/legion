@@ -175,6 +175,9 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
+	if _, err := tx.Exec(ctx, `select from doc_room_state where artifact_id = $1 for no key update`, artifactID); err != nil {
+		t.Fatalf("wait for a writer of the room's ownership: %v", err)
+	}
 	persist := newTakingProcess(database)
 	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
@@ -292,6 +295,27 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 		t.Fatalf("render the room: %v", err)
 	}
 	return markdown
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACatchUpWhoseTimeEndsAfterItsReadStillReachesTheOpenEditor(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	editor := pair.openReader(t, pair.serverA, "alice")
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	ctx, end := context.WithCancel(context.Background())
+	pair.taskA.catchUps.afterRead = func(string) { end() }
+
+	outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID))
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+	}
+	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
+		t.Fatalf("task A's room failed because the time of its catch-up ended: %v", err)
+	}
+	if err := editor.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+		t.Fatalf("the open editor of task A never received task B's edit: %v", err)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
