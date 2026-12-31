@@ -110,8 +110,75 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 				walked.Report.Facts.Commit != head || walked.Role != "implementer" || len(walked.Launches) != 1 || walked.Launches[0].Agent != builder {
 				t.Fatalf("the step its task walked past imported as %+v, want the pass of %s at the handoff commit %s", walked, builder, head)
 			}
-			if !fromWalked {
-				t.Fatalf("the next step's attempt has the inputs %+v, want the walked step's pass %s", next.Inputs, tc.walked)
+			if want := []dispatch.WorkflowInput{{Attempt: tc.walked}}; !slices.Equal(next.Inputs, want) {
+				t.Fatalf("the next step's attempt has the inputs %+v, want %+v, the walked step's pass alone", next.Inputs, want)
+			}
+		})
+	}
+}
+
+// A task the release before walked past two steps before it counted starts kept, for each, only its
+// completed phase row: when the row's entry was raised and when it completed. The second step entered
+// after the first completed, so the import gives the second's pass the first's as its input; a row that
+// kept no entry time says nothing of when its step began, and its pass takes no input.
+func TestTheImportKeepsTheInputBetweenTwoStepsTheReleaseBeforeWalkedPast(t *testing.T) {
+	t.Parallel()
+	const (
+		issue    = "LEGION-72"
+		reviewed = "a2c1d9e8-3b47-4f6a-8e5d-2c9b7f1a6e33"
+		builder  = "legion-p-legion-72-implementer"
+		checker  = "legion-p-legion-72-tester"
+		reviewer = "legion-p-legion-72-reviewer"
+		built    = "e322e40000000000000000000000000000000000"
+		checked  = "e322e40000000000000000000000000000000001"
+	)
+	implemented := workflow.StepID(issue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 0)
+	tested := workflow.StepID(issue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, 0)
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a.1","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1},
+			{"id":"a.2","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"needs":["a.1"]},
+			{"id":"a.3","role":"reviewer","generation":1,"legacy_task":"a","legacy_place":3,"needs":["a.2"]}
+		]`),
+	}
+	builtAt := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	testEntered, testedAt, reviewFrom := builtAt.Add(time.Minute), builtAt.Add(time.Hour), builtAt.Add(2*time.Hour)
+	for _, tc := range []struct {
+		name    string
+		entered string
+		want    []dispatch.WorkflowInput
+	}{
+		{name: "the second step entered after the first completed", entered: fmt.Sprintf(`,"entry_raised_at":%q`, testEntered.Format(time.RFC3339Nano)),
+			want: []dispatch.WorkflowInput{{Attempt: implemented}}},
+		{name: "the second step entered before the first completed",
+			entered: fmt.Sprintf(`,"entry_raised_at":%q`, builtAt.Add(-time.Minute).Format(time.RFC3339Nano))},
+		{name: "the second step's row kept no entry time"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":3}],
+				"runs":[{"task":"a","kind":"step","place":3,"starts":1,"generation":1,"run":"open","role":"reviewer","claim":%q,
+					"started_at":%q,"record":{"id":%q}}],
+				"phases":[
+					{"step_task":"a","step_place":1,"role":"implementer","claim":%q,"handoff_commit":%q,"completed_at":%q},
+					{"step_task":"a","step_place":2,"role":"tester","claim":%q,"handoff_commit":%q,"completed_at":%q%s}]
+			}`, reviewer, reviewFrom.Format(time.RFC3339Nano), reviewed, builder, built, builtAt.Format(time.RFC3339Nano),
+				checker, checked, testedAt.Format(time.RFC3339Nano), tc.entered)), &source); err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := findImportAttempt(imported.Attempts, implemented), findImportAttempt(imported.Attempts, tested)
+			if first == nil || first.Decision != "pass" || second == nil || second.Decision != "pass" {
+				t.Fatalf("the import lost the pass of a walked step of %s: %+v", issue, imported.Attempts)
+			}
+			if !slices.Equal(second.Inputs, tc.want) {
+				t.Fatalf("the second walked step's inputs are %+v, want %+v", second.Inputs, tc.want)
 			}
 		})
 	}

@@ -86,6 +86,9 @@ type LegacyTaskRun struct {
 	// Uncounted marks a run that WithUncountedRuns opened: a step the earlier release left running
 	// with no counted start.
 	Uncounted bool `json:"uncounted,omitempty"`
+	// EnteredAt is when the release before raised the entry of a step it walked past before it
+	// counted starts, as that step's completed phase row kept it; such a run kept no start.
+	EnteredAt *time.Time `json:"-"`
 }
 
 func (r LegacyTaskRun) ID(issue string) string {

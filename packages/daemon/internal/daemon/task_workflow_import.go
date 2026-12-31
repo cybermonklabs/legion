@@ -560,21 +560,22 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 }
 
 // runPreceded reports whether earlier started no later than later did. A run of a step the release
-// before ran before it counted starts kept no start, only the moment its phase row completed
-// (walkedStepResults), and precedes a run that started after that.
+// before ran before it counted starts kept no start, only the moment its phase row completed and the
+// moment that row's entry was raised (walkedStepResults): it precedes a run that started after it
+// completed, and a run that entered after another completed follows that one.
 func runPreceded(earlier, later store.LegacyTaskRun) bool {
-	at := cmp.Or(earlier.StartedAt, earlier.Record.EndedAt)
-	return at != nil && later.StartedAt != nil && !at.After(*later.StartedAt)
+	at, start := cmp.Or(earlier.StartedAt, earlier.Record.EndedAt), cmp.Or(later.StartedAt, later.EnteredAt)
+	return at != nil && start != nil && !at.After(*start)
 }
 
-func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun) bool {
+func (s legacyTaskWorkflow) hasAttestationInput(issue string, check, input store.LegacyTaskRun) bool {
 	for _, a := range s.Attestations {
 		if a.Generation == check.Generation && a.Task == input.Task && a.Attester == check.Task && a.Position == check.Place && a.Entry == check.Entry {
 			return a.SourceHead != "" && a.SourceHead == cmp.Or(input.EndCommit, input.Record.EndCommit)
 		}
 	}
 	if check.StartCommit == "" && check.Uncounted {
-		return s.enteredAtHead(check, cmp.Or(input.EndCommit, input.Record.EndCommit))
+		return s.enteredAtHead(issue, check, cmp.Or(input.EndCommit, input.Record.EndCommit))
 	}
 	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
 }
@@ -698,7 +699,7 @@ func (s legacyTaskWorkflow) walkedStepResults(issue string, generation int64, st
 				Entry: row.Entry, PlanVersion: task.PlanVersion, Claim: row.Claim, Role: steps[i].Role, Branch: task.Branch, State: "ended"}
 			run.Record.Type = steps[i].Type
 			run.Record.ID = run.ID(issue)
-			run.Record.EndedAt = row.CompletedAt
+			run.Record.EndedAt, run.EnteredAt = row.CompletedAt, row.EntryRaisedAt
 			passWalkedStep(&run, row)
 			walked = append(walked, run)
 		}
