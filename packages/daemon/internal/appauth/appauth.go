@@ -535,7 +535,7 @@ func (m *Manager) staleListing(role AppRole) {
 func (m *Manager) keptOwners(role AppRole) ([]string, bool) {
 	role = m.entryRole(role)
 	app, err := m.app(role)
-	if err != nil || app.TokenCommand != "" {
+	if err != nil {
 		return nil, false
 	}
 	now := m.now()

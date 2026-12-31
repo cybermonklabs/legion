@@ -179,8 +179,8 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		}
 		owner := strings.ToLower(defaultOwner)
 		owners, err := installedOwnersHolding(ctx, source, appRole, func(owners []string) bool {
-			layout, err := bundleDirs(owners, served, renames, ghrepo.Repository{})
-			return err != nil || owner == "" || !ghconfig.IsOwner(owner) || layout.owners[owner]
+			layout, _ := bundleDirs(owners, served, renames, ghrepo.Repository{})
+			return owner == "" || layout.owners[owner]
 		})
 		if err != nil {
 			return ghconfig.Bundle{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, claim.RoleController, err)
