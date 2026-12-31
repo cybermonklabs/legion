@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -404,13 +404,14 @@ function ApprovalBody({
   const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
+  const documentUnread =
+    pickedQuery.isLoadingError || (pickedQuery.isError && isReadRefusal(pickedQuery.error));
   const versionUnread =
     pickedVersionQuery.isLoadingError ||
+    (pickedVersionQuery.isError && isReadRefusal(pickedVersionQuery.error)) ||
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
-    pickedQuery.isLoadingError ||
-    versionUnread ||
-    (picked !== undefined && latestVersion === undefined);
+    documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -593,13 +594,9 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
-                  message={
-                    pickedQuery.isLoadingError
-                      ? `Could not open ${pickedName}.`
-                      : DOCUMENT_READ_FAILED
-                  }
+                  message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
                   onRetry={() => {
-                    if (pickedQuery.isLoadingError || latestVersion === undefined) {
+                    if (documentUnread || latestVersion === undefined) {
                       void pickedQuery.refetch();
                     }
                     if (versionUnread) void pickedVersionQuery.refetch();
