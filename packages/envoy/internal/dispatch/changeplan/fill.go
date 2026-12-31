@@ -78,7 +78,7 @@ type filler struct {
 	page      going.Page
 	asks      chooser
 	path      map[string]string
-	query     map[string]string
+	query     map[string]goingapi.QueryValues
 	body      map[string]any
 	issues    map[string]*Issue
 	projects  []string
@@ -113,7 +113,7 @@ func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catal
 		return nil, "", err
 	}
 	f := &filler{ctx: ctx, source: source, writes: source, catalogue: catalogue, operation: operation, request: request, said: said, latest: latest, page: page,
-		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]string{}, body: map[string]any{}, issues: map[string]*Issue{}}
+		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]goingapi.QueryValues{}, body: map[string]any{}, issues: map[string]*Issue{}}
 	if err := f.fill(); err != nil {
 		return nil, "", err
 	}
@@ -739,7 +739,7 @@ func (f *filler) settle(s slot, found answers) {
 	}
 	switch {
 	case s.query:
-		f.query[s.name] = answer.Choice
+		f.query[s.name] = goingapi.QueryValues{answer.Choice}
 	case s.member:
 		f.body[s.name] = answer.Choice
 	default:
@@ -764,14 +764,26 @@ func (f *filler) put(field field, value any) {
 		f.body[field.name] = value
 		return
 	}
+	each, list := value.([]any)
+	if !list {
+		f.query[field.name] = goingapi.QueryValues{queryText(value)}
+		return
+	}
+	sent := make(goingapi.QueryValues, 0, len(each))
+	for _, item := range each {
+		sent = append(sent, queryText(item))
+	}
+	f.query[field.name] = sent
+}
+
+func queryText(value any) string {
 	switch typed := value.(type) {
 	case string:
-		f.query[field.name] = typed
+		return typed
 	case bool:
-		f.query[field.name] = strconv.FormatBool(typed)
-	default:
-		f.query[field.name] = fmt.Sprint(typed)
+		return strconv.FormatBool(typed)
 	}
+	return fmt.Sprint(value)
 }
 
 func (f *filler) readRecords(slots []slot) error {

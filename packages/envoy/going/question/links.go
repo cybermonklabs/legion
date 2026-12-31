@@ -93,6 +93,7 @@ func seenAddresses(sources []string) addresses {
 		if !strings.ContainsAny(source, ":@.") {
 			continue
 		}
+		source = pictureless(source)
 		for _, address := range addressInText.FindAllString(source, -1) {
 			seen.add(address)
 			seen.add(strings.TrimRight(address, addressTail))
@@ -125,6 +126,15 @@ func (a addresses) add(address string) {
 	if webAddress(address) {
 		a.written[address] = true
 	}
+}
+
+func pictureless(text string) string {
+	return markdownLink.ReplaceAllStringFunc(text, func(found string) string {
+		if parts := markdownLink.FindStringSubmatch(found); parts[1] == "!" {
+			return parts[2]
+		}
+		return found
+	})
 }
 
 func webAddress(address string) bool {

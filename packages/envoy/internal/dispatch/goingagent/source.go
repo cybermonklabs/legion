@@ -107,13 +107,10 @@ func readCall(path string) (json.RawMessage, *agentwire.Error) {
 	}
 	call := goingapi.Call{Method: http.MethodGet, Path: asked.EscapedPath()}
 	for key, sent := range values {
-		if len(sent) != 1 {
-			return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q sends %s more than once", path, key)}
-		}
 		if call.Query == nil {
-			call.Query = map[string]string{}
+			call.Query = map[string]goingapi.QueryValues{}
 		}
-		call.Query[key] = sent[0]
+		call.Query[key] = sent
 	}
 	raw, err := call.Raw()
 	if err != nil {

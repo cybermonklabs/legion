@@ -639,6 +639,7 @@ type resultPage struct {
 	result        Result
 	rows          []map[string]any
 	paged         bool
+	counted       bool
 	offset, total int
 	next          string
 	more          bool
@@ -675,9 +676,10 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 	if object, isObject := body.(map[string]any); isObject {
 		total, hasTotal := nonnegativeJSONInt(object["total"])
 		offset, hasOffset := nonnegativeJSONInt(object["offset"])
-		page.paged, page.total, page.offset = hasTotal && hasOffset, total, offset
+		more, saysMore := object["has_more"].(bool)
+		page.paged, page.counted, page.total, page.offset = hasOffset && (hasTotal || saysMore), hasTotal, total, offset
 		page.next, _ = object["next_cursor"].(string)
-		page.more, _ = object["has_more"].(bool)
+		page.more = more
 	}
 	return page, nil
 }
@@ -734,7 +736,7 @@ func wholeRows(pages []resultPage) ([]map[string]any, error) {
 		case page.next != "" && !slices.ContainsFunc(pages, func(other resultPage) bool { return readWithCursor(other.result.Arguments, page.next) }):
 			return nil, fmt.Errorf("going: the data was not whole: step %d read a page of %s whose rows go on past it, and no step this block names read its next page (cursor %q). Read it, name it among the steps, and ask for the block again",
 				page.ref.Step, page.result.Tool, page.next)
-		case page.next == "" && page.more:
+		case page.next == "" && page.more && !page.paged:
 			return nil, fmt.Errorf("going: the data was not whole: step %d read a page of %s that says more rows follow it. Read the rest, name each step, and ask for the block again", page.ref.Step, page.result.Tool)
 		}
 	}
@@ -752,16 +754,24 @@ func wholeRows(pages []resultPage) ([]map[string]any, error) {
 	for _, read := range slices.Sorted(maps.Keys(reads)) {
 		indexes := reads[read]
 		slices.SortStableFunc(indexes, func(a, b int) int { return cmp.Compare(pages[a].offset, pages[b].offset) })
-		covered, total := 0, pages[indexes[0]].total
+		covered, total, counted, goesOn := 0, pages[indexes[0]].total, false, false
 		for _, index := range indexes {
 			page := pages[index]
 			if page.offset > covered {
-				return nil, fmt.Errorf("going: the data was not whole: of the %d rows %s lists, rows %d to %d were read by no step this block names. Read them, name each step, and ask for the block again",
-					page.total, page.result.Tool, covered+1, page.offset)
+				return nil, fmt.Errorf("going: the data was not whole: of the rows %s lists, rows %d to %d were read by no step this block names. Read them, name each step, and ask for the block again",
+					page.result.Tool, covered+1, page.offset)
 			}
 			kept[index] = page.rows[min(covered-page.offset, len(page.rows)):]
-			covered = max(covered, page.offset+len(page.rows))
-			total = max(total, page.total)
+			if end := page.offset + len(page.rows); end > covered {
+				covered, goesOn = end, page.more
+			} else if end == covered {
+				goesOn = goesOn || page.more
+			}
+			total, counted = max(total, page.total), counted || page.counted
+		}
+		if last := pages[indexes[len(indexes)-1]]; !counted && goesOn {
+			return nil, fmt.Errorf("going: the data was not whole: the last page of %s that a step this block names read, up to row %d, says more rows follow it. Read the rest, name each step, and ask for the block again",
+				last.result.Tool, covered)
 		}
 		if covered < total {
 			last := pages[indexes[len(indexes)-1]]
@@ -796,6 +806,11 @@ func argumentsBesidePaging(arguments json.RawMessage) string {
 	}
 	delete(fields, "offset")
 	delete(fields, "limit")
+	if query, held := fields["query"].(map[string]any); held {
+		delete(query, "offset")
+		delete(query, "limit")
+		delete(query, "cursor")
+	}
 	delete(fields, "all")
 	delete(fields, "json")
 	encoded, _ := json.Marshal(fields)

@@ -105,6 +105,7 @@ type catalogueReader struct {
 	answers   map[string]heldAnswer
 	rendered  map[string]bool
 	stopped   bool
+	filling   bool
 }
 
 func (a *answer) readCatalogue(ctx context.Context) error {
@@ -128,7 +129,9 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 			return err
 		}
 		left = append(left, name)
+		r.filling = true
 		calls, why, unsaid, err := a.request.Reads.Fill(ctx, r, name, a.request.Level != levelFast)
+		r.filling = false
 		if r.stopped {
 			return nil
 		}
@@ -310,7 +313,11 @@ func (r *catalogueReader) Decide(ctx context.Context, state json.RawMessage, que
 	if r.stopped {
 		return nil, errNoCall
 	}
-	found, err := r.a.decideRead(ctx, state, questions, doCatalogue)
+	kept := r.a.kept()
+	if r.filling {
+		kept = r.a.keptToFill()
+	}
+	found, err := r.a.decideKeeping(ctx, state, questions, doCatalogue, kept)
 	r.stopped = errors.Is(err, errNoCall)
 	return found, err
 }
@@ -407,8 +414,10 @@ func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Opera
 func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Operation, call goingapi.Call, label string, reading int) (catalogueRows, error) {
 	var read catalogueRows
 	first := 0
-	if held, err := strconv.Atoi(call.Query["offset"]); err == nil {
-		first = held
+	if sent := call.Query["offset"]; len(sent) == 1 {
+		if held, err := strconv.Atoi(sent[0]); err == nil {
+			first = held
+		}
 	}
 	seen := map[string]bool{}
 	last, rows, spent := "", 0, 0
@@ -420,7 +429,10 @@ func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Opera
 		}
 		if offset > 0 {
 			paged.Query = maps.Clone(call.Query)
-			paged.Query["offset"] = strconv.Itoa(offset)
+			if paged.Query == nil {
+				paged.Query = map[string]goingapi.QueryValues{}
+			}
+			paged.Query["offset"] = goingapi.QueryValues{strconv.Itoa(offset)}
 			shown = fmt.Sprintf("%s, from row %d", shown, offset+1)
 		}
 		target := paged.Target(operation)
