@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -99,7 +99,7 @@
+ 
+ // Whole is the copy for a reader who may see all of the message.
+ func (f Form) Whole() (Copy, error) {
+-	return f.copyOf(withoutGithubBody(f.message.Data), f.envelope)
++	return f.copyOf(f.message.Data, f.envelope)
+ }
+ 
+ // Cut is the copy for a reader who may see of the message only text, its envelope without what is hidden

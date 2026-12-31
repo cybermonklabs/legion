@@ -619,6 +619,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener and its expiry record keep no private-project rule of their own: both read a copy's projects and judge them through `internal/visible`.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 
+- `internal/copyform` gives a message of the log the form in which every reader gets it: its id and digest, publisher, project and text, or the word that the text was too large.
+  Whoever shows a stored message takes the form from there, so a session that gets one message by mail and by a page of stored messages sees one id.
+  It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
+
 - Each forward and keep the listener stores names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), the subject its message was first published on, one value the listener sets and never takes from a route's caller, since that subject alone may name the project the message belongs to.
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.

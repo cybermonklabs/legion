@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -67,7 +67,7 @@
+ 	if err != nil {
+ 		return Form{}, err
+ 	}
+-	id, digest, err := messageID(message, envelope.EventID)
++	id, digest, err := messageID(Message{message.LogID, message.Seq, message.StoredAt, contracts.PublicForm(message.Subject), message.Header, message.Data}, envelope.EventID)
+ 	if err != nil {
+ 		return Form{}, err
+ 	}
