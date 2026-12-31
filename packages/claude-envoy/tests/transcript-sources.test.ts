@@ -222,7 +222,12 @@ test.each([
     await begin(fork, {
       argv: argv?.(first.session_id) ?? ["--fork-session", "--resume", copy],
     })
-    expect(await askedUntilComplete(claudeTranscriptSources(config), fork.session_id)).toEqual(
+    const served = claudeTranscriptSources(config)
+    expect(
+      named
+        ? await askedUntilComplete(served, fork.session_id)
+        : served(fork.session_id, fork.session_id),
+    ).toEqual(
       named
         ? { kind: "sessions", sessions: [first.session_id] }
         : { kind: "incomplete", sessions: [] },
@@ -1090,6 +1095,7 @@ test("a list that a pod's launcher marked is not whole, whatever a later start p
   )
   const sessions = ["3f1d6a52-8c47-4e0b-9d35-71c2b8a4e6f0"]
   const stated = () => askedUntilComplete(claudeTranscriptSources(config), id)
+  const firstAnswer = () => claudeTranscriptSources(config)(id, id)
   const file = transcriptOf(id).replace(/\.jsonl$/, pane.sourcesSuffix)
 
   const whole = marked.split("\n").slice(0, 2)
@@ -1097,10 +1103,10 @@ test("a list that a pod's launcher marked is not whole, whatever a later start p
   expect(await stated()).toEqual({ kind: "sessions", sessions })
 
   await writeFile(file, marked)
-  expect(await stated()).toEqual({ kind: "incomplete", sessions })
+  expect(firstAnswer()).toEqual({ kind: "incomplete", sessions })
 
   await begin({ ...first, source: "resume" }, { argv: pane.resumed.slice(1), bridged: id })
-  expect(await stated()).toEqual({ kind: "incomplete", sessions })
+  expect(firstAnswer()).toEqual({ kind: "incomplete", sessions })
 })
 
 test("a kept list that is empty or cannot be read is no statement that nothing is missing", async () => {
@@ -1108,15 +1114,16 @@ test("a kept list that is empty or cannot be read is no statement that nothing i
   const [{ argv, ...first }] = starts
   await begin({ argv, ...first }, { argv: argv.slice(1) })
   const stated = () => askedUntilComplete(claudeTranscriptSources(config), first.session_id)
+  const firstAnswer = () => claudeTranscriptSources(config)(first.session_id, first.session_id)
   expect(await stated()).toEqual({ kind: "none" })
 
   for (const text of ['{"complete":true,"sess', "", "\n\n\n"]) {
     await writeFile(keptOf(transcriptOf(first.session_id)), text)
-    expect(await stated()).toEqual({ kind: "incomplete", sessions: [] })
+    expect(firstAnswer()).toEqual({ kind: "incomplete", sessions: [] })
   }
 
   await begin({ ...first, argv, source: "resume" }, { argv: ["--resume", first.session_id] })
-  expect(await stated()).toEqual({ kind: "incomplete", sessions: [] })
+  expect(firstAnswer()).toEqual({ kind: "incomplete", sessions: [] })
 })
 
 test("the hook removes a kept list whose transcript is gone for 30 days, and no other", async () => {
