@@ -179,6 +179,7 @@ go_test(
         "kept_pod_record_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
+        "keptlimit_cases_test.go",
         "keptlimit_test.go",
         "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
