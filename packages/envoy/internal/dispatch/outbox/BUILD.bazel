@@ -351,6 +351,7 @@ go_test(
         "claim_test.go",
         "controller_addressed_test.go",
         "controller_feed_claim_test.go",
+        "controller_feed_cutover_test.go",
         "controller_feed_park_test.go",
         "controller_feed_release_test.go",
         "controller_feed_test.go",
