@@ -480,7 +480,8 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *test
 		heading: model.BlockEmbedded, kept: model.BlockEmbedded,
 	}, run.earlier, run.head)
 
-	pending := createSwitchComment(t, run.earlier, run.issue.Key, "A newly queued window on the switched schema.")
+	apart := createUpkeepIssue(t, run.earlier, switchWindowTitle)
+	pending := createSwitchComment(t, run.earlier, apart.Key, "A newly queued window on the switched schema.")
 	waitForSwitchCommentWindows(t, run, pending.ID)
 	pendingBlocks := readSwitchBlocks(t, run.earlier, pending.ID)
 	if len(pendingBlocks.Blocks) != 1 {
