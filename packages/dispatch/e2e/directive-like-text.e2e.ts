@@ -137,7 +137,12 @@ for (const { address, put } of ADDRESSES) {
         .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
         .toBe(typed);
 
-      const again = await createIssue({ project: "CORE", spec: typed, title: "Read again" });
+      const again = await createIssue({
+        force: true,
+        project: "CORE",
+        spec: typed,
+        title: "Read again",
+      });
       await openSpec(page, again.key, "Item.");
       const editor = documentEditor(page);
       const links = editor.locator('a[href*="://"]');
