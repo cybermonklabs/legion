@@ -97,6 +97,8 @@ const PriorityReadStatementTimeoutForTest = priorityReadStatementTimeout
 
 type ProjectRankOrderAnswerForTest = projectRankOrderAnswer
 
+type ProposedNodeForTest = proposedNode
+
 const ReferencesClosureBoundForTest = referencesClosureBound
 
 type RiskWrittenForTest = riskWritten

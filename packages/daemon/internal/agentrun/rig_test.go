@@ -41,6 +41,7 @@ type rig struct {
 	opened   string
 
 	listener *pipes
+	clients  *pipes
 	stop     context.CancelFunc
 	ended    chan error
 	watch    func()
@@ -67,6 +68,7 @@ func newRig(t *testing.T) *rig {
 		RoleType:       "implementer",
 		NewTries:       3,
 		Socket:         filepath.Join(dir, "agent.sock"),
+		Clients:        filepath.Join(dir, "acp.sock"),
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -80,7 +82,6 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// socketPath gives a path that is short enough for a socket, with no symlink in it.
 func socketPath(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(testtmp.Dir(t, "agent.sock"))
@@ -111,6 +112,9 @@ func (r *rig) program() *claudecode.Claude {
 func (r *rig) launch() {
 	r.t.Helper()
 	var program agentrun.Program = r.program()
+	if r.agent.Hang == nil && r.agent.Answer == nil {
+		program = answersAtOnce(program)
+	}
 	if r.wrap != nil {
 		program = r.wrap(program)
 	}
@@ -119,7 +123,8 @@ func (r *rig) launch() {
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop, r.listener, r.ended = stop, &pipes{open: make(chan net.Conn), closed: make(chan struct{}), watch: r.watch}, make(chan error, 1)
-	settings, listener, ended := r.settings, r.listener, r.ended
+	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
+	settings, listener, clients, ended := r.settings, r.listener, r.clients, r.ended
 	now := time.Now
 	if r.watch != nil {
 		now = func() time.Time {
@@ -127,7 +132,7 @@ func (r *rig) launch() {
 			return time.Now()
 		}
 	}
-	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, now) }()
+	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, clients, now) }()
 	synctest.Wait()
 	if state := r.daemon.last(); state.Conversation != "" {
 		r.opened = state.Conversation
@@ -468,23 +473,68 @@ type host struct {
 	gate     chan struct{}
 	last     chan struct{}
 	stops    chan struct{}
+	holds    chan struct{}
 }
 
 func (h *host) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
 	client, agent := net.Pipe()
-	p := &process{Conn: client, exited: make(chan struct{}), host: h}
+	p := &process{Conn: client, exited: make(chan struct{}), host: h, out: make(chan []byte, 16), closed: make(chan struct{})}
 	h.mu.Lock()
 	h.program, h.process = command, p
 	h.commands = append(h.commands, command)
 	h.mu.Unlock()
 	p.kill = func() { _ = agent.Close() }
+	p.agent = agent
 	p.last = h.last
 	go func() {
 		_ = h.agent.Serve(agent)
 		_ = agent.Close()
 		close(p.exited)
 	}()
+	go func() {
+		defer close(p.out)
+		for {
+			part := make([]byte, 4096)
+			n, err := client.Read(part)
+			if n > 0 {
+				p.out <- part[:n]
+			}
+			if err != nil {
+				break
+			}
+		}
+		if h.holds != nil {
+			<-h.holds
+		}
+	}()
 	return p, nil
+}
+
+func (p *process) Read(b []byte) (int, error) {
+	select {
+	case <-p.closed:
+		return 0, net.ErrClosed
+	default:
+	}
+	if len(p.rest) == 0 {
+		select {
+		case <-p.closed:
+			return 0, net.ErrClosed
+		case part, open := <-p.out:
+			if !open {
+				return 0, io.EOF
+			}
+			p.rest = part
+		}
+	}
+	n := copy(b, p.rest)
+	p.rest = p.rest[n:]
+	return n, nil
+}
+
+func (p *process) Close() error {
+	p.once.Do(func() { close(p.closed) })
+	return p.Conn.Close()
 }
 
 func (h *host) Run(ctx context.Context, command agentrun.Command) error {
@@ -499,6 +549,13 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
 	return h.fail
+}
+
+func (h *host) writes(lines string) {
+	h.mu.Lock()
+	agent := h.process.agent
+	h.mu.Unlock()
+	_, _ = io.WriteString(agent, lines)
 }
 
 func (h *host) die() {
@@ -521,9 +578,14 @@ func (h *host) ran(verb string) (commands []agentrun.Command) {
 type process struct {
 	net.Conn
 	host   *host
+	agent  net.Conn
 	kill   func()
 	last   chan struct{}
 	exited chan struct{}
+	out    chan []byte
+	rest   []byte
+	once   sync.Once
+	closed chan struct{}
 }
 
 func (p *process) Write(line []byte) (int, error) {
@@ -662,7 +724,13 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	return nil
 }
 
-func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+func (d *daemon) sent() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.reports)
+}
+
+func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessage) (int, string, error) {
 	d.mu.Lock()
 	d.reports = append(d.reports, string(report))
 	takes := d.sendTakes

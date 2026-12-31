@@ -32,6 +32,7 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true},
 		{"Host", "_INBOX", natsgrant.Host(machine), false},
 		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), false},
+		{"DispatchListener", "_INBOX", natsgrant.DispatchListener(machine, storeWords), false},
 	}
 	seeds := make([]string, len(users))
 	granted := make([]testnats.GrantedUser, len(users))

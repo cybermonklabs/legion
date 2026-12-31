@@ -133,7 +133,7 @@ _DIAGNOSTIC_SOURCES = frozenset((
     "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
     "judge_prompt", "set judge", "stored second judge",
     "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
-    "--leave-out-cases", "--model-under-test", "--second-judge", "--show-prompt",
+    "--leave-out-cases", "--model-under-test", "--read-pace", "--second-judge", "--show-prompt",
     "DISPATCH_TOKEN_FILE", "INFRA-8556/ruling-search-cases.json@1",
 ))
 _DIAGNOSTIC_SOURCE_SHAPE = re.compile(
@@ -206,12 +206,14 @@ unknown model or route
 a mode has no --mark and the gate has no --no-mark
 a search of the main side shows the mark at work
 a run lacks the reads of run --commit
-an item has lacked a current vector since before the first search
+an item may have lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
+Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
 cannot read the search records
 expected a plain request header
 expected another file than --out
+expected finite nonnegative seconds
 expected MODE:shape-ends=VALUE or MODE:step=NAME
 expected a --no-mark reason in plain words
 no search of the change's side shows the mark at work

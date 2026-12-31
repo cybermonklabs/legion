@@ -26,7 +26,19 @@ import (
 
 func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	theBestTextLeadsAmongNamesThatScoreAlike(t, kindLists)
+}
+
+// TestTheBestTextLeadsAmongNamesThatScoreAlikeOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheBestTextLeadsAmongNamesThatScoreAlikeOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theBestTextLeadsAmongNamesThatScoreAlike(t, oneList)
+}
+
+func theBestTextLeadsAmongNamesThatScoreAlike(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	best := apitest.CreateInteractionIssue(t, handler, "RTIED", "Orrery 0", "Orrery orrery orrery: the orrery's gears, the orrery's case.")
 	for i := 1; i < 20; i++ {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -70,25 +82,34 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := testserver.ReadBM25ForTest(ctx, tx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: c.q, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
-		_ = tx.Rollback(ctx)
-		if err != nil {
-			t.Fatalf("read %q: %v", c.q, err)
-		}
-		var titled []string
-		for i := range core.SearchBM25ReadIdsForTest(&read) {
-			if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListTitleForTest {
-				titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+			read, err := testserver.ReadBM25ForTest(ctx, tx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: c.q, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists}), time.Minute)
+			if err != nil {
+				t.Fatalf("read %q: %v", c.q, err)
+			}
+			if titled := bm25List(read, core.SearchListTitleForTest); !slices.Contains(titled, "issue "+c.key) {
+				t.Errorf("q=%q: the title list holds %v; want the issue %s, whose name holds every word", c.q, titled, c.key)
 			}
 		}
-		if !slices.Contains(titled, "issue/"+c.key) {
-			t.Errorf("q=%q: the title list holds %v; want the issue %s, whose name holds every word", c.q, titled, c.key)
-		}
+		_ = tx.Rollback(ctx)
 	}
 }
 
 func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 	t.Parallel()
+	aTitleListReadsOnlyTheNamesThatHoldEveryWord(t, kindLists)
+}
+
+// TestATitleListReadsOnlyTheNamesThatHoldEveryWordOnTheOneKeywordList counts the title list up to the
+// depth where the page cuts it: past it stand rows of the one keyword list whose names hold every word
+// too.
+func TestATitleListReadsOnlyTheNamesThatHoldEveryWordOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aTitleListReadsOnlyTheNamesThatHoldEveryWord(t, oneList)
+}
+
+func aTitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := t.Context()
 	apitest.CreateInteractionIssue(t, handler, "RTITLES", "Ledger survey", "")
@@ -105,7 +126,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		q      string
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: c.q, Kinds: issues, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: c.q, Kinds: issues, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 		text, path := testserver.Bm25ReadOf(t, database, parameters)
 		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
@@ -114,10 +135,13 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 				titled++
 			}
 		}
+		if lists == oneList {
+			titled = min(titled, contracts.SearchKindDepth)
+		}
 		if titled != c.titled {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
-		ranked := rankedTitleScansAlone(t, text, parameters)
+		ranked := rankedTitleScansAlone(t, text, parameters, "issue")
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
@@ -152,17 +176,22 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest, kinds ...string) string {
 	t.Helper()
 	window := core.SearchSinceForTest
 	if (*core.SearchParametersUntilForTest(&parameters)) != nil {
 		window = core.SearchUntilForTest
 	}
-	few, ranked := core.SearchBM25TitleTestsForTest(core.SearchBM25NameQueryForTest(core.SearchBM25ReadParamsForTest(window)))
-	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
-		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
+	p := core.SearchBM25ReadParamsForTest(window)
+	names := map[string]string{"issue": core.SearchBM25NameQueryForTest(p), "document": core.SearchBM25DocumentNameQueryForTest(p)}
+	for _, kind := range kinds {
+		few, ranked := core.SearchBM25TitleTestsForTest(names[kind])
+		if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
+			t.Fatalf("the read's text does not hold both tests of its %s title scans:\n%s", kind, read)
+		}
+		read = strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 	}
-	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
+	return read
 }
 
 func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path core.SearchBM25PathForTest, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {
@@ -185,7 +214,12 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	answer, err := core.ScanBM25ReadForTest(rows, engine)
+	var answer core.SearchBM25ReadForTest
+	if *core.SearchParametersListsForTest(&parameters) == oneList {
+		answer, _, err = core.ScanKeywordListForTest(rows, engine)
+	} else {
+		answer, err = core.ScanBM25ReadForTest(rows, engine)
+	}
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -194,7 +228,11 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 
 func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
 	tb.Helper()
-	filter := core.SearchBM25OwnerFilterForTest(core.SearchOneProjectForTest, core.SearchParamForTest(core.SearchBM25ParamsViewerOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest))))
+	viewer := core.SearchParamForTest(core.SearchBM25ParamsViewerOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest)))
+	filter := core.SearchBM25OwnerFilterForTest(core.SearchOneProjectForTest, viewer)
+	if strings.HasSuffix(read, core.SearchKeywordListReadOrderForTest) {
+		return keywordListReadReplacingOwnerFilters(tb, read, viewer, replace)
+	}
 	if !strings.Contains(read, filter) {
 		tb.Fatal("the BM25 read holds no owner filter to replace")
 	}
@@ -203,6 +241,26 @@ func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filte
 		tb.Fatal("the replacement leaves the BM25 read's owner filter as it is")
 	}
 	return strings.ReplaceAll(read, filter, replaced)
+}
+
+func keywordListReadReplacingOwnerFilters(tb testing.TB, read, viewer string, replace func(filter string) string) string {
+	tb.Helper()
+	filters := []string{core.SearchBM25OwnerFilterForTest(core.SearchOneProjectForTest, viewer),
+		core.SearchBM25OwnerFilterOfForTest(core.SearchOneProjectForTest, viewer, "issue", "document")}
+	for _, kind := range core.SearchIndexedKindsForTest {
+		filters = append(filters, core.SearchBM25OwnerFilterOfForTest(core.SearchOneProjectForTest, viewer, kind))
+	}
+	replaced := read
+	for _, filter := range filters {
+		if replace(filter) == filter {
+			tb.Fatal("the replacement leaves the keyword list's owner filter as it is")
+		}
+		replaced = strings.ReplaceAll(replaced, filter, replace(filter))
+	}
+	if replaced == read {
+		tb.Fatal("the keyword list's read holds no owner filter to replace")
+	}
+	return replaced
 }
 
 func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
