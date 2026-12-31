@@ -150,6 +150,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE set, but",
 		},
+		webSearchKeyFileSetting: {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{webSearchKindSetting: "parallel"}, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: webSearchKindSetting + " is required when " + webSearchKeyFileSetting + " is set",
+		},
 		pushVAPIDSetting: {
 			inMode:         signInEnvironment,
 			outOfMode:      signInEnvironment,
