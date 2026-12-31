@@ -141,7 +141,7 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 		if failure == nil {
 			failure = visit(token)
 		}
-	}, nil)
+	})
 	return failure
 }
 
@@ -185,7 +185,7 @@ func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 			}
 			blankSQLText(inner, out, at+token.start+len(tag), true, stringsToo)
 		}
-	}, nil)
+	})
 }
 
 // Statements is the statements of text as psql sends them, each without the comments around and
@@ -206,7 +206,7 @@ func Statements(text string) []string {
 			cut(token.start)
 			from = token.end
 		}
-	}, nil)
+	})
 	cut(len(text))
 	return statements
 }
@@ -225,14 +225,10 @@ type reading struct {
 }
 
 func readingOf(text string, standardConformingStrings bool) reading {
-	return readingWith(text, standardConformingStrings, nil)
-}
-
-func readingWith(text string, standardConformingStrings bool, hooks *lexHooks) reading {
 	var r reading
 	r.failure = lexSQL(text, standardConformingStrings, func(token sqlToken) {
 		r.tokens = append(r.tokens, token)
-	}, hooks)
+	})
 	return r
 }
 
@@ -267,10 +263,6 @@ func hiddenSpans(text string, onFailure int, off reading) []sqlToken {
 
 func redactedQuery(text string) string {
 	return redactReadings(text, readingOf(text, true), readingOf(text, false))
-}
-
-func redactedQueryWith(text string, hooks *lexHooks) string {
-	return redactReadings(text, readingWith(text, true, hooks), readingWith(text, false, hooks))
 }
 
 func redactReadings(text string, on, off reading) string {

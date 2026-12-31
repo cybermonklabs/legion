@@ -73,7 +73,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			parentSlot = checkerWaitSlot(t, r, r.issues[0])
 		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
 			var made struct {
 				Key string `json:"key"`
