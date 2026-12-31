@@ -103,7 +103,7 @@ func appendMessage(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "sent on a silent connection"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "sent on a silent connection"}},
 	})
 }
 

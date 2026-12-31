@@ -314,15 +314,15 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		{"reads no result", []string{"type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded"}},
 		{"joins no result to a visit", []string{"arrayMap(c -> arrayLastIndex((started_at", "arrayMap(c -> 0 * arrayLastIndex((started_at"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, "stage_visit_lists", control.replacements...)
 		if got := visits(); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives the visits of TL-31 to TL-33", control.what)
+			t.Errorf("control: events.stage_visit_lists that %s still gives the visits of TL-31 to TL-33", control.what)
 		}
 		restore()
 	}
-	restore = changedView(t, store, "stage_visits", "type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded")
+	restore = changedView(t, store, "stage_visit_lists", "type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded")
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-31' AND session = 'ses_x31'"); got != "0" {
-		t.Errorf("control: events.stage_visits with no result gives %s visits of the roleless session, want 0", got)
+		t.Errorf("control: events.stage_visit_lists with no result gives %s visits of the roleless session, want 0", got)
 	}
 	restore()
 }
@@ -622,7 +622,7 @@ func privateChecksResultReachesNoIssueInterval(t *testing.T, store *telemetrytes
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'PUB' AND issue_key = 'PUB-4' AND vid LIKE 'check/%'"); got != "1" {
 		t.Errorf("PUB-4's check runs as Dispatch's login reads them: got %s, want 1", got)
 	}
-	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits\n")
+	restoreIntervals := changedView(t, store, "issue_intervals", "                )\n                WHERE NOT startsWith(vid, 'check/')\n", "                )\n")
 	refreshIssue(t, store, "PUB", "PUB-4")
 	if got := store.Query(t, telemetrytest.Reader, strings.Replace(segments, "events.%s", "events.issue_intervals_public", 1)); got == noStage {
 		t.Errorf("control: events.issue_intervals reading check runs still gives PUB-4's public segments %q", got)
@@ -718,10 +718,10 @@ func checkAttemptCarriesItsRequestAttemptAndRan(t *testing.T, store *telemetryte
 	if got := store.Query(t, telemetrytest.Reader, publicQuery); got != want {
 		t.Errorf("TL-61's stored public visits as legion_reader reads them:\n got %s\nwant %s", got, want)
 	}
-	restore := changedView(t, store, "stage_visits", "toString(verdict), request_id, attempt_id, ran)",
+	restore := changedView(t, store, "stage_visit_lists", "toString(verdict), request_id, attempt_id, ran)",
 		"toString(verdict), '', '', CAST(NULL, 'Nullable(Bool)'))")
 	if got := timelineRows(t, store, trusted); strings.Contains(got, "step/step-61t") || !strings.Contains(got, "('10:10','fail','','',NULL)") {
-		t.Errorf("control: events.stage_visits that reads none of the three still gives TL-61's request, attempt or ran:\n%s", got)
+		t.Errorf("control: events.stage_visit_lists that reads none of the three still gives TL-61's request, attempt or ran:\n%s", got)
 	}
 	restore()
 	restore = changedView(t, store, "stage_visits", "if(cs[1].attempt_id != '', cs[1].attempt_id, cs[1].id)", "cs[1].id")

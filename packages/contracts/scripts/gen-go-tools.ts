@@ -1,6 +1,7 @@
 import { dispatchToolSpecs } from "../src/dispatch-tools/catalogue";
 import type { DispatchToolSpec } from "../src/dispatch-tools/shared";
 import type { SchemaApi, SchemaNode } from "../src/tool-schema";
+import { goValueLists } from "./gen-go-value-lists";
 
 type RecordedField = {
   kind: "string" | "number" | "boolean" | "enum" | "array" | "object" | "any";
@@ -67,21 +68,38 @@ function goString(text: string) {
   return JSON.stringify(text);
 }
 
-function renderToolField(name: string, field: RecordedField): string {
+function renderValues(values: readonly string[], packages: Set<string>): string {
+  const list = goValueLists.get(values);
+  if (list === undefined) return `[]string{${values.map(goString).join(", ")}}`;
+  packages.add(list.package);
+  return `${list.package}.${list.name}`;
+}
+
+function renderToolField(name: string, field: RecordedField, packages: Set<string>): string {
   const parts = name === "" ? [] : [`Name: ${goString(name)}`];
   parts.push(`Kind: ${toolFieldKinds[field.kind]}`);
   if (!field.optional) parts.push("Required: true");
   if (field.nullable) parts.push("Nullable: true");
   if (field.description !== "") parts.push(`Description: ${goString(field.description)}`);
-  if (field.values) parts.push(`Values: []string{${field.values.map(goString).join(", ")}}`);
+  if (field.values) parts.push(`Values: ${renderValues(field.values, packages)}`);
   if (field.min !== undefined) parts.push(`Min: new(float64(${field.min}))`);
   if (field.max !== undefined) parts.push(`Max: new(float64(${field.max}))`);
-  if (field.item) parts.push(`Item: &ToolField${renderToolField("", field.item)}`);
+  if (field.item) parts.push(`Item: &ToolField${renderToolField("", field.item, packages)}`);
   if (field.fields) {
-    const nested = field.fields.map(([key, value]) => `${renderToolField(key, value)},`).join("\n");
+    const nested = field.fields
+      .map(([key, value]) => `${renderToolField(key, value, packages)},`)
+      .join("\n");
     parts.push(`Fields: []ToolField{\n${nested}\n}`);
   }
   return `{${parts.join(", ")}}`;
+}
+
+function renderImports(packages: ReadonlySet<string>): string {
+  if (packages.size === 0) return 'import "encoding/json"';
+  const paths = [...packages]
+    .sort()
+    .map((name) => goString(`github.com/sjawhar/envoy/internal/dispatch/${name}`));
+  return `import (\n"encoding/json"\n\n${paths.join("\n")}\n)`;
 }
 
 export function renderDispatchTools(
@@ -93,9 +111,10 @@ export function renderDispatchTools(
 
 package toolspec
 `;
-  for (const [index, spec] of specs.entries()) {
+  for (const spec of specs) {
+    const packages = new Set<string>();
     const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
-      .map(([name, field]) => `${renderToolField(name, field)},`)
+      .map(([name, field]) => `${renderToolField(name, field, packages)},`)
       .join("\n");
     const parts = [
       `Name: ${goString(spec.name)}`,
@@ -103,23 +122,14 @@ package toolspec
       `Arguments: []ToolField{\n${fields}\n}`,
       `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
     ];
-    const next = specs[index + 1];
     files[`dispatch_tool_${spec.name}_generated.go`] = `${header}
-import "encoding/json"
+${renderImports(packages)}
 
-var tool_${spec.name} = dispatchToolEntry{
-  next: ${next ? `&tool_${next.name}` : "nil"},
-  tool: DispatchTool{
+var _ = declareTool(${spec.order}, DispatchTool{
 ${parts.join(",\n")},
-},
-}
+})
 `;
   }
-  const first = specs[0];
-  if (!first) throw new Error("cannot generate an empty Dispatch tool catalogue");
-  files["dispatch_tools_head_generated.go"] = `${header}
-// DispatchTools is every dispatch tool, in the order dispatch-tools.ts states them.
-var DispatchTools = collectDispatchTools(&tool_${first.name})
-`;
+  if (specs.length === 0) throw new Error("cannot generate an empty Dispatch tool catalogue");
   return files;
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -33,11 +34,15 @@ import (
 type Store struct {
 	Pool *Pool
 	storeSettings
-	ranking              atomic.Pointer[SearchRanking]
-	searchItemsQueueRows atomic.Int64
-	recipientsCatchUp    recipientsCatchUp
-	system               *Store
-	owable               struct {
+	ranking                    atomic.Pointer[SearchRanking]
+	searchItemsQueueRows       atomic.Int64
+	searchItemsQueueFiles      atomic.Int64
+	searchItemsQueueFilesFirst atomic.Bool
+	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
+	system                     *Store
+	owable                     struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
@@ -47,12 +52,14 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
 	searchIndexStepIdleTimeout     time.Duration
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
@@ -74,6 +81,7 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 		Pool: pool,
 		storeSettings: storeSettings{
 			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
 			locking:                 s.locking,
 		},
 		system: s,
@@ -305,6 +313,8 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	cancelOnRequestAbort(config)
@@ -316,6 +326,8 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -603,6 +615,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
+	}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
+		}
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {

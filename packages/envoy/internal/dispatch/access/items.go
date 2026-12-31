@@ -1,7 +1,5 @@
 package access
 
-import "fmt"
-
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
@@ -75,20 +73,6 @@ func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`
 		else true end)`)
-}
-
-func BroadcastClause(idExpr, viewerParam string) string {
-	return clause("BroadcastClause", fmt.Sprintf(`exists (
-		select 1 from broadcasts clause_broadcast
-		where clause_broadcast.id = (%[1]s)
-			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = %[3]s))
-			and not exists (
-				select 1 from messages clause_broadcast_copy
-				where clause_broadcast_copy.broadcast_id = clause_broadcast.id
-					and not %[4]s
-				offset 0)
-		offset 0)`, idExpr, ViewerFlag(viewerParam, "open"), ViewerPerson(viewerParam),
-		SessionClause("substr(clause_broadcast_copy.target, 9)", viewerParam)))
 }
 
 func issueProjectSQL(keyExpr string) string {

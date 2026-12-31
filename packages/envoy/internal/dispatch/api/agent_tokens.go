@@ -111,13 +111,16 @@ func (s *server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner
 	}
 	held, id := false, r.PathValue("id")
 	if _, err := uuid.Parse(id); err == nil {
-		if err := store.AsOwnerIn(r.Context(), s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		stop := core.AuthTimeOf(r.Context()).Span()
+		err := store.AsOwnerIn(r.Context(), s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `select exists (
 				select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 				union all
 				select 1 from agent_read_tokens where id = $1 and owner = $2
 			)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
-		}); err != nil {
+		})
+		stop()
+		if err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
 			return reach, false
 		}
@@ -375,11 +378,14 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		var readOnly bool
-		if err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		stop := core.AuthTimeOf(r.Context()).Span()
+		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `
 				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
 			`, r.PathValue("id"), actor.ID).Scan(&readOnly)
-		}); err != nil {
+		})
+		stop()
+		if err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 			return
 		}

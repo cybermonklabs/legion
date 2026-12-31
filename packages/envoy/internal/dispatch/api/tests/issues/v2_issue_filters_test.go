@@ -77,15 +77,14 @@ func oracleReadableSubtree(issues map[string]apitest.StoredIssueMeta, anchor str
 	return seen
 }
 
-func readerSees(t *testing.T, database *store.Store, corpus issuelistseed.Corpus, login string) func(apitest.StoredIssueMeta) bool {
+func readerSees(t *testing.T, database *store.Store, login string) func(apitest.StoredIssueMeta) bool {
 	t.Helper()
 	viewer, err := access.Resolve(t.Context(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s: %v", login, err)
 	}
-	credential := access.Credential{PersonSees: viewer.Sees, Person: true, Browser: true}
 	return func(m apitest.StoredIssueMeta) bool {
-		return credential.Sees(m.Project, m.Project == corpus.PrivateProject)
+		return slices.Contains(viewer.Sees, m.Project)
 	}
 }
 
@@ -274,7 +273,7 @@ func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
 // and TestTheAncestorFilterAnswersANonMemberEveryIssueItMayReadBelowTheAnchor as a non-member,
 // including paging, depth cap (32nd link kept, 33rd excluded), cross-project walk, combined
 // filters, route_status with a live roster, and, as the member, reparent exclusion. The oracle walks
-// down the stored parents in Go only through issues the reader may read (access.Credential.Sees),
+// down the stored parents in Go only through issues the reader may read (readerSees),
 // and every item's parent, progress and blockers are held to what the reader may read, and its
 // priority to what its whole parent chain resolves (checkReadableFields).
 //
@@ -343,8 +342,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	}
 
 	sees := map[string]func(apitest.StoredIssueMeta) bool{
-		corpus.Member:   readerSees(t, database, corpus, corpus.Member),
-		corpus.Outsider: readerSees(t, database, corpus, corpus.Outsider),
+		corpus.Member:   readerSees(t, database, corpus.Member),
+		corpus.Outsider: readerSees(t, database, corpus.Outsider),
 	}
 
 	issues := apitest.LoadStoredIssues(t, database)
@@ -1106,6 +1105,20 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	})
 }
 
+var plainAccessTree issuelistseed.Corpus
+
+func openPlainAccessTree(t *testing.T) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "issuelistseed." + issuelistseed.AccessTree.String() + ".plain",
+		Fill: func(ctx context.Context, template *store.Store) (err error) {
+			plainAccessTree, err = issuelistseed.Seed(ctx, template.Pool, issuelistseed.AccessTree)
+			return err
+		},
+	})
+	return database, plainAccessTree
+}
+
 // TestEachV2IssueFilterReadsOnlyItsOwnRows measures every statement sent by ancestor=, key= and
 // changed_after= requests (alone, per project, with priority=/advances=, with ref= and with
 // route_status) over AccessTree and the changed_after fixture (changedAfterFixture) on both custom
@@ -1127,11 +1140,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("AccessTree", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-		if err != nil {
-			t.Fatalf("seed AccessTree: %v", err)
-		}
+		database, corpus := openPlainAccessTree(t)
 		const ghRef = "example-org/example-repo#4242"
 		if _, err := database.Pool.Exec(ctx, `
 			insert into issue_external_links (issue_key, url, kind)
@@ -1297,11 +1306,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("ChangedAfter", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-		if err != nil {
-			t.Fatalf("seed AccessTree: %v", err)
-		}
+		database, corpus := openPlainAccessTree(t)
 		fixture := newChangedAfterFixture(t, database, corpus)
 		roster := &apitest.FakeRoster{}
 		roster.Set("ses_changed_after_live", changedAfterLiveRole)
@@ -2697,17 +2702,8 @@ func requireChangedItems(t *testing.T, label string, got []apitest.V2IssueListTe
 }
 
 func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
-	ctx := testwait.Context(t)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestContext := ctx
-		if mark := r.Context().Value(apitest.CountedRead{}); mark != nil {
-			requestContext = context.WithValue(ctx, apitest.CountedRead{}, mark)
-		}
-		handler.ServeHTTP(w, r.WithContext(requestContext))
-		if ctx.Err() != nil {
-			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
-		}
-	})
+	t.Helper()
+	return apitest.UnderTheSharedWait(t, what, handler, apitest.CountedRead{})
 }
 
 func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
@@ -2979,10 +2975,11 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
-// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
-// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
-// does. The other triggers of issues run as they do for any insert.
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with four triggers of
+// issues off, and writes what they would. issue_resolved and priority_members come from the
+// functions their triggers call, as issuelistseed's Scale fills them, and the embeddings rows from
+// one statement, whose own trigger writes each issue's search coverage. The other triggers of
+// issues run as they do for any insert.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -2996,10 +2993,13 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 			}
 		}
 	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
+	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	exec(insert, arguments...)
+	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
 	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
+	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 	for batch := range slices.Chunk(keys, 500) {
 		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
 		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
@@ -3081,7 +3081,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	appendOn := func(tx pgx.Tx, key string) int64 {
 		t.Helper()
 		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: map[string]any{},
+			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: model.IssueEventPayload{},
 		})
 		if err != nil {
 			t.Fatalf("append on %s: %v", key, err)

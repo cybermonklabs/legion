@@ -37,13 +37,16 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader, read)
+	answer, authorizedAt, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
 	if asks != noPath {
 		answer = p.withStoredPath(ctx, answer, asks, asked)
 	}
+	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
+	p.mailProjects(ctx, answers)
+	answer = answers[0].Answer
 	return withValidity(answer, p.validityNow()), nil
 }
 
@@ -84,15 +87,15 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, time.Time, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, time.Time{}, nil
 	}
 	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
 	if err != nil {
 		if notLive(err) {
 			read(nil)
-			return oauthwire.Introspection{}, nil
+			return oauthwire.Introspection{}, time.Time{}, nil
 		}
 		err = brokerFailure(err)
 		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
@@ -100,11 +103,11 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		} else {
 			read(err)
 		}
-		return oauthwire.Introspection{}, err
+		return oauthwire.Introspection{}, time.Time{}, err
 	}
 	if kind != oauth2.AccessToken {
 		read(nil)
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, time.Time{}, nil
 	}
 	answer, person, elsewhere, err := introspectionAnswer(request, reader)
 	unread := err
@@ -116,9 +119,10 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	}
 	read(unread)
 	if err != nil || !answer.Active {
-		return answer, err
+		return answer, time.Time{}, err
 	}
-	return p.withHold(ctx, answer, person)
+	answer, err = p.withHold(ctx, answer, person)
+	return answer, request.GetRequestedAt(), err
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry
@@ -220,6 +224,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.Records = oauthwire.TokenRecords{
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
 		Registration: claims.Registration, Binding: claims.BindingID,
+	}
+	if claims.Session != "" {
+		answer.SessionUse = new(oauthstore.SessionUse(session.GetUsername(), claims, session.Extra))
 	}
 	person := answer.Person
 	if person == "" {

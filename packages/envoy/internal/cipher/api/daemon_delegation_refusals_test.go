@@ -276,8 +276,19 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 			t.Fatalf("other principal's name claim = %d %s, want 200", other.Status, other.Body)
 		}
 		f.RegisterSubject(t, subject.Session, ciphertest.DelegationAccount)
+		uses := func() (count int) {
+			t.Helper()
+			if err := f.Broker.Store.Pool.QueryRow(testwait.Context(t), `select count(*) from oauth_token_facts where session=$1`, subject.Session).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+		before := uses()
 		refuse(t, ciphertest.DelegationForm(subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_SUBJECT_NAME_HELD", ciphertest.DelegationDaemonSession, "name")
+		if after := uses(); after != before {
+			t.Errorf("the refused delegation left %d rows of the other account's session in the record, want %d", after, before)
+		}
 	})
 	t.Run("reserved_name", func(t *testing.T) {
 		subject := f.RegisterSubject(t, ciphertest.DelegationReservedSession, ciphertest.DelegationAccount)

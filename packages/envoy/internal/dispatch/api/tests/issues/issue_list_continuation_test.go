@@ -104,6 +104,9 @@ func newContinuationRig(t *testing.T, database *store.Store, listenerURL string)
 		Store: storetest.SentStore(t, database, sent), Tracer: trace, EnvoyURL: listenerURL, Clock: clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	if _, err := database.Pool.Exec(t.Context(), `update people set last_request_at = now()`); err != nil {
+		t.Fatalf("stamp each reader's request, which a stale stamp's next request writes in a transaction of its own: %v", err)
+	}
 	return &continuationRig{database: database, handler: handler, served: served, sent: sent, trace: trace}
 }
 
@@ -2538,6 +2541,9 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	reader := testserver.NewBrokerCaller(t)
 	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
 	rig.Broker.Says(readerToken, apitest.ReadOnlyToken(reader.Jkt))
+	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v1/whoami", readerToken, nil)); known.Code != http.StatusOK {
+		t.Fatalf("record the session's first use, a transaction of its own: status=%d body=%s", known.Code, known.Body.String())
+	}
 	texts := apitest.BuiltV2IssueListTexts(rig.Served)
 	want := append(aroundKeyStatement(texts, "plain_project_index_continued"), texts["key_paged"])
 

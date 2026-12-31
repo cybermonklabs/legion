@@ -23,7 +23,7 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, GatedStep } from "../web/src/api/types";
+import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -41,6 +41,12 @@ export const dashboardOrigin = new URL(baseUrl).origin;
 export const e2eAgentToken = process.env.PLAYWRIGHT_BASE_URL
   ? (process.env.E2E_AGENT_TOKEN ?? "e2e-token")
   : "e2e-token";
+
+interface SessionHeaders {
+  Cookie: string;
+  Origin: string;
+}
+
 const seedActor: Actor = { kind: "session", id: "e2e-seed" };
 
 interface ApiOptions {
@@ -51,6 +57,10 @@ interface ApiOptions {
   login?: string;
   token?: string;
   process?: DispatchProcess;
+  session?: SessionHeaders;
+  signal?: AbortSignal;
+  redirect?: RequestInit["redirect"];
+  expectedStatus?: number;
   headers?: Readonly<Record<string, string>>;
 }
 
@@ -121,6 +131,25 @@ interface CachedSession {
 
 const sessionCookies = new Map<string, CachedSession>();
 
+async function fetchDevSession(login: string, mint: URL, init: RequestInit): Promise<Cookie> {
+  const response = await fetch(mint, { ...init, redirect: "manual" });
+  const cookie = sessionCookieOf(response, mint);
+  if (response.status !== 302 || cookie === undefined) {
+    throw devSignInError(login, response.status, await response.text());
+  }
+  await response.body?.cancel();
+  return cookie;
+}
+
+export async function devSessionHeaders(
+  login: string,
+  origin: string,
+  signal: AbortSignal
+): Promise<SessionHeaders> {
+  const cookie = await fetchDevSession(login, new URL(devSignInPath(login), origin), { signal });
+  return { Cookie: `${cookie.name}=${cookie.value}`, Origin: origin };
+}
+
 export function sessionCookie(login: string, target?: DispatchProcess): Promise<Cookie> {
   const key = `${target ?? ""} ${login}`;
   const cached = sessionCookies.get(key);
@@ -130,14 +159,9 @@ export function sessionCookie(login: string, target?: DispatchProcess): Promise<
   const mint = new URL(devSignInPath(login), baseUrl);
   const session: CachedSession = {
     atGenerationZero: false,
-    cookie: fetch(mint, {
+    cookie: fetchDevSession(login, mint, {
       headers: target === undefined ? {} : pinnedTo(target),
-      redirect: "manual",
-    }).then(async (response) => {
-      const cookie = sessionCookieOf(response, mint);
-      if (response.status !== 302 || cookie === undefined) {
-        throw devSignInError(login, response.status, await response.text());
-      }
+    }).then((cookie) => {
       session.atGenerationZero = cookie.value.split(".")[2] === "0";
       return cookie;
     }),
@@ -194,12 +218,12 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
+async function requestResponse(
   path: string,
   method: string,
   body?: object,
   options: ApiOptions = {}
-): Promise<T> {
+): Promise<Response> {
   const as = options.as ?? "user";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const payload =
@@ -212,7 +236,8 @@ async function request<T>(
   if (as === "agent") {
     headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
   } else {
-    Object.assign(headers, await userHeaders(options.login, options.process));
+    const session = options.session ?? (await userHeaders(options.login, options.process));
+    Object.assign(headers, session);
   }
   if (options.idempotencyKey !== undefined) {
     headers["Idempotency-Key"] = options.idempotencyKey;
@@ -224,9 +249,14 @@ async function request<T>(
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
+    signal: options.signal,
+    redirect: options.redirect,
   });
 
-  if (!response.ok) {
+  if (
+    !response.ok ||
+    (options.expectedStatus !== undefined && response.status !== options.expectedStatus)
+  ) {
     const text = await response.text();
     let code = "";
     try {
@@ -246,6 +276,16 @@ async function request<T>(
       `${method} ${path} failed: ${response.status} ${text}`
     );
   }
+  return response;
+}
+
+async function request<T>(
+  path: string,
+  method: string,
+  body?: object,
+  options: ApiOptions = {}
+): Promise<T> {
+  const response = await requestResponse(path, method, body, options);
 
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
@@ -294,6 +334,14 @@ function post<P extends PathsOf<"post">>(
   args: CallArgs<P, "post">,
   options: ApiOptions = {}
 ): Promise<Result<P, "post">> {
+  return send(pattern, "POST", args, options);
+}
+
+function postAnswering<T, P extends PathsOf<"post">>(
+  pattern: P,
+  args: CallArgs<P, "post">,
+  options: ApiOptions
+): Promise<T> {
   return send(pattern, "POST", args, options);
 }
 
@@ -750,7 +798,43 @@ export async function handAskOn(
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/asks/{id}/rewrites", { params: { id } }, options);
+  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/rewrites">(
+    "/api/v1/asks/{id}/rewrites",
+    { params: { id } },
+    options
+  );
+}
+
+export function rewriteAskWithInstructions(
+  id: string,
+  instructions: string,
+  options: ApiOptions = {}
+) {
+  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/instructed-rewrites">(
+    "/api/v1/asks/{id}/instructed-rewrites",
+    { params: { id }, body: { instructions } },
+    options
+  );
+}
+
+export function defineWords(input: Body<"/api/v1/definitions", "post">, options: ApiOptions = {}) {
+  return post("/api/v1/definitions", { body: input }, options);
+}
+
+export function getDefinition(id: string, options: ApiOptions = {}) {
+  return get("/api/v1/definitions/{id}", { params: { id } }, options);
+}
+
+export function openModelDraft(subject: "definition" | "rewrite", id: string, options: ApiOptions) {
+  const pattern: PathsOf<"get"> =
+    subject === "definition"
+      ? "/api/v1/definitions/{id}/stream"
+      : "/api/v1/asks/{id}/rewrites/stream";
+  return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
+    ...options,
+    expectedStatus: 200,
+    headers: { ...options.headers, Accept: "text/event-stream" },
+  });
 }
 
 export function resolveAsk(

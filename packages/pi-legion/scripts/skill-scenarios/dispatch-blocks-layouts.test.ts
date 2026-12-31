@@ -231,7 +231,7 @@ const ORACLE_LAYOUTS = [
 ] as const;
 
 for (const layout of ORACLE_LAYOUTS) {
-  for (const form of ["attributes", "nodes", "ownType"] as const) {
+  for (const form of ["attributes", "ownType"] as const) {
     test(`ask-oracle overlays compile the selected ${layout.name} with ${form}`, () => {
       const root = fresh();
       const envoy = path.join(root, "packages/envoy");
@@ -254,9 +254,9 @@ for (const layout of ORACLE_LAYOUTS) {
             "package docs",
             "",
             `import (\n\t"${dispatch}/${form === "ownType" ? "asks" : "model"}"\n\t"${dispatch}/pmdoc"\n)`,
-            ...(form !== "attributes"
+            ...(form === "ownType"
               ? [
-                  `func keptAskState(ask ${form === "ownType" ? "asks" : "model"}.Ask, copied string) func(*pmdoc.Node) bool {`,
+                  "func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {",
                   '\treturn func(node *pmdoc.Node) bool { node.Attrs["state"] = ask.State + "|" + copied; return true }',
                   "}",
                   "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {",
@@ -309,7 +309,7 @@ for (const layout of ORACLE_LAYOUTS) {
         const answer = JSON.parse(called.stdout.toString());
         expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|answered|source.md`);
         expect(answer.blocks).toEqual(["ask"]);
-        if (form !== "attributes")
+        if (form === "ownType")
           expect(answer.read.markdown).toBe(
             `${layout.name}/${form}:served:selected tree|answered|source.md`
           );
@@ -326,7 +326,7 @@ for (const layout of ORACLE_LAYOUTS) {
           buildAskOracle(
             envoy,
             path.join(fresh(), "wrong-ask-oracle"),
-            form === "attributes" ? "nodes" : "attributes"
+            form === "attributes" ? "ownType" : "attributes"
           )
         ).toThrow(
           form === "attributes" ? "undefined: keptAskState" : "undefined: setAskServerAttributes"

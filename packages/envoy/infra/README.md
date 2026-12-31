@@ -24,6 +24,7 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
+- [`envoy-infra waiting-items-metrics`](docs/nats-hub.md#waiting-items-monitoring): serve the count, bytes and oldest age of the hub's waiting items beside a NATS server.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
   The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
   Every command outcome exits zero, including a refused read and a failed stdout write.

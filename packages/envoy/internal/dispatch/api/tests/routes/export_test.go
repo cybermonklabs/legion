@@ -28,11 +28,6 @@ func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	return declared
 }
 
-// EveryCreateStoresItsNode is TestEveryCreateStoresItsNode's walk.
-func EveryCreateStoresItsNode(t *testing.T, hooked []core.Route) {
-	everyCreateStoresItsNode(t, api.ComposedRoutesForTest(hooked, nil))
-}
-
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
 func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {

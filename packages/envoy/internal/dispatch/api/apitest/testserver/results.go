@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -302,7 +303,7 @@ func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, op
 			return
 		case slices.Contains(linked.Erroring, repo):
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, cmp.Or(linked.ErrorMessage, "Server Error"))
 			return
 		}
 		key := repo + "#" + number

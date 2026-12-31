@@ -402,6 +402,7 @@ func TestTheResultsTokenIntrospectsAsResultsAlone(t *testing.T) {
 	}
 	got.CI = nil
 	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt, ValidFor: got.ValidFor}
+	want.SessionUse = useOf(oauthwire.ResultPrincipal(exchangeRepository, resultsWorkflow), want)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("introspection answered %+v, want %+v: a minted results token holds the scope results and the project scope results, names the entry's person, its project and the workflow's session, and is bound to the pod's key", got, want)
 	}

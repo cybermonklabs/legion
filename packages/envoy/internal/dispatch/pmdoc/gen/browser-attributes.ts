@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHeadlessProof, withBlockIds } from "@legion/proof-editor/headless";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type {
+  AttributeSpec,
+  Attrs,
+  MarkType,
+  NodeType,
+  Node as ProseMirrorNode,
+} from "prosemirror-model";
 import { yjsUpdateOf } from "./engine.ts";
 
 const command =
@@ -75,4 +81,80 @@ function capture(name: string, block: ProseMirrorNode) {
   return { name, yjs_update_v1_b64: yjsUpdateOf(doc), pm_json: doc.toJSON() };
 }
 
-console.log(JSON.stringify({ command, fixtures }, null, 2));
+const values = ["other", true, false, 2, [120]];
+
+function allows({ default: standard, validate }: AttributeSpec, value: unknown) {
+  if (standard != null) return typeof value === typeof standard && value !== standard;
+  if (typeof validate !== "function")
+    return !validate || validate.split("|").includes(typeof value);
+  try {
+    validate(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function documentOf(child: ProseMirrorNode) {
+  const parents = Object.values(schema.nodes).filter((type) => !type.hasRequiredAttrs());
+  const queue = [child];
+  for (const inner of queue) {
+    const doc = schema.topNodeType.createAndFill(null, inner);
+    if (doc) return doc;
+    for (const parent of parents) {
+      const outer = parent.createAndFill(null, inner);
+      if (outer && !queue.some(({ type }) => type === parent)) queue.push(outer);
+    }
+  }
+  throw new Error(`Browser attributes fixture: no document holds a ${child.type.name}`);
+}
+
+// Go reads blockId outside its attribute codecs, for every node type alike.
+const attributesOf = (type: NodeType | MarkType) =>
+  Object.entries(type.spec.attrs ?? {}).filter(([name]) => name !== "blockId");
+
+function documentsOf(type: NodeType | MarkType, make: (attrs: Attrs) => ProseMirrorNode) {
+  const specs = attributesOf(type);
+  const defaults = Object.fromEntries(
+    specs.filter(([, spec]) => "default" in spec).map(([name, spec]) => [name, spec.default])
+  );
+  const others = (preferred: unknown) =>
+    Object.fromEntries(
+      specs.map(([name, spec]) => {
+        const value = [preferred, ...values].find((value) => allows(spec, value));
+        if (value === undefined) {
+          throw new Error(`Browser attributes fixture: no other value for ${type.name} ${name}`);
+        }
+        return [name, value];
+      })
+    );
+  // A spec with a null default and no `validate` does not say if it wants a text or a boolean.
+  const documents = new Map(
+    [{ ...others("other"), ...defaults }, others("other"), others(true)].map((attrs) => {
+      const doc = documentOf(make(attrs));
+      doc.check();
+      return [JSON.stringify(attrs), { attrs, yjs_update_v1_b64: yjsUpdateOf(doc) }];
+    })
+  );
+  return { type: type.name, defaults, documents: [...documents.values()] };
+}
+
+// testdata/typed-block-parity.json holds the attributes of the typed blocks.
+const typedBlocks = new Set(blockSchema.types.map(({ name }: { name: string }) => name));
+const core = <T extends NodeType | MarkType>(types: Record<string, T>) =>
+  Object.values(types).filter(
+    (type) => attributesOf(type).length > 0 && !typedBlocks.has(type.name)
+  );
+const nodes = core(schema.nodes).map((type) =>
+  documentsOf(type, (attrs) => {
+    const filled = type.createAndFill(attrs);
+    if (!filled) throw new Error(`Browser attributes fixture: cannot fill a ${type.name}`);
+    return filled;
+  })
+);
+const marks = core(schema.marks).map((type) =>
+  documentsOf(type, (attrs) => schema.text("text", [type.create(attrs)]))
+);
+
+export const browserAttributes = `${JSON.stringify({ command, fixtures, nodes, marks }, null, 2)}\n`;
+if (import.meta.main) process.stdout.write(browserAttributes);

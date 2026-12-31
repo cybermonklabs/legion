@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -396,14 +397,14 @@ func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawLeasePo
 	serving := make(chan struct{})
 	close(serving)
 	config := textversions.Config{
-		Leases:        leases,
-		Horizon:       events.NewHorizon(server.database.Pool),
-		LoadSignal:    textversions.NewLoadSignal(leases),
-		PauseBackends: textversions.DefaultPauseBackends,
-		Serving:       serving,
+		Leases:  leases,
+		Horizon: events.NewHorizon(server.database.Pool),
+		Serving: serving,
 	}
 	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		config.Pause = textversions.NewPause(textversions.NewLoadSignal(leases), textversions.DefaultPauseBackends, clock.Real(), logger,
+			textversions.PauseLines{Paused: "paused", Continues: "continues", ReadError: "could not read database load"})
 		return textversions.Run(ctx, config)
 	})
 }
@@ -620,14 +621,10 @@ func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []
 	return answers
 }
 
-var (
-	keywordUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	keywordTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
-)
+var keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
 
 func keywordMasked(body string) string {
-	masked := keywordTime.ReplaceAllString(keywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
+	masked := apitest.KeywordTime.ReplaceAllString(apitest.KeywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
 	return keywordTook.ReplaceAllString(masked, "$1:<ms>")
 }
 

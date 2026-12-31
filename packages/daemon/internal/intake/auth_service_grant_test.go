@@ -31,8 +31,8 @@ import (
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers, DispatchTarget fallback, and Dispatch position coverage",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "none: the intake asks for the info of no stream",
+		"TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo"},
 	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg by sequence)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "reopen, Lag, DispatchTarget, and Dispatch position",
@@ -134,7 +134,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	if err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
@@ -179,8 +179,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	notice := expiredKeptNotice()
 	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
-	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
+	wake := func(subject string) *jetstream.PubAck {
+		return publish(t, admin, subject, envelopeJSON(t, "wake-on-"+subject, "envoy",
+			fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
+	}
+	wakeSent, privateSent, ownSent := wake(legionWakeSubject), wake("private.CAPTURE.notifications.legion.wake"), wake("notifications.legion.capture.wake")
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -199,14 +202,14 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(dispatchSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the Dispatch event's sequence, %d\n%s", target, err, dispatchSent.Sequence, refusals())
+	if err != nil || target.sequence != int64(dispatchSent.Sequence) {
+		t.Fatalf("DispatchTarget = %s, %v; want the Dispatch event's sequence, %d\n%s", target, err, dispatchSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx, target); err != nil || behind.Reached(target) {
-		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want it short of %d\n%s", behind, err, target, refusals())
+		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want it short of %s\n%s", behind, err, target, refusals())
 	}
 	if behind, err := consumers.ReconcilePosition(ctx, target); err != nil || behind.Reached(target) {
-		t.Fatalf("ReconcilePosition with the Dispatch event waiting = %+v, %v; want it short of %d\n%s", behind, err, target, refusals())
+		t.Fatalf("ReconcilePosition with the Dispatch event waiting = %+v, %v; want it short of %s\n%s", behind, err, target, refusals())
 	}
 
 	var calls atomic.Int32
@@ -217,19 +220,19 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
-	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
-	assertAcknowledgedThrough(t, stream, names[1], wakeSent)
-	assertAcknowledgedThrough(t, stream, names[2], keptSent)
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 6 })
+	for i, sent := range []*jetstream.PubAck{dispatchSent, wakeSent, keptSent, privateSent, ownSent} {
+		assertAcknowledgedThrough(t, stream, names[i], sent)
+	}
 
-	quietTarget := int64(wakeSent.Sequence)
+	quietTarget := BarrierAt(target.source, int64(ownSent.Sequence))
 	caught, err := consumers.DispatchPosition(ctx, quietTarget)
-	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(quietTarget) || caught.Reached(quietTarget+1) {
-		t.Errorf("DispatchPosition after acknowledgement = %+v, %v; want coverage through %d with ack floor %d\n%s",
+	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(quietTarget) || caught.Reached(after(quietTarget, 1)) {
+		t.Errorf("DispatchPosition after acknowledgement = %+v, %v; want coverage through %s with ack floor %d\n%s",
 			caught, err, quietTarget, dispatchSent.Sequence, refusals())
 	}
 	if reconciled, err := consumers.ReconcilePosition(ctx, quietTarget); err != nil || !reconciled.Reached(quietTarget) {
-		t.Errorf("ReconcilePosition after acknowledgement = %+v, %v; want coverage through %d\n%s", reconciled, err, quietTarget, refusals())
+		t.Errorf("ReconcilePosition after acknowledgement = %+v, %v; want coverage through %s\n%s", reconciled, err, quietTarget, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)

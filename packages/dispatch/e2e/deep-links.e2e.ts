@@ -288,7 +288,7 @@ test("a document link followed while the page before it is still downloading its
   try {
     const page = await context.newPage();
     const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
-    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
+    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`, { waitUntil: "commit" });
     const held = await transportCode.held;
 
     const link = `/issues/${issue.key}/artifacts/${secondarySlug}?comment=${comments[1].id}`;

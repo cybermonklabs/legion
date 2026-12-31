@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func createSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, body string) model.Message {
-	t.Helper()
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
-		"actor": apitest.SessionActor(), "body": body,
-	})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", created.Code, created.Body.String())
-	}
-	return apitest.DecodeBody[model.Message](t, created)
-}
-
 func messageBlockRows(t *testing.T, database *store.Store, messageID string) []commentBlockRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -66,7 +55,7 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit a message", "before")
-	message := createSessionIssueMessage(t, handler, issue.Key, "the session's first body")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the session's first body")
 
 	person := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+message.ID,
 		map[string]any{"body": "a person's edit"}, "alice")
@@ -115,7 +104,7 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a message", "before")
-	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn claim")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the withdrawn claim")
 
 	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
 	requireNotAuthor(t, "a person deletes a session's message", person, "message", "delete",
@@ -150,7 +139,7 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edited message reads", "before")
-	message := createSessionIssueMessage(t, handler, issue.Key, "the first body")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the first body")
 	if message.EditedAt != nil {
 		t.Fatalf("a message nobody edited carries edited_at %v", message.EditedAt)
 	}
@@ -197,7 +186,7 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edited message's blocks", "before")
-	message := createSessionIssueMessage(t, handler, issue.Key,
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key,
 		"The first paragraph of the claim.\n\nThe second paragraph of it.")
 	if blocks := messageBlockRows(t, database, message.ID); len(blocks) != 2 {
 		t.Fatalf("the message indexed %d blocks, want the body's two", len(blocks))
@@ -253,7 +242,7 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Owed blocks of an edit", "before")
-	message := createSessionIssueMessage(t, handler, issue.Key, "the first body")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the first body")
 	apitest.EditIssueMessage(t, handler, message.ID, "the corrected body", "")
 
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -291,7 +280,7 @@ func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
-	message := createSessionIssueMessage(t, handler, issue.Key, "the message a send is waiting on")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the message a send is waiting on")
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1, 1, 'steer', 's1', 'pending')

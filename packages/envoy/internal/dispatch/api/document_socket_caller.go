@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -15,16 +14,16 @@ import (
 )
 
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
-	r = s.ResolvePersonalToken(r)
-	w = core.NameTokenExpiry(w, r)
+	r = s.WithResolvedCaller(r)
+	core.SetTokenExpiryHeader(w, r)
 	page, err := s.PageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):
 		s.WriteAuthenticationError(w, r, err)
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
-		identity.WriteErrorWithFields(w, err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
+		identity.WriteErrorWithFields(w, r, core.RequestRefusalForm(r), err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
 	case err != nil:
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, core.RequestRefusalForm(r), err)
 	case page.Caller.Credential.ApproveOnly:
 		core.WriteError(w, r, apicode.ApproveOnlyToken, s.ApproveRefusal)
 	case !page.Caller.Credential.Cut.IsZero():
@@ -39,29 +38,25 @@ const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if _, presented := ciphertoken.Presented(r); presented {
+	switch _, presented := ciphertoken.Presented(r); {
+	case presented:
 		if err := s.BrokerTokenCheck(r); err != nil {
 			return err
 		}
-		if !decided {
-			return errSocketNotAdmitted
-		}
-		return nil
-	} else if !presentsAuthorization(r) {
+	case !presentsAuthorization(r):
 		_, err := s.SignInLogin(r)
 		return err
-	} else {
-		check := r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, nil))
-		resolved, err := s.PageCallerOf(check)
+	default:
+		resolved, err := s.PageCallerOf(core.WithoutResolvedCaller(r))
 		if err != nil {
 			return err
 		}
-		if !decided {
-			return errSocketNotAdmitted
-		}
-		if admissionOf(resolved) != reader.admitted {
+		if decided && admissionOf(resolved) != reader.admitted {
 			return errSocketCredentialChanged
 		}
+	}
+	if !decided {
+		return errSocketNotAdmitted
 	}
 	return nil
 }

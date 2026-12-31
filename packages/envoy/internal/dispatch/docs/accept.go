@@ -71,6 +71,9 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 	}
+	if !inline {
+		carryReplacedBlockIDs(next, at, match, replacement)
+	}
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err
 	}

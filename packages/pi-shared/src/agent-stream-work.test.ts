@@ -211,6 +211,27 @@ describe("the session's to-do list and subagents", () => {
     expect(published[2]).toEqual(published[0] as AgentStreamFrame);
   });
 
+  test("a replay's counter covers the lists the session kept and no list that changes after it", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, [step("Ship it", "pending")]);
+    publisher.setSubagents(SUBJECT, [subagent("Scout", "running")]);
+    const kept = published.splice(0);
+    const { seq } = publisher.replay("s1");
+    publisher.publishWork(SUBJECT);
+    publisher.setPlan(SUBJECT, [step("Ship it", "completed")]);
+    publisher.setSubagents(SUBJECT, [subagent("Scout", "completed", 5)]);
+
+    expect(seq).toBe(SEQ_START + 2);
+    expect(published.slice(0, 2)).toEqual(kept);
+    expect(published.map((frame) => frame.seq > (seq ?? Infinity))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
   test("a watch that starts again after it lapsed sends both, the empty ones too", () => {
     const { advance, published, publisher } = harness();
     publisher.noteViewer();

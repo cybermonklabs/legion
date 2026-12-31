@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamPart,
@@ -158,7 +159,10 @@ function expectedOf(
         body: body === "" ? null : body,
         id: message.id,
         kind: "agent-message-event",
-        source: heading.text,
+        source:
+          message.eventKind === "compaction"
+            ? heading.text.slice(0, -AGENT_STREAM_SOURCE_HEADING_SUFFIX.length)
+            : heading.text,
       },
     };
   }
@@ -687,6 +691,99 @@ test("a Codex call that failed while the live socket was down says failed once t
     await expect(tool).toHaveCount(1);
     await expect(tool.getByText("failed", { exact: true })).toBeVisible();
     await expect(tool.getByText("done", { exact: true })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a notice is one quiet line that opens to its words, a compaction is a divider whose summary is one press away, and an event with no kind stays a card", async ({
+  browser,
+}) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([
+    {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/codex",
+      last_seen: Date.now() - 5_000,
+      machine_id: "codex-host",
+      roles: [],
+      session_id: id,
+      title: "Codex",
+    },
+  ]);
+  const event = (
+    seq: number,
+    eventId: string,
+    eventKind: AgentStreamMessage["eventKind"],
+    ...words: string[]
+  ) =>
+    ({
+      kind: "message",
+      message: {
+        at: 1_000 + seq * 100,
+        id: eventId,
+        parts: words.map((text) => ({ text, type: "text" as const })),
+        role: "user",
+        streaming: false,
+        ...(eventKind === undefined ? {} : { eventKind }),
+      },
+      seq,
+      v: 1,
+    }) satisfies AgentStreamFrame;
+  const noticeWords = "The hook ran.\nIts second line.";
+  const summary = "What came before.\nThe next step.";
+  await publishAgentStreamFrame(
+    id,
+    {
+      earlier: null,
+      frames: [
+        event(1, "e:notice", "notice", "Codex hook:", noticeWords),
+        event(2, "e:cut", "compaction", "Codex compaction:", summary),
+        event(3, "e:bare", "compaction", "Codex compaction:"),
+        event(4, "e:card", undefined, "Codex agent message from explorer:", "Words of an agent."),
+      ],
+      session_id: id,
+      v: 1,
+    },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const row = (eventId: string) =>
+      view.locator(`[data-testid="agent-message-event"][data-message-id="${eventId}"]`);
+
+    const notice = row("e:notice");
+    const line = notice.getByRole("button", { name: "Codex hook: The hook ran." });
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await expect(notice.getByTestId("agent-event-body")).toBeHidden();
+    await expect(notice.locator('[hidden="until-found"]')).toContainText("Its second line.");
+    const height = await notice.evaluate((element) => element.getBoundingClientRect().height);
+    expect(height, "a notice is one line").toBeLessThan(48);
+    await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(notice.getByTestId("agent-event-body")).toContainText("Its second line.");
+
+    const cut = row("e:cut");
+    const divider = cut.getByRole("button", { name: "Codex compaction" });
+    await expect(divider).toHaveAttribute("aria-expanded", "false");
+    await expect(cut.getByTestId("agent-event-body")).toBeHidden();
+    await expect(cut.locator('[hidden="until-found"]')).toContainText("What came before.");
+    await divider.click();
+    await expect(cut.getByTestId("agent-event-body")).toContainText("What came before.");
+
+    const bare = row("e:bare");
+    await expect(bare.getByRole("separator", { name: "Codex compaction" })).toBeVisible();
+    await expect(bare.getByRole("button")).toHaveCount(0);
+    await expect(bare.getByTestId("agent-event-body")).toHaveCount(0);
+
+    const card = row("e:card");
+    await expect(card.getByTestId("agent-event-body")).toHaveText("Words of an agent.");
+    await expect(card.getByRole("button")).toHaveCount(0);
+    expect(await card.getAttribute("data-event-kind")).toBeNull();
   } finally {
     await context.close();
   }

@@ -210,7 +210,10 @@ func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 				rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
 				rig.authority.err = refused
 				rig.notices.log = log
-				run = rig.pass
+				run = func() {
+					rig.at = rig.at.Add(taskNoticeLongest)
+					rig.pass()
+				}
 			}
 			run()
 			run()

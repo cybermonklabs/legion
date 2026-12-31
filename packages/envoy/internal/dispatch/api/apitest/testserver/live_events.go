@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,5 +183,5 @@ func LiveFixtureEventFrame(t *testing.T) core.LiveEventFrame {
 	if err != nil {
 		t.Fatalf("encode the event frame: %v", err)
 	}
-	return api.LiveEventFrameForTest("events-1", core.RelayedEventForTest{Event: event, Encoded: encoded})
+	return api.LiveEventFrameForTest("events-1", events.RelayedEvent{Event: event, Encoded: encoded})
 }

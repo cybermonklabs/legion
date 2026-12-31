@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -130,7 +131,7 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 		return stale
 	}
 	request.Log("update-stale failed; bringing the clone up to date and trying it once more: " + flatLine(stale))
-	if err := updateClone(ctx, run, request, workspace, steps, objectLacked.MatchString(stale.Error())); err != nil {
+	if err := updateClone(ctx, run, request, workspace, steps, lacksObject(stale.Error())); err != nil {
 		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", stale, err)
 	}
 	if err := updateStale(ctx, run, workspace, steps); err != nil {
@@ -145,7 +146,13 @@ func updateStale(ctx context.Context, run Runner, workspace Workspace, steps Ste
 	return err
 }
 
-var objectLacked = regexp.MustCompile(`Object (?:[0-9a-f]{40}|[0-9a-f]{64}) of type \w+ not found`)
+var objectLacked = regexp.MustCompile(`Object ([0-9a-f]+) of type \w+ not found`)
+
+func lacksObject(said string) bool {
+	return slices.ContainsFunc(objectLacked.FindAllStringSubmatch(said, -1), func(match []string) bool {
+		return commitid.Valid(match[1])
+	})
+}
 
 func updateClone(ctx context.Context, run Runner, request Request, workspace Workspace, steps Steps, refetch bool) error {
 	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)

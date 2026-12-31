@@ -241,14 +241,8 @@ func HighlightedText(t *testing.T, tree json.RawMessage) []string {
 	return found
 }
 
-type DrawnNode struct {
-	Type    string         `json:"type"`
-	Attrs   map[string]any `json:"attrs"`
-	Content []DrawnNode    `json:"content"`
-}
-
-func DrawnTask(node DrawnNode) (*DrawnNode, bool) {
-	var task *DrawnNode
+func DrawnTask(node SnippetNode) (*SnippetNode, bool) {
+	var task *SnippetNode
 	html := node.Type == "html"
 	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
 		task = &node

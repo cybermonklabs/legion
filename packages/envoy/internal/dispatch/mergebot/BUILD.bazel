@@ -252,6 +252,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/testexec",
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatsstream",

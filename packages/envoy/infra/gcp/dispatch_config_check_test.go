@@ -32,6 +32,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			renders []string
 		}{
 			{"defaults", dispatchArgs, nil},
+			{"values in named Secrets", dispatchArgsWith(setDispatchSecretNames), nil},
 			{"broker and App", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }, nil},
 			{"verdict App", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }, nil},
 			{"GitHub link", dispatchArgsWith(setGitHubLink), nil},

@@ -186,7 +186,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &ProjectIssueDependencies:
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
-		return LockDeploymentIssueDependencies()
+		return LockDeploymentIssueDependencies(mode)
+	case &DependencyTree:
+		return LockDependencyTree(in["root"], mode)
 	case &IssueRank:
 		if mode == Tried {
 			return TryIssueRanks([]string{in["project"]})
@@ -249,6 +251,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TryBuildAnnounce()
 	case &Migration:
 		return LockMigration()
+	case &WorkflowTaskAttemptKeysFill:
+		return LockWorkflowTaskAttemptKeysFill()
 	case &DeliveryChangeLog:
 		return LockDeliveryChangeLog()
 	case &LegionObservations:

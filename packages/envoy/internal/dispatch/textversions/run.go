@@ -75,16 +75,14 @@ type Config struct {
 	Leases Leases
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
-	// LoadSignal counts the clients of the database that are busy, and the fill pauses before a batch
-	// while they are PauseBackends or more.
-	LoadSignal    LoadSignal
-	PauseBackends int
+	// Pause is the wait the fill makes before each batch while the database is busy (NewPause).
+	Pause func(ctx context.Context) error
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
 	// Events is signalled after each commit that wrote an event (the listener hub's wake on the
-	// events channel, api.EventsChannel): the holder's passes run on it. Nil wakes no pass but the
+	// events channel, events.EventsChannel): the holder's passes run on it. Nil wakes no pass but the
 	// first of each hold and the horizon's own re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
@@ -112,7 +110,7 @@ type Config struct {
 	// renewals and its loss deadline (duty.HoldOptions.Clock), the passes' waits (await), the check
 	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
 	// horizon and its rest after a batch, the spec vector pass's rest after a batch and the pace of
-	// its lines, and the waits of the pause before each batch (pauser). Nil is the wall clock (clock.Real), and no deployment sets it:
+	// its lines. Nil is the wall clock (clock.Real), and no deployment sets it:
 	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
 	// it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
@@ -176,10 +174,8 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, errors.New("keyword fill: no lease pool to take the hold on")
 	case cfg.Horizon == nil:
 		return nil, errors.New("keyword fill: no event horizon to read the log up to")
-	case cfg.LoadSignal == nil:
-		return nil, errors.New("keyword fill: no database load signal to pause on")
-	case cfg.PauseBackends < 1:
-		return nil, errors.New("keyword fill: pause bound must be a positive backend count")
+	case cfg.Pause == nil:
+		return nil, errors.New("keyword fill: no pause to make before a batch")
 	case cfg.Serving == nil:
 		return nil, errors.New("keyword fill: no channel that says the process serves")
 	}
@@ -199,8 +195,7 @@ func newRunner(cfg Config) (*runner, error) {
 	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	pause := &pauser{signal: cfg.LoadSignal, bound: cfg.PauseBackends, clock: c, logger: logger}
-	fill.pause = pause.waitUntilBelowBound
+	fill.pause = cfg.Pause
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)

@@ -71,8 +71,8 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		{"ProjectMark", func() error {
 			return service.ProjectMark(unjoined, artifactID, "c1", MarkRecord{Kind: "comment", By: "user:alice", Text: "note"}, alice)
 		}},
-		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
-		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
+		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "", "s1", "red", alice) }},
+		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "", "s1", alice) }},
 		{"KeepAskBlockInStep", func() error {
 			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
 			return service.KeepAskBlockInStep(unjoined, asks.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
@@ -1034,8 +1034,13 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	`, "00000000-0000-4000-8000-000000000005", commentAnchor); err != nil {
 		t.Fatalf("create anchored comment: %v", err)
 	}
-	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	joined, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
+	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
+	}
+	if err := ledger.writes.Send(joined); err != nil {
+		t.Fatalf("send the refresh's writes: %v", err)
 	}
 
 	var encoded []byte
@@ -1125,7 +1130,10 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 		artifactID, "# First\n\nWaiting on dispatch://DOC-1/ask/"+askID+".", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
-	waitForDocumentVersion(t, service.store, artifactID, 2)
+	version := waitForDocumentVersion(t, service.store, artifactID, 2)
+	_, markdown, _ := latestDocumentVersion(t, service.store, artifactID)
+	size := len(markdown)
+	version.Size = &size
 
 	var payload []byte
 	if err := service.store.Pool.QueryRow(context.Background(), `
@@ -1134,16 +1142,32 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	`).Scan(&payload); err != nil {
 		t.Fatalf("read settle event payload: %v", err)
 	}
-	var named struct {
-		ReferencesChanged []model.ChangedReference `json:"references_changed"`
+	requireStoredPayload(t, payload, map[string]any{
+		"artifact_id": artifactID,
+		"name":        "document.md",
+		"version":     version,
+		"references_changed": []map[string]any{
+			{"kind": "ask", "id": askID, "issue_key": "DOC-1"},
+			{"kind": "issue", "id": "DOC-1"},
+		},
+	})
+}
+
+func requireStoredPayload(t *testing.T, stored []byte, want map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("encode the wanted payload: %v", err)
 	}
-	if err := json.Unmarshal(payload, &named); err != nil {
-		t.Fatalf("decode settle event payload: %v", err)
+	var got, wanted any
+	if err := json.Unmarshal(stored, &got); err != nil {
+		t.Fatalf("decode the stored payload %s: %v", stored, err)
 	}
-	issueKey := "DOC-1"
-	want := []model.ChangedReference{{Kind: "ask", ID: askID, IssueKey: &issueKey}, {Kind: "issue", ID: issueKey}}
-	if !reflect.DeepEqual(named.ReferencesChanged, want) {
-		t.Fatalf("settle event references_changed = %#v, want %#v", named.ReferencesChanged, want)
+	if err := json.Unmarshal(encoded, &wanted); err != nil {
+		t.Fatalf("decode the wanted payload %s: %v", encoded, err)
+	}
+	if !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("the stored payload = %s, want %s", stored, encoded)
 	}
 }
 

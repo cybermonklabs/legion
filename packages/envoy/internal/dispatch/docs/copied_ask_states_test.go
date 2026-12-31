@@ -835,7 +835,7 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := service.events.QueueAppend(b, model.Event{
 			IssueKey: &issue, Type: "artifact.version", Actor: agent,
-			Payload: map[string]any{"artifact_id": copied, "version": map[string]any{"number": written.Version.Number}},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: copied, Version: written.Version},
 		}, func(model.Event) {}); err != nil {
 			return err
 		}

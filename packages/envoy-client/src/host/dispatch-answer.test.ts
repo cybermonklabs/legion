@@ -46,7 +46,8 @@ afterEach(() => void jest.useRealTimers());
 function send(
   answers: (attempt: number) => Error | undefined,
   tell: (notice: AnswerNotice) => Promise<void> = turn,
-  delivery = DELIVERY
+  delivery = DELIVERY,
+  mayBeStored = false
 ) {
   const stop = new AbortController();
   const tries: number[] = [];
@@ -64,6 +65,7 @@ function send(
       await tell(notice);
       steps.push(notice.text);
     },
+    mayBeStored,
   }).then(
     (value) => {
       steps.push("ended");
@@ -86,6 +88,13 @@ const waitsOf = (tries: readonly number[]) =>
   tries.slice(1).map((at, index) => (at - (tries[index] ?? 0)) / 1_000);
 
 describe("sendDispatchAnswer", () => {
+  test("a refusal of an answer that an earlier process sent says that Dispatch may have stored it", async () => {
+    const { end, steps } = send(() => NOT_ALLOWED, turn, DELIVERY, true);
+
+    expect(await end).toEqual({ kind: "refused", error: NOT_ALLOWED });
+    expect(steps).toEqual([expect.stringContaining("may have stored your answer"), "ended"]);
+  });
+
   test("a refusal for good is told before the caller hears of it", async () => {
     const { end, steps, tries } = send(() => NOT_ALLOWED);
 

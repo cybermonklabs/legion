@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,7 +16,7 @@ func TestReferenceFramesKeepPublicBytesAndProjectUnknownItemsWhenPrivate(t *test
 	t.Parallel()
 	rig := newPrivateRig(t)
 	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{
-		MachineID: "test-machine", Projects: []string{"ALPHA", "PRIV"}, BrokerToken: true,
+		MachineID: "test-machine", Projects: []string{"ALPHA", "PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestAQuoteOfUnknownSourceAndWhatHasNoProjectFollowSeparateRules(t *testing.
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{
-				MachineID: "test-machine", Projects: reader.projects, BrokerToken: true,
+				MachineID: "test-machine", Projects: reader.projects, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli(),
 			}); err != nil {
 				t.Fatal(err)
 			}

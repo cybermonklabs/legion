@@ -1062,7 +1062,7 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	})
 }
 
-func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
+func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 	r.t.Helper()
 	data, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
@@ -1072,9 +1072,11 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
-	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
+	ack, err := r.js.Publish(context.Background(), subject, data)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
+	return ack.Sequence
 }
 
 func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {

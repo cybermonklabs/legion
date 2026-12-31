@@ -328,9 +328,8 @@ jobs:
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           notes="$RUNNER_TEMP/release-notes"
           targets=$(.github/scripts/release-push.sh legion-targets)
-          # linux/amd64 must be listed: its build job runs the smoke test.
-          infra_targets=$(jq -ce '.["envoy-infra"] | select(type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9]+/[a-z0-9]+$")) and length == (unique | length) and index("linux/amd64") != null)' .github/envoy-infra-targets.json)
-          plans=$(jq -cn --arg targets "$targets" --argjson infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: $infra}')
+          infra_targets=$(.github/scripts/release-push.sh infra-targets)
+          plans=$(jq -cn --arg targets "$targets" --arg infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: ($infra | split("\n"))}')
           record_plan() {
             local family=$1 result entry
             shift

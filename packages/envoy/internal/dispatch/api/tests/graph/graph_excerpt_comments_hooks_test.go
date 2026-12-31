@@ -40,7 +40,7 @@ func requireExcerptDrawing(t *testing.T, name string, excerpt core.GraphExcerptR
 	if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 		t.Fatalf("%s: the excerpt's tree is\n\t%s\nwant\n\t%s", name, got, want)
 	}
-	var tree apitest.DrawnNode
+	var tree apitest.SnippetNode
 	if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
 		t.Fatalf("%s: decode the excerpt's tree: %v", name, err)
 	}

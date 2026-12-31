@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -61,6 +63,16 @@ func (f parentApprovalFixture) PublishArchitect(t *testing.T, issue, session str
 	bind := f.Rig.Serve(f.caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", apitest.ParentApprovalDaemonToken,
 		map[string]any{"holders": holders}))
 	apitest.RequireTaken(t, "bind the architect of "+issue+" with the daemon's credential", bind, http.StatusOK)
+}
+
+func (f parentApprovalFixture) SelectPlan(t *testing.T, issue, artifactID, task string) {
+	t.Helper()
+	selected := f.Rig.Serve(f.caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+uuid.NewString(), apitest.ParentApprovalDaemonToken,
+		map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": artifactID, "version": 1,
+			"tasks": []map[string]any{{"id": task, "role": "implementer"}},
+		}))
+	apitest.RequireTaken(t, "select the plan of "+issue+" with the daemon's credential", selected, http.StatusOK)
 }
 
 func ParentApprovalArchitectHolder(issue, session string) []core.IssueRoleHolderSetEntryForTest {

@@ -354,6 +354,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {
 	case OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)

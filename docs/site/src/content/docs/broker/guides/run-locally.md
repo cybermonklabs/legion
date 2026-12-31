@@ -840,6 +840,10 @@ start refuses, as it refuses every `BROKER_AIRLOCK_TEST_*` setting:
   `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime every later exchange answers: 3601 makes the
   broker refuse the token, as it refuses a federation rule's token that outlives its grant's hour.
 
+`BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL` names a stand-in for Tailscale's token exchange,
+`https://api.tailscale.com/api/v2/oauth/token-exchange`, in the same way. The stack does not set it
+and stores no `tailscale-federation` secret.
+
 `packages/envoy/scripts/airlock-check.sh k47` runs the `anthropic` kind's check on this stack.
 
 This run used the same Postgres server as the first section. The lines `dev-broker.sh` prints are

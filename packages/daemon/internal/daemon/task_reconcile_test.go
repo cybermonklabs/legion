@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -20,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -473,67 +476,6 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	if reads := historyReads.Load(); reads != 0 {
 		t.Fatalf("recovering the current issue read event history %d times", reads)
 	}
-}
-
-func TestTaskReceiverDetectsADeletedStreamSequenceWhileConnected(t *testing.T) {
-	t.Parallel()
-	t.Run("between deliveries", func(t *testing.T) {
-		t.Parallel()
-		testConnectedTaskStreamGap(t, false)
-	})
-	t.Run("before the first delivery", func(t *testing.T) {
-		t.Parallel()
-		testConnectedTaskStreamGap(t, true)
-	})
-}
-
-func testConnectedTaskStreamGap(t *testing.T, firstMissing bool) {
-	t.Helper()
-	r := newBusRig(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	issue := r.key(1)
-	gap := make(chan struct{}, 1)
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	consumers, err := intake.OpenConsumers(ctx, r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
-		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
-		HandoffIssue: func(_ context.Context, _ intake.IssueHint, applied func(error)) bool {
-			applied(nil)
-			return true
-		},
-		DispatchGap: func() {
-			select {
-			case gap <- struct{}{}:
-			default:
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer consumers.Close()
-	first := r.publish(r.issueUpdated(issue, "in_progress", 1))
-	missing := r.publish(r.issueUpdated(issue, "in_progress", 2))
-	last := r.publish(r.issueUpdated(issue, "in_progress", 3))
-	if missing != first+1 || last != missing+1 {
-		t.Fatalf("fixture messages have stream sequences %d, %d, %d, want consecutive sequences", first, missing, last)
-	}
-	if firstMissing {
-		missing = first
-	}
-	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.DeleteMsg(ctx, missing); err != nil {
-		t.Fatal(err)
-	}
-	if err := consumers.StartDispatch(ctx); err != nil {
-		t.Fatal(err)
-	}
-	r.handled(last)
-	testwait.ReceiveWithin(t, taskCutoverObservation, "recovery of the missing JetStream sequence", "the broker delivered consecutive consumer sequences on the same connection", gap)
 }
 
 func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
@@ -1008,7 +950,7 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 				records: record.NewStore(), log: quietLogger()}
 			queue := &taskIssueQueue{work: work}
 			hint := intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 301, Revision: 15, Lifecycle: true}
-			if _, err := queue.applyLifecycle(ctx, snapshot, hint); err != nil {
+			if _, err := queue.applyLifecycle(ctx, snapshot, hint, queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			want := key
@@ -1038,4 +980,20 @@ func (e *stoppedTaskEvent) IssueEvent(_ context.Context, issue string, id int64)
 		return nil, false, fmt.Errorf("unexpected Dispatch event %d for %s", id, issue)
 	}
 	return e.raw, true, nil
+}
+
+func TestTheFirstRosterPassIsMarkedWhileTheNextPassHoldsAConnection(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	queue := &taskIssueQueue{work: &workflowRuntime{pool: pool, dispatchProject: "LEGION", log: quietLogger()}}
+	passes := pg.Worker(t.Context(), pg.ClassSupervise)
+	if err := store.Transact(passes, pool, func(context.Context, pgx.Tx) error {
+		queue.endBootPass(passes, &rosterPass{boot: 1}, nil)
+		testwait.Eventually(t, "the mark of the boot's first task roster pass", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = $1`, bootPassEvent("LEGION", 1))) == 1
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("hold the next pass's connection: %v", err)
+	}
 }

@@ -183,8 +183,14 @@ func LockProjectIssueDependencies(project string) Take {
 	return take(&ProjectIssueDependencies, Exclusive, Transaction, project, project)
 }
 
-func LockDeploymentIssueDependencies() Take {
-	return take(&DeploymentIssueDependencies, Exclusive, Transaction, "")
+func LockDeploymentIssueDependencies(mode Mode) Take {
+	return take(&DeploymentIssueDependencies, mode, Transaction, "")
+}
+
+// LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
+// exclusive for a write that changes the tree and shared for a write that only reads it.
+func LockDependencyTree(root string, mode Mode) Take {
+	return take(&DependencyTree, mode, Transaction, root, DependencyTreeLockNamespace, root)
 }
 
 func LockIssueRank(project string) Take {
@@ -339,6 +345,10 @@ func TryBuildAnnounceSession() Take {
 }
 
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
 
 func LockClickHouseMigration() Take {
 	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)

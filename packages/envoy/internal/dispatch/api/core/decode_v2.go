@@ -623,7 +623,7 @@ func ReadBounded(r *http.Request, limit RouteBodyLimit) ([]byte, error) {
 	case errors.As(err, &tooLarge):
 		return nil, BodyLimitRefusal(limit)
 	case err != nil:
-		return nil, Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+		return nil, UnreadableBody(r, err)
 	}
 	return data, nil
 }

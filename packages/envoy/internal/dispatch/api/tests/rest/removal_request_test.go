@@ -498,14 +498,18 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	var made []int64
 	for range count {
 		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
-			map[string]any{"session_id": program.Session, "by": person, "topics": []string{issue.Topic()}}, time.Time{}).ID)
+			model.SubscriptionRemovedEventPayload{SessionID: program.Session, By: person, Topics: []string{issue.Topic()}}, time.Time{}).ID)
 	}
 	first := program.AskPage(t, 0)
-	var page struct {
-		Items []apitest.OpenRequest `json:"items"`
+	if first.Status != http.StatusOK {
+		t.Fatalf("ask for the first page: status=%d body=%s", first.Status, first.Body)
 	}
-	if err := json.Unmarshal(first.Body, &page); err != nil || len(page.Items) == 0 || len(page.Items) >= count {
-		t.Fatalf("the first page holds %d of %d requests (%v), want fewer than all", len(page.Items), count, err)
+	answer := httptest.NewRecorder()
+	core.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
+	page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, answer)
+	if len(page.Items) == 0 || len(page.Items) >= count {
+		t.Fatalf("the first page holds %d of %d requests, want fewer than all", len(page.Items), count)
 	}
 
 	requests, answered := program.Ask(t)
