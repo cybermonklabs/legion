@@ -171,7 +171,7 @@ func (p *pacing) keepsHold() {
 
 func (p *pacing) waitsForReplaced() bool { return !p.replaced.IsZero() && p.from.Equal(p.replaced) }
 
-// mayBeReplaced notes that the named wait belongs to a list that a sign-in may replace. The longer one of two such waits counts.
+// mayBeReplaced notes that the named wait belongs to a list whose place an owed sign-in takes. The longer one of two such waits counts.
 func (p *pacing) mayBeReplaced() { p.replaced = latest(p.replaced, p.heldFrom) }
 
 // goesForReplaced drops the named wait of a list for the sign-in that takes its place (rule 13).
@@ -363,7 +363,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if wait := time.Duration(a.refusal.RetryAfterMs) * time.Millisecond; latest {
 			p.mustWait(now, wait)
 			w.holdsOtherRefusals(c)
-		} else if p.holds(now, wait); c.list != nil && !c.list.Start {
+		} else if p.holds(now, wait); c.list != nil && !c.list.Start && (w.owesStart || w.otherLog != "") {
 			p.mayBeReplaced()
 		}
 		return

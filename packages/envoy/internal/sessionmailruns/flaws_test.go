@@ -358,6 +358,8 @@ const (
 	waitsForTheHeartbeatAfterNext          = "repeats a malformed call only with the second regular heartbeat"
 	repeatsASignInWithinItsWait            = "repeats its sign-in before the wait is over that an older try of it has heard"
 	repeatsAListWithinItsWait              = "repeats an open list before its named wait is over because a sign-in is owed"
+	cutsAHeardWaitShort                    = "cuts a wait short that it had heard before a sign-in was owed"
+	leavesOutTheNewestWait                 = "signs in at once when an older try of the list hears of a wait, and leaves out the one that the newest try has heard"
 	savesWaitingListsTogether              = "saves all lists together that wait for a save"
 	tellsALossThatIsOver                   = "tells a topic as taken off that the last list of a save has again"
 	passesOverALossBehindAnOwnEnd          = "passes over the loss in a later list of a save where an own end explains the first one"
@@ -731,6 +733,8 @@ var flaws = []flaw{
 	{name: waitsForTheHeartbeatAfterNext, statement: "read", says: "no read goes out, though a new connection stands", script: "the mail has to wait again and again over a new connection", call: "mail 2", fault: "answer_malformed"},
 	{name: repeatsASignInWithinItsWait, statement: "waits", says: "before its time", script: "an older try of the sign-in hears of a wait"},
 	{name: repeatsAListWithinItsWait, statement: "waits", says: "before its time", script: "the first try of a list is answered after the sign-in is owed", call: "list 2", fault: "answer_unavailable"},
+	{name: leavesOutTheNewestWait, statement: "waits", says: "before its time", script: "the newest try of a list hears of a wait, and an older one of a longer wait"},
+	{name: cutsAHeardWaitShort, statement: "waits", says: "before its time", script: "an older try of a list hears of a wait, and then a sign-in is owed"},
 	{name: holdsLaterReadsForALateWait, statement: "read", says: "has heard of 42", script: "a long wait comes late, and an own try goes after it"},
 	{name: passesOverALossBehindAnOwnEnd, statement: "told", says: "as taken off, want map[", script: "a topic is lost again behind a slow save", call: "list 4", fault: "answer_lost"},
 	{name: tellsALossThatIsOver, statement: "told", says: "as taken off, want map[]", script: "a topic is followed, ended and followed again behind a slow save", call: "list 4", fault: "answer_lost"},

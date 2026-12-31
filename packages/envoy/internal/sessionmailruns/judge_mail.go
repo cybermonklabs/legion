@@ -489,6 +489,7 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 	if w.resets(); begun {
 		w.resetAt, w.mayRead = before, true
 	}
+	w.heardAfter, w.heardSince = 0, 0
 	w.heard, w.reached, w.mayCount, w.mayReach, w.resetWaits, w.pageFrom, w.pageUntil = 0, 0, 0, w.heardIn[id], time.Time{}, time.Time{}, time.Time{}
 	w.waitsForPage()
 	w.cameBack, w.heardAs, w.shownAs, w.goneOver = map[string]uint64{}, map[string]uint64{}, map[string]uint64{}, map[string]bool{}
@@ -1920,12 +1921,13 @@ func (w *world) judgeHeartbeat(c call) {
 		}
 	}
 	isUp := !now.Before(w.regularUp.Add(-regularSlack))
+	isEarly := now.Before(w.regular) && now.Before(w.regularUp)
 	if isUp {
 		w.regularUp = now.Add(beatEvery)
 	}
 	goesOn := !w.regularBefore.IsZero() && !now.Before(w.regularBefore.Add(-regularSlack))
 	if isDue := !now.Before(w.regular) || goesOn; isDue || isUp {
-		waitsOn := isNew && !goesOn && !w.regularBefore.IsZero() || goesOn && !isUp
+		waitsOn := isNew && !goesOn && !w.regularBefore.IsZero() || goesOn && !isUp || isEarly
 		if isDue {
 			w.regular = now.Add(beatEvery)
 		}
