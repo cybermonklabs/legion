@@ -563,7 +563,7 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 			d.events = append(d.events, podEvent{At: d.steps[2].From.Add(time.Second), Pod: "worker", Event: podKilled, Aside: true}, podEvent{At: d.steps[2].From.Add(3 * time.Second), Pod: "worker", Event: podEnded, Aside: true})
 		}, []string{"f"}},
 		{"the worker is not ready for a while", right, func(d *overloadData) {
-			d.events = append(d.events, podEvent{At: d.steps[0].From.Add(time.Second), Pod: "worker", Event: podNotReady, Aside: true}, podEvent{At: d.steps[1].To.Add(-time.Second), Pod: "worker", Event: podReady, Aside: true})
+			d.events = append(d.events, podEvent{At: d.steps[1].From.Add(time.Second), Pod: "worker", Event: podNotReady, Aside: true}, podEvent{At: d.steps[1].To.Add(-time.Second), Pod: "worker", Event: podReady, Aside: true})
 		}, nil},
 		{"answers whose request line is lost", right, each(50, stepReference, func(t *overloadTry) { t.serverMs = -1 }), []string{"a"}},
 		{"reads that hang until a second ask answers", right, each(50, "", func(t *overloadTry) {
