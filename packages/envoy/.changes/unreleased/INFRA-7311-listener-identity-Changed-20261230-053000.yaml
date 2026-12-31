@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch reads its identity at the Envoy listener by the rule its secrets broker client uses: it holds a token for at most 30 seconds, and presents none within 10 seconds of the token's own expiry.
+  A token file (`ENVOY_ACCOUNT_TOKEN_FILE`) that is rewritten is read up to 30 seconds later, where Dispatch read it at each call. It is still read at once after the listener answers 401, and near the held token's expiry.
+  The Google identity token (`ENVOY_ACCOUNT_GOOGLE_AUDIENCE`) is asked of the metadata server about every 30 seconds while calls are made, not once in the token's life, and one whose expiry cannot be read is presented, not refused.
+  A service that presents a token file or a Google identity token to the secrets broker, or the broker's own to Dispatch or the Envoy listener, now stops at a token within 10 seconds of its expiry with an error that names the expiry, where it sent the token and got a 401. Dispatch's credential routes then answer 500 `AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE`.
+  Dispatch's 503 answer and its log word a listener token file that cannot be read, or is empty, differently: `read the ServiceAccount token ENVOY_ACCOUNT_TOKEN_FILE names: its file cannot be read: it does not exist`.
+time: 2026-12-30T05:30:00Z
+custom:
+  Issue: INFRA-7311

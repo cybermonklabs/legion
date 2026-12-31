@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -56,7 +57,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A time that the store's answer leaves out is null, never 0. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
-		Handler: (&server{Server: s}).getLegionBoard,
+		Handler:  (&server{Server: s}).getLegionBoard,
+		Refusals: []apicode.Refusal{pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionUnconfiguredRefusal},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.LegionBoardResponse{},
 			NoETag: "Its computed_at is the clock (getLegionBoard).",
