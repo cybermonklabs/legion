@@ -1418,7 +1418,7 @@ Each removal from the merge queue in the window that is no merge: `pull_request`
 
 ### events.repository_ci_double_runs
 
-Each job that ran in a pull request's merge group after a job of the same workflow file and name ran on that pull request: the double runs of `events.repository_ci_rework`, which it and `events.repository_ci_r5_counts` read. It has no `_public` view.
+Lists jobs that ran in a pull request's merge group after a job from the same workflow file with the same name ran on that pull request. The rework and R5 views compute double runs from `events.repository_ci_jobs`. This view has no `_public` view.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
