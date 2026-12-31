@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -178,6 +179,8 @@ type DispatchArgs struct {
 	SessionMoveConsumers []string `pulumi:"sessionMoveConsumers,optional"`
 
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
+
+	RepositorySettings string `pulumi:"repositorySettings,optional"`
 
 	AppClientId                   string   `pulumi:"appClientId,optional"`
 	AppId                         string   `pulumi:"appId,optional"`
@@ -483,6 +486,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
+		{"repositorySettings", args.RepositorySettings},
 		{"appClientId", args.AppClientId},
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
@@ -780,6 +784,7 @@ type dispatchSettings struct {
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
+	repositorySettings                          string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
 	githubLinkClientSecretName                  string
@@ -1134,6 +1139,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
+		{"repositorySettings", args.RepositorySettings != ""},
 		{"appClientId", args.AppClientId != ""},
 		{"appId", args.AppId != ""},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
@@ -1485,6 +1491,14 @@ var negNameRule = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
 func refuseDispatchAccessValues(args *DispatchArgs) error {
 	if fallback := args.ProjectOwnerFallback; fallback != "" && principal.CheckPersonLogin(fallback) != nil {
 		return core.InputErrorf("projectOwnerFallback", "projectOwnerFallback must be a lowercase email, the one a full member signed in with")
+	}
+	if args.RepositorySettings != "" {
+		if strings.TrimSpace(args.RepositorySettings) == "" {
+			return core.InputErrorf("repositorySettings", "repositorySettings is blank: give the repositories' settings as JSON, or leave it out")
+		}
+		if _, err := reposettings.Parse(args.RepositorySettings); err != nil {
+			return core.InputErrorf("repositorySettings", "repositorySettings is not settings Dispatch reads: %v", err)
+		}
 	}
 	return nil
 }
@@ -2153,6 +2167,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.oidcIssuer = args.OidcIssuer
 	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
 	s.projectOwnerFallback = args.ProjectOwnerFallback
+	s.repositorySettings = args.RepositorySettings
 	s.appClientID = args.AppClientId
 	s.appID = args.AppId
 	s.appKeySecretName = args.AppPrivateKeySecretName

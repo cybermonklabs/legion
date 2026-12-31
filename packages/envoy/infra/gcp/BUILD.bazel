@@ -58,6 +58,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/reposettings",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/principal",

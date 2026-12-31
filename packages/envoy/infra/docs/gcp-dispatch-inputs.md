@@ -1292,6 +1292,14 @@ in `DISPATCH_SESSION_MOVE_CONSUMERS`.
 full member, whom Dispatch makes, at boot, the owner of every project the migration left without
 one. Unset, nothing renders.
 
+`repositorySettings` (plain) renders `DISPATCH_REPOSITORY_SETTINGS`: a JSON object keyed by each
+repository's `owner/name`, with its GitHub `id`, `default_branch`, the `publisher` workflow file that
+sends test reports, the `producers` that call it (each a `workflow` file, a `timeout` such as `3h`,
+and `merge_group: true` where its merge group runs report), and optional `suite_jobs`. Dispatch takes
+CI test reports at `POST /api/v2/projects/{key}/test-reports` only for a repository it names. The
+component refuses a blank value or one Dispatch would refuse at boot, with Dispatch's reason. Unset,
+nothing renders and Dispatch refuses every test report.
+
 ### Broker-backed GitHub reads
 
 `githubReadBrokerProfile`, `githubReadRepository` and `githubReadBrokerService` let Dispatch
@@ -1555,7 +1563,8 @@ Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` o
 `githubLinkClientSecretKey` set without the other or without `appClientId`, a
 `githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
 Secret's key, a `verdictAppId` without a primary App or broker-backed GitHub reader, or a value
-outside 1 through 9223372036854775807, blank, nonnumeric or with a leading zero,
+outside 1 through 9223372036854775807, blank, nonnumeric or with a leading zero, a blank
+`repositorySettings` or one that is not the JSON its paragraph describes,
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path, which the inputs of
