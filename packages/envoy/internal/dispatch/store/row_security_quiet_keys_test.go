@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,6 +50,7 @@ type keyWork struct{ ran, written, notified []string }
 func TestAPropagatedKeyDoesNoOtherWork(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	columns := propagatedColumns(t, database)
 	beginKeyFills(t, database)
 	seedContentProjects(t, database)

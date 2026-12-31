@@ -71,7 +71,13 @@ func (s *Store) dropMeaningVectorPartition(ctx context.Context, key string, batc
 }
 
 func (s *Store) meaningVectorStep(ctx context.Context, step func(pgx.Tx) error) error {
-	err := pgx.BeginFunc(ctx, s.Pool, step)
+	return meaningVectorStepOn(ctx, s.Pool, step)
+}
+
+func meaningVectorStepOn(ctx context.Context, db interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}, step func(pgx.Tx) error) error {
+	err := pgx.BeginFunc(ctx, db, step)
 	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return errMeaningVectorPartitionsBusy
 	}
@@ -199,6 +205,9 @@ func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, 
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = 'public' and table_name = $1`, part.table); err != nil {
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `drop table if exists `+part.sql()+`, `+part.uncheckedSQL())

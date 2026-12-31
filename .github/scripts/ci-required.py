@@ -328,9 +328,6 @@ def dead_code_targets(changed):
 
 def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
-    if unnamed := script_tests - RELATED_TESTS['scripts']:
-        sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
-                 'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
@@ -350,6 +347,10 @@ def related_targets(changed, definitions, script_tests):
     if changed & STUB_RECORDINGS_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
         targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
+    if unnamed := sorted(f'//{package}:{name}' for package, names in targets.items()
+                         for name in names - RELATED_TESTS.get(package, set())):
+        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
+                 'guards them.')
     return labels_in(targets, definitions)
 
 
@@ -602,7 +603,7 @@ def select(base, head, mode='required'):
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
-        check_kept(required.intersection(KNOWN_FAILURES), new_tree.keys())
+        check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())
         listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
         labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):

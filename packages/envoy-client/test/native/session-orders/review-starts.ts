@@ -27,7 +27,7 @@ function marked(withList: boolean): World {
     changes: [{ id: "c1", topic: FIRST_TOPIC, kind: "follow", wasFollowed: true }],
     wish: new Set([FIRST_TOPIC]),
   };
-  world.judge.startsAnew(world.host);
+  world.judge.startsAnew(world.host, world.now);
   world.state = newSession({
     session: SESSION,
     options: {

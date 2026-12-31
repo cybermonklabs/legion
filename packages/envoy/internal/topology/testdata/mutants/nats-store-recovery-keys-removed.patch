@@ -1,0 +1,14 @@
+# nats-store-recovery-keys-removed: a run removes the keys that a recovery wrote beside the new identity.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/StaysWithTheRecoveryKeysAndNoOtherUndeclaredOne
+--- a/packages/envoy/internal/topology/identity.go
++++ b/packages/envoy/internal/topology/identity.go
+@@ -21,7 +21,7 @@
+ 	}
+ 	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
+ 	for key, value := range deployed.Metadata {
+-		if key == bus.StreamIDMetadataKey || strings.HasPrefix(key, topology.RecoveryMetadataPrefix) {
++		if strings.HasPrefix(key, bus.StreamIDMetadataKey) {
+ 			config.Metadata[key] = value
+ 		}
+ 	}

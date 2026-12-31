@@ -137,6 +137,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `search-index-build`
 - `meaning-vector-index-build`
 - `index-retirement`
+- `owed-index-build`
 - `meaning-vector-partition`
 - `text-tree-partition`
 - `merge-window-post-budget`
@@ -160,6 +161,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `priority-members`
 - `clickhouse-migration`
 - `deferred-index-build`
+- `migration-run`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->
 
