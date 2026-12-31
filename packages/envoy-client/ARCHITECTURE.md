@@ -1096,6 +1096,14 @@ It has no release of its own: the plugins inline it in their bundles.
 The `dispatch` command bundle is in `@legion/dispatch-client` (`//packages/dispatch-client:dispatch_cli_bundle`).
 Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
 
+The tests of what a session follows run the real Pi and Claude hosts in simulated processes, against a model of the listener (`test/listener-model.ts`).
+One scheduler (`test/harness-scheduler.ts`) decides the order of each call, frame, timer and crash on virtual time, so a schedule plays the same way again.
+The model follows the Go listener: a change to how the listener applies a subscribe, an unsubscribe or a role claim changes the model in the same pull request.
+The judge (`test/harness-invariants.ts`) sees what the user did, the listener's row, what each host shows and what it saved, and nothing of how a host orders its calls.
+`test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
+A `test.failing` row is a loss that a host still has.
+`HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.
+
 ## Where to start
 
 - `src/delivery.ts` and `src/consumer-delivery.ts`: how a frame reaches a session.
