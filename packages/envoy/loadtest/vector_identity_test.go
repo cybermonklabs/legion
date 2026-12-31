@@ -118,6 +118,64 @@ func TestARunWhoseServersDropTheCopysVectorsIsVoid(t *testing.T) {
 	refused("3 of "+identityHash("bedrock-model"), "no azure:HOST/DEPLOYMENT")
 }
 
+func TestAServerThatWouldDropTheCopysVectorsIsRefusedBeforeItStarts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	pgFile := credentialFileAt(t, "pg-url", database.Pool.Config().ConnString())
+	const own, moved = "azure:models.example.test/embed-v-4-0", "azure:other.example.test/embed-v-4-0"
+	add := func(model string, rows int) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+			select 'comment_block', $1 || n, 'words', 'h', 'h', $1, array_fill(0.1::real, array[1536])::vector, now() from generate_series(1, $2::int) n`, model, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(args ...string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		err := copyVectorsCommand(ctx, append([]string{"-pg-file", pgFile, "-phase", "serve"}, args...), &out)
+		return out.String(), err
+	}
+	server := func(place, endpoint, deployment string) []string {
+		return []string{"-embedder", place, "-endpoint", endpoint, "-deployment", deployment}
+	}
+	add(own, 3)
+	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'waits', 'words', 'h')`); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := ask(server("azure", "https://Models.example.test/", "embed-v-4-0")...); err != nil || !strings.Contains(said, `3 vectors is of this server's embedder, "embed-v-4-0" (identity `+identityHash(own)+")") {
+		t.Errorf("the server of the vectors' own embedder is told %q (%v), want it let through", said, err)
+	}
+	for _, c := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"another deployment", server("azure", "https://models.example.test", "other"), []string{`"other" (identity ` + identityHash("azure:models.example.test/other") + ")", `3 of "embed-v-4-0" (identity ` + identityHash(own) + ")"}},
+		{"another host", server("azure", "https://other.example.test", "embed-v-4-0"), []string{identityHash(moved), identityHash(own)}},
+		{"no embedder", server("", "https://models.example.test", "embed-v-4-0"), []string{`DISPATCH_EMBEDDER is ""`}},
+		{"another place", server("bedrock", "https://models.example.test", "embed-v-4-0"), []string{`DISPATCH_EMBEDDER is "bedrock"`}},
+		{"no deployment", server("azure", "https://models.example.test", ""), []string{"deployment name"}},
+		{"a step", append(server("azure", "https://models.example.test", "embed-v-4-0"), "-step", t.TempDir()), []string{"-phase serve"}},
+	} {
+		said, err := ask(c.args...)
+		if err == nil || said != "" {
+			t.Errorf("%s: it said %q, want the server refused", c.name, said)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(err.Error(), w) || strings.Contains(err.Error(), "example") {
+				t.Errorf("%s: the refusal is %q, want it to give %q and no host", c.name, err, w)
+			}
+		}
+	}
+	add(moved, 1)
+	if said, err := ask(server("azure", "https://models.example.test", "embed-v-4-0")...); err == nil || said != "" || !strings.Contains(err.Error(), "1 of") || !strings.Contains(err.Error(), identityHash(moved)) {
+		t.Errorf("on a copy with one vector of another host it said %q (%v), want the server refused with that one named", said, err)
+	}
+}
+
 type namedEmbedder struct {
 	embed.Embedder
 	identity string
