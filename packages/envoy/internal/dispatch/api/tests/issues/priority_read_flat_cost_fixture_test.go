@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,6 +88,21 @@ func buildFlatCostFixture(t *testing.T) {
 	large := storetest.OpenPhysicalFixture(t, flatCostSmallTemplate)
 	growFlatCostFixture(t, large, flatCostAddedIssues)
 	fingerprint.Large = fingerprintFlatCostTables(t, large)
+	if err := pgx.BeginFunc(t.Context(), large.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "set local session_replication_role = replica"); err != nil {
+			return err
+		}
+		changed, err := tx.Exec(t.Context(), "update public.projects set name = name || ' changed in the snapshot' where key = 'SIDE'")
+		if err != nil {
+			return err
+		}
+		if changed.RowsAffected() != 1 {
+			return fmt.Errorf("changed %d rows in the wiring control, want 1", changed.RowsAffected())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	storetest.SavePhysicalFixture(t, large, flatCostLargeTemplate)
 	encoded, err := json.Marshal(fingerprint)
 	if err != nil {
