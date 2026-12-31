@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/oplimit"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -320,6 +321,21 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	if bound.read <= before {
 		t.Fatalf("the %s exited before binding %s:\n%s", name, durable, p.Output)
 	}
+}
+
+func intakeHoldTTL(t *testing.T) time.Duration {
+	t.Helper()
+	for _, row := range oplimit.All() {
+		if row.Package == "internal/dispatch/delivery" && row.Name == "intakeHoldTTL" {
+			ttl, err := time.ParseDuration(row.Value)
+			if err != nil {
+				t.Fatalf("read delivery's intakeHoldTTL %q: %v", row.Value, err)
+			}
+			return ttl
+		}
+	}
+	t.Fatal("delivery declares no intakeHoldTTL among its operating limits")
+	return 0
 }
 
 const bindingCheckEvery = 200 * time.Millisecond

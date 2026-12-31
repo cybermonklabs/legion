@@ -25,12 +25,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
-	"github.com/sjawhar/envoy/oplimit"
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
 
 const budgetTakeOverWithin = 15 * time.Second
+
+// budgetHoldLapse is how long after process 0's exit the test sets its intake holds to lapse. A
+// deployment's hold would make the standby wait out intakeHoldTTL; the test locks the rows well
+// within this lapse, so the standby's take still queues behind the test's lock.
+const budgetHoldLapse = 2 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
@@ -81,10 +85,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
 		started := time.Now()
-		env := map[string]string{
-			"DISPATCH_TEST_POOL_BUDGET":          strconv.Itoa(budget),
-			"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": "1",
-		}
+		env := map[string]string{"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(budget)}
 		maps.Copy(env, extra)
 		process := startDispatchProcessWith(t, relays[i].url, dispatchOptions{
 			NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: env,
@@ -204,6 +205,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for i, durable := range deliveryDurables {
 		holds[i] = "delivery-intake-" + durable
 	}
+	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $2)
+		where name = any($1)`, holds, budgetHoldLapse.Seconds()); err != nil {
+		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)
+	}
 	locker, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the intakes' hold rows: %v", err)
@@ -222,16 +227,14 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	if err != nil || len(locked) != len(holds) {
 		t.Fatalf("locked the hold rows %v (%v), want %v: process 0 held no hold to lapse", locked, err, holds)
 	}
-	ttl := intakeHoldTTL(t)
 	for _, hold := range locked {
-		if left := time.Duration(hold.Left * float64(time.Second)); left > ttl/2 {
-			t.Fatalf("process 0's %s had %v left when it exited, more than %v, half the intake hold's %v: "+
-				"the processes ran without DISPATCH_TEST_DELIVERY_SHORT_HOLDS, so the standby waits out a deployment's hold",
-				hold.Name, left.Round(time.Millisecond), ttl/2, ttl)
+		if left := time.Duration(hold.Left * float64(time.Second)); left > budgetHoldLapse {
+			t.Fatalf("process 0's %s had %v left when the test locked it, more than the %v the test set at its exit: "+
+				"the standby waits out a deployment's hold", hold.Name, left.Round(time.Millisecond), budgetHoldLapse)
 		}
 	}
-	t.Logf("holder exit took %v; hold rows locked %v after exit",
-		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
+	t.Logf("holder exit took %v; hold rows set to lapse in %v and locked %v after exit",
+		holderExited.Sub(phase).Round(time.Millisecond), budgetHoldLapse, time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
 	storetest.WaitForLockWaiters(t, locker, len(holds))
 	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
@@ -284,21 +287,6 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 
 func outOfConnections(output string) bool {
 	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
-}
-
-func intakeHoldTTL(t *testing.T) time.Duration {
-	t.Helper()
-	for _, row := range oplimit.All() {
-		if row.Package == "internal/dispatch/delivery" && row.Name == "intakeHoldTTL" {
-			ttl, err := time.ParseDuration(row.Value)
-			if err != nil {
-				t.Fatalf("read delivery's intakeHoldTTL %q: %v", row.Value, err)
-			}
-			return ttl
-		}
-	}
-	t.Fatal("delivery declares no intakeHoldTTL among its operating limits")
-	return 0
 }
 
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {
