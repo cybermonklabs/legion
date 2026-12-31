@@ -319,9 +319,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject {
-		if snapshot.Open && hint.Kind == "issue.eligibility_changed" {
-			q.work.wakeIssueReconcile(snapshot.Issue)
-		}
 		if err := q.work.resumeProjectTaskReleases(ctx, q.client, snapshot); err != nil {
 			return err
 		}
