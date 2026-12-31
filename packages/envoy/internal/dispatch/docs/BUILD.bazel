@@ -478,6 +478,7 @@ go_test(
         "compaction_queue_test.go",
         "compaction_rig_test.go",
         "compaction_shutdown_test.go",
+        "compaction_snapshot_test.go",
         "compaction_sweep_hooks_test.go",
         "compaction_sweep_test.go",
         "compaction_test.go",

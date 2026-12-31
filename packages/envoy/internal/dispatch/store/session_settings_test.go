@@ -502,10 +502,10 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	t.Cleanup(func() { watch.Close(context.Background()) })
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
-	separate("document rooms", s.Pool.Rooms)
-	separate("document checks", s.Pool.DocumentChecks)
+	separate("document rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.Rooms) })
+	separate("document checks", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.DocumentChecks) })
 	separate("document room appends", s.Pool.RoomAppends)
-	separate("document compaction", s.Pool.Compaction)
+	separate("document compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.Compaction) })
 	separate("background index builds", s.Pool.IndexBuilds)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)

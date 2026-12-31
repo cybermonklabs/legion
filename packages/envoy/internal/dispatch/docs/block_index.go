@@ -863,7 +863,7 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	if err != nil {
 		return false, false, err
 	}

@@ -374,7 +374,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	if _, err := workerPool.Outbox(); err != nil {
 		t.Fatal(err)
 	}
-	openTestPool(t, workerPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(workerPool.Rooms) })
 	openTestPool(t, workerPool.Horizon)
 	leaseConn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -560,6 +560,11 @@ func openTestPool(t *testing.T, open func() (*pgxpool.Pool, error)) *pgxpool.Poo
 	return pool
 }
 
+func separateTestPgx(open func() (SeparatePool, error)) (*pgxpool.Pool, error) {
+	separate, err := open()
+	return separate.pool, err
+}
+
 type testPoolOpener struct {
 	kind            poolKind
 	applicationName string
@@ -578,10 +583,10 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	}
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
-		{roomsPool, "dispatch-rooms", p.Rooms},
-		{documentChecksPool, "dispatch-document-checks", p.DocumentChecks},
+		{roomsPool, "dispatch-rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Rooms) }},
+		{documentChecksPool, "dispatch-document-checks", func() (*pgxpool.Pool, error) { return separateTestPgx(p.DocumentChecks) }},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
-		{compactionPool, "dispatch-compaction", p.Compaction},
+		{compactionPool, "dispatch-compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Compaction) }},
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{eventWakesPool, "dispatch-event-wakes", p.EventWakes},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},

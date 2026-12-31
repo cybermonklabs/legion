@@ -11,7 +11,6 @@ import (
 	"weak"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -158,7 +157,7 @@ func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand
 	return bounds, err == nil && eligibleEditDocument(doc, maxItems), err
 }
 
-func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms store.SeparatePool, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
@@ -168,7 +167,7 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 	}
 	defer instance.catchUpTurn.Release(1)
 	for {
-		conn, err := rooms.Acquire(ctx)
+		conn, err := rooms.AcquireJudged(ctx)
 		if err != nil {
 			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
 		}

@@ -1852,9 +1852,13 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	case "requests":
 		opened = pool.pool
 	case "rooms":
-		opened, err = pool.Rooms()
+		var rooms SeparatePool
+		rooms, err = pool.Rooms()
+		opened = rooms.pool
 	case "document-checks":
-		opened, err = pool.DocumentChecks()
+		var checks SeparatePool
+		checks, err = pool.DocumentChecks()
+		opened = checks.pool
 	case "horizon":
 		opened, err = pool.Horizon()
 	case "room-appends":
