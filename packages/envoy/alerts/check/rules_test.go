@@ -133,7 +133,10 @@ func servedSeries(t *testing.T) map[string]*servedBy {
 	return series
 }
 
-const outcomeLabel = "outcome"
+const (
+	outcomeLabel    = "outcome"
+	deploymentLabel = "deployment"
+)
 
 func metricName(vs *parser.VectorSelector) (string, bool) {
 	var named []*labels.Matcher
@@ -157,9 +160,19 @@ func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]
 	case !ok:
 		return []string{fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s), the read service (%s) and the waiting-items collector (%s) serves", rule, name, listenerSeries, probeSeries, catchupSeries, waitingSeries)}
 	case name == deploymentSeries:
-		return nil
+		return deploymentProblems(rule, vs)
 	}
 	return matcherProblems(rule, vs, name, by)
+}
+
+func deploymentProblems(rule string, vs *parser.VectorSelector) []string {
+	var problems []string
+	for _, m := range vs.LabelMatchers {
+		if m.Name != labels.MetricName && m.Name != deploymentLabel && !slices.Contains(labelsTheScrapeAdds, m.Name) {
+			problems = append(problems, fmt.Sprintf("%s: its matcher %s reads the label %s of %s, whose labels no list holds: a rule selects that series by %s and the labels the scrape adds alone", rule, m, m.Name, deploymentSeries, deploymentLabel))
+		}
+	}
+	return problems
 }
 
 func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *servedBy) []string {
@@ -191,13 +204,15 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 // from its scrape, where a sample without the label reads "", and each rule's thresholds are its
 // parameters, each compared at its production value. A matcher on a label the scrape adds, not the process
 // (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the list, which
-// holds the process's own labels only, and no list holds the labels of kube-state-metrics's series, so
-// none of its matchers is read. A regular expression's values are the strings
+// holds the process's own labels only. No list holds the labels of kube-state-metrics's series, so a
+// matcher of it names the label deployment or one the scrape adds, any other label is refused, and no
+// value is read. For each other series, a regular expression's values are the strings
 // labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
 // Control: the selector of a served series by its __name__ equality passes, and so does it with
 // namespace="${namespace}"; the same selector with a second __name__ matcher, __name__=~".+",
 // fails, and so does a selector of a served series with a value of one of its own labels that no
-// sample carries, and one with a regular expression on that label whose values cannot be listed.
+// sample carries, one with a regular expression on that label whose values cannot be listed, and one
+// of the Deployment's series with a matcher on outcome.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -215,6 +230,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			{selector: fmt.Sprintf("{__name__=%q,__name__=~\".+\"}", name), fails: true},
 			{selector: fmt.Sprintf("{__name__=%q,%s=\"no-sample-carries-this\"}", labelled, label), fails: true},
 			{selector: fmt.Sprintf("{__name__=%q,%s=~\".+\"}", labelled, label), fails: true},
+			{selector: fmt.Sprintf("{__name__=%q,%s=\"unavailable\"}", deploymentSeries, outcomeLabel), fails: true},
 		} {
 			expr, err := promql.ParseExpr(control.selector)
 			if err != nil {
