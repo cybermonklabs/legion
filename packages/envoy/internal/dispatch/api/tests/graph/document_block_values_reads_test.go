@@ -135,27 +135,32 @@ const readsAtOnceOfACaller = 4
 
 func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[string]string {
 	t.Helper()
+	answers, callers := make([]map[string]string, len(rigs)), make([][]apitest.AsOfReader, len(rigs))
+	for database, rig := range rigs {
+		answers[database], callers[database] = map[string]string{}, readersOfBlocks(t, rig)
+	}
 	var reading sync.WaitGroup
 	var held sync.Mutex
-	answers := make([]map[string]string, len(rigs))
 	for database, rig := range rigs {
-		answers[database] = map[string]string{}
-		for _, caller := range readersOfBlocks(t, rig) {
+		for _, caller := range callers[database] {
 			for first := range readsAtOnceOfACaller {
 				reading.Go(func() {
-					for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
-						one := w.reads[index]
-						answer := rig.Read(t, caller, one.target, false)
-						if answer.Status == http.StatusBadRequest {
-							t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
+					// Not parallel: a parallel subtest waits for a slot behind every parallel test of the binary.
+					t.Run(fmt.Sprintf("database %d of %d as %s, part %d of its reads", database+1, len(rigs), caller.Name, first+1), func(t *testing.T) {
+						for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
+							one := w.reads[index]
+							answer := rig.Read(t, caller, one.target, false)
+							if answer.Status == http.StatusBadRequest {
+								t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
+							}
+							if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
+								t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
+							}
+							held.Lock()
+							answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
+							held.Unlock()
 						}
-						if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
-							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
-						}
-						held.Lock()
-						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
-						held.Unlock()
-					}
+					})
 				})
 			}
 		}
@@ -195,7 +200,7 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 }
 
 func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its reads hold more connections at once than one test slot has.
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
 	without := written.answers(t, written.rig)[0]
@@ -229,7 +234,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 }
 
 func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its reads hold more connections at once than one test slot has.
 	written := writeBlocksToRead(t)
 	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
 	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})
