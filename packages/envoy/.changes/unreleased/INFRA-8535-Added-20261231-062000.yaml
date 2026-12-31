@@ -11,9 +11,11 @@ body: |-
   Make the bucket `envoy_role_groups_copy` before you run this release, with the settings of
   `envoy_role_groups`. The service starts without it, and the gauge is 1 until it is there.
 
-  A group's record has a `number`, one higher at each write. Write a record into `envoy_role_groups` alone,
-  with a number above the one in both buckets. A record without a number stays valid, and is older than each
-  one that has a number. An earlier release does not read a record with a number, and answers
+  A group's record has a `number`, higher at each write. `rolestore.CreateGroup`, `rolestore.ChangeGroup` and
+  `rolestore.ReplaceGroup` write a record into both buckets and set its number: the time in seconds since 1970,
+  or one more than the highest number that either bucket has, if that is more. By hand, write it into
+  `envoy_role_groups` alone, with that number. A record without a number stays valid, and is older than each one
+  that has a number. An earlier release does not read a record with a number, and answers
   `unavailable` for its roles. So write the first number once every replica runs this release. To go back,
   stop the service first, and then write both records in `envoy_role_groups` again without a number.
 

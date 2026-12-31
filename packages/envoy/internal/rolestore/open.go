@@ -93,6 +93,14 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 }
 
 func unfit(bucket string, config jetstream.StreamConfig) error {
+	if bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten {
+		return fmt.Errorf("bucket %s has no records of the groups yet, and whoever installs it still has to write them (%s is %s)",
+			bucket, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
+	}
+	return losesRecords(bucket, config)
+}
+
+func losesRecords(bucket string, config jetstream.StreamConfig) error {
 	outcomes := bucket == bus.RoleOutcomesBucket
 	switch {
 	case config.MaxMsgsPerSubject < KeptValues && !outcomes:
@@ -105,9 +113,6 @@ func unfit(bucket string, config jetstream.StreamConfig) error {
 		return fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", bucket)
 	case outcomes && config.MaxAge != rolelease.CopyAge:
 		return fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bucket, config.MaxAge, rolelease.CopyAge)
-	case bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten:
-		return fmt.Errorf("bucket %s has no records of the groups yet, and whoever installs it still has to write them (%s is %s)",
-			bucket, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
 	}
 	return nil
 }

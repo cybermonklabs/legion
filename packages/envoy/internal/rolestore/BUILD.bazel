@@ -12,6 +12,7 @@ _PARTS = {
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
     "rolestore_silent_test": "TestTheFirstStoreOfTheGroupsDoesNotAnswer",
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
+    "rolestore_writer_test": "TestAGroupsRecordIsWrittenOutsideAMove",
 }
 
 go_library(
@@ -26,6 +27,7 @@ go_library(
         "presence.go",
         "projects.go",
         "seen.go",
+        "write_group.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolestore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -61,6 +63,7 @@ go_test(
         "seen_test.go",
         "split_test.go",
         "spoiled_test.go",
+        "write_group_test.go",
     ],
     args = [
         "-test.skip",
