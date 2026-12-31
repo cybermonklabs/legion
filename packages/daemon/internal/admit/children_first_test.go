@@ -69,17 +69,7 @@ func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record
 
 func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record.BlockedIssue {
 	t.Helper()
-	var blocked []record.BlockedIssue
-	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read what is blocked: %v", err)
-		}
-		blocked = read.blocked
-	})
-	return blocked
+	return blockedUnder(t, context.Background(), pool, admission)
 }
 
 func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {

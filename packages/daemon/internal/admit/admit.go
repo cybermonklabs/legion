@@ -50,6 +50,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -3049,15 +3050,25 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if err := rows.Err(); err != nil {
 		return facts, fmt.Errorf("read stopped issues and native teams for admission: %w", err)
 	}
-	a.SuppressImplicitChildWaits(ctx, &facts, issues)
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	a.judgedTaskReads.Store(&readings)
+	a.suppressImplicitChildWaits(ctx, &facts, issues)
 	return facts, nil
 }
 
 // SuppressImplicitChildWaits removes from facts the waits on open children that admission does not judge
-// (record.LineFacts.SuppressImplicitChildWaits): those of every issue it reads through the task workflow,
-// unless a read of the issue in ctx found Dispatch without the workflow route. Live admission applies it
-// to the facts of each pass, and the state's projection to the facts it shows (projection.Inputs).
+// (record.LineFacts.SuppressImplicitChildWaits), by the Dispatch reads of live admission's latest judgement:
+// those of every issue it reads through the task workflow, unless that judgement's read of the issue found
+// Dispatch without the workflow route. The state's projection applies it to the facts it shows
+// (projection.Inputs), whose request holds no read of Dispatch.
 func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
+	if judged := a.judgedTaskReads.Load(); judged != nil {
+		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
+	}
+	a.suppressImplicitChildWaits(ctx, facts, issues)
+}
+
+func (a *Admission) suppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
 	if a.taskAdmission == nil {
 		return
 	}
