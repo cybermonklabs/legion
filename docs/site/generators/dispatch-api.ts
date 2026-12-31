@@ -95,13 +95,18 @@ interface RouteV2 extends Route {
   cross_project: boolean;
 }
 
-interface RouteDeclaration {
+const DECLARATIONS = [
+  "no_request_key",
+  "caller_introspection",
+  "answers_as_of",
+  "releases_refusals",
+] as const;
+
+type Declaration = (typeof DECLARATIONS)[number];
+
+interface RouteDeclaration extends Record<Declaration, boolean> {
   method: string;
   path: string;
-  no_request_key: boolean;
-  caller_introspection: boolean;
-  answers_as_of: boolean;
-  releases_refusals: boolean;
 }
 
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
@@ -179,12 +184,7 @@ function readRoutesV2(): RouteV2[] {
 function readRouteDeclarations(): RouteDeclaration[] {
   return readTable("envoy-dispatch", ["route-declarations"], "routes", ["method", "path"]).map(
     (route) => {
-      for (const field of [
-        "no_request_key",
-        "caller_introspection",
-        "answers_as_of",
-        "releases_refusals",
-      ]) {
+      for (const field of DECLARATIONS) {
         if (typeof route[field] !== "boolean") {
           throw new Error(
             `route ${route.method} ${route.path} has a ${field} that is not true or false`
@@ -201,10 +201,7 @@ function codeList(names: readonly string[]): string {
   return spans.length === 1 ? spans[0] : `${spans.slice(0, -1).join(", ")} and ${spans.at(-1)}`;
 }
 
-function declaring(
-  routes: readonly RouteDeclaration[],
-  declaration: "no_request_key" | "caller_introspection" | "answers_as_of" | "releases_refusals"
-): string {
+function declaring(routes: readonly RouteDeclaration[], declaration: Declaration): string {
   const names = routes
     .filter((route) => route[declaration])
     .map((route) => `${route.method} ${route.path}`);

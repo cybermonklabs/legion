@@ -97,6 +97,8 @@ func (constraint *constraintRead) nodes() (live, gone []string) {
 	return []string{constraint.Address}, nil
 }
 
+var withholdsStoredConstraint = core.WithholdsStoredGraphNodes((*constraintRead).nodes)
+
 type issueConstraints struct {
 	Issue       string           `json:"issue"`
 	Constraints []constraintRead `json:"constraints"`

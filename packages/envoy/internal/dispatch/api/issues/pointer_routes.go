@@ -43,6 +43,8 @@ func (pointer *pointerWritten) nodes() (live, gone []string) {
 	return []string{pointer.Node.Address, pointer.To.Address, pointer.From.Address}, nil
 }
 
+var withholdsStoredPointer = core.WithholdsStoredGraphNodes((*pointerWritten).nodes)
+
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, core.StoredEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := core.LensKindNamed(ctx, q, who, address)

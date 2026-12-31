@@ -82,12 +82,12 @@ func (report *PremortemReport) shape(reader *texttrees.Reader) {
 }
 
 func (report *PremortemReport) nodes() (live, gone []string) {
-	size := 4
+	size := 5
 	for index := range report.Risks {
 		size += 1 + len(report.Risks[index].PreventedBy)
 	}
 	nodes := make([]string, 0, size)
-	nodes = append(nodes, report.Document.Address, report.Lens.On)
+	nodes = append(nodes, report.Document.Address, report.Lens.On, refs.StoreRef(graphstore.KindLensKind, report.Lens.Kind))
 	if report.Document.MovedTo != nil {
 		nodes = append(nodes, *report.Document.MovedTo)
 	}

@@ -15,9 +15,10 @@ body: |-
   a key, for a request to the same method and path that committed nothing and holds no recovery
   point, is dropped when a repeat next finds it. Their `BLOCK_INDEX_OWED` refusal no longer says
   that the same key gets it again, and `envoy-dispatch route-declarations`, which lists the routes of
-  /api/v2, marks the one of them, `POST /api/v2/issues/{key}/lenses`, `releases_refusals`. This
-  covers the lens routes of /api/v1 and /api/v2, and the risk, constraint, finding, pointer, node
-  state, settle and pre-mortem conversion routes.
+  /api/v2, marks the six of them `releases_refusals`. A block of a document whose block index is
+  owed, and a lens kind, are read for the repeat as a fresh read reads them. This covers the lens
+  routes of /api/v1 and /api/v2, the risk, constraint, finding, pointer and node state routes of
+  both, and the settle and pre-mortem conversion routes of /api/v1.
 time: 2026-12-31T12:00:00Z
 custom:
   Issue: INFRA-7303

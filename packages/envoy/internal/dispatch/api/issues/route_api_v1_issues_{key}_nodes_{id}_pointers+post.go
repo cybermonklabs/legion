@@ -22,5 +22,5 @@ var RoutePostV1IssuesKeyNodesIdPointers = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: pointerWritten{}, Request: pointerInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
-	WithholdsStoredSuccess: core.WithholdsStoredGraphNodes((*pointerWritten).nodes),
+	WithholdsStoredSuccess: withholdsStoredPointer,
 })
