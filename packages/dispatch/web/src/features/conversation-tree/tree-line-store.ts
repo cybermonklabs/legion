@@ -250,7 +250,9 @@ function createStore(login: string, issueKey: string): HeldStore {
   const waits = new Map<string, ReadWait>();
   const storedAt = new Map<string, number>();
   const replaced = new Map<string, readonly LineWords[]>();
-  const theirs = new Set<string>();
+  const theirs = new Set(
+    shown.lines.filter(({ typedAt }) => typedAt !== undefined).map(({ key }) => key)
+  );
   const leaving = new Map<string, ReadonlySet<unknown>>();
 
   const lines = () => shown.lines;
@@ -672,6 +674,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     return false;
   };
 
+  const saveAtRead = (key: string) => {
+    waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
+    page()?.readAgain();
+  };
+
   const save = (key: string, resumed = false): void => {
     if (ended || holdsDatePicker(key)) return;
     sync();
@@ -711,16 +718,14 @@ function createStore(login: string, issueKey: string): HeldStore {
       return;
     }
     if (!resumed && line.guess !== undefined) {
-      waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
-      page()?.readAgain();
+      saveAtRead(key);
       return;
     }
     window.clearTimeout(retries.get(key)?.timer);
     const creating = line.stored === undefined;
     const edit = creating ? undefined : editOf(line, resumed);
     if (edit !== undefined && !resumed && isMoved(line, edit)) {
-      waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
-      page()?.readAgain();
+      saveAtRead(key);
       return;
     }
     const readSince = resumed && edit?.readAt !== page()?.readAt;
@@ -886,7 +891,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (held?.key !== frozen.key && !isPutBack) {
       if (made !== undefined && made.id === line?.stored?.id) page()?.onCreated?.(key, made);
       const isLeft = line?.stored !== undefined && unsaved(line) && !isLive(key);
-      if (askedAgain || isLeft) save(key, line?.edit !== undefined);
+      if (askedAgain && line?.edit === undefined) save(key);
+      else if (askedAgain || isLeft) saveAtRead(key);
       return;
     }
     if ("error" in answer) {
@@ -1004,6 +1010,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const treeRead = (readAt: number) => {
     if (pages.size === 0 || ended) return;
+    sync();
     takeUpEarlier();
     for (const [key, words] of replaced) {
       const stored = lineOf(key)?.stored;
