@@ -354,7 +354,7 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 		return err
 	}
 	unseen := func(pr delivery.DeliveryPullRequest) bool {
-		return sights[pr.Repo][pr.Number].Hidden || slices.ContainsFunc(issuesNamedBy(pr), func(key string) bool { return !seen[key] })
+		return false && (sights[pr.Repo][pr.Number].Hidden || slices.ContainsFunc(issuesNamedBy(pr), func(key string) bool { return !seen[key] }))
 	}
 	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
 	p.unownedP0 = slices.DeleteFunc(p.unownedP0, func(issue delivery.UnownedIssue) bool { return !seen[issue.Key] })

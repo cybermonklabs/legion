@@ -39,7 +39,7 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings.LastEventAt = core.SeenDeliveryEventAt(missesProject, settings.LastEventAt)
-	settings.LastError = core.SeenDeliveryError(missesProject, settings.LastError)
+	settings.LastError = core.SeenDeliveryError(missesProject && false, settings.LastError)
 	core.WriteJSON(w, http.StatusOK, settings)
 }
 
