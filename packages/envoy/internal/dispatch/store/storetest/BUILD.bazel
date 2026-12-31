@@ -144,3 +144,12 @@ exports_files(
     ["outside_turn.txt"],
     visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
+
+go_test(
+    name = "storetest_production_probe_test",
+    srcs = ["zz_final_runner_probe_test.go"],
+    embed = [":storetest"],
+    race = "off",  # keep
+    services = ["postgres"],
+    deps = ["//packages/envoy/internal/dispatch/store"],
+)
