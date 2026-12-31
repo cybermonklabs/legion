@@ -110,9 +110,9 @@ const maxSessionsQueryParams = 10000
 // subagents, untitled or exclude_ids whose escape does not decode or that a semicolon joins to
 // another pair, which url.ParseQuery would drop and so widen the list. It refuses a limit,
 // machine, subagents, untitled, ids or exclude_ids sent more than once, an empty limit or one outside
-// 1 to MaxSessionPageLimit, a subagents or untitled other than true or false, and an ids or
-// exclude_ids of more than MaxSessionQueryIDs sessions. A pair of any other key that does not
-// decode is dropped, and a key it does not know is ignored.
+// 1 to MaxSessionPageLimit, an empty machine, a subagents or untitled other than true or false, and
+// an ids or exclude_ids of more than MaxSessionQueryIDs sessions. A pair of any other key that does
+// not decode is dropped, and a key it does not know is ignored.
 func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
 	if strings.Count(raw, "&") >= maxSessionsQueryParams {
 		return SessionsQuery{}, &SessionsQueryError{Reason: fmt.Sprintf("the query holds more than %d parameters", maxSessionsQueryParams)}
@@ -156,6 +156,9 @@ func parseSessionsValues(values url.Values) (SessionsQuery, error) {
 	var err error
 	if q.Machine, err = sessionsValue(values, SessionsMachineKey); err != nil {
 		return SessionsQuery{}, err
+	}
+	if values.Has(SessionsMachineKey) && q.Machine == "" {
+		return SessionsQuery{}, &SessionsQueryError{Key: SessionsMachineKey, Reason: SessionsMachineKey + " takes a host or machine_id, not an empty value"}
 	}
 	if values.Has(SessionsIDsKey) {
 		if q.IDs, err = sessionIDList(values, SessionsIDsKey); err != nil {
