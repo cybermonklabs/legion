@@ -92,6 +92,65 @@ test("the end waits for the repeat of such a gap only if its pause is over befor
   }
 });
 
+test("while the program ends, a place that was answered lower goes one last time before its pause, and no further one", () => {
+  for (const [after, isEarly] of [
+    [2_999, true],
+    [3_000, false],
+  ] as const) {
+    const b = repeats();
+    b.judge.ends(b.now, b.now + 6_000);
+    b.now += after;
+    const last = b.send(confirms(gap()));
+    expect(b.judge.faults).toEqual(isEarly ? [early] : []);
+    b.answer(last, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, place(0)]]),
+    });
+    b.now += 300;
+    b.send(confirms(gap()));
+    expect(b.judge.faults).toContain(early);
+  }
+});
+
+test("an answer to a receipt from before an answered one ends no pause of the newest", () => {
+  const early = "calls: one_at_a_time (receipt)";
+  for (const isAnswered of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const { request } = receipt(1) as Extract<SessionRequest, { verb: "receipt" }>;
+    const present: SessionRequest = {
+      verb: "receipt",
+      request: { ...request, mailbox_id: "mailbox-2" },
+    };
+    const hears = (call: number, to: SessionRequest) =>
+      b.judge.answered(
+        call,
+        {
+          request_id: call.toString(16).padStart(32, "0"),
+          refusal: { code: "other_mailbox", mailbox_id: "mailbox-2" },
+        },
+        to,
+        [],
+        b.seen
+      );
+    const oldest = b.send(receipt(1));
+    b.now += 6_250;
+    const older = b.send(receipt(1));
+    if (isAnswered) hears(older, receipt(1));
+    b.store = "mailbox-2";
+    b.judge.live("mailbox-2", 1n, ID(1));
+    b.read([copy(1)]);
+    if (!isAnswered) b.now += 12_500;
+    hears(b.send(present), present);
+    hears(oldest, receipt(1));
+    b.send(present);
+    expect(b.judge.faults.includes(early)).toBe(isAnswered);
+  }
+});
+
 test("such a gap waits too where the lower answer came to a receipt that named no place", () => {
   const b = repeats();
   b.judge.connects(b.now);
