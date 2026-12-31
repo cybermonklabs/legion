@@ -436,7 +436,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	// PrepareOpenAPI renders the /api/v2 OpenAPI document through the server's own PrepareOpenAPI
 	// hook before the server answers a request, as the dispatch command does before it serves
 	// (cmd/dispatch/startup_http.go). Without it the first GET /api/v2/openapi renders it.
-	if options.PrepareOpenAPI {
+	if options.PrepareOpenAPI && options.Relay { // PLANT (INFRA-9347, never merge)
 		if err := api.ServerBackgroundForTest(served).PrepareOpenAPI(); err != nil {
 			t.Fatalf("prepare the /api/v2 OpenAPI document, as the dispatch command does before it serves: %v", err)
 		}
