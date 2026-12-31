@@ -561,6 +561,15 @@ type ReparentRead struct {
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
 
+type RootParentRead struct {
+	Issue    string
+	Parent   string
+	Ancestry []string
+	Seq      int64
+}
+
+func (f RootParentRead) namedIssue() (string, bool) { return f.Issue, true }
+
 type DispatchAskOpened struct {
 	Key           string
 	Ask           string

@@ -296,6 +296,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		if err := q.recordRootParent(ctx, snapshot, hint, readEvent); err != nil {
+			return err
+		}
 		if hint.ParentChanged {
 			if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
 				return err

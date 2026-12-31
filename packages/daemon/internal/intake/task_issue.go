@@ -856,6 +856,22 @@ func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 	return superseded, err
 }
 
+func TaskParentChangedAfter(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var changed bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" {
+			return nil
+		}
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return err
+		}
+		changed = changed || slices.Contains(payload.Changed, "parent")
+		return nil
+	})
+	return changed, err
+}
+
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
 	for after < through {
 		start := after

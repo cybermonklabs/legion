@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -9,26 +10,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (q *taskIssueQueue) applyRootParentEdit(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+const rootParentReadSource = "dispatch-root-parent"
+
+func (q *taskIssueQueue) recordRootParent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	w := q.work
-	if hint.Kind != "issue.updated" || !hint.ParentChanged || hint.Lifecycle || !snapshot.Open || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+	lateRead := hint.Lifecycle && snapshot.Revision > hint.Revision
+	if w.records == nil || w.engine == nil || hint.Kind != "issue.updated" || !snapshot.Open || !hint.ParentChanged && !lateRead {
 		return nil
 	}
 	recorded, err := w.recordOf(ctx, hint.Issue)
 	if err != nil || recorded == nil || recorded.Status == record.DoneStatus || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return err
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	change, issue, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
 	if err != nil {
 		return err
 	}
-	issue, ok := fact.(intake.DispatchIssue)
-	if !ok || issue.Status == record.DoneStatus {
-		return nil
+	if !change.ParentChanged {
+		if !lateRead || !recorded.Behind(snapshot.Revision) {
+			return nil
+		}
+		later, err := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, hint.Revision, snapshot.Revision)
+		if err != nil || !later {
+			return err
+		}
 	}
-	if issue, err = w.prepareRepository(ctx, issue); err != nil {
-		return err
+	if snapshot.Revision > issue.Seq {
+		current, err := w.dispatch.IssueRow(ctx, hint.Issue)
+		if err != nil {
+			return err
+		}
+		if current.Key != hint.Issue || current.LastSeq < snapshot.Revision {
+			return fmt.Errorf("Dispatch shows %s at revision %d, behind its workflow at %d", current.Key, current.LastSeq, snapshot.Revision)
+		}
+		issue = intake.ObservedIssue(current)
 	}
-	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(hint.Event), issue, w.consumerHandlers()...)
+	var chain []string
+	if issue.QueuesUnderParent(recorded) {
+		if chain, err = w.chainOf(ctx, ancestry{}, issue.Key, issue.Parent); err != nil {
+			return err
+		}
+	}
+	source := "dispatch"
+	if hint.Lifecycle || hint.Labelled {
+		source = rootParentReadSource
+	}
+	_, err = intake.ApplyFact(ctx, w.pool, source, intake.DispatchEventID(hint.Event),
+		intake.RootParentRead{Issue: issue.Key, Parent: issue.Parent, Ancestry: chain, Seq: issue.Seq}, w.engine)
 	return err
 }

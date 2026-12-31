@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -139,15 +140,15 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
-func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
-	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, parentKey string) error {
+	if parentKey == "" || parentKey == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
 	ran, err := e.RanAsRoot(ctx, tx, *issue)
 	if err != nil || ran == "" {
 		return err
 	}
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	parent, err := e.store.Issue(ctx, tx, parentKey)
 	if err != nil || parent == nil || parent.Tree == issue.Tree {
 		return err
 	}
@@ -159,13 +160,32 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err != nil || !live {
 		return err
 	}
-	issue.ToldParent = fact.Parent
+	issue.ToldParent = parentKey
 	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a root that ran was re-parented under a live tree and stays its own tree; the parent is read before it is told", "issue", issue.Key,
-		"parent", fact.Parent, "tree", root.Key, "reason", ran)
-	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: fact.Parent, Tree: root.Key, Ran: ran})
+		"parent", parentKey, "tree", root.Key, "reason", ran)
+	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: parentKey, Tree: root.Key, Ran: ran})
+}
+
+func (e *Engine) rootParentRead(ctx context.Context, tx pgx.Tx, fact intake.RootParentRead) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.Status == record.DoneStatus || !claim.IsTreeRoot(issue.Key, issue.Tree) ||
+		issue.Outdates(record.ReadSeq, fact.Seq) {
+		return intake.Result{}, err
+	}
+	ancestry, err := e.Ancestry(ctx, tx, *issue, fact.Ancestry)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if intake.ParentKey(issue.Parent) != fact.Parent || !slices.Equal(issue.Ancestry, ancestry) {
+		issue.Parent, issue.Ancestry = record.ParentOf(fact.Parent), ancestry
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	return intake.Result{}, e.tellReparented(ctx, tx, issue, fact.Parent)
 }
 
 func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {

@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
-  The issue worker again applies a person's edit of an open root's parent, as the daemon did before scheduling moved to Dispatch tasks.
-  So the record names the new parent, and a root that ran under a live tree is told that it stays its own tree.
+  The issue worker again records an edit of an open root's parent, as the daemon did before scheduling moved to Dispatch tasks.
+  It writes the parent alone: the root's status, run and Dispatch sequence stay as they were.
+  A root that ran as a tree of its own and is then moved under a live tree of its project is told that it stays its own tree, and so is that tree's architect.
 time: 2026-12-30T22:59:59Z
 custom:
   Issue: INFRA-10405
