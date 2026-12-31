@@ -58,7 +58,7 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	htu.User, htu.RawQuery, htu.Fragment = nil, "", ""
 	compact, err := d.proof(r.Method, htu.String(), nonce, accessTokenHash(r.Header))
 	if err != nil {
-		return nil, brokerIOError(err)
+		return nil, err
 	}
 	signed := r.Clone(r.Context())
 	signed.Header.Set("DPoP", compact)
