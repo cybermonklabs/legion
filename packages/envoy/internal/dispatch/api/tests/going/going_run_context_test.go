@@ -155,6 +155,11 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 	if states := heard.All(); !strings.Contains(states, "The ferry leaves at noon.") || strings.Contains(states, vault.Key) {
 		t.Errorf("the planner was shown %s, want the selected text of %s and nothing of %s", states, shown.Key, vault.Key)
 	}
+	w.Stop(t, path)
+	if streamed, want := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "").Body.String(),
+		"Left out: "+vault.Key+", which you selected and I cannot find"; !strings.Contains(streamed, want) {
+		t.Errorf("alice's stream of the run does not say %q:\n%s", want, streamed)
+	}
 
 	hidden := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Issues: []string{first}, Block: vaultBlock, Selection: "The vault opens at dawn."}})

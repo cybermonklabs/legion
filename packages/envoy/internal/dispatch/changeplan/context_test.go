@@ -97,6 +97,33 @@ func TestTheTickedIssuesAreWhatTheseMeans(t *testing.T) {
 	}
 }
 
+func TestTheNoteOnUnseenTickedIssuesIsKnownByItsKeysAlone(t *testing.T) {
+	t.Parallel()
+	keys := []string{"DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4", "DEMO-5"}
+	for n := 1; n <= len(keys); n++ {
+		want := keys[:n]
+		if n > 3 {
+			want = keys[:2]
+		}
+		if named, ok := SelectedUnseen(selectedUnseenNote(keys[:n])); !ok || !slices.Equal(named, want) {
+			t.Errorf("the note on %d unseen keys names %v (%t), want %v", n, named, ok, want)
+		}
+	}
+	for _, words := range []string{
+		"Left out: it, which you selected and I cannot find",
+		"Left out: DEMO-1 and the vault plan DEMO-2, which you selected and I cannot find",
+		"Left out: DEMO-1, which you selected and I cannot find. DEMO-2 opens at dawn",
+		"Left out: DEMO-1, DEMO-2 and 1 more, which you selected and I cannot find",
+		"Left out: DEMO-1, DEMO-2 and 02 more, which you selected and I cannot find",
+		"Left out: DEMO-1, DEMO-2, DEMO-3 and 2 more, which you selected and I cannot find",
+		"Left out: the route of DEMO-1, which you selected and I cannot find",
+	} {
+		if named, ok := SelectedUnseen(words); ok {
+			t.Errorf("%q is taken for the note on unseen keys %v", words, named)
+		}
+	}
+}
+
 func TestTheSubIssuesOfTheTickedIssuesAreTheirs(t *testing.T) {
 	t.Parallel()
 	children := []Issue{demo("DEMO-11", nil), demo("DEMO-12", nil)}

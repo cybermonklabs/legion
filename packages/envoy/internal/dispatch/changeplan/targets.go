@@ -27,7 +27,7 @@ func (p *planner) target(asked intent) error {
 			return ask("I cannot find the issues you selected. Which issues do you mean?")
 		}
 		if len(p.unseen) != 0 {
-			if err := p.source.Note(p.ctx, "Left out: "+joined(p.unseen)+", which you selected and I cannot find"); err != nil {
+			if err := p.source.Note(p.ctx, selectedUnseenNote(p.unseen)); err != nil {
 				return err
 			}
 		}
