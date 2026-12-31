@@ -97,8 +97,6 @@ func (rig *inclusionCloseRig) setupReport(t *testing.T, repo, reported, head, me
 			`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, reported)
 	}
 	apitest.WriteKnownMergeOnBase(t, rig.Database, repo, number, head, rig.Issue, "main", merge)
-	// A protected merge delivers only from a head proven to be in the repository
-	// (workflowstore.taskPullRepositoryProof), as closeRig.protectedMerge records.
 	apitest.VerifyFixturePullRepository(t, rig.Database, repo, number)
 	rig.finalizedHead.Store(head)
 	rig.setRepositoryID(t, repo, map[string]int64{apitest.CloseRepo: apitest.InclusionRepoID, apitest.InclusionRepo: apitest.InclusionRepoID + 1}[repo])

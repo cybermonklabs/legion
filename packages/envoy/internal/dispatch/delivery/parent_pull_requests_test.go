@@ -437,7 +437,7 @@ func TestPreReleaseMergedHeadsWithoutIdentityAreOfferedToTheirReader(t *testing.
 	if err != nil || len(heads) != 1 || heads[0].Repo != forkRepo || heads[0].Number != 84 {
 		t.Errorf("head pass got %+v, %v, want only %s#84", heads, err, forkRepo)
 	}
-	parents, err := listDueParentPullRequests(ctx, pool, checked, 100)
+	parents, err := listDueParentPullRequests(ctx, pool, checked.Add(ParentPullRequestReadEvery), ParentPullRequestReadEvery, 100)
 	if err != nil || len(parents) != 1 || parents[0].Repo != parentRepo || parents[0].Number != 85 {
 		t.Errorf("parent pass got %+v, %v, want only %s#85", parents, err, parentRepo)
 	}
