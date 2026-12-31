@@ -422,7 +422,7 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.Issue},
 				Write: func() error {
-					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/issues/"+r.Issue,
+					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v2/issues/"+r.Issue,
 						map[string]any{"labels": labels}, login, run.ID), http.StatusOK)
 				},
 			}
@@ -851,7 +851,7 @@ func (r *StoreWriterRig) IssueCreate() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/issues", map[string]any{
 						"project": r.project, "title": title, "spec": "# Spec\n\n" + apitest.HeldBlockMarkdown("What "+title+" holds."), "force": true,
 					}, "alice"), http.StatusCreated)
 				},

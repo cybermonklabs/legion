@@ -1,5 +1,5 @@
 import { type Mock, mock, spyOn } from "bun:test";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2, MarkV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   ApiError,
@@ -15,7 +15,6 @@ import type {
   AnswerAskInput,
   ArtifactReview,
   Ask,
-  AskSnooze,
   Comment,
   CreateAgentMessageInput,
   CreateCommentInput,
@@ -76,13 +75,18 @@ type RouteCall = (...args: unknown[]) => Promise<unknown>;
 interface Route {
   readonly method: WriteMethod;
   readonly path: RegExp;
+  readonly accepts: (body: unknown) => boolean;
   readonly answer: RouteCall;
 }
 
 const routes: Route[] = [];
 let routing: { restore: () => void } | undefined;
 
-export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: string): Mock<F> {
+export function answerRoute<F extends RouteAnswer>(
+  method: WriteMethod,
+  path: string,
+  accepts: (body: unknown) => boolean = () => true
+): Mock<F> {
   const pattern = new RegExp(
     `^${path
       .split("*")
@@ -93,7 +97,7 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   const unanswered = (async () => undefined) as unknown as F;
   const answer = mock<F>(unanswered);
   const call = answer as unknown as RouteCall;
-  const route: Route = { answer: call, method, path: pattern };
+  const route: Route = { accepts, answer: call, method, path: pattern };
   routes.unshift(route);
   if (routing === undefined) {
     const real = api.send.bind(api);
@@ -102,8 +106,8 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
       bounds: WriteBounds,
       timingRoute?: Parameters<typeof api.send>[2]
     ) => {
-      for (const { answer: answered, method: on, path: at } of routes) {
-        const matched = request.method === on ? at.exec(request.path) : null;
+      for (const { accepts: takes, answer: answered, method: on, path: at } of routes) {
+        const matched = request.method === on && takes(request.body) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
@@ -201,10 +205,16 @@ export const answerArtifactReviews = () =>
     (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
   >("POST", "/api/v1/artifacts/*/reviews");
 
+export type AskSnoozeMark = Pick<MarkV2, "snoozed_until">;
+
+function unsnoozes(body: unknown): boolean {
+  return (body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until === null;
+}
+
 export const answerAskSnoozes = () =>
   answerRoute<
-    (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
-  >("PUT", "/api/v1/me/asks/*/snooze");
+    (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnoozeMark>
+  >("PATCH", "/api/v2/me/marks/ask/*", (body) => !unsnoozes(body));
 
 export const answerAgreements = () =>
   answerRoute<
@@ -216,9 +226,10 @@ export const answerAgreements = () =>
   >("PUT", "/api/v1/asks/*/agreement");
 
 export const answerAskUnsnoozes = () =>
-  answerRoute<(id: string, body: undefined, bounds: WriteBounds) => Promise<void>>(
-    "DELETE",
-    "/api/v1/me/asks/*/snooze"
+  answerRoute<(id: string, body: { snoozed_until: null }, bounds: WriteBounds) => Promise<unknown>>(
+    "PATCH",
+    "/api/v2/me/marks/ask/*",
+    unsnoozes
   );
 
 export const answerAskHandOns = () =>
