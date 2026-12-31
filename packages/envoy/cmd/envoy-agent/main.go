@@ -34,6 +34,7 @@ func run(log *slog.Logger) error {
 	settings := beside.Settings{
 		Socket: os.Getenv(legionacp.SocketVariable), AgentSocket: os.Getenv("ENVOY_AGENT_SOCKET"), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
 		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log,
+		Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")
 	for name, value := range map[string]string{legionacp.SocketVariable: settings.Socket, "ENVOY_URL": settings.ListenerURL, "ENVOY_NATS_URL": hub} {

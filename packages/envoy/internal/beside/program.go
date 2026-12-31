@@ -12,8 +12,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -50,7 +52,9 @@ type Settings struct {
 	Version  string
 	// Login is the session's login at Envoy's listener and Dispatch, and at the hub.
 	Login func(session string) (http.RoundTripper, []bus.DialOption, error)
-	Log   *slog.Logger
+	// Resumed is the start after an end that gave everything back, beside the same agent.
+	Resumed bool
+	Log     *slog.Logger
 }
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
@@ -88,6 +92,9 @@ func Run(ctx context.Context, s Settings) error {
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
 		s.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
 	}
+	if s.Resumed {
+		l.given = l.asked.Given
+	}
 	if l.asked.Instance == "" {
 		l.asked.Instance = id.New()
 		if err := l.asked.save(s.askedFile()); err != nil {
@@ -120,7 +127,15 @@ func Run(ctx context.Context, s Settings) error {
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
-	return <-ended
+	// Until here the signal ends the program with a status of its own, and what an earlier one registered stays.
+	leave := make(chan os.Signal, 1)
+	signal.Notify(leave, syscall.SIGTERM)
+	select {
+	case err := <-ended:
+		return err
+	case <-leave:
+		return l.giveBack(ctx)
+	}
 }
 
 // environment is the process's own, but bus may reach a server on another machine: in a cluster every
@@ -152,8 +167,8 @@ type link struct {
 
 	// changing is held for one registration or change at a time, mu for the fields.
 	changing sync.Mutex
-	// given is the role from Legion. It is not on the disk: with the agent's programs, whoever claimed it
-	// starts again too, and must find it free.
+	// given is the role from Legion. It is on the disk only while it is given back: at each other start of
+	// this program, whoever claimed the role starts again too, and must find it free.
 	given   claimed
 	mu      sync.Mutex
 	asked   asked
@@ -215,7 +230,10 @@ func (l *link) register(ctx context.Context) error {
 	if err := l.keepRoles(ctx, own); err != nil {
 		return fmt.Errorf("the session's role: %w", err)
 	}
-	return nil
+	if own.Given == (claimed{}) {
+		return nil
+	}
+	return l.change(func(a *asked) { a.Given = claimed{} })
 }
 
 // registerAsked registers for a request of the agent. After a fault it does not wait for the heartbeat.

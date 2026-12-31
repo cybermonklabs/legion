@@ -71,7 +71,14 @@ func Run(run func() int) int { return cmdtest.Run(run) }
 type Option func(*settings)
 
 type settings struct {
-	keysStatus int
+	keysStatus  int
+	retryWindow time.Duration
+}
+
+// WithRetryWindow has the listener wait this long, and not a minute, for a session that has no record
+// before it stores a wake for a message to it.
+func WithRetryWindow(window time.Duration) Option {
+	return func(s *settings) { s.retryWindow = window }
 }
 
 // WithKeysFailing has the issuer answer every read of its key set with status from before the
@@ -123,6 +130,9 @@ func Start(t *testing.T, options ...Option) *Server {
 		"ENVOY_OIDC_AUDIENCE=" + audience,
 		"ENVOY_OIDC_ACCOUNTS=" + DispatchPrincipal,
 		"ENVOY_DISPATCH_PRINCIPAL=" + DispatchPrincipal,
+	}
+	if set.retryWindow != 0 {
+		cmd.Env = append(cmd.Env, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+set.retryWindow.String())
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	transport := &http.Transport{}

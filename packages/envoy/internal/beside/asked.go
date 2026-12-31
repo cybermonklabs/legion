@@ -31,6 +31,8 @@ type asked struct {
 	// Instance names this program to the listener, which gives a role to no second one while the claim of
 	// the first is fresh. So it stays the same when the program starts again.
 	Instance string `json:"instance,omitempty"`
+	// Given is the role from Legion, from when the program gave it back until it has it again.
+	Given claimed `json:"given,omitzero"`
 }
 
 type TopicRefusal struct {
@@ -222,7 +224,10 @@ func (l *link) unfollowed(topics []string) {
 }
 
 // claimed is a role of the session with the process that claimed it.
-type claimed struct{ role, instance string }
+type claimed struct {
+	Role     string `json:"role"`
+	Instance string `json:"instance,omitempty"`
+}
 
 // keepRoles claims the session's roles again where the listener lost them, as it does an hour after it last
 // heard of the session. Another agent that has one keeps it. own is what the agent asked before the
@@ -233,19 +238,20 @@ func (l *link) keepRoles(ctx context.Context, own asked) error {
 		return err
 	}
 	given := own.given(listed.Roles)
-	if len(given) > 0 && given[0] != l.given.role {
-		l.given = claimed{role: given[0]}
+	if len(given) > 0 && given[0] != l.given.Role {
+		l.given = claimed{Role: given[0]}
 	}
-	if l.given.role != "" && (len(given) == 0 || l.given.instance == "") {
-		holder, err := l.holder(ctx, l.given.role)
+	if l.given.Role != "" && (len(given) == 0 || l.given.Instance == "") {
+		holder, err := l.holder(ctx, l.given.Role)
 		switch {
 		case err != nil:
 			return err
 		case holder.Holder == l.session:
-			l.given.instance = holder.ClientInstanceID
+			l.given.Instance = holder.ClientInstanceID
 		default:
-			// Under this program's own name, which each registration renews, the plugin's next start would not get it.
-			request := listenerwire.RoleSetRequest{Role: l.given.role, ClientInstanceID: l.given.instance}
+			// Under this program's own name, which each registration renews, the plugin's next start would not get
+			// it. Once no plugin claims the role at the start, this program makes that claim too, and under its own.
+			request := listenerwire.RoleSetRequest{Role: l.given.Role, ClientInstanceID: l.given.Instance}
 			if err := l.keepRole(ctx, request, func(*asked) { l.given = claimed{} }); err != nil {
 				return err
 			}
@@ -288,4 +294,54 @@ func (l *link) keepRole(ctx context.Context, request listenerwire.RoleSetRequest
 		return err
 	}
 	return l.lose(forget, "This session no longer has the role "+request.Role+", and the role's mail does not come here any more: "+lost.Text+".")
+}
+
+// giveBack ends what the listener holds of the session: its roles, which another agent can have then, and its
+// registration, without which a message to it wakes the agent. What it needs to have both again is on the
+// disk before.
+func (l *link) giveBack(ctx context.Context) error {
+	// Held to the end of the program, so nothing registers the session again.
+	l.changing.Lock()
+	listed, err := l.listed(ctx)
+	if err != nil {
+		return err
+	}
+	own := l.wants()
+	if given := own.given(listed.Roles); len(given) > 0 {
+		holder, err := l.holder(ctx, given[0])
+		if err != nil {
+			return err
+		}
+		l.given = claimed{given[0], holder.ClientInstanceID}
+	}
+	if err := l.change(func(a *asked) { a.Given = l.given }); err != nil {
+		return err
+	}
+	for _, role := range []claimed{l.given, {own.Role, own.Instance}} {
+		if role.Role == "" {
+			continue
+		}
+		if err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
+			SessionID: l.session, Topics: []string{contracts.RoleTopicPrefix + role.Role}, ClientInstanceID: role.Instance,
+		}, new(listenerwire.UnsubscribeResponse)); err != nil {
+			return err
+		}
+		if holder, err := l.holder(ctx, role.Role); err != nil || holder.Holder == l.session {
+			return errors.Join(err, errors.New("the session still has the role "+role.Role))
+		}
+	}
+	// The listener notes where the session is in its messages when the registration ends.
+	flushed, stop := context.WithTimeout(ctx, callTimeout)
+	defer stop()
+	if err := l.hub.FlushWithContext(flushed); err != nil {
+		return err
+	}
+	var answer listenerwire.DeleteSessionResponse
+	if err := l.call(ctx, http.MethodDelete, l.ListenerURL+"/v1/sessions/"+url.PathEscape(l.session)+"?client_instance_id="+url.QueryEscape(own.Instance), nil, &answer); err != nil {
+		return err
+	}
+	if answer.Deleted == nil || !*answer.Deleted {
+		return errors.New("the session is still registered: " + answer.Reason)
+	}
+	return nil
 }
