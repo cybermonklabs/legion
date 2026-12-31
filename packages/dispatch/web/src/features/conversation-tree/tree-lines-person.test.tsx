@@ -943,30 +943,73 @@ test("an edit whose page is left and opened again while its send is out is not s
   }
 });
 
-test("an answer to an edit that a second tab of the same person has since replaced leaves that tab's edit and key, and sends nothing", async () => {
-  const replay = Promise.withResolvers<unknown>();
-  const newer = Promise.withResolvers<unknown>();
+for (const when of ["while that tab's edit is out", "after that tab's edit is saved"] as const) {
+  test(`an answer to an edit that a second tab of the same person has since replaced, ${when}, changes nothing there and sends nothing`, async () => {
+    const replay = Promise.withResolvers<unknown>();
+    const newer = Promise.withResolvers<unknown>();
+    const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+    try {
+      const oldTab = open("alice");
+      const { first } = await editInFlight(oldTab.view, state, sent);
+      forgetTreeLineStores();
+      state.answer = () => replay.promise;
+      const newTab = open("alice");
+      await waitFor(() => expect(sent).toHaveLength(3));
+      expect(sent[2]).toEqual(sent[1] as Sent);
+      state.answer = () => newer.promise;
+      await act(async () => replay.resolve({ id: "c1" }));
+      await waitFor(() => expect(sent).toHaveLength(4));
+      expect(sent[3]?.words).toBe("Latest edit");
+      const newerKey = sent[3]?.key;
+
+      if (when.startsWith("after")) {
+        act(() =>
+          newTab.view.result.current.reopen(newTab.view.result.current.lines[0]?.key ?? "")
+        );
+        await act(async () => newer.resolve({ id: "c1" }));
+        await waitFor(() =>
+          expect(newTab.view.result.current.lines[0]?.savedText).toBe("Latest edit")
+        );
+      }
+      await act(async () => first.resolve({ id: "c1" }));
+      await rest(50);
+      const kept = JSON.parse(
+        window.localStorage.getItem(`dispatch.tree-lines.v2:alice:${KEY}`) ?? "[]"
+      ) as { edit?: { key: string } }[];
+      expect(sent).toHaveLength(4);
+      expect(kept[0]?.edit?.key).toBe(when.startsWith("after") ? undefined : newerKey);
+      oldTab.view.unmount();
+      newTab.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+test("the answer of an edit the person emptied changes nothing once a second tab has saved newer words", async () => {
+  const held = Promise.withResolvers<unknown>();
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const oldTab = open("alice");
-    const { first } = await editInFlight(oldTab.view, state, sent);
+    const key = await storedLine(oldTab.view, "The line.");
+    state.answer = () => held.promise;
+    rewrite(oldTab.view, key, "The line, emptied next.");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    act(() => oldTab.view.result.current.reopen(key));
+    rewrite(oldTab.view, key, "");
     forgetTreeLineStores();
-    state.answer = () => replay.promise;
+    state.answer = () => Promise.resolve({ id: "c1" });
     const newTab = open("alice");
-    await waitFor(() => expect(sent).toHaveLength(3));
-    expect(sent[2]).toEqual(sent[1] as Sent);
-    state.answer = () => newer.promise;
-    await act(async () => replay.resolve({ id: "c1" }));
-    await waitFor(() => expect(sent).toHaveLength(4));
-    expect(sent[3]?.words).toBe("Latest edit");
-    const newerKey = sent[3]?.key;
+    act(() => newTab.view.result.current.reopen(key));
+    rewrite(newTab.view, key, "The line, from the second tab.");
+    await waitFor(() =>
+      expect(newTab.view.result.current.lines[0]?.savedText).toBe("The line, from the second tab.")
+    );
+    expect(sent).toHaveLength(3);
 
-    await act(async () => first.resolve({ id: "c1" }));
+    await act(async () => held.resolve({ id: "c1" }));
     await rest(50);
-    const kept = JSON.parse(
-      window.localStorage.getItem(`dispatch.tree-lines.v2:alice:${KEY}`) ?? "[]"
-    ) as { edit?: { key: string } }[];
-    expect([sent.length, kept[0]?.edit?.key === newerKey]).toEqual([4, true]);
+    expect(sent).toHaveLength(3);
     oldTab.view.unmount();
     newTab.view.unmount();
   } finally {

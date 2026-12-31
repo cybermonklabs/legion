@@ -37,6 +37,7 @@ export interface Line {
   readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
   readonly edit?: FrozenEdit;
+  readonly putBack?: string;
   readonly savedText?: string;
   readonly savedNegative?: string;
   readonly refused?: readonly LineWords[];
