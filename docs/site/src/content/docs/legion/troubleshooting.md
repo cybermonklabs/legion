@@ -1113,7 +1113,7 @@ architect answered hold an open task of the child, or of an issue beneath it tha
 architect of its own. Each of them that runs is told the role that answers now, and the architect
 above is not told. Without such a worker, and at the child's acceptance, the architect above is
 told with a `worker-died`. The same workers are told when an operator or the controller stops a
-child's own architect, since no message to its role starts it again while that stop holds.
+child's own architect.
 What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** retry it (`legion claims retry --claim <token>`, with

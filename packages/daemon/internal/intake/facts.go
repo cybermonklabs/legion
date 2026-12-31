@@ -1036,7 +1036,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 }
 
 // ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
-// leaves the claim queued, and no message to its role starts it again while the stop holds.
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
 type ChildArchitectStopped struct {
 	Issue      string
 	Claim      claim.Token

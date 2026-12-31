@@ -104,10 +104,10 @@ func TestAStopThatNoDaemonAppliedReachesTheWorkerAtTheNextBoot(t *testing.T) {
 	}
 }
 
-func TestAnArchitectThatAMessageStartsAgainTellsItsWorkerNothing(t *testing.T) {
+func TestAChildArchitectThatNobodyStoppedTellsItsWorkerNothing(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(supervise.Claim) supervise.Event{
-		"the daemon's own stop": func(c supervise.Claim) supervise.Event {
+		"the daemon's own stop, which a start follows": func(c supervise.Claim) supervise.Event {
 			return supervise.RequestStop{Claim: c.Token, By: supervise.AskedByDaemon}
 		},
 		"a death that is started again": func(c supervise.Claim) supervise.Event {
@@ -125,7 +125,7 @@ func TestAnArchitectThatAMessageStartsAgainTellsItsWorkerNothing(t *testing.T) {
 			}
 			rig.bootReplay(machine)
 			if got := rig.messagesToTheTester(); len(got) != 0 {
-				t.Fatalf("the messages to the tester = %q, want none: a message to the architect's role starts it again", got)
+				t.Fatalf("the messages to the tester = %q, want none: the daemon starts the architect again", got)
 			}
 		})
 	}

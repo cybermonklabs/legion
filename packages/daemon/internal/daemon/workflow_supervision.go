@@ -74,7 +74,7 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 const architectStopped supervise.ClaimState = "stopped"
 
 // stopsChildArchitect reports whether a person or the controller stopped c, a child's own architect, and the stop still
-// holds. A message to its role starts any other queued architect again, and none while the stop holds.
+// holds. An end that the daemon makes itself is followed by a start.
 func stopsChildArchitect(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect && c.State == supervise.StateQueued && c.StopHolds() && !claim.IsTreeRoot(c.Issue, c.Tree)
 }
