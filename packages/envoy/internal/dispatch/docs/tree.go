@@ -455,6 +455,14 @@ func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering,
 	return layoutRenderingWith(schema, markdown, offsets, layout), nil
 }
 
+func renderedDocumentOf(schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, error) {
+	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
+	if err != nil {
+		return nil, err
+	}
+	return &pmdoc.RenderedDocument{Tree: tree.Node(), Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
+}
+
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := tree.RenderWithLayout()
 	countDocumentRender(markdown)

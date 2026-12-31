@@ -65,7 +65,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where a.datname = current_database() and l.pid <> pg_backend_pid()
 		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
-		  and `+store.ClientBackend).Scan(&writers); err != nil {
+		  and `+store.WritingClientBackend).Scan(&writers); err != nil {
 		return fmt.Errorf("read transactions open when marking began: %w", err)
 	}
 	started := time.Now()
@@ -181,10 +181,8 @@ func (r *runner) reconcile(ctx context.Context) error {
 		}
 		pending = last
 		held.settle(page, left)
-		if r.afterPendingBatch != nil {
-			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-				return err
-			}
+		if err := r.runAfterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
+			return err
 		}
 	}
 	for cursor := (item{}); ; {
@@ -259,9 +257,7 @@ func (r *runner) reconcileLimit() int {
 }
 
 func (r *runner) waitForHeld(ctx context.Context) error {
-	if r.beforeHeldRetry != nil {
-		r.beforeHeldRetry()
-	}
+	r.runBeforeHeldRetry()
 	timer := time.NewTimer(pollInterval)
 	defer timer.Stop()
 	select {
@@ -307,10 +303,8 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
 			return err
 		}
-		if r.beforeReconcileWrite != nil {
-			if err := r.beforeReconcileWrite(ctx); err != nil {
-				return err
-			}
+		if err := r.runBeforeReconcileWrite(ctx); err != nil {
+			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
 			return err
@@ -501,10 +495,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
 		return err
 	}
-	if r.beforeActivationFill != nil {
-		if err := r.beforeActivationFill(ctx, tx); err != nil {
-			return err
-		}
+	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
 		where id and holder = $1 and marking and ages_filled_at is not null`, r.holder)
