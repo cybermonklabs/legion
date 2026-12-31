@@ -9,11 +9,11 @@ export function dispatch_api() {
   return {
     name: "dispatch_api",
     order: 5900,
-    example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
+    example: { path: "/api/v2/issues/DSP-1/events?limit=200" },
     description:
-      "Call a Dispatch HTTP API route under /api/v1 with this session's credential. " +
-      "List the routes with `dispatch api --path /api/v1`. " +
-      "The only exception is POST /api/v2/session-moves, which reserves a session move. Use no query for that route. " +
+      "Call a Dispatch HTTP API route under /api/v2 or /api/v1 with this session's credential. " +
+      "List the routes of a version with `dispatch api --path /api/v2` or `dispatch api --path /api/v1`. " +
+      "POST /api/v2/session-moves reserves a session move. Use no query for that route. The command sends no other session-move request. " +
       "For writes with a named command, use that command. " +
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
       "This command sends no Idempotency-Key and follows no redirects. " +
@@ -37,7 +37,7 @@ export function dispatch_api() {
       path: z
         .string({ min: 1 })
         .describe(
-          'Use a route under /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, { and }.'
+          'Use a route under /api/v2 or /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)
