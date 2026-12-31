@@ -206,7 +206,7 @@ func TestBesideGivesBackBeforeASuspend(t *testing.T) {
 			if !untilFile(t, filepath.Join(seen, "starts")) {
 				t.Fatal("the program beside the agent did not start")
 			}
-			time.Sleep(100 * time.Millisecond) // The shell sets its trap after it wrote the file.
+			time.Sleep(100 * time.Millisecond)
 
 			m.mu.Lock()
 			beside := active.beside
@@ -224,7 +224,6 @@ func TestBesideGivesBackBeforeASuspend(t *testing.T) {
 			if again := beside.release(within); (again == nil) != (err == nil) {
 				t.Errorf("the same release asked for again: %v, want %v", again, err)
 			}
-			// Past the wait after which a program that ended starts again.
 			time.Sleep(1500 * time.Millisecond)
 			if starts, err := os.ReadFile(filepath.Join(seen, "starts")); err != nil || len(starts) != 1 {
 				t.Errorf("the program started %d times (%v), want once before the resume", len(starts), err)

@@ -36,7 +36,6 @@ func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []
 	return env
 }
 
-// besidePrograms are the programs beside one run of an agent. A nil one is of an agent that has none.
 type besidePrograms struct {
 	m        *manager
 	life     context.Context
@@ -45,14 +44,12 @@ type besidePrograms struct {
 	commands []roleCommand
 	running  sync.WaitGroup
 
-	mu    sync.Mutex
-	round *besideRound
-	// over is set at the end of the run, after which nothing starts any more.
+	mu       sync.Mutex
+	round    *besideRound
 	over     bool
 	released error
 }
 
-// besideRound is from a start of the programs to the end that release asks for.
 type besideRound struct {
 	leave chan struct{}
 	left  chan error
@@ -88,9 +85,6 @@ func (b *besidePrograms) start() {
 	b.round = round
 }
 
-// release ends the programs before Legion suspends the agent, and answers nil when each of them has given
-// back what it holds: at Envoy, the agent's roles and its registration. After an error the agent must not be
-// suspended. The end of ctx kills what still runs. Until resume, a second call has the answer of the first.
 func (b *besidePrograms) release(ctx context.Context) error {
 	if b == nil {
 		return nil
@@ -116,8 +110,6 @@ func (b *besidePrograms) release(ctx context.Context) error {
 	return b.released
 }
 
-// resume starts the programs again beside the same agent, after a release that succeeded or failed. They
-// know by legionacp.ResumedVariable that the agent itself did not start again.
 func (b *besidePrograms) resume() {
 	if b == nil {
 		return
@@ -133,7 +125,6 @@ func (b *besidePrograms) resume() {
 	b.start()
 }
 
-// leave waits until the programs have ended with the agent, and kills them after within.
 func (b *besidePrograms) leave(within time.Duration) {
 	if b == nil {
 		return
@@ -145,8 +136,6 @@ func (b *besidePrograms) leave(within time.Duration) {
 	b.running.Wait()
 }
 
-// keepBeside runs a program, and again after each end of it, until the agent ends or the programs leave. It
-// answers how the program left.
 func (m *manager) keepBeside(life, program context.Context, command roleCommand) error {
 	for failures := 0; life.Err() == nil; {
 		began := time.Now()
@@ -173,5 +162,4 @@ func (m *manager) keepBeside(life, program context.Context, command roleCommand)
 	return life.Err()
 }
 
-// errBesideEnded is also for a program that ended with status 0 by itself.
 var errBesideEnded = errors.New("it ended before it could give anything back")

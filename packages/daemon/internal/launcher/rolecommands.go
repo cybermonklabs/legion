@@ -25,8 +25,7 @@ type roleCommand struct {
 	Directory  string
 	Stdout     io.Writer
 	Stderr     io.Writer
-	// Leave asks the command with SIGTERM to end by itself. Nil never asks.
-	Leave <-chan struct{}
+	Leave      <-chan struct{}
 }
 
 const roleCommandDrain = 2 * time.Second

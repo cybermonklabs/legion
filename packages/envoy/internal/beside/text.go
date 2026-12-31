@@ -14,14 +14,12 @@ import (
 
 const sourceDispatch = "dispatch"
 
-// dispatchEvent is what this program reads of an event in Dispatch's envelopes.
 type dispatchEvent struct {
-	Type     string        `json:"type"`
-	IssueKey *string       `json:"issue_key"`
-	Actor    dispatchActor `json:"actor"`
-	Notify   *bool         `json:"notify"`
-	Quiet    *bool         `json:"quiet"`
-	// Delivery is there when Dispatch aimed the event at one session.
+	Type     string           `json:"type"`
+	IssueKey *string          `json:"issue_key"`
+	Actor    dispatchActor    `json:"actor"`
+	Notify   *bool            `json:"notify"`
+	Quiet    *bool            `json:"quiet"`
 	Delivery *json.RawMessage `json:"-"`
 	Payload  struct {
 		ID          string   `json:"id"`
@@ -46,7 +44,6 @@ type dispatchEvent struct {
 	Raw json.RawMessage `json:"payload"`
 }
 
-// dispatchActor is who did something in Dispatch. Act is there when a program did it with the person's login.
 type dispatchActor struct {
 	Kind string    `json:"kind"`
 	ID   string    `json:"id"`
@@ -60,8 +57,6 @@ func (a dispatchActor) String() string {
 	return "a program with the login of " + a.ID
 }
 
-// readDispatchEvent reads what it can: an event of another shape is shown as it came. Dispatch sends an
-// event that it aims at one session inside {"event": ..., "delivery": ...}, and one of a topic alone.
 func readDispatchEvent(payload string) dispatchEvent {
 	var aimed struct {
 		Event    json.RawMessage  `json:"event"`
@@ -86,24 +81,16 @@ func (e dispatchEvent) personsMessage() bool {
 	return e.Type == "message.created" && e.Delivery != nil && e.Payload.ID != "" && e.Payload.Author.Kind == "user"
 }
 
-// byPersonFor reports whether a person wrote the message to this session alone, and not a program with
-// the person's login. The envelope is enough for that: the listener takes one of Dispatch only from
-// Dispatch's own login.
 func (e dispatchEvent) byPersonFor(session string, handedOver bool) bool {
 	p := e.Payload
 	to := p.Target == "session:"+session || handedOver && strings.HasPrefix(p.Target, "session:")
 	return to && p.IssueKey == nil && p.BroadcastID == nil && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
 }
 
-// handedOver reports the listener's own copy of a message for the session that takes over from its
-// receiver. The listener refuses such a key from everybody else.
 func handedOver(e listenerwire.Envelope) bool {
 	return strings.HasPrefix(e.DedupeKey, contracts.TakeoverKeyPrefix) || strings.HasPrefix(e.DedupeKey, bus.PublishDedupePrefix+"takeover.")
 }
 
-// version is the ID of the message with this text: the message's own for its first words, and with the
-// time of the edit for corrected ones. So a repeat of the same words is a repeat after a restart too,
-// and corrected words that Dispatch sends go in.
 func (e dispatchEvent) version() string {
 	edited := e.Payload.EditedAt
 	if edited == "" {
@@ -115,10 +102,8 @@ func (e dispatchEvent) version() string {
 	return e.Payload.ID + "@" + edited
 }
 
-// cut reports a text that Dispatch did not send whole.
 func (e dispatchEvent) cut() bool { return e.Payload.Truncated || e.Payload.Omitted }
 
-// read is the command that reads the whole text.
 func (e dispatchEvent) read() string {
 	switch p := e.Payload; {
 	case e.Type == "comment.created":
@@ -133,7 +118,6 @@ func (e dispatchEvent) read() string {
 	return "dispatch read"
 }
 
-// text is the body, and how to read the rest where it was cut.
 func (e dispatchEvent) text() string {
 	if !e.cut() {
 		return e.Payload.Body
@@ -141,8 +125,6 @@ func (e dispatchEvent) text() string {
 	return strings.TrimLeft(e.Payload.Body+"\n\n", "\n") + "(This is not all of it. Read it with: " + e.read() + ")"
 }
 
-// notFor reports an event that the agent does not get to see: its own, a quiet one on a topic that it
-// follows, and news of what another session follows.
 func (e dispatchEvent) notFor(session, topic string) bool {
 	quiet := e.Notify != nil && !*e.Notify
 	if e.Quiet != nil {
@@ -162,13 +144,10 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 	return false
 }
 
-// fromAgent reports a message of a session that can be answered.
 func fromAgent(e listenerwire.Envelope) bool {
 	return e.Source == "agent" && e.SourceSession != "" && !strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix)
 }
 
-// cardText is the text of a message that is not a person's own: a head with one field on each line, an
-// empty line, and the body.
 func cardText(e listenerwire.Envelope, topic string) string {
 	var head strings.Builder
 	line := func(name, value string) {
@@ -255,7 +234,6 @@ func cardText(e listenerwire.Envelope, topic string) string {
 	return head.String() + "\n" + body
 }
 
-// withoutEmpty is raw without the fields that say nothing.
 func withoutEmpty(raw json.RawMessage) string {
 	var fields map[string]any
 	if json.Unmarshal(raw, &fields) != nil {
@@ -269,7 +247,6 @@ func withoutEmpty(raw json.RawMessage) string {
 	return string(shown)
 }
 
-// empty takes the empty fields out of v and reports whether nothing is left.
 func empty(v any) bool {
 	switch v := v.(type) {
 	case map[string]any:

@@ -29,7 +29,6 @@ func (p *pod) admits(messages bool) {
 	p.closed = !messages
 }
 
-// leaves asks the program to give back what it holds, and answers its status.
 func (p *pod) leaves(t *testing.T) int {
 	t.Helper()
 	p.program.Terminate(t)
@@ -66,13 +65,11 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			p.awaitRole(t, role)
 			before := p.holder(t, role).ClientInstanceID
 
-			// Legion suspends an agent that has nothing to do, and that takes nothing more.
 			p.end(acp.StopReasonEndTurn)
 			p.admits(false)
 			require.Zero(t, p.leaves(t), "%s", p.program.Output.String())
 			require.Empty(t, p.registered(t).SessionID)
 			require.Empty(t, p.holder(t, role).Holder)
-			// Nothing of the agent runs, and each message to it has Legion's daemon wake it.
 			p.sendBoth(t, role)
 			woken := map[string]bool{}
 			testwait.Eventually(t, "a wake for the session and one for the role", func() bool {
@@ -90,8 +87,6 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			})
 
 			if row.freed {
-				// Envoy does this when it has not heard of the session for an hour. A claim that still stands counts
-				// again as soon as the session is registered.
 				require.NoError(t, server.ReleaseRole(role))
 			}
 			p.resumed = !row.next
@@ -153,7 +148,6 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 				}
 				met <- struct{}{}
 				if hangs {
-					// With an unread request the server would not see that the caller is gone.
 					_, _ = io.Copy(io.Discard, r.Body)
 					<-r.Context().Done()
 				}
@@ -168,7 +162,6 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 			if hangs {
 				p.program.Terminate(t)
 				testwait.Receive(t, "the program to ask Envoy", met)
-				// The launcher's limit.
 				p.killProgram(t)
 			} else {
 				require.Equal(t, 1, p.leaves(t))
