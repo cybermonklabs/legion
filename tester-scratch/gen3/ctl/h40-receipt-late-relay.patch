@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/conversations/relay_intent.go
++++ b/packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+@@ -789,7 +789,7 @@
+ func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
+ 	return `exists (
+ 		select 1 from delivery_intents i
+-		where i.id = ` + intentParam + ` and i.state = 'pending' and i.claimed_at = ` + attemptTable + `.claimed_at
++		where i.id = ` + intentParam + ` and i.claimed_at = ` + attemptTable + `.claimed_at
+ 	)`
+ }
+ 

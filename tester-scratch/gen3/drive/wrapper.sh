@@ -9,7 +9,7 @@ $B/dispatch-old & old=$!
 did() { [ -e $CTL/$1 ] && [ ! -e $CTL/$1.did ] && : > $CTL/$1.did; }
 while :; do
   if did migrate; then DISPATCH_MIGRATE_STEP=on $B/dispatch-new migrate > $CTL/migrate.log 2>&1; echo $? > $CTL/migrated; fi
-  if did start-new; then env DISPATCH_MIGRATE_STEP=on ${TESTER_FORM:+DISPATCH_SESSION_COPY_FORM=$TESTER_FORM} $B/dispatch-new & new=$!; ready new-ready $new; fi
+  if did start-new; then env DISPATCH_MIGRATE_STEP=on $([ -s $CTL/form ] && echo DISPATCH_SESSION_COPY_FORM=$(cat $CTL/form)) $B/dispatch-new & new=$!; ready new-ready $new; fi
   if did stop-old; then gone $old old-gone; old=; fi
   if did start-old; then $B/dispatch-old & old=$!; ready old-ready-2 $old; fi
   if did stop-new; then gone $new new-gone; new=; fi

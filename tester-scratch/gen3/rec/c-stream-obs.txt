@@ -1,0 +1,16 @@
+Own run at eaad6933cf6e0f559ad1ea8d6157136c74d6f2e4 (tree 35dea827, on main dade9a53) of cybermonklabs/legion#18690, against Verification v73 and spec v46, 31 December, on the build service, with real PostgreSQL and nats-server 2.15.4. Each test ran by name with the race detector, on a stream whose allow_batched is set as INFRA-7052's row sets it. All PASS:
+
+- TestAnUpdateOfTheStreamKeepsAllowBatched: after the listener's start and after its update of a stream of this generation.
+- TestTheKeeperKeepsAllowBatched: after the keeper's pass alone.
+- TestTheSwitchOfRetentionKeepsAllowBatched: through the switch from limits to interest retention.
+- TestAStreamOfTheGenerationBeforeKeepsAllowBatched: a stream with the stamp of the generation before, on limits and on interest retention, the latter read after the session listener confirmed the new durable.
+- TestAKeeperOfALowerGenerationLeavesTheStreamAlone: a keeper of a lower generation leaves the stream as it is.
+- TestAReconnectsEnsureKeepsAllowBatched: after the ensure that follows a reconnect.
+- TestTheListenerSetsNoAllowBatchedOfItsOwn: a stream whose setting is off stays off.
+- TestAnUpdateKeepsAllowBatchedSetAfterTheCallersRead: a setting made after the first read of the start, and of the switch of retention, stays on after that update.
+- TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt: in process, a server below 2.14.
+- //packages/envoy/internal/bus/legacycap:legacycap_test, on the real nats-server 2.10.29: PASSED.
+
+**Generations:** streamConfigGeneration is 10 at this head and 10 on main. It is main's, since this change keeps the stream's own setting and writes no other settings than main's writer does. #18690 has no later merge of main than dade9a53.
+
+gs://theorem-build-io-us-central1/results/legion/20261231T125425Z-eaad6933cf6e-f6fe/artifacts.tar.gz (all 12 tests of stream_batched_test.go), gs://theorem-build-io-us-central1/results/legion/20261231T122702Z-eaad6933cf6e-47a8/artifacts.tar.gz (the 2.10.29 row).

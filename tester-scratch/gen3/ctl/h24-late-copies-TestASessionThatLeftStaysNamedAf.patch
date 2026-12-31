@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -510,7 +510,7 @@
+ 		var settled []*batchEvent
+ 		var done settlement
+ 		var updated []int64
+-		defer func() { deps.late.keep(settled, done.holds, updated) }()
++		defer func() { deps.late.keep(nil, done.holds, updated) }()
+ 		for _, event := range owned {
+ 			if !event.due {
+ 				outcomes = append(outcomes, outcome{

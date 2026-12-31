@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -761,7 +761,6 @@
+ 		for _, send := range c.sends {
+ 			if send.launchedAhead {
+ 				send.err = <-send.answer
+-				send.handedOff = answerSaysSent(send.err)
+ 				send.launchedAhead = false
+ 			}
+ 		}

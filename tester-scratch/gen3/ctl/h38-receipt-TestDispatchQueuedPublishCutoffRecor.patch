@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/conversations/relay_message_intent.go
++++ b/packages/envoy/internal/dispatch/api/conversations/relay_message_intent.go
+@@ -279,10 +279,10 @@
+ 	}
+ 	var mine bool
+ 	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+-		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
++		select `+core.MessageDeliveryColumns+`, claimed_at is not distinct from $3
+ 		from message_deliveries
+ 		where message_id = $1 and attempt = $2
+-	`, m.Intent.PostID, m.Intent.Attempt, m.Intent.ID), &mine)
++	`, m.Intent.PostID, m.Intent.Attempt, m.pending.claimedAt), &mine)
+ 	return m.settled(row), mine, err
+ }
+ 

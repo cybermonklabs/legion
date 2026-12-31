@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -186,7 +186,7 @@
+ 
+ func (b *batchSend) first(msg *nats.Msg) error {
+ 	began := time.Now()
+-	ack, err := b.firstAnswer(msg)
++	ack, err := b.publisher.AddMsg(msg)
+ 	if ack != nil {
+ 		b.store(int(ack.AckSequence))
+ 		b.w.client.observeAcknowledgedSend(time.Since(began))

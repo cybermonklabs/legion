@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -339,7 +339,7 @@
+ 		go b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
+ 		return
+ 	}
+-	if ack := b.w.closeBatch(b.w.answers.halting(), b.publisher, b.life, publishAcknowledgementTimeout); ack != nil {
++	if ack := b.w.closeBatch(context.Background(), b.publisher, b.life, publishAcknowledgementTimeout); ack != nil {
+ 		b.store(min(len(b.messages), int(ack.BatchSize)))
+ 	}
+ 	if !b.publisher.IsClosed() {

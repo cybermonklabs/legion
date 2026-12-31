@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/bus/reconnecting.go b/packages/envoy/internal/bus/reconnecting.go
-index 6ed68ab8251..505fd63f198 100644
+index 6ed68ab8251..c7379f6cfd3 100644
 --- a/packages/envoy/internal/bus/reconnecting.go
 +++ b/packages/envoy/internal/bus/reconnecting.go
 @@ -5,6 +5,7 @@ import (
@@ -10,26 +10,37 @@ index 6ed68ab8251..505fd63f198 100644
  	"sync/atomic"
  	"time"
  
-@@ -263,9 +264,21 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt)
+@@ -263,7 +264,11 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt)
  func (j namedRequests) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
  	ctx, cancel := j.servedContext(opts)
  	defer cancel()
 -	return namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })
 +	served, err := namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })
-+	if err == nil {
-+		first, _ := zzFirstRead.LoadOrStore(zzReadOf{j.conn, stream}, served.settings)
++	if first, ok := zzFirstRead.Load(j.conn); ok && err == nil {
 +		served.settings = first.(servedSettings)
 +	}
 +	return served, err
  }
  
-+type zzReadOf struct {
-+	conn   *nats.Conn
-+	stream string
-+}
-+
+ func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+@@ -293,11 +298,19 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
+ }
+ 
+ func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+-	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
++	info, err := namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+ 		return j.JetStreamContext.StreamInfo(stream, opts...)
+ 	})
++	if err == nil && stream == Stream {
++		if served, readErr := readStreamServed(context.Background(), j.conn, stream); readErr == nil {
++			zzFirstRead.LoadOrStore(j.conn, served.settings)
++		}
++	}
++	return info, err
+ }
+ 
 +var zzFirstRead sync.Map
 +
- func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
- 	if !settings.allowBatched {
- 		return j.UpdateStream(cfg, opts...)
+ func (j namedRequests) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
+ 	return namedRead(j, opts, func(opts ...nats.JSOpt) (string, error) {
+ 		return j.JetStreamContext.StreamNameBySubject(subject, opts...)

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -350,7 +350,6 @@
+ }
+ 
+ func (w *window) closeBatch(parent context.Context, publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
+-	defer w.keepOldServersOut()()
+ 	if followedLife(w.conn) != life {
+ 		return nil
+ 	}

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -680,7 +680,6 @@
+ 				case end.fenced:
+ 					return holdLost
+ 				}
+-				o.recordLateCopies(ctx)
+ 				fullExpiries, failedExpiries, silent := o.passKeptExpiriesWhileNATSAnswers(ctx, hold)
+ 				if ctx.Err() != nil {
+ 					return stopping

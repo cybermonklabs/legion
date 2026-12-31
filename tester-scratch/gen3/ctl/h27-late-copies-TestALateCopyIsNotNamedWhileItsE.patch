@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/late_copies.go
++++ b/packages/envoy/internal/dispatch/outbox/late_copies.go
+@@ -106,7 +106,7 @@
+ 		with published as materialized (
+ 			select e.id, e.published_destinations, e.refused_destinations
+ 			from events e
+-			where e.id = any($1) and e.published_at is not null
++			where e.id = any($1)
+ 			order by e.id
+ 			for no key update
+ 		)

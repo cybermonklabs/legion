@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/duty/hold.go
++++ b/packages/envoy/internal/dispatch/duty/hold.go
+@@ -289,7 +289,6 @@
+ 	defer h.tokenMu.Unlock()
+ 	write := newWriteID()
+ 	h.mu.Lock()
+-	earlier := h.newest
+ 	h.newest = write
+ 	h.mu.Unlock()
+ 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
+@@ -299,9 +298,6 @@
+ 		return fmt.Errorf("set hold %q token: %w", h.name, err)
+ 	}
+ 	if tag.RowsAffected() == 0 {
+-		h.mu.Lock()
+-		h.newest = earlier
+-		h.mu.Unlock()
+ 		h.lose()
+ 		return fmt.Errorf("set hold %q token: %w", h.name, ErrHoldLost)
+ 	}

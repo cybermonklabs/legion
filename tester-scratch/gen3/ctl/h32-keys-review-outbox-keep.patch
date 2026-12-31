@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/role.go b/packages/envoy/internal/dispatch/outbox/role.go
+--- a/packages/envoy/internal/dispatch/outbox/role.go
++++ b/packages/envoy/internal/dispatch/outbox/role.go
+@@ -322,7 +322,7 @@
+ // the two writers of a role's kept lane must agree on.
+ func (f *roleForward) keepOrSkip(role string, claim roles.State, skipped string) {
+ 	f.holder = ""
+-	if !roles.Keepable(role, claim) {
++	if !roles.Valid(role) {
+ 		f.skip = skipped
+ 		return
+ 	}

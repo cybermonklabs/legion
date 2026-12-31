@@ -1,0 +1,2 @@
+c19b	19, the test goes on to the new life	internal/bus	^(TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife)$	
+c28b	28, the tests go on past their first finding	internal/dispatch/outbox	^(TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing|TestAnEarlierTakeThatLandsLateEndsTheTurn)$	

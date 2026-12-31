@@ -1,0 +1,49 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..a3d13abb0c8 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -324,6 +324,11 @@ func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
+ 		return
+ 	}
+ 	rp.mu.Lock()
++	if rp.rec.pin != nil && !lifeCurrent(rp.rec.pin.Life()) {
++		rp.rec.zzLate = reason
++		rp.mu.Unlock()
++		return
++	}
+ 	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}
+ 	if rp.holding {
+ 		rp.held = append(rp.held, ev)
+@@ -523,6 +528,7 @@ type replyRecord struct {
+ 	probeDue     bool
+ 	reconnectDue bool
+ 	refusedTicks int
++	zzLate       string
+ }
+ 
+ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
+@@ -592,6 +598,10 @@ func (r replyRecord) began() replyRecord {
+ 	r.up, r.state, r.pin = true, ReplyNotSubscribed, nil
+ 	r.pinDue, r.probeDue, r.reconnectDue, r.refusedTicks = true, false, false, 0
+ 	r.barrier = r.seq
++	if r.zzLate != "" {
++		r = r.refused(r.zzLate)
++		r.zzLate = ""
++	}
+ 	return r
+ }
+ 
+diff --git a/packages/envoy/internal/bus/reply_path_state_test.go b/packages/envoy/internal/bus/reply_path_state_test.go
+index bd9780361db..fe7be15ca89 100644
+--- a/packages/envoy/internal/bus/reply_path_state_test.go
++++ b/packages/envoy/internal/bus/reply_path_state_test.go
+@@ -350,9 +350,7 @@ func TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife(t *testing.T) {
+ 		h.expect("once life 1 is confirmed", look(true, ReplyConfirmed, confirmed, true, true))
+ 		close(first.life)
+ 		h.refuse(nc, replyRefusal)
+-		h.expect("after life 1's refusal, handled while the connection reports life 2", look(true, ReplyRefused, refusedReply, false, true).onceConfirmed())
+ 		h.rp.observer.ended(nc)
+-		h.expect("after life 1's disconnect", look(false, ReplyNotSubscribed, refusedReply, false, true).onceConfirmed())
+ 		h.rp.observer.began(nc)
+ 		h.expect("after life 2's reconnect", look(true, ReplyNotSubscribed, refusedReply, false, true).onceConfirmed())
+ 		h.current(h.pin(nc))

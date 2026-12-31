@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/testnats/proxy.go b/packages/envoy/internal/testnats/proxy.go
+--- a/packages/envoy/internal/testnats/proxy.go
++++ b/packages/envoy/internal/testnats/proxy.go
+@@ -265,7 +265,7 @@
+ 
+ // Release passes on what the withhold held, in order and ahead of every message that comes after it.
+ func (w *Withheld) Release() {
+-	defer w.proxy.stopWithholding(w)
++	w.proxy.stopWithholding(w)
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	if w.released {

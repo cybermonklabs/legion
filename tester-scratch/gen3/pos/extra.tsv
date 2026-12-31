@@ -1,0 +1,1 @@
+internal-bus-sizes-race-00	internal/bus	testhooks	race	^(TestAClientThatHasNotConnectedRefusesNoMessageForItsSize|TestAConnectedEventReportsStateWhileThePayloadReadIsHeld|TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection)$

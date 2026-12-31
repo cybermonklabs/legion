@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/late_copies.go
++++ b/packages/envoy/internal/dispatch/outbox/late_copies.go
+@@ -41,7 +41,7 @@
+ 	for _, event := range events {
+ 		written := slices.Contains(updated, event.event.ID)
+ 		for _, subject := range event.outcome.reached {
+-			if written && (holds || !slices.Contains(event.outcome.batched, subject)) {
++			if written && holds {
+ 				continue
+ 			}
+ 			session, ok := subjectnames.AgentSession(subject)

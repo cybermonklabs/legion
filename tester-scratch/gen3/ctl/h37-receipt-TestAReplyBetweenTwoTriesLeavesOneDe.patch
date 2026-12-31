@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/api/conversations/relay_intent.go
++++ b/packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+@@ -112,13 +112,8 @@
+ 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
+ 	case state.missing:
+ 		return settle(RelaySettle{intentState: model.IntentRefused})
+-	case state.done && intent.FirstTriedAt == nil:
+-		return settle(RelaySettle{intentState: state.doneState, failure: state.doneError})
+ 	case state.done:
+-		if message, ok := attempt.(*MessageRelay); ok {
+-			message.title = s.storedSessionTitle(ctx, message.read.SessionID)
+-		}
+-		return settle(RelaySettle{updateAttempt: true, answeredOnly: true})
++		return settle(RelaySettle{intentState: state.doneState, failure: state.doneError})
+ 	case state.refuseReason != "":
+ 		failure := state.refuseReason
+ 		return settle(RelaySettle{

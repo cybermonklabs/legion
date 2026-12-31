@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -70,7 +70,7 @@
+ 			return r.servedJetStream.StreamInfo(stream, opts...)
+ 		})
+ 	})
+-	return info, r.missing(stream, err)
++	return info, err
+ }
+ 
+ func (r refusalReads) missing(stream string, err error) error {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/roles/roles.go b/packages/envoy/internal/roles/roles.go
+--- a/packages/envoy/internal/roles/roles.go
++++ b/packages/envoy/internal/roles/roles.go
+@@ -115,7 +115,7 @@
+ // its holder can come back.
+ func Keepable(key string, claim State) bool {
+ 	_, role := contracts.ParseRoleClaimKey(key)
+-	return ValidClaimKey(key) && (claim != Unclaimed || ClaimRefusal(role) == "")
++	return ValidClaimKey(key) && ClaimRefusal(role) == ""
+ }
+ 
+ const ForwardFenceAge = 55 * time.Minute

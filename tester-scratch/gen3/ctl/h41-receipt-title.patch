@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/conversations/relay_intent.go
++++ b/packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+@@ -117,7 +117,4 @@
+ 	case state.done:
+-		if message, ok := attempt.(*MessageRelay); ok {
+-			message.title = s.storedSessionTitle(ctx, message.read.SessionID)
+-		}
+ 		return settle(RelaySettle{updateAttempt: true, answeredOnly: true})
+ 	case state.refuseReason != "":
+ 		failure := state.refuseReason

@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/sever.go b/packages/envoy/internal/bus/sever.go
+--- a/packages/envoy/internal/bus/sever.go
++++ b/packages/envoy/internal/bus/sever.go
+@@ -94,7 +94,6 @@
+ 	return sync.OnceFunc(func() {
+ 		d.mu.Lock()
+ 		defer d.mu.Unlock()
+-		d.batches--
+ 	})
+ }
+ 

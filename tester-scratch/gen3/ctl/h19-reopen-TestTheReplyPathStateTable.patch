@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -547,12 +547,6 @@
+ 		}
+ 	case checkTicked:
+ 		if r.up {
+-			if r.state == ReplyRefused {
+-				r.refusedTicks++
+-			}
+-			if time.Duration(r.refusedTicks)*outboxInboxCheckEvery >= refusedRepliesReopenEvery {
+-				r.refusedTicks, r.reconnectDue = 0, true
+-			}
+ 			r.pinDue = r.pinDue || r.pin == nil
+ 			r.probeDue = r.probeDue || (r.pin != nil && r.state != ReplyConfirmed)
+ 		}

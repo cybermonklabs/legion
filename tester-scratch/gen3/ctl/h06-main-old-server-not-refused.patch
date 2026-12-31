@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/sever.go b/packages/envoy/internal/bus/sever.go
+--- a/packages/envoy/internal/bus/sever.go
++++ b/packages/envoy/internal/bus/sever.go
+@@ -101,7 +101,7 @@
+ func (d *severableDialer) admits(server *serverINFO) error {
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
+-	if d.batches > 0 && (server == nil || !takesFastBatch(server.Version)) {
++	if false {
+ 		return errOlderServer
+ 	}
+ 	return nil

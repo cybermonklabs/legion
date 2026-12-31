@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/bus/stream.go b/packages/envoy/internal/bus/stream.go
-index fa425ada862..330cf307e83 100644
+index be69a090cf3..e3302abeada 100644
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
 @@ -1023,6 +1023,9 @@ func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Con

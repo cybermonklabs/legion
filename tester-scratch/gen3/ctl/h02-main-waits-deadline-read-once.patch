@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -223,8 +223,7 @@
+ 		}
+ 		ended := b.check()
+ 		if ended == nil && ctx.Err() == nil {
+-			timer.ResetAt(b.w.deadline())
+-			continue
++			ended = ErrWindowDeadline
+ 		}
+ 		return b.giveUp(answered, ended)
+ 	}

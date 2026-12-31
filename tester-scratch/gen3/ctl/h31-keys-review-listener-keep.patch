@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/cmd/listener/role_keep.go b/packages/envoy/cmd/listener/role_keep.go
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -580,7 +580,7 @@
+ }
+ 
+ func roleKeptReason(role string, result roles.Resolution) (roleKeepReason, bool) {
+-	if !roles.Keepable(role, result.State) {
++	if !roles.ValidClaimKey(role) {
+ 		return "", false
+ 	}
+ 	switch result.State {

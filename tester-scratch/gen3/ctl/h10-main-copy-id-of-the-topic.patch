@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/window_batch.go b/packages/envoy/internal/bus/window_batch.go
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -267,7 +267,7 @@
+ 	messages := make([]*nats.Msg, len(items))
+ 	limit := w.payloadLimit()
+ 	for i, item := range items {
+-		msg, err := messageOn(item.Subject, item.Item, item.MsgID)
++		msg, err := messageOn(item.Subject, item.Item, StoredMsgID(item.Item))
+ 		if err == nil {
+ 			err = w.client.batchRefusal(msg, limit)
+ 		}

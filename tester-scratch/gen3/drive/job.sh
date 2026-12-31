@@ -24,11 +24,11 @@ D=packages/dispatch/web/dist; [ -e $D/index.html ] || { mkdir -p $D/assets; echo
 install -m755 $I/wrapper.sh /work/tmp/bin/dispatch
 rights() { git worktree add -q --detach /work/tmp/g-$1 $2 2>/dev/null; mkdir -p /work/tmp/g-$1/packages/envoy/zzgrant; sed -e "s#NATSLAYOUT#$3#; s#WORDS#$4#g" $I/grants.go.txt > /work/tmp/g-$1/packages/envoy/zzgrant/main.go; (cd /work/tmp/g-$1/packages/envoy && go run ./zzgrant) > $proof/rights-$1.json; }
 BROKER=a6f21ecaa85c703512e09d1cfa0f836143e8de73; git cat-file -e $BROKER^{commit} 2>/dev/null || git fetch -q --no-tags origin $BROKER; rights have $BROKER "" ""; rights want $NEW '"github.com/sjawhar/envoy/natslayout"' ', natslayout.StoreAccountWords()'; say "what the new release asks for, against what broker 64.9.0 gives:"; python3 $I/rights.py $proof/rights-want.json $proof/rights-have.json
-rights old $OLD '"github.com/sjawhar/envoy/natslayout"' ', natslayout.StoreAccountWords()'; say "what ${OLD:0:12} asks for, against what broker 64.9.0 gives:"; python3 $I/rights.py $proof/rights-old.json $proof/rights-have.json; go -C /work/tmp/g-have/packages/envoy build -o /work/tmp/broker-64 ./cmd/cipherd || exit 2
+rights old $OLD '"github.com/sjawhar/envoy/natslayout"' ', natslayout.StoreAccountWords()'; say "what ${OLD:0:12} asks for, against what broker 64.9.0 gives:"; python3 $I/rights.py $proof/rights-old.json $proof/rights-have.json; go -C /work/tmp/g-have/packages/envoy build -o /work/tmp/broker-64 ./cmd/cipherd || exit 2; go -C packages/envoy build -o /work/tmp/broker-new ./cmd/cipherd || exit 2
  say "built old ${OLD:0:12}, new ${NEW:0:12} and the listener of ${LISTENER:0:12}"
 one() { # label listener mode
-  local label=$1 log=$proof/$1-stack.log pid i; cp /work/tmp/builds/$2 /work/tmp/bin/listener; rm -rf $CTL; mkdir -p $CTL; say "== $label"
-  DEV_STACK_LOG_DIR=$proof/$label-logs bash $S/dev-stack.sh --callout --broker-bin /work/tmp/broker-64 --binaries /work/tmp/bin > $log 2>&1 & pid=$!
+  local label=$1 log=$proof/$1-stack.log pid i; cp /work/tmp/builds/$2 /work/tmp/bin/listener; rm -rf $CTL; mkdir -p $CTL; printf %s "$TESTER_FORM" > $CTL/form; say "== $label"
+  DEV_STACK_LOG_DIR=$proof/$label-logs bash $S/dev-stack.sh --callout --broker-bin ${BROKER_BIN:-/work/tmp/broker-64} --binaries /work/tmp/bin > $log 2>&1 & pid=$!
   for i in $(seq 1 600); do grep -q '^dev-stack: ready\.' $log && break; kill -0 $pid 2>/dev/null || break; sleep 1; done
   if ! grep -q '^dev-stack: ready\.' $log; then say "BAD $label: the stack did not get ready"; tail -45 $log | cut -c1-500 | sed 's/^/tester:   /'; bad=1; kill $pid 2>/dev/null; wait $pid; return; fi
   sleep 1; (

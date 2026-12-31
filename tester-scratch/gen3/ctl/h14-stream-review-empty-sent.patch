@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1690,7 +1690,7 @@
+ 		eventline.APIError("updateStream", "STREAM.INFO", err)
+ 		return served, err
+ 	}
+-	result := streamUpdate{from: info, sent: info.Config, fewestCopies: info.Config.Replicas}
++	result := streamUpdate{from: info, fewestCopies: info.Config.Replicas}
+ 	if keeps {
+ 		served, err := read()
+ 		if err != nil {

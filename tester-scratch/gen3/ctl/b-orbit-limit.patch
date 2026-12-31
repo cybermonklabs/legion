@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
-index ec4bc3aa70e..a2fecd4e1ac 100644
+index 410d266cc84..7209dcb5b16 100644
 --- a/packages/envoy/internal/bus/batch_send.go
 +++ b/packages/envoy/internal/bus/batch_send.go
 @@ -124,7 +124,7 @@ func (b *batchSend) open() error {

@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/bus/orbit_v0_4_0.go
++++ b/packages/envoy/internal/bus/orbit_v0_4_0.go
+@@ -56,11 +56,8 @@
+ 	select {
+ 	case got = <-answered:
+ 		return got, true
+-	case <-j.asked:
++	default:
+ 	}
+-	if publisher.IsClosed() {
+-		return <-answered, true
+-	}
+ 	return firstAnswer{}, false
+ }
+ 

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/outbox/late_copies.go
++++ b/packages/envoy/internal/dispatch/outbox/late_copies.go
+@@ -127,8 +127,7 @@
+ 	var published, refused []string
+ 	if _, err := pgx.ForEachRow(rows, []any{&event, &gone, &published, &refused}, func() error {
+ 		recorded := recordedSetOf(published)
+-		for _, subject := range refused {
+-			recorded.add(subject)
++		for range refused {
+ 		}
+ 		for _, key := range ofEvent[event] {
+ 			settled = append(settled, key)

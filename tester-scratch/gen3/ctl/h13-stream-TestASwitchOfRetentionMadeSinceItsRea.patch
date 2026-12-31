@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/retention_durable.go
++++ b/packages/envoy/internal/bus/retention_durable.go
+@@ -246,8 +246,7 @@
+ 		return nil
+ 	}
+ 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
+-		if current.Config.Retention == nats.InterestPolicy ||
+-			MetadataGeneration(current.Config.Metadata, streamGenerationKey) != streamConfigGeneration ||
++		if MetadataGeneration(current.Config.Metadata, streamGenerationKey) != streamConfigGeneration ||
+ 			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 {
+ 			return nats.StreamConfig{}, false
+ 		}

@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
-index ec4bc3aa70e..b2fd7d25ad5 100644
+index 410d266cc84..5cd0ce51954 100644
 --- a/packages/envoy/internal/bus/batch_send.go
 +++ b/packages/envoy/internal/bus/batch_send.go
-@@ -356,7 +356,6 @@ func (w *window) keepOldServersOut() (release func()) {
+@@ -350,7 +350,6 @@ func (w *window) keepOldServersOut() (release func()) {
  }
  
  func (w *window) closeBatch(parent context.Context, publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {

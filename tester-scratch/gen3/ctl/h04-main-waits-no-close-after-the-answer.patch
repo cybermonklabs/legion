@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -243,7 +243,6 @@
+ 	b.givenUp = true
+ 	go func() {
+ 		<-answered
+-		b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
+ 	}()
+ 	b.outcome.Err = ended
+ 	if ended == nil {

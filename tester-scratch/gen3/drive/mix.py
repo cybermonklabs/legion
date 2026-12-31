@@ -441,6 +441,17 @@ again = [p for p in posts if p['tries'] > 1 and p['code'] in (200, 201)]
 say('posts', len(posts), 'by kind', dict(collections.Counter(p['kind'] for p in posts)), '; posted at a second try', [(p['mark'], p['phase'], p['tries']) for p in again][:12])
 check('every post was taken', not refused, [(p['mark'], p['phase'], p['code'], p['answer']) for p in refused][:6])
 found, turned, table = judge(True)
+with lock:
+    routed = {p['mark'] for p in posts if p['phase'].startswith('4b') and p['kind'] == 'routed'}
+    on = collections.Counter(s.replace(A, '<session>') for _, s, _, text in frames[A] if 'mark-' in text and text[text.find('mark-'):].split('-x', 1)[0] + '-x' in routed)
+rows = collections.Counter()
+for line in sql("select unnest(published_destinations) as d, count(*) from events where issue_key = '%s' and payload::text ~ 'mark-[0-9]+-routed' and id in (select id from events where created_at >= (select min(created_at) from events where payload::text ~ 'mark-(%s)-')) group by 1" % (KEY2, '|'.join(sorted(m[5:10] for m in routed)[:1] or ['none']))).splitlines():
+    d, n = line.rsplit('|', 1)
+    if 'agent' in d:
+        rows[d.replace(A, '<session>')] += int(n)
+want = 'notifications.dispatch.agent.TSTK.<session>' if os.environ.get('TESTER_FORM') == 'on' else 'notifications.agent.<session>'
+say('subjects of the copies from the first one commit on, by the events table', dict(rows), '; the frames name', dict(on))
+check('the copies of the one commits went on the subject of the form asked for', rows.get(want, 0) >= 360, dict(rows))
 check('every post reached its session, and no subject twice', not found, len(found), found[:12])
 check('in the order written, for each way of sending', not turned, len(turned), turned[:8])
 shapes = {k: {s for _, s in v} for k, v in table.items()}

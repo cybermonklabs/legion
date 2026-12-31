@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
-index ec4bc3aa70e..91f94496f60 100644
+index 410d266cc84..1e39fe2f20c 100644
 --- a/packages/envoy/internal/bus/batch_send.go
 +++ b/packages/envoy/internal/bus/batch_send.go
 @@ -4,6 +4,7 @@ import (

@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/bus/kv.go b/packages/envoy/internal/bus/kv.go
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -872,7 +872,7 @@
+ }
+ 
+ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
+-	if err := kv.createCheck(key, len(value)); err != nil {
++	if err := kv.write(key, len(value)); err != nil {
+ 		return 0, err
+ 	}
+ 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
+@@ -927,7 +927,7 @@
+ }
+ 
+ func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+-	if err := kv.createCheck(key, len(value)); err != nil {
++	if err := kv.write(key, len(value)); err != nil {
+ 		return 0, err
+ 	}
+ 	create := func(sends context.Context) (uint64, error) {

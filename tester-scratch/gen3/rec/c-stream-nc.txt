@@ -1,0 +1,8 @@
+Four faults of my own, each alone in a copy of eaad6933. The same tests pass on the unchanged code in the same run.
+
+1. The writer updates the stream through nats.go's legacy nats.StreamConfig: "after a start that raised the byte limit the stream serves allow_batched false, want true", and the same after the keeper's pass, after the switch of retention and on a stream of the generation before.
+2. The writer always sets allow_batched: "after a start that updated the stream the stream serves allow_batched true, want false".
+3. The update sends the setting that the start, or the switch, read first: "after a start that waits for the leader the stream serves allow_batched false, want true", and the same after a switch of retention. Both cases fail.
+4. The listener fails its start when the server knows no fast batch: "start owning the stream: bus: the server 2.10.29 knows no fast batch". That is the in-process case. On the real nats-server 2.10.29 the same words come from TestTheListenerServesTheStreamOnA210ServerAsAtTheBase and two rows of TestOwningStreamHandlesTheLegacyConsumerCap (bazel exit 3); without the fault the label passes in the same Job.
+
+gs://theorem-build-io-us-central1/results/legion/20261231T121406Z-eaad6933cf6e-6df3/artifacts.tar.gz (s1 to s4), gs://theorem-build-io-us-central1/results/legion/20261231T130643Z-eaad6933cf6e-b107/artifacts.tar.gz (4 on 2.10.29).

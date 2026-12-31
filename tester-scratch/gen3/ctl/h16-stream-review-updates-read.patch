@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1397,7 +1397,7 @@
+ 	}
+ 	_, reconciliation = reconciledStream(update.from, cfg, defaultsAnUnsetCap)
+ 	reconciliation.log(logger)
+-	if update.sent.Replicas > update.fewestCopies {
++	if update.sent.Replicas > update.from.Config.Replicas {
+ 		if err := awaitStreamLeader(ctx, logger, js, afterRaise, Stream); err != nil {
+ 			return nil, err
+ 		}

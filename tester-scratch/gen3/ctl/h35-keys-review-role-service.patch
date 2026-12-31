@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/role.go b/packages/envoy/internal/dispatch/outbox/role.go
+--- a/packages/envoy/internal/dispatch/outbox/role.go
++++ b/packages/envoy/internal/dispatch/outbox/role.go
+@@ -131,9 +131,6 @@
+ 		forward.err = errControllerVacant
+ 	}
+ 	if deps.RoleSender != nil {
+-		if result.resolution.State == roles.Unclaimed && roles.Valid(role) {
+-			forward.skip = ""
+-		}
+ 		return throughRoleService(event.event, role, forward)
+ 	}
+ 	return forward

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# gos4.sh <head> <base> <suffix>: fault 4 of c-stream on the real nats-server 2.10.29, then the same label without it.
+G=$(cd "$(dirname "$0")" && pwd); T=/legion/scratch/tmp/infra9586-tester-next-XAoNBp/trial; D=$(gzip -c $G/labels/s4.sh | base64 -w0); Q=$(gzip -c $G/ctl/s4.patch | base64 -w0); t=$(git -C $T rev-parse "$1^{tree}")
+cd /legion/workspaces/cybermonklabs/legion/infra-9586; "$LEGION_REMOTE_TEST" --ref $1 --class build-nosandbox-spot --cpus 8 --mem 20Gi --work-disk 64Gi --artifacts /work/tester-proof --title "INFRA-9586 c-stream 4 on 2.10.29$3" --out $G/logs/s4$3.log --tail 60 --sh "mkdir -p /work/tmp; printf %s $D | base64 -d | gunzip > /work/tmp/s4.sh; printf %s $Q | base64 -d | gunzip > /work/tmp/s4.patch; bash /work/tmp/s4.sh $1 $t $2" > $G/logs/s4$3.launch 2>&1; echo "s4$3 exit $?"

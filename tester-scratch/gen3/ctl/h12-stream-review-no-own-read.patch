@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1692,7 +1692,7 @@
+ 	}
+ 	result := streamUpdate{from: info, sent: info.Config, fewestCopies: info.Config.Replicas}
+ 	if keeps {
+-		served, err := read()
++		served, err := servedStream{info: info}, error(nil)
+ 		if err != nil {
+ 			return result, namedRequest(request, err)
+ 		}

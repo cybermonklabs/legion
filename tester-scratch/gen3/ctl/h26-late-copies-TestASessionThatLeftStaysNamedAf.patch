@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -429,7 +429,6 @@
+ 			lapse = o.clock.NewTimer(wait)
+ 			lapsed = lapse.C()
+ 		}
+-		o.recordLateCopies(ctx)
+ 		o.runBeforeStandbyWait()
+ 		select {
+ 		case <-ctx.Done():
