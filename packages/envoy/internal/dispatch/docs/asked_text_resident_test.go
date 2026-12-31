@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -165,13 +167,13 @@ func blockIDs(answer AskedText) []string {
 }
 
 type askedTextRoom struct {
-	name      string
-	twoBuilds bool
+	name            string
+	earlierReleases bool
 }
 
 var askedTextRooms = []askedTextRoom{
 	{name: "no-server-owned-attribute"},
-	{name: "server-owned-attributes", twoBuilds: true},
+	{name: "server-owned-attributes", earlierReleases: true},
 }
 
 // If this test fails because it is brittle, delete it.
@@ -193,24 +195,21 @@ func (room askedTextRoom) run(t *testing.T) {
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	storeFixture(t, database, artifactID, identifiedFixture(t, askedTextFixture))
-	if room.twoBuilds {
-		serveTwoBuilds(t, database)
-	}
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	answerAskOfBlock(t, service, artifactID, askedTextAnsweredBlock, askedTextAnswer())
-	if room.twoBuilds {
-		settleCurrentGeneration(t, service, artifactID)
+	if room.earlierReleases {
+		writeEarlierReleasesAskAttributes(t, service, artifactID)
 	}
 	askedTextAgentEdit(t, service, artifactID, askedTextIntroFind, askedTextIntroWith)
 
 	live := roomMarkdown(t, service, artifactID)
-	if room.twoBuilds {
+	if room.earlierReleases {
 		for _, name := range []string{"answer", "selected"} {
 			if held := askOpenersHolding(live, name); !slices.Equal(held, []string{askedTextAnsweredBlock}) {
-				t.Fatalf("the ask blocks holding %s in the live document are %q, want the settlement's write on %s alone, so the row proves nothing:\n%s", name, held, askedTextAnsweredBlock, live)
+				t.Fatalf("the ask blocks holding %s in the live document are %q, want the earlier release's write on %s alone, so the row proves nothing:\n%s", name, held, askedTextAnsweredBlock, live)
 			}
 		}
 	} else {

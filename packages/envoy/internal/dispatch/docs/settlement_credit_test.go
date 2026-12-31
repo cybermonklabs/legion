@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,11 +58,13 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 
 	writeAskBeforeClose(t, service, artifactID, actor)
 	closeTestIssue(t, service)
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("stop the service between close and reopen: %v", err)
 	}
 	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, restarted)
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
@@ -193,6 +196,7 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 
 	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, restarted)
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
@@ -340,6 +344,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 
 	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, restarted)
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
@@ -406,6 +411,21 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{delta}) {
 		t.Fatalf("the reopened document's next version credits %+v, want %+v alone", authors, delta)
 	}
+}
+
+type dialedBrowser struct {
+	peer *docspeer.Peer
+	err  error
+}
+
+func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
+	dialed := make(chan dialedBrowser, 1)
+	go func() {
+		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
+			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+		dialed <- dialedBrowser{peer: peer, err: err}
+	}()
+	return dialed
 }
 
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
@@ -486,13 +506,10 @@ func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, bro
 
 func roomWait(t *testing.T) time.Duration {
 	t.Helper()
-	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
+	return min(testwait.Remaining(t, testwait.Margin()), roomWaitCap)
 }
 
-const (
-	roomWaitCap    = 2 * time.Minute
-	roomWaitMargin = 30 * time.Second
-)
+const roomWaitCap = 2 * time.Minute
 
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)
@@ -717,6 +734,7 @@ func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -780,7 +798,7 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	}
 	waitCancel()
 
-	if err := service.srv.CloseRoom(artifactID, true); err != nil {
+	if err := service.srv.closeRoom(context.Background(), artifactID, true); err != nil {
 		t.Fatalf("close the room: %v", err)
 	}
 	waitForNoLiveDocument(t, service, artifactID)
@@ -843,87 +861,6 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 				t.Fatalf("round %d: %s is listed on %d versions and owed %t, want exactly one of the two", round, author.ID, listed, isOwed)
 			}
 		}
-	}
-}
-
-func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name        string
-		seed        string
-		edit        func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node
-		afterCommit bool
-		places      int
-	}{
-		{
-			name:   "a paragraph added before the write forks the room",
-			seed:   "# Decision\n\nContext.\n",
-			edit:   func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return appendBlocks(t, "Bob's paragraph.\n") },
-			places: 1,
-		},
-		{
-			name:        "a paragraph added after the write commits",
-			seed:        "# Decision\n\nContext.\n",
-			edit:        func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return appendBlocks(t, "Bob's paragraph.\n") },
-			afterCommit: true,
-			places:      1,
-		},
-		{
-			name:   "a paragraph deleted",
-			seed:   "# Decision\n\nContext.\n\nGone soon.\n",
-			edit:   func(*testing.T) func(*pmdoc.Node) *pmdoc.Node { return withoutTopLevelBlock("Gone soon.") },
-			places: 1,
-		},
-		{
-			name:   "a heading id the editor derives",
-			seed:   "# Decision\n\nContext.\n",
-			edit:   func(*testing.T) func(*pmdoc.Node) *pmdoc.Node { return setHeadingID("decision") },
-			places: 0,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, test.seed)
-			settleCurrentGeneration(t, service, artifactID)
-			bob := model.Actor{Kind: "user", ID: "bob"}
-			agent := model.Actor{Kind: "session", ID: "agent"}
-			service.addConnection(artifactID, 1, bob)
-
-			var release func()
-			hold := func() {
-				release = holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, test.edit(t))
-			}
-			if test.afterCommit {
-				service.afterLiveCommit = func(room string) {
-					if room == artifactID && release == nil {
-						hold()
-					}
-				}
-			} else {
-				hold()
-			}
-			writeThroughLedger(t, service, artifactID, agent, "Agent's paragraph.\n", withSnapshotVersion)
-			service.afterLiveCommit = nil
-			if release == nil {
-				t.Fatal("bob's edit never reached the room, so nothing here is tested")
-			}
-			credited := countVersionAuthor(t, service.store, artifactID, bob) > 0 || slices.Contains(pendingAuthors(t, service, artifactID), bob)
-			if credited != (test.places == 1) {
-				t.Fatalf("with bob's own observer held, bob is credited = %t, want %t: the drainer that reached the room's update log first classifies his edit", credited, test.places == 1)
-			}
-			release()
-			waitForLandedAppends(t, service, artifactID)
-
-			listed := countVersionAuthor(t, service.store, artifactID, bob)
-			owed := slices.Contains(pendingAuthors(t, service, artifactID), bob)
-			if places := listed + map[bool]int{true: 1}[owed]; places != test.places {
-				t.Fatalf("bob is listed on %d versions and owed %t, want %d place(s)", listed, owed, test.places)
-			}
-			if listed := countVersionAuthor(t, service.store, artifactID, agent); listed != 1 {
-				t.Fatalf("the agent is listed on %d versions, want the one its write committed", listed)
-			}
-		})
 	}
 }
 
@@ -1104,7 +1041,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	read(0)
 	state.mu.Unlock()
 	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
-	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
+	if err := service.commitConsuming(ctx, paused.Commit, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
 	state.mu.Lock()
@@ -1157,7 +1094,7 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")

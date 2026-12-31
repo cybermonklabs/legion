@@ -186,7 +186,7 @@ type storedItem struct {
 func prItem(number uint64, state string, received time.Time) storedItem {
 	item := storedItem{kind: "pr", number: number, state: state, action: state, received: received}
 	if state == "merged" {
-		item.state, item.merged = "closed", true
+		item.state, item.action, item.merged = "closed", "closed", true
 	}
 	return item
 }
@@ -495,8 +495,13 @@ type factsFixture struct {
 
 func newFactsFixture(t *testing.T) *factsFixture {
 	t.Helper()
-	return &factsFixture{t: t, remote: newSurvivalRemote(t, survivalRepo), github: newFactsGitHub(t, survivalRepo),
-		store: newFakeGitStore(t, survivalRepo), workDir: t.TempDir()}
+	return newFactsFixtureOf(t, survivalRepo)
+}
+
+func newFactsFixtureOf(t *testing.T, repository string) *factsFixture {
+	t.Helper()
+	return &factsFixture{t: t, remote: newSurvivalRemote(t, repository), github: newFactsGitHub(t, repository),
+		store: newFakeGitStore(t, repository), workDir: t.TempDir()}
 }
 
 func (x *factsFixture) job(now time.Time) *gitFactsJob {

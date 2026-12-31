@@ -105,7 +105,7 @@ func (c *lockClone) sweep(log *lockedBuffer, proc string) *gitLockSweep {
 		proc: proc, guard: gitLockGuard, interval: gitLockInterval, recheck: time.Millisecond,
 		remove: os.Remove, now: time.Now,
 		git: "git", start: procgroup.NoReaper, launch: packHelperLaunch(c.t), firstBound: gitLockFirstPassBound,
-		log: (&roleLog{stdout: log, stderr: log}).linef, ws: ws,
+		log: (&roleLog{stdout: log, stderr: log}).linef, ws: ws, sweepNamespace: new(pidGuard).endNamespace,
 	}
 }
 
@@ -360,10 +360,10 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(dir, "roles"), Role: "tester", Generation: 1,
 		Home: filepath.Join(dir, "home"), HomeMounts: filepath.Join(dir, "home-mounts"),
-		FixedRoot: filepath.Join(dir, "fixed"),
-		Argv:      []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
+		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"), HomeLayers: filepath.Join(dir, "role-homes", "pod"),
+		Argv: []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
 	}
-	dirs := []string{cfg.Home, cfg.HomeMounts}
+	dirs := []string{cfg.Home, cfg.HomeMounts, cfg.TempDir, cfg.homeLayersRoot()}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {
 		dirs = append(dirs, filepath.Join(cfg.RolesDir, cfg.Role, name), filepath.Join(cfg.FixedRoot, name))
 	}

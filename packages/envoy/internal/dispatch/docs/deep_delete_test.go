@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -26,7 +28,7 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")
-		if err := service.srv.CloseRoom(artifactID, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
+		if err := service.srv.closeRoom(context.Background(), artifactID, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			t.Fatal(err)
 		}
 		var opening []byte

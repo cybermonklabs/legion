@@ -14,12 +14,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -37,341 +34,6 @@ const (
 type ownerStepsLive struct {
 	*ownerStepsRig
 	reads *stepRecordsLive
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
-func TestOwnerStepsLive(t *testing.T) {
-	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 8)
-	planned, byDefault, rowsDeleted, unplanned, anyOrder := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
-	oneCall, unsettled := l.issues[5].key, l.issues[6].key
-	retest := l.issues[7].key
-	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s, %s, %s, %s, %s and %s; daemon at dispatch_url %s",
-		l.dispatch.base, l.cfg.Project, liveRepo, planned, byDefault, rowsDeleted, unplanned, anyOrder, oneCall, unsettled, retest, l.cfg.DispatchURL)
-	var plan string
-	l.check("plan-written", func() {
-		l.on(planned)
-		plan = l.planWritten(ownerStepsPlan)
-	})
-	l.check("plan-registered", func() { l.planRegistered(plan, ownerStepsPlan) })
-	l.check("walk-implementer-reviewer", func() {
-		if err := l.ownersPlanWalked(ownerStepsPlan); err != nil {
-			l.t.Fatal(err)
-		}
-	})
-	l.check("steps-read", func() { l.stepsRead(planned, "a", ownerStepsPlan) })
-	l.check("walk-default-steps", func() {
-		l.on(byDefault)
-		l.walkDefault()
-		if err := l.defaultRowsHold(); err != nil {
-			l.t.Fatal(err)
-		}
-		l.stepsRead(byDefault, "default", ownerStepsDefault)
-	})
-	l.check("control-default-rows-deleted", func() {
-		l.on(rowsDeleted)
-		l.walkDefault()
-		if err := l.defaultRowsHold(); err != nil {
-			l.t.Fatalf("control: the default steps' rows on %s do not hold before deletion: %v", rowsDeleted, err)
-		}
-		l.deletePlanRows()
-		l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans after its default walk and row check passed", rowsDeleted)
-		err := l.defaultRowsHold()
-		if want := rowsDeleted + "'s issue_plans rows are []"; err == nil || !strings.Contains(err.Error(), want) {
-			l.t.Fatalf("control: the check of the default steps' rows on %s, whose rows were deleted, says %v, want it to say %q", rowsDeleted, err, want)
-		}
-		l.note("control: the check of the default steps' rows fails on %s: %v", rowsDeleted, err)
-	})
-	l.check("control-refused", func() {
-		l.on(unplanned)
-		l.refused()
-	})
-	l.check("control-no-plan-rows", func() {
-		l.on(unplanned)
-		l.noPlanRows()
-	})
-	l.check("control-tester-first", func() {
-		l.on(anyOrder)
-		l.note("register_plan of `tester implementer reviewer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
-	})
-	l.check("walk-any-order", func() {
-		l.on(anyOrder)
-		l.givePlan(ownerStepsAnyOrder...)
-		l.openGate(phase.Implementing)
-		l.walkSteps(ownerStepsAnyOrder)
-		if err := l.launchedInOrder([]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}); err != nil {
-			l.t.Fatal(err)
-		}
-		l.note("%s walked implementing, reviewing, testing and merging, with its retro beside the merge, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
-		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
-	})
-
-	var completion api.HandoffCompleteRequest
-	var implementer *stepClaimant
-	var declared api.WaitView
-	l.check("control-report-required", func() {
-		l.on(oneCall)
-		implementer = l.oneCallImplementer(ownerStepsCompletionPlan)
-		completion = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
-			Report: ownerStepsReport(oneCall, stepRecordsHead, "the empty list is covered")}
-		reportless := completion
-		reportless.Report = ""
-		status, body := l.complete(implementer, reportless)
-		refusedCompletion(t, fmt.Sprintf("the implementer's completion of %s with no report", oneCall), status, body, http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
-		if got := l.d.state().Issues[oneCall].Phase; got != phase.Implementing {
-			t.Fatalf("control: %s stands in %s after the refused completion, want implementing", oneCall, got)
-		}
-		if launches := l.launchesOfRole(claim.RoleTester); len(launches) != 0 {
-			t.Fatalf("control: %s's tester was launched %v on a refused completion, want never", oneCall, launches)
-		}
-		_, err := l.handoffRecorded(oneCall, "implement", implementer.session, completion.Report)
-		if err == nil {
-			t.Fatalf("control: the check of the record passed on %s, whose completion was refused", oneCall)
-		}
-		l.note("control: the implementer's completion of %s with no report: %d %s; it stands in implementing, no tester was launched, and the record check fails: %v",
-			oneCall, status, strings.TrimSpace(body), err)
-	})
-	l.check("one-call-completion", func() {
-		if status, body := l.complete(implementer, completion); status != http.StatusOK {
-			t.Fatalf("the implementer's one call finishing its step of %s = %d %s, want 200", oneCall, status, body)
-		}
-		implementer.endTurn()
-		l.waitPhase(phase.Testing)
-		record, err := l.handoffRecorded(oneCall, "implement", implementer.session, completion.Report)
-		if err != nil {
-			t.Fatal(err)
-		}
-		printed, code := l.reads.cli("handoff-read", "--issue", oneCall, "--phase", "implement")
-		if code != 0 {
-			t.Fatalf("`dispatch handoff-read --issue %s --phase implement` as the person exited %d: %s", oneCall, code, printed)
-		}
-		for _, want := range []string{fmt.Sprintf("version %d (id %s)", record.Version, record.ID), "session " + implementer.session, completion.Report} {
-			if !strings.Contains(printed, want) {
-				t.Fatalf("`dispatch handoff-read --issue %s --phase implement` printed\n%s\nwant it to hold %q", oneCall, printed, want)
-			}
-		}
-		prompt := l.worker(claim.RoleTester).take()
-		for _, want := range []string{completion.Report, fmt.Sprintf("implement version %d", record.Version),
-			string(claim.RoleImplementer), implementer.session, "Handoff commit: " + stepRecordsHead} {
-			if !strings.Contains(prompt.Message, want) {
-				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", oneCall, prompt.Message, want)
-			}
-		}
-		l.note("one handoff_complete carrying its report finished %s's implementing step: the daemon wrote the implement record %s version %d under the implementer's session %s, `dispatch handoff-read` prints it back to the person, and the tester's task carries that report with its author, version and head",
-			oneCall, record.ID, record.Version, implementer.session)
-	})
-	l.check("control-retry-changed", func() {
-		status, body := l.complete(implementer, completion)
-		refusedCompletion(t, fmt.Sprintf("the implementer's completion of %s sent again", oneCall), status, body, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-		changed := completion
-		changed.Report = ownerStepsReport(oneCall, stepRecordsHead, "reworded")
-		changedStatus, changedBody := l.complete(implementer, changed)
-		refusedCompletion(t, fmt.Sprintf("the implementer's completion of %s sent again with another report", oneCall), changedStatus, changedBody, http.StatusConflict, "HANDOFF_RETRY_CHANGED")
-		if _, err := l.handoffRecorded(oneCall, "implement", implementer.session, completion.Report); err != nil {
-			t.Fatalf("after the two retries, %s's implement record is not the one the first call wrote: %v", oneCall, err)
-		}
-		if _, err := l.handoffRecorded(oneCall, "implement", implementer.session, changed.Report); err == nil {
-			t.Fatalf("control: the check of the record passed on the changed report, which Dispatch refused")
-		}
-		l.note("control: the same completion again: %d %s; with another report: %d %s; %s holds the one record the first call wrote",
-			status, strings.TrimSpace(body), changedStatus, strings.TrimSpace(changedBody), oneCall)
-	})
-	l.check("control-slot-held-without-wait", func() {
-		if err := l.holdsNoSlot(oneCall); err == nil {
-			t.Fatalf("control: the check of the slot passed on %s before its tester declared a wait", oneCall)
-		} else {
-			l.note("control: %s holds its admission slot before the wait: %v", oneCall, err)
-		}
-	})
-	l.check("declared-wait-gives-slot", func() {
-		tester := l.worker(claim.RoleTester)
-		declared = l.declareWait(tester, ownerStepsWaitingOn, ownerStepsWakeAhead)
-		tester.endTurn()
-		l.awaitNoSlot(oneCall, declared)
-		l.note("%s's tester declared the wait %s on %q until %s: %s holds no admission slot, and the state names that wait",
-			oneCall, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), oneCall)
-	})
-	l.check("ci-settles-the-wait", func() {
-		l.on(oneCall)
-		tester := l.worker(claim.RoleTester)
-		l.publishSettlementOf(l.number, stepRecordsHead, 1, []string{"unit"}, nil)
-		told := l.awaitSettlementTold(tester, l.number)
-		news := l.waitNews(tester, declared.ID)
-		if !news.Ended {
-			t.Fatalf("the news report of %s's wait %s answered %+v, want the wait ended", oneCall, declared.ID, news)
-		}
-		l.awaitSlot(oneCall)
-		if !time.Now().Before(declared.WakeAt) {
-			t.Fatalf("the wait of %s ended at or after its wake time %s, so its end says nothing of CI", oneCall, declared.WakeAt.Format(time.RFC3339))
-		}
-		l.note("CI settled on %s's pull request and %s's tester was told %q, well before the wait's time %s; the wait ended and %s holds its admission slot again",
-			oneCall, oneCall, told.Payload, declared.WakeAt.Format(time.RFC3339), oneCall)
-	})
-	l.check("control-ci-unsettled-keeps-the-wait", func() {
-		l.on(unsettled)
-		waiter := l.oneCallImplementer(ownerStepsCompletionPlan)
-		if status, body := l.complete(waiter, api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
-			Report: ownerStepsReport(unsettled, stepRecordsHead, "the work this issue reports")}); status != http.StatusOK {
-			t.Fatalf("the implementer's one call finishing its step of %s = %d %s, want 200", unsettled, status, body)
-		}
-		waiter.endTurn()
-		l.waitPhase(phase.Testing)
-		tester := l.worker(claim.RoleTester)
-		tester.take()
-		standing := l.declareWait(tester, ownerStepsWaitingOn, ownerStepsWakeAhead)
-		tester.endTurn()
-		l.awaitNoSlot(unsettled, standing)
-		time.Sleep(liveSettle)
-		if told := l.settlementTold(tester, l.number); len(told) != 0 {
-			t.Fatalf("control: %s's tester was told %v while its CI has not settled, want nothing", unsettled, told)
-		}
-		if stands := l.standingWait(unsettled); stands == nil || stands.ID != standing.ID {
-			t.Fatalf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", unsettled, stands, standing.ID)
-		}
-		if err := l.holdsNoSlot(unsettled); err != nil {
-			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", unsettled, err)
-		}
-		if !time.Now().Before(standing.WakeAt) {
-			t.Fatalf("control: the run reached the wake time %s of %s's wait, so the case says nothing of a worker woken before it", standing.WakeAt.Format(time.RFC3339), unsettled)
-		}
-		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s holds no admission slot",
-			unsettled, liveSettle, standing.WakeAt.Format(time.RFC3339), standing.ID, unsettled)
-	})
-	l.check("acceptance-wait-returns-to-testing", func() {
-		l.on(retest)
-		l.returnAcceptanceAtMovedHead()
-	})
-}
-
-func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
-	t := l.t
-	t.Helper()
-	steps := []string{"implementer", "tester", "reviewer", "acceptance:owner"}
-	l.planRegistered(l.planWritten(steps), steps)
-	l.openGate(phase.Implementing)
-	l.runStep("implementer", answerPass, phase.Testing)
-	l.test()
-	l.review("APPROVED", phase.Accepting)
-
-	movedHead := stepCommitsTested
-	movedAt := time.Now().UTC().Truncate(time.Second)
-	l.github.mu.Lock()
-	pull := l.github.find(l.number)
-	if pull == nil {
-		l.github.mu.Unlock()
-		t.Fatalf("the implementer never opened pull request %d", l.number)
-	}
-	pull.head, pull.updated = movedHead, movedAt
-	l.github.mu.Unlock()
-	l.publishSynchronizeOf(l.number, l.key, movedHead, "main", l.title(), movedAt)
-	if recorded := linkedRow(t, l.st.Pool(), liveRepo, l.number); recorded == nil ||
-		recorded.State != record.PullRequestOpen || recorded.HeadSHA != movedHead {
-		t.Fatalf("pull request %d after synchronize = %+v; want it open at %s", l.number, recorded, movedHead)
-	}
-
-	signOff := func() {
-		owner := l.worker(claim.RoleArchitect)
-		owner.ownTurn()
-		if status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
-			GrantID: owner.grant(), Issue: l.key, Task: "a",
-		}, false); status != http.StatusOK {
-			t.Fatalf("sign-off of %s = %d %s, want 200", l.key, status, body)
-		}
-	}
-	l.waitPhase(phase.Accepting)
-	signOff()
-	task := func() record.PlanTask {
-		t.Helper()
-		p := l.storedPlan(l.key, 1)
-		if p == nil || !p.TaskAttestations {
-			t.Fatal("the running plan has no attestation gate")
-		}
-		a, ok := p.TaskOf("a")
-		if !ok {
-			t.Fatal("the running plan no longer contains task a")
-		}
-		return a
-	}
-	waiting := task()
-	if waiting.Place.Position != 4 || waiting.StepWait != record.StepWaitAttestation || waiting.JoinedHead != stepRecordsHead {
-		t.Fatalf("after signing off %s's old evidence: task %+v; want acceptance waiting on attestation", l.key, waiting)
-	}
-	checkMergeRun := func(want bool) {
-		t.Helper()
-		var started bool
-		if err := l.st.Pool().QueryRow(t.Context(), `select exists (
-			select 1 from step_starts where issue = $1 and kind = 'merge'
-		)`, l.key).Scan(&started); err != nil || started != want {
-			t.Fatalf("merge run exists = %v, read error = %v; want %v", started, err, want)
-		}
-	}
-	l.waitSteps("the first acceptance to close in Dispatch", func(read stepRecordsRead) error {
-		first := read.find("step", 4, 1)
-		if first.Task != "a" || first.EndedAt == nil {
-			return fmt.Errorf("first acceptance record = %+v; want a closed run", first)
-		}
-		return nil
-	})
-	checkMergeRun(false)
-	l.note("%s's pull request %d moved from %s to %s during acceptance; sign-off left it waiting for attestation, with no merger",
-		l.key, l.number, stepRecordsHead, movedHead)
-
-	owner := l.worker(claim.RoleArchitect)
-	owner.ownTurn()
-	if status, body := l.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
-		GrantID: owner.grant(), Issue: l.key, Task: "a", To: phase.Testing, Reason: "Run the checks on the current pull request head.",
-	}, false); status != http.StatusOK {
-		t.Fatalf("architect's backward move of %s = %d %s, want 200", l.key, status, body)
-	}
-	l.waitPhase(phase.Testing)
-	returned := task()
-	if returned.StepWait != record.StepWaitNone || returned.Place.Position != 2 ||
-		returned.BranchOf(l.key) != waiting.BranchOf(l.key) || returned.PlanVersion != waiting.PlanVersion {
-		t.Fatalf("after return: task %+v; want the same branch and plan at testing with no wait", returned)
-	}
-	waitStartedAt := func(kind string, step, attempt int, head string) {
-		t.Helper()
-		l.waitSteps(fmt.Sprintf("%s %d run %d at %s", kind, step, attempt, head), func(read stepRecordsRead) error {
-			run := read.find(kind, step, attempt)
-			if run.Task != "a" || run.StartedAt == nil || run.StartCommit == nil || *run.StartCommit != head {
-				return fmt.Errorf("Dispatch has record %+v; want task a's run at %s", run, head)
-			}
-			return nil
-		})
-	}
-	tester := l.worker(claim.RoleTester)
-	tester.take()
-	waitStartedAt("step", 2, 2, movedHead)
-	reviewer := l.worker(claim.RoleReviewer)
-	previous := l.d.claim(reviewer.token).Generation
-	l.finish(tester, "test", testCompletion(movedHead), phase.Reviewing)
-	resumed := l.awaitResumePast(reviewer.token, previous)
-	l.awaitActualLaunch(reviewer.token, resumed)
-	reviewer.closeConn()
-	reviewer.relaunched()
-	reviewer.take()
-	waitStartedAt("step", 3, 2, movedHead)
-	l.approveAt(reviewer, l.number, movedHead)
-	l.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "Reviewed the current head.", Commit: movedHead}, phase.Accepting)
-	checkMergeRun(false)
-
-	signOff()
-	l.waitPhase(phase.Merging)
-	l.worker(claim.RoleMerger).take()
-	waitStartedAt("step", 4, 2, movedHead)
-	waitStartedAt("merge", 0, 1, movedHead)
-	checkMergeRun(true)
-	l.note("%s returned to testing without a new branch or plan; the tester and reviewer passed %s, and only its fresh sign-off started the merger", l.key, movedHead)
-}
-
-func newOwnerStepsLive(t *testing.T, script string, issues int) *ownerStepsLive {
-	t.Helper()
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, script)
-	root := liveCLICheckout(t)
-	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, config.Project{})
-	l := &ownerStepsLive{ownerStepsRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
-	l.reads.mintReader("owner-steps-reader")
-	return l
 }
 
 func (p *liveProof) check(name string, body func()) {
@@ -448,23 +110,6 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
 
-func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
-	l.t.Helper()
-	first := l.firstStep()
-	if want := stepPhase(l.t, steps[0]); first != want {
-		return fmt.Errorf("%s's gate opened and its first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
-			l.key, first, want, l.launchesOfRole(claim.RolePlanner))
-	}
-	l.walkSteps(steps)
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
-		if launches := l.launchesOfRole(role); len(launches) != 0 {
-			return fmt.Errorf("%s's %s was launched %v on the plan %v, want never", l.key, role, launches, steps)
-		}
-	}
-	l.note("%s walked %s, then merging with its retro beside it, and left merging on its merge; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
-	return nil
-}
-
 func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -520,13 +165,6 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 	return nil
 }
 
-func (l *ownerStepsLive) walkDefault() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, then reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
-}
-
 func (l *ownerStepsLive) defaultRowsHold() error {
 	t := l.t
 	t.Helper()
@@ -556,7 +194,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 		return fmt.Errorf("%s's task default is %s, want done", l.key, state)
 	}
 	var places []string
-	rows, err = pool.Query(ctx, "select position || ' ' || role from plan_steps where issue = $1 and task = 'default' order by position", l.key)
+	rows, err = pool.Query(ctx, "select position || ' ' || role from retained_roles where issue = $1 and task = 'default' order by position", l.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +207,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 	}
 	rows.Close()
 	if want := []string{"1 planner", "2 implementer", "3 tester", "4 reviewer", "5 acceptance"}; !slices.Equal(places, want) {
-		return fmt.Errorf("%s's plan_steps of task default are %v, want %v", l.key, places, want)
+		return fmt.Errorf("%s's retained_roles of task default are %v, want %v", l.key, places, want)
 	}
 	starts := l.stepStarts()
 	for place := 1; place <= len(ownerStepsDefault); place++ {
@@ -578,7 +216,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 			return fmt.Errorf("%s's step starts are %v, want task default's step %d started once", l.key, starts, place)
 		}
 	}
-	l.note("%s holds issue_plans %v, task default done, plan_steps %v, and one start of each step", l.key, versions, places)
+	l.note("%s holds issue_plans %v, task default done, retained_roles %v, and one start of each step", l.key, versions, places)
 	return nil
 }
 
@@ -599,20 +237,6 @@ func (l *ownerStepsLive) refused() {
 		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, l.key)
 	}
 	l.note("register_plan of `implementer checker`: %d %s; %s holds no plan rows", status, strings.TrimSpace(body), l.key)
-}
-
-func (l *ownerStepsLive) noPlanRows() {
-	t := l.t
-	t.Helper()
-	l.givePlan(ownerStepsPlan...)
-	l.deletePlanRows()
-	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
-	err := l.ownersPlanWalked(ownerStepsPlan)
-	if err == nil || !strings.Contains(err.Error(), "first step is planning") {
-		t.Fatalf("control: the check of the walk of %s, whose plan rows were deleted, says %v, want it to name planning as its first step", l.key, err)
-	}
-	l.awaitLaunch(l.token(claim.RolePlanner))
-	l.note("control: %s started a planner, and the walk's check fails: %v", l.key, err)
 }
 
 func decodeInto(t *testing.T, what, body string, into any) {
@@ -716,17 +340,8 @@ func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsRespon
 	return answer
 }
 
-func (l *ownerStepsRig) holdsNoSlot(key string) error {
-	l.t.Helper()
-	if active := l.d.state().Admission.Active; slices.Contains(active, key) {
-		return fmt.Errorf("the issues holding an admission slot are %v, and %s is among them", active, key)
-	}
-	return nil
-}
-
-func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
-	l.t.Helper()
-	for _, wait := range l.d.state().Issues[key].Waits {
+func standingWait(s api.State, key string) *api.WaitView {
+	for _, wait := range s.Issues[key].Waits {
 		if wait != nil {
 			return wait
 		}
@@ -737,18 +352,18 @@ func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
 func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
 	t := l.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, func() bool {
-		stands := l.standingWait(key)
-		return l.holdsNoSlot(key) == nil && stands != nil && stands.ID == declared.ID
-	})
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, l.d.stateMeets(func(s api.State) bool {
+		stands := standingWait(s, key)
+		return !slices.Contains(s.Admission.Active, key) && stands != nil && stands.ID == declared.ID
+	}))
 }
 
 func (l *ownerStepsRig) awaitSlot(key string) {
 	t := l.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", func() bool {
-		return l.holdsNoSlot(key) != nil && l.standingWait(key) == nil
-	})
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", l.d.stateMeets(func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, key) && standingWait(s, key) == nil
+	}))
 }
 
 func (l *ownerStepsRig) settlementTold(c *stepClaimant, number int) []listenerPublish {

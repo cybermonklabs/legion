@@ -38,12 +38,14 @@ const (
 	outcomesMachineA  = "outcomes-a"
 	outcomesMachineB  = "outcomes-b"
 	outcomesRecordAge = 2 * time.Minute
+
+	outcomesKeptWindow = 20 * time.Second
 )
 
 func outcomesListenerBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
-		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=20s",
+		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=" + outcomesKeptWindow.String(),
 	}})
 }
 
@@ -70,10 +72,9 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 		options.Holds = []string{barrierListenerBeforeBind}
 	}
 	l := listenertest.Start(p.t, options)
+	l.WaitForOutput(t, wait)
 	if held {
-		l.Control.AwaitReached(t, 0, initialBindHold(t, l))
-	} else {
-		l.WaitForOutput(t, wait)
+		requireStandbyBeforeBind(t, l)
 	}
 	p.t.Cleanup(func() {
 		if p.t.Failed() {
@@ -91,7 +92,12 @@ func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, e
 
 func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
 	t.Helper()
-	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
+	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, func(f listenertest.Frame) []string {
+		if strings.Contains(string(f.Msg.Data), answeredFirst) {
+			return listenertest.Done(f)
+		}
+		return rule(f)
+	})
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
 	body := consumerRegistration(id, "epoch-1")
 	p.beat.register(t, id, p.a.Port, body)
@@ -103,6 +109,15 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 		return e.Kind == listenertest.EventPullRequest && e.SessionID == id
 	})
 	return stand, boundary
+}
+
+const answeredFirst = "answered before the session goes silent"
+
+func (p *outcomesProof) answerFirst(t *testing.T, stand *listenertest.StandIn, id string) {
+	t.Helper()
+	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), answeredFirst)
+	nextOf(t, stand, answeredFirst)
+	p.settled(t, id, seq)
 }
 
 func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
@@ -240,6 +255,7 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 		return nil
 	})
 	p.beat.drop(id)
+	p.answerFirst(t, stand, id)
 	before := outcomeSnapshot(t, p.a)
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	f := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O1 f")
@@ -259,18 +275,21 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	p.a.Control.Release(t, hold.ID)
 	for _, text := range []string{"O1 f", "O1 g"} {
 		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(bus.RelayHeaderDelivered) != "1" {
-			t.Errorf("the copy of %s after recreation has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
+			t.Errorf("the copy of %s after the restart has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
 		}
 	}
 	p.settled(t, id, g)
-	recreated := awaitLogRecords(t, p.a, relayEventConsumerRecreated, map[string]any{"session_id": id}, 1)[0]
-	if h := recordNumber(t, recreated, "boundary"); h < g {
-		t.Errorf("A's recreation reports H %d below g at %d", h, g)
+	if recreated := listenerRecords(p.a, relayEventConsumerRecreated, map[string]any{"session_id": id}); len(recreated) != 0 {
+		t.Errorf("A's restart after the pause made the consumer again: %v", recreated)
+	}
+	raised := awaitLogRecords(t, p.a, relayEventBoundaryRaised, map[string]any{"session_id": id}, 1)[0]
+	if h := recordNumber(t, raised, "boundary"); h < g {
+		t.Errorf("A's restart after the pause reports H %d below g at %d", h, g)
 	}
 	requireLiveRewinds(t, p.a, id, relayRewindReply.String())
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeReceived): 2,
-		outcomeSeries(outcomeDone): 2, outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeSent): float64(stand.Frames() - 1), outcomeSeries(outcomeReceived): 2,
+		outcomeSeries(outcomeDone): 2, outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 3),
 	})
 	p.beat.set(id, p.a.Port, consumerRegistration(id, "epoch-1"))
 }
@@ -313,8 +332,8 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	}
 	p.a.Control.Release(t, hold.ID)
 	started := p.a.Control.AwaitReached(t, mark, newStart)
-	if started.RunID != replacement.RunID || started.Boundary == nil || !started.Boundary.Created {
-		t.Fatalf("the new run did not recreate its consumer: %+v", started)
+	if started.RunID != replacement.RunID || started.Boundary == nil || started.Boundary.Created {
+		t.Fatalf("the new run did not keep the consumer: %+v", started)
 	}
 	reconnect := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id, RunID: replacement.RunID})
 	p.a.Control.Release(t, newStart.ID)
@@ -444,6 +463,42 @@ func (p *outcomesProof) post(t *testing.T, path string, body any, want int) stri
 	return answer
 }
 
+func (p *outcomesProof) keep(t *testing.T, role string, message map[string]string) time.Time {
+	t.Helper()
+	data, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	status, answer := callListener(t, p.a.Port, http.MethodPost, "/v1/messages/publish", string(data))
+	took := time.Since(began)
+	if status == http.StatusNotFound && took >= roleKeepPublishWindow {
+		return p.keptUnacknowledged(t, role, message["message"], answer).Add(outcomesKeptWindow)
+	}
+	var kept keptPublishAnswer
+	if status != http.StatusAccepted || json.Unmarshal([]byte(answer), &kept) != nil || !kept.Kept {
+		t.Fatalf("the publish %s to the unclaimed role %s answered %d after %s: %s; want 202 kept", data, role, status, took, answer)
+	}
+	return time.UnixMilli(kept.KeptUntil)
+}
+
+func (p *outcomesProof) keptUnacknowledged(t *testing.T, role, text, answer string) time.Time {
+	t.Helper()
+	testwait.Until(t, "the listener to log that it answered 404 "+answer+" for a keep whose acknowledgement came late", func() ([]map[string]any, bool) {
+		failed := linesIn(p.a.Output.String(), roleKeepFailedLine, map[string]any{"role": role})
+		return failed, len(failed) == 1 && strings.Contains(fmt.Sprint(failed[0]["error"]), bus.ErrUnacknowledged.Error())
+	})
+	held := testwait.Until(t, "role "+role+"'s kept lane to hold that copy", func() ([]contracts.Envelope, bool) {
+		copies := keptRoleCopies(t, p.publisher, role)
+		return copies, len(copies) > 0
+	})
+	if len(held) != 1 || held[0].PayloadSummary != text {
+		t.Fatalf("role %s's kept lane holds %+v, want the one copy %q", role, held, text)
+	}
+	_, stored, _ := readKeptRoleCopy(t, p.publisher, role)
+	return stored
+}
+
 func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 	t.Helper()
 	p.beat.drop(id)
@@ -476,25 +531,17 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	for i := range 2 {
 		storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), fmt.Sprintf("never answered %d", i))
-		stand.Next(t)
 	}
+	stand.Next(t)
 	mark := p.a.Control.Seq(t)
 	p.registerAt(t, p.a, id, "epoch-2")
 	p.a.Control.AwaitReached(t, mark, hold)
-	var kept struct {
-		Kept      bool  `json:"kept"`
-		KeptUntil int64 `json:"kept_until"`
-	}
-	answer := p.post(t, "/v1/messages/publish", map[string]any{
+	deadline := p.keep(t, role, map[string]string{
 		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender,
 		"message": "a kept role copy whose 20-second window ends",
-	}, http.StatusAccepted)
-	if err := json.Unmarshal([]byte(answer), &kept); err != nil || !kept.Kept {
-		t.Fatalf("the unclaimed role publish was not kept: %s (%v)", answer, err)
-	}
-	deadline := time.UnixMilli(kept.KeptUntil)
-	if left := time.Until(deadline); left <= 0 || left > 20*time.Second {
-		t.Fatalf("the test build's kept_until is %s, %s away; want the 20-second window", deadline, left)
+	})
+	if left := time.Until(deadline); left <= 0 || left > outcomesKeptWindow {
+		t.Fatalf("the test build's kept_until is %s, %s away; want the %s window", deadline, left, outcomesKeptWindow)
 	}
 	timer := time.NewTimer(time.Until(deadline.Add(time.Second)))
 	defer timer.Stop()
@@ -511,10 +558,10 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	p.settled(t, sender, proofFrameSeq(t, dead))
 	p.delta(t, p.a, before, outcomeCounts{
 		outcomeSeries(outcomeSent):        float64(stand.Frames() + senderStand.Frames()),
-		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 1),
 		outcomeSeries(outcomeReceived):    1, outcomeSeries(outcomeDone): 1,
 		outcomeSeries(outcomeExpired): 1, expirySeries(expiryKeptHour): 1,
-		outcomeSeries(outcomeDeadLetter): 1, awaitingReceiptMetric: 2,
+		outcomeSeries(outcomeDeadLetter): 1, awaitingReceiptMetric: 1,
 	})
 	if replies := stand.Receipts(); replies != 0 {
 		t.Errorf("the silent stand-in answered %d receipts, want none", replies)
@@ -527,11 +574,11 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 	senderStand, _ := p.session(t, sender, listenertest.Done)
 	holderStand, _ := p.session(t, holder, listenertest.Done)
 	before := outcomeSnapshot(t, p.a)
-	p.post(t, "/v1/messages/publish", map[string]string{
+	p.keep(t, role, map[string]string{
 		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender,
 		"message": "a kept copy requiring an unadvertised delivery mode",
 		"payload": `{"delivery":{"mode":"aside"}}`,
-	}, http.StatusAccepted)
+	})
 	p.post(t, "/v1/roles/set", map[string]string{"session_id": holder, "role": role}, http.StatusOK)
 	dead := senderStand.Next(t)
 	if !strings.Contains(string(dead.Msg.Data), "does not take its delivery mode") {
@@ -573,6 +620,7 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	var answer atomic.Bool
 	stand, boundary := p.session(t, id, answerWhen(&answer))
 	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, id)
 	mark := p.a.Control.Seq(t)
 	owed := p.owedFrames(t, stand, id, "O4 owed 1", "O4 owed 2")
 	if owed[0] <= boundary {
@@ -582,7 +630,7 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
-	for range p.received(t, p.a, before, stand) - len(owed) {
+	for range p.received(t, p.a, before, stand) - 1 - len(owed) {
 		stand.Next(t)
 	}
 	if info := sessionConsumerInfo(t, p.publisher, id); uint64(info.NumAckPending)+info.NumPending != uint64(len(owed)) {
@@ -598,8 +646,8 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.settled(t, id, owed[1])
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - len(owed)),
-		handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 1 - len(owed)),
+		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 3,
 	})
 }
 
@@ -609,9 +657,10 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	stand, _ := p.session(t, id, answerWhen(&answer))
 	p.beat.drop(id)
 	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, id)
 	owed := p.owedFrames(t, stand, id, "clean stop owed 1", "clean stop owed 2")
 	p.stopSession(t, id, float64(len(owed)))
-	probes := p.received(t, p.a, before, stand) - len(owed)
+	probes := p.received(t, p.a, before, stand) - 1 - len(owed)
 	for range probes {
 		stand.Next(t)
 	}
@@ -622,7 +671,7 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	p.settled(t, id, owed[1])
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 3,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2, outcomeSeries(outcomeRedelivered): float64(probes),
 	})
 }
@@ -712,6 +761,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	const stalled, legacy, sender = "ses_outcomes_stalled", "ses_outcomes_legacy", "ses_outcomes_lifecycle_sender"
 	const topic = "notifications.team.outcomes-lifecycle"
 	stand, _ := p.session(t, stalled, listenertest.Nothing)
+	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, stalled)
 	p.beat.drop(stalled)
 	stale := time.Now().Add(-2 * session.LiveWindow).UnixMilli()
 	kv, err := p.publisher.JS().KeyValue(bus.SessionBucket)
@@ -741,7 +792,6 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			return body, status == http.StatusOK && strings.Contains(body, `"state":"unresponsive"`)
 		})
 	}
-	before := outcomeSnapshot(t, p.a)
 	lifecycle := map[string]float64{}
 	for _, series := range []string{sendsUnresponsiveSeries, fanoutSkippedSeries, sessionsReapedSeries} {
 		lifecycle[series] = lifecycleValue(t, p.a, series)
@@ -810,7 +860,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	}
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 2),
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 3),
+		outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2,
 	})
 }
@@ -908,8 +959,8 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	mark = p.a.Control.Seq(t)
 	p.registerAt(t, p.b, first, "epoch-2")
 	started := p.b.Control.AwaitReached(t, 0, bStart)
-	if started.Boundary == nil || !started.Boundary.Created || started.Boundary.LastSeq < f2 {
-		t.Fatalf("UNKNOWN: B's start reported %+v, want a recreation that read H at or above f2 at %d", started.Boundary, f2)
+	if started.Boundary == nil || started.Boundary.Created || started.Boundary.LastSeq < f2 {
+		t.Fatalf("UNKNOWN: B's start reported %+v, want the consumer kept and H read at or above f2 at %d", started.Boundary, f2)
 	}
 	p.b.Control.Release(t, bStart.ID)
 	completeFirst := []listenertest.Frame{
@@ -933,8 +984,8 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	mark = p.a.Control.Seq(t)
 	registerAnswer(t, p.a.Port, consumerRegistration(second, "epoch-2"))
 	replaced := p.a.Control.AwaitReached(t, mark, newRun)
-	if replaced.Boundary == nil || !replaced.Boundary.Created {
-		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer recreated", second, replaced.Boundary)
+	if replaced.Boundary == nil || replaced.Boundary.Created {
+		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer kept", second, replaced.Boundary)
 	}
 	if records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": second}); len(records) != 1 {
 		t.Fatalf("UNKNOWN: A's records of %s's new epoch: %v, want one run_replaced", second, records)
@@ -950,7 +1001,7 @@ func (p *outcomesProof) handOver(t *testing.T) {
 		outcomeSeries(outcomeReceived): 2, openReceiptsTotalMetric: 2,
 	})
 	p.delta(t, p.b, beforeB, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames() - aFirst + standS.Frames() - aSecond), outcomeSeries(outcomeRedelivered): 2,
+		outcomeSeries(outcomeSent): float64(stand.Frames() - aFirst + standS.Frames() - aSecond), outcomeSeries(outcomeRedelivered): 3,
 		handoverReceiptsMetric: 3, outcomeSeries(outcomeReceived): 1, moveSeries(moveMachine): 2, openReceiptsMetric: 4,
 	})
 
@@ -964,19 +1015,19 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	p.delta(t, p.b, beforeDone, outcomeCounts{outcomeSeries(outcomeDone): 4, openReceiptsMetric: -4})
 }
 
-func (p *outcomesProof) overlapRecreation(t *testing.T) {
-	const id = "ses_outcomes_o7c"
+func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool) {
+	id := "ses_outcomes_" + strings.ToLower(step)
 	var atB atomic.Bool
 	var uCopies atomic.Int32
 	stand, _ := p.session(t, id, func(f listenertest.Frame) []string {
 		data := string(f.Msg.Data)
 		switch {
 		case !atB.Load():
-			if strings.Contains(data, "O7c T") {
+			if strings.Contains(data, step+" T") {
 				return listenertest.Received(f)
 			}
 			return listenertest.Done(f)
-		case strings.Contains(data, "O7c U") && uCopies.Add(1) == 1:
+		case strings.Contains(data, step+" U") && uCopies.Add(1) == 1:
 			return nil
 		}
 		return listenertest.Received(f)
@@ -991,11 +1042,11 @@ func (p *outcomesProof) overlapRecreation(t *testing.T) {
 	if started.Boundary == nil || started.Boundary.Created {
 		t.Fatalf("UNKNOWN: B's start reported %+v, want the consumer kept", started.Boundary)
 	}
-	tSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7c T")
+	tSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), step+" T")
 	if tSeq <= started.Boundary.LastSeq {
 		t.Fatalf("UNKNOWN: T at %d is not above B's boundary %d", tSeq, started.Boundary.LastSeq)
 	}
-	aInbox := relayInbox(nextOf(t, stand, "O7c T"))
+	aInbox := relayInbox(nextOf(t, stand, step+" T"))
 	awaitAtLeast(t, p.a, outcomeSeries(outcomeReceived), beforeA[outcomeSeries(outcomeReceived)]+1)
 	if got := processSeries(t, p.a, openReceiptsMetric); got != beforeA[openReceiptsMetric]+1 {
 		t.Errorf("A's gauge of open receipts reads %g while T is open, want %g", got, beforeA[openReceiptsMetric]+1)
@@ -1003,12 +1054,19 @@ func (p *outcomesProof) overlapRecreation(t *testing.T) {
 	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
 	p.a.Control.AwaitReached(t, mark, aPull)
 	atB.Store(true)
+	found := sessionConsumerInfo(t, p.publisher, id)
 	p.b.Control.Release(t, bStart.ID)
-	uSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7c U")
-	movedFrame(t, stand, "O7c U", aInbox, "1")
+	uSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), step+" U")
+	movedFrame(t, stand, step+" U", aInbox, "1")
+	if recreates {
+		leavePullWaiting(t, p.publisher.Connection(), id)
+	}
 	complete := []listenertest.Frame{
-		movedFrame(t, stand, "O7c T", aInbox, "1"),
-		movedFrame(t, stand, "O7c U", aInbox, "1"),
+		movedFrame(t, stand, step+" T", aInbox, "1"),
+		movedFrame(t, stand, step+" U", aInbox, "1"),
+	}
+	if left := sessionConsumerInfo(t, p.publisher, id); !left.Created.Equal(found.Created) != recreates {
+		t.Errorf("B's restart found the consumer created at %s and left the one created at %s, want it made again %t", found.Created, left.Created, recreates)
 	}
 	awaitAtLeast(t, p.b, handoverReceiptsMetric, beforeB[handoverReceiptsMetric]+1)
 	awaitAtLeast(t, p.b, outcomeSeries(outcomeReceived), beforeB[outcomeSeries(outcomeReceived)]+1)
@@ -1019,7 +1077,7 @@ func (p *outcomesProof) overlapRecreation(t *testing.T) {
 		t.Fatalf("A's hand-over gave back %v, want T at %d", got, tSeq)
 	}
 	p.a.Control.Release(t, aPull.ID)
-	movedFrame(t, stand, "O7c T", aInbox, "2")
+	movedFrame(t, stand, step+" T", aInbox, "2")
 	p.delta(t, p.a, beforeA, outcomeCounts{
 		outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, openReceiptsTotalMetric: 1,
 	})
@@ -1128,7 +1186,7 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	if got := processSeries(t, p.a, moveSeries(moveMachine)); got != 0 {
 		t.Errorf("A counted %g machine moves, want none: no session moved to it", got)
 	}
-	p.c = p.listener(t, outcomesMachineA, false, `"msg":"subscribe failed, retrying"`)
+	p.c = p.listener(t, outcomesMachineA, false, readyLine)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.c, fresh, "epoch-1")
 	storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding before C binds")
@@ -1208,11 +1266,12 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.registerAt(t, p.c, recreated, "epoch-1")
 	requireFrameOf(t, recreatedStand, p.publisher, recreated, "relayed by C before D starts")
 	startedFrom := serverNow(t, p.publisher)
-	p.d = p.listener(t, outcomesMachineA, true, "")
+	p.d = p.listener(t, outcomesMachineA, true, readyLine)
 	startedTo := serverNow(t, p.publisher)
 	p.registerAt(t, p.d, older, "epoch-1")
 	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(recreated), "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
+	leavePullWaiting(t, p.publisher.Connection(), recreated)
 	nextOf(t, recreatedStand, "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
 	p.settled(t, recreated, seq)
@@ -1222,7 +1281,13 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	if info := sessionConsumerInfo(t, p.publisher, older); !info.Created.Before(startedFrom) {
 		t.Fatalf("UNKNOWN: %s's consumer reads created %s, not before D's start (%s)", older, info.Created, startedFrom)
 	}
-	p.e = p.listener(t, outcomesMachineA, true, "")
+	p.beat.move(p.c.Port, p.d.Port)
+	p.c.Terminate(t)
+	p.c.WaitExit(t, "SIGTERM")
+	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
+	mark := p.d.Control.Seq(t)
+	p.d.Control.AwaitReached(t, 0, initialBindHold(t, p.d))
+	p.e = p.listener(t, outcomesMachineA, true, readyLine)
 	freshStand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.e, fresh, "epoch-1")
 	if info := sessionConsumerInfo(t, p.publisher, fresh); !info.Created.After(startedTo) || info.Delivered.Consumer != 0 {
@@ -1244,18 +1309,12 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 			t.Fatalf("UNKNOWN: the bucket lists %v, without %s", listed, sessionID)
 		}
 	}
-	p.beat.move(p.c.Port, p.d.Port)
-	p.c.Terminate(t)
-	p.c.WaitExit(t, "SIGTERM")
-	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
-	mark := p.d.Control.Seq(t)
 	releaseFirstBind(t, p.d)
 	p.d.Control.Await(t, mark, "D's first gain", func(e listenertest.Event) bool { return e.Kind == listenertest.EventGainStart })
 	awaitGainRelays(t, p.d, mark, listed)
 	requireFrameOf(t, freshStand, p.publisher, fresh, "E's new session through D")
 	requireProcessMoves(t, p.d, 0, counted)
-	p.e.Control.Release(t, initialBindHold(t, p.e).ID)
-	p.e.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
+	requireStandbyBeforeBind(t, p.e)
 	requireProcessMoves(t, p.e, 0, 0)
 }
 
@@ -1327,23 +1386,24 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfStopsRea
 	}
 }
 
-// The named step is the D12 case of an overlap of two listeners with a recreation, on the build
-// whose session consumers' pull expiry is short and whose ack wait ends in no test, since the step
-// waits for no redelivery of the server's own, driven through the processes' own routes and
-// barriers.
-func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithARecreation(t *testing.T) {
+// Each named step is the D12 case of an overlap of two listeners in which the new one's relay
+// restarts, once on a consumer it makes again and once on the one it keeps, on the build whose
+// session consumers' pull expiry is short and whose ack wait ends in no test, since the steps wait
+// for no redelivery of the server's own, driven through the processes' own routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithARestart(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, pacedPullListenerBinary(t), outcomesRecordAge)
-	t.Run("O7c an overlap with a recreation", p.overlapRecreation)
+	t.Run("O7c an overlap with a recreation", func(t *testing.T) { p.overlapRestart(t, "O7c", true) })
+	t.Run("O7e an overlap whose restart keeps the consumer", func(t *testing.T) { p.overlapRestart(t, "O7e", false) })
 }
 
-// The named step is the D12 case of an overlap of two listeners with no recreation, on the build
+// The named step is the D12 case of an overlap of two listeners with no restart, on the build
 // whose session consumers' ack wait and pull expiry are short, driven through the processes' own
 // routes and barriers.
-func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithNoRecreation(t *testing.T) {
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithNoRestart(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, pacedMoveListenerBinary(t), outcomesRecordAge)
-	t.Run("O7d an overlap with no recreation", p.overlapKept)
+	t.Run("O7d an overlap with no restart", p.overlapKept)
 }
 
 // Each named step is one D12 case: a done that is itself a receipt, a two-listener hand-over that

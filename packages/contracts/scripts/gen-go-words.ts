@@ -12,6 +12,24 @@ export function goNamedValues(prefix: string, values: readonly string[], type?: 
     .join("\n");
 }
 
+export function goConstBlock(
+  comment: string,
+  entries: readonly (readonly [string, string | number])[]
+): string {
+  const lines = entries.map(
+    ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
+  );
+  return `${comment}\nconst (\n${lines.join("\n")}\n)\n`;
+}
+
+export function checkListed(source: string, module: object, listed: readonly string[]): void {
+  for (const name of Object.keys(module)) {
+    if (/^[A-Z][A-Z0-9_]*$/.test(name) && !listed.includes(name)) {
+      throw new Error(`${source}'s ${name} has no Go name`);
+    }
+  }
+}
+
 export function goWordList(
   prefix: string,
   list: string,
@@ -76,4 +94,20 @@ export function goConcat(parts: readonly string[], values: readonly string[]): s
     ];
   });
   return terms.join(" + ");
+}
+
+export function blockComment(text: string, prefix: string) {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/)) {
+    const candidate = line === "" ? word : `${line} ${word}`;
+    if (line !== "" && prefix.length + candidate.length > 100) {
+      lines.push(prefix + line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line !== "") lines.push(prefix + line);
+  return lines;
 }

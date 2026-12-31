@@ -408,7 +408,7 @@ func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T
 }
 
 // A session that renews another session's open approval request hands it back (ask.handed_back)
-// and follows it (asks.PlanFollowAuthor) with no ask.follower_added. The hand-back's payload names
+// and follows it (asks.FollowAuthor) with no ask.follower_added. The hand-back's payload names
 // the ask, not its thread: a person's reply in the thread, which the reader's list holds by the
 // issue's route and not as an owner's (the control), is replied_on_your_ask once the reader
 // follows the ask, and the after read names it and the ask's answer changed as the full read then
@@ -506,7 +506,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	forms, err := readOtherForms(ctx, f.database.Pool, answersReader)
 	if err != nil {
 		t.Fatal(err)
 	}

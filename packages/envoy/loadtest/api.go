@@ -40,6 +40,21 @@ func newAPI(base, token string, maxIdle int) *api {
 		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
+func noRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func redactToken(err error, token string) error {
+	if err != nil && token != "" {
+		if message := err.Error(); strings.Contains(message, token) {
+			return errors.New(strings.ReplaceAll(message, token, "[redacted]"))
+		}
+	}
+	return err
+}
+
 type who struct {
 	person string
 	token  string
@@ -59,6 +74,7 @@ type callResult struct {
 	connFailure       string
 	cut               bool
 	bytes             int64
+	whole             *wholeRead
 }
 
 type connInfo struct {
@@ -203,31 +219,32 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
 	if body == nil {
-		return a.callRawWithHeaders(ctx, method, path, w, "", nil, callHeaders{key: key})
+		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawWithHeaders(ctx, method, path, w, "application/json", payload, callHeaders{key: key})
+	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
 }
 
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
-	return a.callRawWithHeaders(ctx, method, path, w, contentType, payload, callHeaders{})
+	return a.callRawKeyed(ctx, method, path, w, contentType, payload, "")
 }
 
-func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
-	return a.callRawWithHeaders(ctx, http.MethodGet, path, w, "", nil, callHeaders{form: form})
+func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return a.callRawRequest(ctx, method, path, w, contentType, payload, requestHeaders{idempotencyKey: key})
 }
 
-type callHeaders struct {
-	key         string
-	ifNoneMatch string
-	userAgent   string
-	form        *routeForm
+type requestHeaders struct {
+	idempotencyKey string
+	ifNoneMatch    string
+	userAgent      string
+	trees          bool
+	form           *routeForm
 }
 
-func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
+func (a *api) callRawRequest(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers requestHeaders) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -257,10 +274,13 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 		return callResult{err: err}
 	}
 	req.Header.Set("Accept", "application/json")
-	routeCostTagReferences(req)
 	if headers.ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", headers.ifNoneMatch)
 	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
+	}
+	routeCostTagReferences(req)
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -272,16 +292,16 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if headers.key != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
+	if headers.idempotencyKey != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, headers.idempotencyKey)
+	}
+	if headers.trees {
+		req.Header.Set("Dispatch-Trees", "1")
 	}
 	client := a.client
 	if headers.form != nil {
 		client = a.forms
 		headers.form.setHeaders(req.Header)
-	}
-	if headers.userAgent != "" {
-		req.Header.Set("User-Agent", headers.userAgent)
 	}
 	res := callResult{start: time.Now().UnixNano()}
 	resp, err := client.Do(req)
@@ -290,10 +310,14 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		if headers.form != nil {
-			res.body, res.bytes, err = headers.form.read(resp)
+		switch form := headers.form; {
+		case form != nil && form.whole && resp.StatusCode/100 == 2:
+			res.whole, res.bytes, err = form.readWhole(resp)
 			res.cut = err != nil
-		} else {
+		case form != nil:
+			res.body, res.bytes, err = form.read(resp)
+			res.cut = err != nil
+		default:
 			res.body, err = io.ReadAll(resp.Body)
 		}
 		_ = resp.Body.Close()

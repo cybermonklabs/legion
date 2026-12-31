@@ -791,6 +791,7 @@ func productionLayout() *layout {
 	projects := groupedProjects(productionSizes)
 	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
 	l.corpus.Profile = Production.String()
+	l.derivedInBatches = true
 	for _, p := range projects {
 		switch {
 		case p.issues == 2243 && l.corpus.ProjectOf2243 == "":
@@ -826,6 +827,7 @@ func tenthLayout() *layout {
 	sizes := append([]int{tenthLargest}, apportion(tenthIssues-tenthLargest, productionSizes[1:])...)
 	l, roles, largest := groupedLayout("tenth", groupedProjects(sizes), scaleGroups(tenthIssues, tenthTrees), "priority-", productionSwapEvery)
 	l.corpus.Profile = Tenth.String()
+	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
 	return l
 }
@@ -836,6 +838,16 @@ func scaleLayout(n int) *layout {
 	l.corpus.Profile = Scale(n).String()
 	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
+	return l
+}
+
+func sizedLayout(profile Profile) *layout {
+	largest := productionSizes[0] * profile.issues / productionIssues
+	sizes := append([]int{largest}, apportion(profile.issues-largest, productionSizes[1:])...)
+	l, roles, tree := groupedLayout("sized", groupedProjects(sizes), scaleGroups(profile.issues, nil), "priority-", productionSwapEvery)
+	l.corpus.Profile = profile.String()
+	l.derivedInBatches, l.board = true, true
+	l.nameTrees(roles, tree)
 	return l
 }
 
@@ -864,6 +876,20 @@ func scaleGroups(n int, trees map[string]special) []group {
 		}
 	}
 	return groups
+}
+
+func productionAtSizes(n int) []int { return apportion(n, productionSizes) }
+
+func productionAtLayout(n int) *layout {
+	var trees map[string]special
+	if n >= tenfoldIssues {
+		trees = tenfoldTrees
+	}
+	l, roles, largest := groupedLayout("production", groupedProjects(productionAtSizes(n)), scaleGroups(n, trees), "priority-", productionSwapEvery)
+	l.corpus.Profile = ProductionAt(n).String()
+	l.board = n >= tenfoldIssues
+	l.nameTrees(roles, largest)
+	return l
 }
 
 func (l *layout) nameTrees(roles map[string][]int, largest []int) {
@@ -961,6 +987,7 @@ func accessTreeLayout() *layout {
 		{id: "access-02", title: "Priority 02 of the access-tree corpus", roots: []int{statingChild}},
 		{id: "access-03", title: "Priority 03 of the access-tree corpus", roots: []int{accessHiddenLink}},
 	})
+	l.derivedInBatches = true
 	node := &l.issues[eventless]
 	node.claimed, node.claimedBy = time.Time{}, nil
 	l.issues[accessHiddenMiddle].priority = accessHiddenMiddlePriority

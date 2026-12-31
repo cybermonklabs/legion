@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus_test
 
 import (
@@ -336,7 +338,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	bound := make(chan error, 1)
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+		_, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) { _ = msg.Ack() })
 		bound <- err
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
@@ -365,8 +367,8 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	if err := testwait.Receive(t, "the bind in flight to end once Drain closed the connection", bound); !errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the bind in flight at the drain ended with %v, want %v from the close, not a lookup that waited out its time", err, natsgo.ErrConnectionClosed)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound after the drain")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound after the drain")
 	}
 }
 

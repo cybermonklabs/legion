@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -55,7 +56,7 @@ func newLiveIssueProof(t *testing.T, script, base, title string) liveIssueProof 
 	}
 }
 
-func (p *liveIssueProof) seedImplementing(head string) {
+func (p *liveIssueProof) seedImplementing(head string, entry int64) {
 	t := p.t
 	t.Helper()
 	ctx := context.Background()
@@ -74,7 +75,15 @@ func (p *liveIssueProof) seedImplementing(head string) {
 		}); err != nil {
 			return err
 		}
-		return p.admit(ctx, tx, p.key)
+		if err := p.admit(ctx, tx, p.key); err != nil {
+			return err
+		}
+		if entry == 0 {
+			return nil
+		}
+		_, err := recordtest.SeedEntry(ctx, tx, p.records, p.key, claim.RoleImplementer,
+			record.RunEntry{Entry: entry, Task: "Implement " + p.title + "."}, time.Time{})
+		return err
 	})
 	if _, err := p.st.OpenTreeLifecycle(ctx, p.project, p.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", p.key, err)
@@ -83,20 +92,29 @@ func (p *liveIssueProof) seedImplementing(head string) {
 	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{
 		Token: implementer, Project: p.project, Tree: p.key, Issue: p.key, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-		ServingGeneration: 1,
+		ServingGeneration: 1, GivenEntry: entry, ServedEntry: entry,
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}
+	p.keepLaunch(implementer, 1)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		writePrompt(t, p.cfg, p.token(role))
 	}
 }
 
-func (p *liveIssueProof) seedGatedRoot(head string) {
+func (p *liveIssueProof) keepLaunch(token claim.Token, generation uint64) {
+	p.t.Helper()
+	p.write("the launch of "+string(token)+" the previous daemon recorded", func(tx pgx.Tx) error {
+		return p.records.KeepLaunch(context.Background(), tx, record.LaunchKey{Claim: token, Generation: generation},
+			runtime.RebuiltRoleProfile)
+	})
+}
+
+func (p *liveIssueProof) seedGatedRoot(head string, entry int64) {
 	t := p.t
 	t.Helper()
 	ctx := context.Background()
-	p.seedImplementing(head)
+	p.seedImplementing(head, entry)
 	approved := 1
 	p.write("the root's approved design gate", func(tx pgx.Tx) error {
 		return p.records.PutGate(ctx, tx, record.DesignGate{
@@ -111,6 +129,7 @@ func (p *liveIssueProof) seedGatedRoot(head string) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
+	p.keepLaunch(architect, 1)
 	writePrompt(t, p.cfg, architect)
 }
 
@@ -167,61 +186,6 @@ func (p *liveIssueProof) waitFor(what string, want func(api.Issue) bool) api.Iss
 		return want(last)
 	})
 	return last
-}
-
-func (p *liveIssueProof) push(from, to, subject string) {
-	p.t.Helper()
-	p.pushAs(from, to, subject, "")
-}
-
-func (p *liveIssueProof) pushAs(from, to, subject, sender string) {
-	p.t.Helper()
-	p.github.head(to)
-	p.publishPush(from, to, subject, sender)
-	p.publishSynchronize(from, to, sender)
-	p.waitFor("the pull request at the pushed head "+to, func(got api.Issue) bool {
-		return got.PullRequest != nil && got.PullRequest.Head == to
-	})
-}
-
-func (p *liveIssueProof) publishPush(from, to, headSubject, sender string) {
-	p.t.Helper()
-	fields := map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/legion/" + p.key, "before": from, "after": to,
-		"changed_paths": "src/widget.go", "changed_paths_truncated": "false", "forced": "false",
-		"pusher": "legion-implement[bot]", "commit_count": "1", "head_subject": headSubject,
-	}
-	if sender != "" {
-		fields["pusher"], fields["sender"] = sender, sender
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		p.t.Fatalf("encode the push payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.push.branch.legion/%s", p.githubSubjectPrefix(), p.key)
-	p.publish(subject, "github", fmt.Sprintf("push-%d-%s", p.number, to), string(payload))
-}
-
-func (p *liveIssueProof) publishSynchronize(before, head, sender string) {
-	p.t.Helper()
-	p.publishPullRequest(livePullRequestEvent{action: "synchronize", number: p.number, issue: p.key, head: head, base: p.base,
-		title: p.title, updated: time.Now().UTC(), before: before, sender: sender}, fmt.Sprintf("pr-%d-synchronize-%s", p.number, head))
-}
-
-func (p *liveIssueProof) publishBasePush() {
-	p.t.Helper()
-	p.seq++
-	payload, err := json.Marshal(map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + p.base,
-		"before": fmt.Sprintf("base-%d", p.seq-1), "after": fmt.Sprintf("base-%d", p.seq),
-		"changed_paths": "src/widget.go", "changed_paths_truncated": "false", "forced": "false",
-		"pusher": "someone-else", "commit_count": "1", "head_subject": "another pull request merged",
-	})
-	if err != nil {
-		p.t.Fatalf("encode the base push payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.push.branch.%s", p.githubSubjectPrefix(), p.base)
-	p.publish(subject, "github", fmt.Sprintf("base-push-%d-%d", p.number, p.seq), string(payload))
 }
 
 type liveSession struct {
@@ -320,29 +284,6 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
-	t := c.p.t
-	t.Helper()
-	for {
-		switch frame := c.sh.next().(type) {
-		case shimwire.NegotiateProtocol:
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		case shimwire.GetState:
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
-				Data: json.RawMessage(`{"isStreaming":false}`)})
-		case shimwire.Prompt:
-			if !strings.Contains(frame.Message, want) {
-				t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, frame.Message, want)
-			}
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-			c.startTurn(frame.ID)
-			return frame
-		default:
-			t.Fatalf("the daemon sent %#v while the %s was idle, want a prompt", frame, c.role)
-		}
-	}
-}
-
 func (c *liveClaimant) startTurn(prompt string) {
 	t := c.p.t
 	t.Helper()
@@ -383,7 +324,6 @@ type liveGitHub struct {
 	reviews           githubReviews
 	mu                sync.Mutex
 	sha               string
-	conflicting       bool
 }
 
 func (p *liveIssueProof) serveGitHub(g *liveGitHub) {
@@ -399,23 +339,10 @@ func (g *liveGitHub) head(sha string) {
 	g.sha = sha
 }
 
-func (g *liveGitHub) conflicts(yes bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.conflicting = yes
-}
-
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if g.reviews.serve(w, req) {
-		return
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
-		if asked, batch := liveBatchQuery(req); batch {
-			_, _ = io.WriteString(w, liveBatchAnswer(g.t, asked, g.batchNodes()))
-			return
-		}
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
@@ -432,7 +359,7 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (g *liveGitHub) batchNodes() map[int]map[string]any {
-	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
+	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, true, g.mergeState)}
 	if g.reportEmptyChecks {
 		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
 			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
@@ -469,7 +396,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		g.write(w, map[string]any{"full_name": liveRepo, "default_branch": g.base})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
-			"number": g.number, "state": "open", "mergeable": !g.conflicting,
+			"number": g.number, "state": "open", "mergeable": true,
 			"base": map[string]string{"ref": g.base, "sha": liveBaseSHA},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
 		}
@@ -538,21 +465,4 @@ func liveBatchNode(number int, head, branch, base string, mergeable bool, state 
 		node["mergeStateStatus"] = strings.ToUpper(state)
 	}
 	return node
-}
-
-func liveBatchAnswer(t *testing.T, asked []int, nodes map[int]map[string]any) string {
-	t.Helper()
-	repository := map[string]any{}
-	for _, number := range asked {
-		var node any
-		if found, ok := nodes[number]; ok {
-			node = found
-		}
-		repository[pullAlias(number)] = node
-	}
-	body, err := json.Marshal(map[string]any{"data": map[string]any{"repository": repository}})
-	if err != nil {
-		t.Errorf("encode the batch answer: %v", err)
-	}
-	return string(body)
 }

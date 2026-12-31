@@ -21,20 +21,23 @@ func TestShimSetsSessionID(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		args, env []string
+		resumed   string
 		want      string
 	}{
-		{"a fresh session under an id the launch chose", []string{"--session-id", id}, nil, id},
-		{"a resume by the id the launch chose", []string{"--resume", id}, nil, id},
-		{"a resume whose id Oh My Pi resolves itself", []string{"--resume=" + id}, nil, id},
+		{"a fresh session under an id the launch chose", []string{"--session-id", id}, nil, "", id},
+		{"a resume by the id the launch chose", []string{"--resume", id}, nil, "", id},
+		{"a resume whose id Oh My Pi resolves itself", []string{"--resume=" + id}, nil, "", id},
 		{"a resume of the file the launcher found for the id",
-			[]string{"--resume=/home/legion/.omp/agent/sessions/--legion--/2026-12-19T18-02-11-201Z_" + id + ".jsonl"}, nil, id},
-		{"a resume of a Claude Code transcript", []string{"--resume=/var/run/legion/claude/projects/-legion/" + id + ".jsonl"}, nil, id},
-		{"a session id that replaces one the shim's environment carries", []string{"--session-id", id}, []string{"LEGION_SESSION_ID=stale"}, id},
-		{"a resume in a virtual-mode pod keeps its own id", []string{"--resume", id}, []string{"LEGION_WORKSPACE=" + virtualWorkspace}, id},
-		{"a fresh session in a virtual-mode pod", nil, []string{"LEGION_WORKSPACE=" + virtualWorkspace}, "chosen"},
-		{"control: a fresh session outside a virtual-mode pod", nil, nil, ""},
+			[]string{"--resume=/home/legion/.omp/agent/sessions/--legion--/2026-12-19T18-02-11-201Z_" + id + ".jsonl"}, nil, "", id},
+		{"a resume of a Claude Code transcript", []string{"--resume=/var/run/legion/claude/projects/-legion/" + id + ".jsonl"}, nil, "", id},
+		{"a resume by its id of a session whose file is named otherwise", []string{"--resume=/home/legion/.omp/agent/sessions/--legion--/current.jsonl"},
+			[]string{"LEGION_WORKSPACE=" + virtualWorkspace}, id, id},
+		{"a session id that replaces one the shim's environment carries", []string{"--session-id", id}, []string{"LEGION_SESSION_ID=stale"}, "", id},
+		{"a resume in a virtual-mode pod keeps its own id", []string{"--resume", id}, []string{"LEGION_WORKSPACE=" + virtualWorkspace}, "", id},
+		{"a fresh session in a virtual-mode pod", nil, []string{"LEGION_WORKSPACE=" + virtualWorkspace}, "", "chosen"},
+		{"control: a fresh session outside a virtual-mode pod", nil, nil, "", ""},
 		{"control: a fresh session in a checkout pod, with a value the shim's environment carries",
-			nil, []string{"LEGION_WORKSPACE=/legion/workspaces/acme/widgets/legion-208", "LEGION_SESSION_ID=stale"}, ""},
+			nil, []string{"LEGION_WORKSPACE=/legion/workspaces/acme/widgets/legion-208", "LEGION_SESSION_ID=stale"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -43,6 +46,7 @@ func TestShimSetsSessionID(t *testing.T) {
 			child := newOMP(t, tc.env...)
 			cfg := config(t, path, child)
 			cfg.Argv = append(append(cfg.Argv, "--mode", "rpc"), tc.args...)
+			cfg.ResumedSession = tc.resumed
 			sh := run(t, cfg, newClock())
 			pid := daemon.accept(t).open(t)
 			started := commandLine(t, pid)

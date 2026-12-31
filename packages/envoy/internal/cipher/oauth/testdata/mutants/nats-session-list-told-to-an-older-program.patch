@@ -1,0 +1,14 @@
+# nats-session-list-told-to-an-older-program: the list of a program that says nothing of paths is compared.
+# package: ./internal/cipher/oauth/
+# must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/a_program_that_knows_no_field
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -60,7 +60,7 @@
+ 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
+ 	told, err := p.paths.Tell(read, asked)
+ 	var differs []string
+-	if err == nil && answered && told.Path == sessionpath.Native && told.Problem == "" {
++	if err == nil && told.Path == sessionpath.Native && told.Problem == "" {
+ 		list := sessionlist.List{Access: claims.ProjectScope, Projects: claims.Projects, Identity: asked.Holder}
+ 		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
+ 	}

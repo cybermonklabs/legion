@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
+  stamp=$LEGION_ACTION_DEADLINE_MS
+  if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
+    echo "runner.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
+    exit 2
+  fi
+  [[ $TEST_TIMEOUT =~ ^-?(0|[1-9][0-9]*)$ ]] ||
+    { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
+  export LEGION_DEADLINE_END=$((stamp / 1000 - 4)) LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0))
+fi
+
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
@@ -93,6 +104,17 @@ if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
 fi
 shift
 
+supplied_tmpdir=${TMPDIR:-/tmp}
+tmp_root=$supplied_tmpdir
+while [[ $tmp_root == */ && $tmp_root != / ]]; do
+  tmp_root=${tmp_root%/}
+done
+if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXXXXX"); then
+  printf 'runner.sh: TMPDIR must name an absolute directory this user can write: %s\n' "$supplied_tmpdir" >&2
+  exit 2
+fi
+trap 'rm -rf -- "$run_tmpdir"' EXIT
+
 checkout_root() {
   local pins
   pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
@@ -153,6 +175,7 @@ else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  chmod -R u+w "$ws"
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
@@ -206,8 +229,7 @@ fi
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
-TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
-trap 'rm -rf -- "$TMPDIR"' EXIT
+TMPDIR=$run_tmpdir
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
 export BUN_INSTALL_CACHE_DIR="$TEST_TMPDIR/bun-cache"
@@ -319,9 +341,9 @@ for output_file in "${output_files[@]}"; do
   [ "$status" -ne 0 ] || status=1
 done
 
-if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
-  echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2
-  ls -A "$TMPDIR/" >&2
+if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$run_tmpdir/")" ]; then
+  echo "runner.sh: the command left these in its TMPDIR ($run_tmpdir):" >&2
+  ls -A "$run_tmpdir/" >&2
   [ "$status" -ne 0 ] || status=1
 fi
 exit "$status"

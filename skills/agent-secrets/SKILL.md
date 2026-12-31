@@ -1,6 +1,8 @@
 ---
 name: agent-secrets
 description: Use when a command needs a token, key or password, when storing a secret for agents, before reporting a service or API unreachable, or when instructions name `agent-secrets`.
+metadata:
+  plugins: pi-envoy pi-cipher claude-code-cipher codex-cipher
 ---
 
 # agent-secrets
@@ -16,8 +18,10 @@ The [troubleshooting guide](https://cybermonklabs.github.io/legion/broker/guides
 
 ## 1. Find the secret name
 
-- **Use the recorded name.** Get it from your instructions, role prompt, skill or issue. Request a profile by its name, not its `source` (the secret it uses).
-- **Look in the store only with read access.** If your cloud credential can read it, `secret list` can name secrets in that store. See `agent-secrets --help`. The broker does not list available secrets for a session.
+- **List the secrets.** Run `agent-secrets secret list` to see the agent secrets that your environment's cloud credential can list, each with its owner, tier and type.
+  Run it before you say that a secret does not exist or ask a person for one. The broker decides whether your session gets a secret when you request it.
+  If the command fails, report its error: a failed list does not show that a secret is missing.
+- **Take a GitHub profile's name from your instructions, role prompt, skill or issue.** The list does not show profiles. Request a profile by its name, not its `source` (the secret it uses).
 
 ## 2. Request a grant
 
@@ -53,6 +57,7 @@ See `skill://agent-secrets/references/pending-requests.md` for status lookup, gr
   Never print a value or use `curl -v`, `curl --trace` or `set -x` around it.
 
 - **Choose the service route.** Read and post Slack with the secret and tool your deployment names.
+  Send the `Authorization` header on every call to `api.github.com`, also when the repository is public.
   For GitHub calls from a Kubernetes pod or for GitHub Actions stores, read `skill://agent-secrets/references/github.md`. Legion sets `POD_UID` in its pods.
 
 To check a value's shape, compare values or extract a credential from JSON, read `skill://agent-secrets/references/inspect-a-secret.md`.
@@ -72,8 +77,8 @@ Do not send the body through `echo`, which can turn a `\n` inside a JSON string 
 ## 5. Before you say that a service is out of reach
 
 1. **Use the right credential route.** Run the call through `agent-secrets` or use the deployment's Slack route above.
-   For `agent-secrets`, use the secret your instructions name. If they name none for that service, report that instead of guessing.
-   Include the instructions you read and the source of this process's broker identity as the client prints it.
+   For `agent-secrets`, use the secret your instructions name. If they name none for that service, find one with `agent-secrets secret list`.
+   If the list has none either, report that, with the source of this process's broker identity as the client prints it.
 
 2. **Read the identity error.** If the client exits 1 with `no broker identity for this process: …`, report that line.
    On a person's own machine, the person signs in or logs the machine in with the corresponding forms in `agent-secrets --help`.

@@ -56,7 +56,7 @@ go_notices = rule(
         "_go_licenses": attr.label(default = "//bazel/tools:go-licenses", cfg = "exec", executable = True),
         "_license": attr.label(default = "@image_go_sdk_license//:LICENSE", allow_single_file = True),
         "_runner": attr.label(default = "//bazel/images:go-notices.sh", allow_single_file = True),
-        "_workspace_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+        "_workspace_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
 )

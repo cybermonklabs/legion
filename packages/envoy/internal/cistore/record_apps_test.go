@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process, and panics in a parallel test.
 func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
 	const names = 64
 	st := State{Checks: make(map[string]Check, names), ChecksByApp: make(map[string]map[string]AppRun, names)}
@@ -59,6 +60,7 @@ func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 }
 
 func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	actionsPassed := appsRun(100, appsActions, "completed", "success", at+"4:00Z")
 	otherFailed := appsRun(200, appsOther, "completed", "failure", at+"5:00Z")
@@ -82,7 +84,9 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
-			recordAll(t, s, row.then)
+			if decision, err := s.Record(t.Context(), row.then); err != nil || decision != DecisionTransition {
+				t.Fatalf("run %d of App %s answered %q, %v, want transition", row.then.CheckRunID, row.then.AppID, decision, err)
+			}
 			st, written := recordRunsStored(t, s)
 			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
@@ -118,6 +122,7 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 }
 
 func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -182,6 +187,7 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 // neither run 300's completion nor run 350 changes the published evidence: run 300 keeps its mark,
 // and run 350 is of the App of the name's run.
 func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
 		name, app string
@@ -235,6 +241,7 @@ func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 }
 
 func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *testing.T) {
+	t.Parallel()
 	completed := time.Date(2026, 12, 24, 13, 37, 56, 0, time.UTC)
 	for _, row := range []struct {
 		name, app string
@@ -322,6 +329,7 @@ func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *te
 }
 
 func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-20T00:0"
 	type delivery struct {
 		id                             uint64
@@ -357,7 +365,7 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 				actions := func(d delivery) (contracts.CIObservation, CheckRunRef) {
 					run := recordRunsCheck(tc.name, d.id, d.status, d.conclusion, d.observedAt)
 					run.AppID = appsActions
-					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, AppID: 15368}
+					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, Status: openStatus(d.status), AppID: 15368}
 				}
 				first, firstRef := actions(row.first)
 				newer := recordRunsCheck(tc.name, 300, "completed", "success", at+"5:00Z")
@@ -395,6 +403,7 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 }
 
 func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
+	t.Parallel()
 	head := func() State {
 		return State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	}
@@ -426,6 +435,7 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 }
 
 func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
+	t.Parallel()
 	const name = checknames.MergeBotCheck
 	older := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 100}}}
 	newer := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 200, MergeBot: true}}}
@@ -444,6 +454,7 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 // run (State.ChecksByApp), completes that run under the App it was kept for, and leaves the name's
 // own run, another App's newer one, in its place.
 func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

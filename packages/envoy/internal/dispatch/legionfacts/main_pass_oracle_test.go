@@ -6,7 +6,7 @@ package legionfacts
 // its whole read and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and every
 // statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
 // is recorded in a copy of that commit, not in a workspace, into which only this file as 4a18e3d0
-// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
+// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the nine statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
 // rewrittenReads) are copied, so no production file of 6fe28d84 changes:
 //
@@ -28,10 +28,11 @@ package legionfacts
 // legionProjectsQuery), the server registry's read (processes.Live) and ReadRepos' read (facts.go's
 // reposStatement) as this head sends them, each in the place of 6fe28d84's text, which a recording
 // writes and which is replaced again after it. The registry reads keyword registration from
-// server_process_keyword_spec_vectors (missing reads as 0) and whether it registered a row in
-// server_process_excerpts_owed_by_document. These registrations have their own tables so their
-// migrations take no lock on server_processes.
-// None of the three is one of the eight rewritten reads, so the comparison counts each among the
+// server_process_keyword_spec_vectors (missing reads as 0), whether it registered a row in
+// server_process_excerpts_owed_by_document, and the version form it reads from
+// server_process_version_forms (missing reads as 0). These registrations have their own tables so
+// their migrations take no lock on server_processes.
+// None of the three is one of the nine rewritten reads, so the comparison counts each among the
 // rest.
 
 import (
@@ -67,7 +68,7 @@ const mainPassCommit = "6fe28d84"
 // mainPassFile is main's pass, recorded as the header says (mainPass).
 var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 
-// mainStatementsDir holds main's statements of the eight reads of a narrow pass this head rewrote
+// mainStatementsDir holds main's statements of the nine reads of a narrow pass this head rewrote
 // (rewrittenReads), as main sends them at 6fe28d84, letter for letter, one file each:
 // read_session_issues.sql is legion's readSessionIssues' narrow shape (legion/phase_work.go:125-127,
 // its raw string with sessionWrote after it), read_role_events.sql is metrics' roleEventsStatement,
@@ -76,9 +77,10 @@ var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 // readStatusMarks' (population.go:651-656), read_observations.sql is readObservations'
 // (population.go:898-903), issues_plans.sql is workflowstore's IssuesPlans'
 // (workflowstore/read.go:422-434, with the constants and PlanTuplesOf's term written in),
-// session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518), and
-// read_event_page.sql is readEventPage's (feeds.go:253-265). A recording fails unless main's
-// narrow pass sends each of the eight exactly as its file holds it.
+// session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518),
+// read_event_page.sql is readEventPage's (feeds.go:253-265) and title_before.sql is
+// titleBeforeQuery (feeds.go:366-374). A recording fails unless main's narrow pass sends each read
+// that its copy of this file lists exactly as the read's file holds it.
 var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
 
 // rewrittenRead is one read of a narrow pass whose statement this head rewrote: the function that
@@ -88,7 +90,7 @@ type rewrittenRead struct {
 	read, mainFile, head string
 }
 
-// rewrittenReads is the eight reads, main's file of each beside this head's text of the same read.
+// rewrittenReads is the nine reads, main's file of each beside this head's text of the same read.
 // sessionIssues sends all three arms in one statement even when the retitled-sessions argument is
 // empty, so none of this head's texts is optional.
 var rewrittenReads = []rewrittenRead{
@@ -160,9 +162,19 @@ var rewrittenReads = []rewrittenRead{
 		            then coalesce(event.actor -> 'origin' ->> 'session_title', '') else '' end
 		from events event
 		left join issues issue on issue.key = event.issue_key
-		where event.id > $1 and event.id <= $2
+		where event.id > $1 and event.id not in (select unnest($2::bigint[]))
 		order by event.id
 		limit $3
+	`)},
+	{"legionfacts' retitledSessions", "title_before.sql", normalizedSQL(`
+		select session.id, (
+			select event.actor -> 'origin' ->> 'session_title'
+			from events event
+			where event.actor ->> 'kind' = 'session' and event.actor ->> 'id' = session.id
+			  and (event.id <= $2 or event.id in (select unnest($3::bigint[]))) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
+			order by event.created_at desc, event.id
+			limit 1)
+		from unnest($1::text[]) as session(id)
 	`)},
 }
 
@@ -209,11 +221,15 @@ var addedReads = []addedRead{
 		why: "the daemon's report of the issues the computation holds, where main read every issue's (legion.ReadCurrent)"},
 	{read: "legionfacts' readSettingsMark", head: normalizedSQL(`select coalesce(array_agg(project order by project), '{}'), max(updated_at) from legion_settings`), times: 1,
 		why: "the first page of the pass, which carries the work no feed names"},
+	{read: "legionfacts' resetSinceRead", head: normalizedSQL(newestIDsQuery), times: 1,
+		why: "the page's write, which compares the log that stands with the one its horizon is of"},
+	{read: "delivery.ChangeMover.Move", head: "select case when not exists (select from delivery_changes_pending) then 0",
+		ends: "then delivery_changes_drain($1) end", times: 1,
+		why: "the move of the pass's changes into the change log, which waits for no other write's lock where main's waited"},
 }
 
-// narrowedRead is one read of the whole project main's narrow pass sent that this head's sends no
-// more, since it reads the trees the pass touches alone (addedReads): the function main sent it
-// from, main's text of it, normalized, and how many times main's narrow pass sent it.
+// narrowedRead is one statement main's narrow pass sent that this head's sends no more, since one of
+// this head's stands in its place (addedReads): the function main sent it from, main's text of it, normalized, and how many times main's narrow pass sent it.
 type narrowedRead struct {
 	read, main string
 	times      int
@@ -222,7 +238,7 @@ type narrowedRead struct {
 // narrowedReads is the reads of the whole project main's narrow pass made, as the recording holds
 // them (mainPassFile): the daemon's report of every issue of the project, read by metrics.TreeLinks
 // and by metrics' readReported, and every issue of the project, read by metrics.TreeLinks and by
-// metrics' readIssues.
+// metrics' readIssues. Beside them stands main's move of the pass's changes into the change log.
 var narrowedReads = []narrowedRead{
 	{"legion.ReadCurrent, through metrics.TreeLinks and metrics' readReported", normalizedSQL(`
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
@@ -230,6 +246,7 @@ var narrowedReads = []narrowedRead{
 		where project = $1 and (value <> 'null'::jsonb or field = $2)`), 2},
 	{"metrics.TreeLinks' issues", normalizedSQL(`select key, coalesce(parent_key, '') from issues where project_key = $1`), 1},
 	{"metrics' readIssues", normalizedSQL(`select key, parent_key, created_at, closed_at from issues where project_key = $1 order by key`), 1},
+	{"delivery.DrainPending", "select delivery_changes_drain($1)", 1},
 }
 
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
@@ -515,19 +532,20 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
-// sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
-// the reads of the whole project it sends no more (narrowedReads), and the reads this head adds
+// sent it, but the nine rewritten reads (rewrittenReads), whose text it sends in place of main's,
+// the statements it sends no more (narrowedReads), and the reads this head adds
 // (addedReads), each as often as its row says, plus SaveStatementTimeout,
 // LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
-// around the cursor lock in one batch, and no other. Each statement is normalized
+// around the cursor lock in two round trips: [save, lift], then [lock, restore], and no other.
+// Each statement is normalized
 // (normalizedSQL). Each rewritten read must be sent in this head's text as many times as
 // mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
 // that holds no statement of one of them is no recording of every statement main's pass sent, and
 // fails the test rather than be counted. Each narrowed read must be held by the recording as often
-// as its row says and sent never. The rest, what the pass sent less this head's eight texts and its
-// added reads, and the file's statements less main's eight and the narrowed reads, with those three
+// as its row says and sent never. The rest, what the pass sent less this head's nine texts and its
+// added reads, and the file's statements less main's nine and the narrowed reads, with those three
 // settings added once each, must be equal as multisets. A recording writes every statement main's
-// pass sent, and fails unless main's pass sent each of the eight exactly as its file holds it.
+// pass sent, and fails unless main's pass sent each rewritten read exactly as its file holds it.
 //
 // Its controls must each make the comparison fail: the recorded rest with one token of one of its
 // statements changed, for each rewritten read the pass's statements with one more of it, and for
@@ -548,7 +566,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	run, cases := newOneTree(t)
 	run.pass(t)
 	recorder := &passStatementRecorder{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
+	run.usePool(storetest.Traced(t, run.database.Pool, recorder, nil))
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
 	normalized := make([]string, len(sent))
@@ -646,11 +664,10 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 }
 
 // narrowedDifference is "" where sent holds no statement of main's text of narrowed, and else a
-// line naming how many times it does: the narrow pass reads the trees it touches and not the whole
-// project.
+// line naming how many times it does.
 func narrowedDifference(sent []string, narrowed narrowedRead) string {
 	if still := occurrences(sent, narrowed.main); still != 0 {
-		return fmt.Sprintf("%s: main's read of the whole project still sent %d times: %s", narrowed.read, still, narrowed.main)
+		return fmt.Sprintf("%s: main's statement still sent %d times: %s", narrowed.read, still, narrowed.main)
 	}
 	return ""
 }
@@ -752,8 +769,11 @@ func passesDifference(got, want []passTables) string {
 	return strings.Join(lines, "\n")
 }
 
+var ownerColumns = []string{"copied_owner_required", "copied_parties", "copied_project_keys", "target_owner_required", "target_parties", "target_project_keys"}
+
 // rowsDifference is how the rows got and want differ, each row known by its project and issue: a
-// row one holds and the other does not, and each column of a row both hold where the two differ.
+// row one holds and the other does not, and each column of a row both hold where the two differ. A
+// column that main's row lacks may stand in got where it says whose row it is.
 func rowsDifference(what string, got, want []json.RawMessage) []string {
 	byKey := func(rows []json.RawMessage) (map[string]map[string]json.RawMessage, []string, error) {
 		keyed := map[string]map[string]json.RawMessage{}
@@ -798,7 +818,7 @@ func rowsDifference(what string, got, want []json.RawMessage) []string {
 			}
 		}
 		for column, value := range gotRows[key] {
-			if _, held := columns[column]; !held {
+			if _, held := columns[column]; !held && !slices.Contains(ownerColumns, column) {
 				lines = append(lines, fmt.Sprintf("%s: %s has the column %s (%s), which main's row lacks", what, key, column, value))
 			}
 		}

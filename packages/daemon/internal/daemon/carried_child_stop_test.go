@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,10 +34,10 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	}{
 		{"a person's label on the child", false, func(apply func(string, intake.Fact)) {
 			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
+				StatusChanged: true, Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
 		}},
 		{"the root's hand-over at its linger's expiry", true, func(apply func(string, intake.Fact)) {
-			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: 2, TodoMoveSeq: 2})
 		}},
 	}
 	stops := []struct {
@@ -134,6 +135,13 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		}
 	}
 
+	var mu sync.Mutex
+	reads := map[string]int{}
+	admission.UseTaskReader(func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[key]++
+	})
 	carry(func(id string, fact intake.Fact) {
 		t.Helper()
 		applyFact(t, pool, "dispatch", id, fact, engine, admission)
@@ -151,10 +159,23 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		state != string(supervise.StateWorking) || tree != rootKey {
 		t.Fatalf("the implementer's stored claim at the carry = %s in %s, %v; want working in %s", state, tree, err, rootKey)
 	}
-	var starts int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts); err != nil || starts != 1 {
-		t.Fatalf("the carry's promotion queued %d starts of the implementer at generation 2, %v; want one", starts, err)
+	startsAtTwo := func(withTask bool) (int, error) {
+		var starts int
+		err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and (not $2::boolean or coalesce(payload->>'task', '') <> '')`, childKey, withTask).Scan(&starts)
+		return starts, err
+	}
+	mu.Lock()
+	asked := reads[childKey]
+	mu.Unlock()
+	if starts, err := startsAtTwo(false); err != nil || asked == 0 || starts != 0 {
+		t.Fatalf("the carry asked for %d reads of the carried child's tasks and queued %d starts of the implementer at generation 2, %v; want a read and no start: the read of its tasks starts its worker", asked, starts, err)
+	}
+	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("start the carried child's implementer from the read of its tasks: %v", err)
+	}
+	if starts, err := startsAtTwo(true); err != nil || starts != 1 {
+		t.Fatalf("the read of the carried child's tasks queued %d starts of the implementer at generation 2, %v; want one", starts, err)
 	}
 
 	run("the carry's rows while the implementer's turn runs")
@@ -223,6 +244,29 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	if got := machine.Claim(); got.Tree != childKey {
 		t.Fatalf("the implementer's claim names tree %s, want %s", got.Tree, childKey)
+	}
+}
+
+func TestAnEndFromTheOldTreeReleasesTheCarriedProcess(t *testing.T) {
+	t.Parallel()
+	const oldTree, key = "LEGION-207", "LEGION-208"
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 2, Status: "todo", Rank: "V"})
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := launchedClaim(t, sup, oldTree, key, claim.RoleImplementer)
+	runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, oldTree),
+		project: "legion", log: quietLogger(), now: time.Now}
+	payload := record.SuperviseRequest{Op: "end_session", Tree: oldTree, Role: claim.RoleImplementer, Generation: 1,
+		Reason: "the stop queued before the tree changed", CutsTurn: true, Release: true}
+	row := mustOutboxRow(t, key, payload, time.Now())
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("an end for %s in its old tree: %v", token, err)
+	}
+	stops, releases := rt.CallsOf("Stop"), rt.CallsOf("Release")
+	if len(stops) != 0 || len(releases) != 1 || releases[0].Released.Claim != token {
+		t.Fatalf("runtime calls for carried %s: Stop=%v Release=%v, want a single Release of that claim", token, stops, releases)
 	}
 }
 

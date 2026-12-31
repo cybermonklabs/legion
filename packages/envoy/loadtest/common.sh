@@ -19,9 +19,16 @@ sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
+print_header() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
 usage() {
-  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
+  print_header >&2
   exit 2
+}
+
+help_text() {
+  print_header
+  exit 0
 }
 
 resolve_paths() {
@@ -56,7 +63,7 @@ pg_bindir() {
 
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
-  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Existing roots). Do not reuse this data directory."
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Requirements). Do not reuse this data directory."
   if [ -f "$data/PG_VERSION" ]; then
     major=$(cat -- "$data/PG_VERSION")
     [ "$major" = 18 ] ||
@@ -539,8 +546,10 @@ lock_holders() {
 }
 
 lock_holders_walk() {
-  local file=$1 dir cmd
+  local file=$1 dir cmd last=''
   for dir in "${proc_root:-/proc}"/[0-9]*; do
+    [ "$dir" != "$last" ] || continue
+    last=$dir
     [ "$dir/fd/9" -ef "$file" ] 2>/dev/null || continue
     cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
     printf 'pid %s (%s)\n' "${dir##*/}" "$(printable "${cmd% }")"
@@ -661,6 +670,26 @@ lock_root() {
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }
 
+in_tree_go_module() {
+  local root=$1 commit=$2 mod=$1/go.mod sum resolved_root resolved_mod resolved_sum
+  if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
+    mod=$root/packages/envoy/go.mod
+  fi
+  if ! resolved_root=$(readlink -f -- "$root") || ! resolved_mod=$(readlink -f -- "$mod") ||
+    [ ! -f "$resolved_mod" ] || [[ $resolved_mod != "$resolved_root/"* ]]; then
+    printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+    return 1
+  fi
+  sum=${mod%.mod}.sum
+  if [ -e "$sum" ] || [ -L "$sum" ]; then
+    if ! resolved_sum=$(readlink -f -- "$sum") || [ ! -f "$resolved_sum" ] || [[ $resolved_sum != "$resolved_root/"* ]]; then
+      printf 'selected commit %s has no in-tree Go module for packages/envoy: its %s is no regular file inside the export\n' \
+        "$commit" "${sum#"$root"/}" >&2
+      return 1
+    fi
+  fi
+}
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
@@ -674,50 +703,25 @@ build_migration_versions() {
 commit_migration_versions() {
   local repo=$1 commit=$2 files file
   files=$(git -C "$repo" ls-tree --name-only "$commit:packages/envoy/internal/dispatch/store/migrations") ||
-    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before reusing a seed"
+    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before making or reusing a seed"
   while IFS= read -r file; do
     [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
   done <<<"$files"
 }
 
+migration_set() {
+  jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("not one array of migration versions") end'
+}
+
 check_build_record() {
   local record=$1 binary=${1%.json} digest
+  jq -es 'length == 1 and (.[0] | type == "object")' "$record" >/dev/null ||
+    die "cannot read the Dispatch build record $record; run stack.sh setup again"
   jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null || return 0
   digest=$(jq -r .dispatch_binary_sha256 "$record")
   [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256_of "$binary")" ]] ||
     die "$record does not describe $binary: its dispatch_binary_sha256 '$digest' is not that file's sha256, so it may be another build's. Run stack.sh setup again before seeding or reusing a seed"
-}
-
-BOOT_FILLS=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
-
-# The migrations, cmd/dispatch-seed and the loadgen name these tables in a build that runs no fill
-# too, so only what the server runs counts: the Go of its own packages, less tests and comments.
-tree_boot_fills() {
-  local tree=$1 lines status=0 fill named=""
-  lines=$(grep -rhE --include='*.go' --exclude='*_test.go' \
-    "^([^/]|/[^/])*($(IFS='|' && printf '%s' "${BOOT_FILLS[*]}"))" "$tree/cmd/dispatch" "$tree/internal/dispatch") || status=$?
-  ((status <= 1)) || die "cannot read the Go of Dispatch's server in $tree, so the boot fills that build runs are unknown"
-  for fill in "${BOOT_FILLS[@]}"; do
-    [[ $lines != *"$fill"* ]] || named+=${named:+,}$fill
-  done
-  printf '%s\n' "${named:-none}"
-}
-
-commit_boot_fills() (
-  set -o pipefail
-  tree=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-source.XXXXXX") || exit 1
-  trap 'rm -rf -- "$tree"' EXIT
-  git -C "$1" archive "$2" packages/envoy/cmd/dispatch packages/envoy/internal/dispatch | tar -C "$tree" -xf - ||
-    die "cannot read Dispatch $2's source in $1, so the boot fills it runs are unknown; make that commit available before seeding"
-  tree_boot_fills "$tree/packages/envoy"
-)
-
-record_boot_fills() {
-  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
-  check_build_record "$1"
-  jq -er '.boot_fills | strings | select(. != "")' "$1" ||
-    die "$1 does not say which boot fills its Dispatch runs; run stack.sh setup again with this stack.sh"
 }
 
 stack_build_migration_versions() {
@@ -728,10 +732,11 @@ stack_build_migration_versions() {
   fi
   check_build_record "$record"
   if jq -e 'has("migrations")' "$record" >/dev/null; then
-    jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
+    jq .migrations "$record" | migration_set ||
+      die "cannot read the migrations in $record; run stack.sh setup again"
   else
     local commit
-    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record"
+    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record; run stack.sh setup again"
     commit_migration_versions "$SRC" "$commit"
   fi
 }
@@ -739,9 +744,14 @@ stack_build_migration_versions() {
 RETIRED_FILL_CREATORS=(20261101182501 20261109120100 20261117100016 20261124011834 20261201082431
   20261203101734 20261204124952 20261205103102 20261206010102 20261206095644)
 
+require_build_versions() {
+  [[ $1 =~ ^[0-9]+($'\n'[0-9]+)*$ ]] ||
+    die "cannot read the build under test's migration set, so no seed can be made or reused with it; on the local stack, run stack.sh setup again"
+}
+
 seed_reuse_check() {
   local build=$1 seed=$2 what=$3 mode=${4:-ledger} creator
-  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing seed reuse"
+  require_build_versions "$build"
   for creator in "${RETIRED_FILL_CREATORS[@]}"; do
     [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]] || continue
     if [ "$mode" = manifest ]; then
@@ -750,7 +760,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Replay)"
   done
 }
 
@@ -758,7 +768,7 @@ seed_template_check() {
   local query=$1 db=$2 build=$3 ledger seed
   ledger=$("$query" "$db" "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") ||
     die "cannot read database $db's schema_migrations; refusing seed reuse"
-  seed=$(jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("invalid migration ledger") end' <<<"$ledger") ||
+  seed=$(migration_set <<<"$ledger") ||
     die "database $db returned an invalid schema_migrations ledger; refusing seed reuse"
   seed_reuse_check "$build" "$seed" "database $db"
 }
@@ -795,7 +805,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
@@ -939,40 +949,8 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
-RETIRED_FILLS_SQL="select (select count(*) from public.session_titles_backfill)
-  + (select count(*) from public.issue_sessions_fill)
-  + (case when exists (select 1 from public.search_coverage_filled) then 0 else 1 end)
-  + (case when exists (select 1 from public.document_search_backfill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.embeddings_project_key_backfill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.search_items_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.issue_resolved_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.priority_members_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.priority_members_fields_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.priority_members_order_fill where done) then 0 else 1 end) as unfinished"
-
-retired_fills_finished() {
-  local query=$1 db=$2 build=$3 unfinished creator held=false
-  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing replay"
-  for creator in "${RETIRED_FILL_CREATORS[@]}"; do
-    if [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]]; then
-      held=true
-      break
-    fi
-  done
-  "$held" || return 0
-  unfinished=$("$query" "$db" "$RETIRED_FILLS_SQL") || return 1
-  [ "$unfinished" = 0 ]
-}
-
-retired_fills_refusal() {
-  printf '%s' "the ten one-time fills that Dispatch no longer runs are not confirmed finished in database $1, so a replay on it could leave its older rows out of searches, issue lists and priorities. " \
-    "If the database is on legion-envoy-v45.3.0 or a later release that still runs the fills, keep it on that release until they finish. " \
-    "If it is on an older release, or on none, migrate it with legion-envoy-v45.3.0 and keep that release running until they finish. " \
-    "They are finished when the query under Migrations in docs/site/src/content/docs/dispatch/running-dispatch.md answers 0."
-}
-
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed issue-lists)
+SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 
 dispatch_seed_tree() {
   local tree
@@ -980,6 +958,8 @@ dispatch_seed_tree() {
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  compgen -G "$tree/internal/dispatch/store/migrations/20261224144057_*.up.sql" >/dev/null ||
+    die "the tree the Dispatch build was made from, $tree, holds no migration 20261224144057, whose task_run_starts the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 
@@ -991,24 +971,118 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 boot_fills=$3 tree
-  seed_step start-dispatch
-  if [ "$corpus" = dispatch-seed ]; then
+  local corpus=$1 polls=$2 asks_census=$3 tree issues boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" = issue-list-scale ]; then
+    issues=$(issue_list_scale_issues) || exit 1
+  fi
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
-    seed_step start-dispatch
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
+  fi
+  if [ "$corpus" = issue-list-scale ]; then
+    seed_step seed-issue-lists --issues "$issues"
+    seed_step seed-tokens
+    seed_step seed-finish
+    seed_step stop-dispatch
+    return
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
-  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
-  seed_step seed-finish "$boot_fills"
+  seed_step seed-finish
   seed_step stop-dispatch
+}
+
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
+}
+
+corpus_options_check() {
+  local corpus=$1 dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    [[ $dump_in != */ ]] || die "LOADTEST_CORPUS_DUMP_IN must not end with '/': $dump_in"
+    [ -d "$dump_in" ] || die "LOADTEST_CORPUS_DUMP_IN directory $dump_in does not exist"
+    [ -f "$dump_in/toc.dat" ] || die "LOADTEST_CORPUS_DUMP_IN requires $dump_in/toc.dat from pg_dump -Fd"
+    [ -f "$dump_in.json" ] && jq -es 'length == 1' "$dump_in.json" >/dev/null ||
+      die "LOADTEST_CORPUS_DUMP_IN requires valid JSON in $dump_in.json"
+  fi
+  if [ -n "$dump_out" ]; then
+    [[ $dump_out != */ ]] || die "LOADTEST_CORPUS_DUMP_OUT must not end with '/': $dump_out"
+    local parent target
+    parent=$(dirname -- "$dump_out")
+    [ -d "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent does not exist"
+    [ -w "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent is not writable"
+    for target in "$dump_out" "$dump_out.json" "$dump_out.booted" "$dump_out.booted.json"; do
+      [ ! -e "$target" ] && [ ! -L "$target" ] ||
+        die "corpus output path $target is occupied. Set LOADTEST_CORPUS_DUMP_OUT to an unused path."
+    done
+  fi
+  if [ "$corpus" = dispatch-seed ]; then
+    corpus_boot_seconds >/dev/null
+  fi
+}
+
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
+}
+
+issue_list_scale_options_check() {
+  local min_events=$1 polls=$2 asks_census=$3 option=""
+  [ -z "$min_events" ] || option=--min-events
+  [ "$polls" != true ] || option=--polls
+  [ -z "$asks_census" ] || option=--asks-census
+  [ -z "${LOADTEST_ISSUE_LIST_PROFILE:-}" ] || option=LOADTEST_ISSUE_LIST_PROFILE
+  [ -z "$option" ] ||
+    die "the corpus issue-list-scale is the issue list's alone, at LOADTEST_ISSUE_LIST_ISSUES issues: seed does not take $option with it"
+}
+
+issue_list_scale_issues() {
+  [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
+    die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"
+  printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
 }
 
 replay_download() {
@@ -1051,6 +1125,25 @@ replay_fetch_part() {
   fi
   mv -f -- "$tmp" "$dst"
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
+}
+
+REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
+REPLAY_UNINDEXABLE_ARTIFACTS=(
+  6d24d231-20c9-41b1-9d43-8ac68d79b843
+  8d394b39-3288-41c8-b7c9-b3ddd3374ae6
+  ab484197-58f4-4279-bcbb-ec453dbb47ac
+  ec571e3c-d70e-4ea1-abdb-997dc40d3321
+)
+replay_unindexable_ids_sql() {
+  [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
+  local ids
+  ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  printf '%s\n' "${ids%,}"
+}
+replay_block_index_skip() {
+  local ids
+  ids=$(replay_unindexable_ids_sql "$1")
+  [ -z "$ids" ] || printf ' and artifact_id not in (%s)\n' "$ids"
 }
 
 replay_fetch_parts() {

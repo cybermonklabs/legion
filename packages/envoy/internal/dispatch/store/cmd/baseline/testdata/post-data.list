@@ -1,0 +1,25 @@
+;
+; Archive created at 2026-12-23 05:17:34 UTC
+;     dbname: post_data_fixture
+;     TOC Entries: 14
+;     Compression: gzip
+;     Dump Version: 1.16-0
+;     Format: CUSTOM
+;     Integer: 4 bytes
+;     Offset: 8 bytes
+;     Dumped from database version: 18.7 (Debian 18.7-1.pgdg13+5)
+;     Dumped by pg_dump version: 18.7 (Debian 18.7-1.pgdg13+5)
+;
+;
+; Selected TOC Entries:
+;
+3294; 2606 16793 CHECK CONSTRAINT public t t_a_check postgres
+3293; 2606 16794 CONSTRAINT public t t_label_not_null postgres
+3297; 2606 16790 CONSTRAINT public t t_pkey postgres
+3300; 2606 16803 CONSTRAINT public u u_pkey postgres
+3302; 2606 16810 CONSTRAINT public u u_t_unique postgres
+3295; 1259 16792 INDEX public t_b postgres
+3298; 1259 16791 INDEX public t_z postgres
+3452; 2618 16797 RULE public t t_keep postgres
+3304; 2620 16796 TRIGGER public t t_touch postgres
+3303; 2606 16804 FK CONSTRAINT public u u_t_fkey postgres
