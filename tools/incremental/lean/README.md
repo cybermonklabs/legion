@@ -135,6 +135,9 @@ Any other program, a script or a wrapper such as `ccache` for example, can use t
 A compiled program that somebody names like one of these tools, and that writes where it runs into its output in another form, is not noticed.
 What the plug-in does to start a step's tool, before that program runs, is not the step's.
 
+Where an argument asks the tool for code for the processor of this machine (`-march=native`, `-mtune=native`, `-mcpu=native`), the step is another one on another processor: its vendor, family, model, stepping, cache size and flags count, as `/proc/cpuinfo` gives them, and not how many there are or how fast they run.
+On x86 the tool asks the processor itself, by an instruction and no call of the system, so the record of the step can't say it.
+
 What those tools ask of the machine and write nothing of does not count where no other program ran in the step: how much memory there is, the limits of the process, who runs them and with which mask of rights, whether their errors go to a terminal, and how many processors they may use.
 Each of these was changed alone for the objects and links of a large project, and no byte was another one: with gcc 16.2.0 and with clang 23.1.1, each with LLD 23.1. Other versions were not tried, nor the limits for `nice` and for the priority in real time.
 The mask of rights changes the mode of the files alone, and Lake makes nothing anew for that.
