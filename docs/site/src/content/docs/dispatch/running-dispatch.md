@@ -1856,7 +1856,7 @@ A login that may not make roles, such as the one the AWS bootstrap makes, stops 
 
 **After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
 The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
-Stop the auto-deployer's service, which starts Dispatch as soon as a newer image is published, then every Dispatch process and [the secrets broker](/legion/broker/operate/#restoring-a-database), and start none of them before step 7.
+Stop the auto-deployer's service, which starts Dispatch as soon as a newer image is published, then every Dispatch process, and start none of them before step 7.
 An email can hold a `'`: write it twice in the SQL statements below, and as `'\''` in the command of step 5.
 
 A backup from before the migration `20261201141645_project_rank_order` lacks a table that these steps use, and an older one lacks more.
@@ -1945,7 +1945,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
 6. Run the query of step 1 on the restored database again, and check that nobody sees more than before the restore.
    Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
 
-7. Start Dispatch, then the broker, then the auto-deployer's service.
+7. Start Dispatch, then the auto-deployer's service.
    Where you start `legion-envoy-v51.1.1`, start that service only once [the query on the one-time fills](#migrations) answers `0`.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
