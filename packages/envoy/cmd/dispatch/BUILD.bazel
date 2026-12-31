@@ -562,6 +562,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
             "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
@@ -577,6 +578,7 @@ _DISPATCH_TEST_PARTS = [
             data = [
                 ":dispatch",
                 ":dispatch_test_plain",
+                "//packages/envoy/loadtest:cluster/manifests/dispatch.yaml",
             ],
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
@@ -1088,6 +1090,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
     ],
 )

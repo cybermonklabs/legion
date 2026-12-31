@@ -322,7 +322,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
-		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced.FileSearch = database.FileSearch
+		database = traced
 	}
 	broker := events.NewBroker()
 	if options.RecipientsAtCommit {

@@ -66,7 +66,8 @@ type Payload struct {
 	// AnchorArtifactID is anchor.artifact_id.
 	AnchorArtifactID string
 	// NodeAuthors are the sessions that wrote the nodes a node.changed names, in the order of nodes
-	// and each once: model.Actor.ActingSession of each node's author.
+	// and each once: model.Actor.ActingSession of each node's author. The author of a question or a
+	// post that the write moved is none of them (model.ChangedNode.MovesPost).
 	NodeAuthors []string
 	// NamedTargets are the strings of named_targets, in their order.
 	NamedTargets []string
@@ -109,8 +110,12 @@ func DecodePayload(raw []byte) (Payload, error) {
 			payload.NamedTargets = append(payload.NamedTargets, value)
 		}
 	}
-	for _, node := range listOf(fields["nodes"]) {
-		session := actingSession(objectOf(objectOf(node)["author"]))
+	for _, changed := range listOf(fields["nodes"]) {
+		node := objectOf(changed)
+		if movesPost(node) {
+			continue
+		}
+		session := actingSession(objectOf(node["author"]))
 		if session != "" && !slices.Contains(payload.NodeAuthors, session) {
 			payload.NodeAuthors = append(payload.NodeAuthors, session)
 		}
@@ -120,6 +125,12 @@ func DecodePayload(raw []byte) (Payload, error) {
 		payload.PreviousClaimant = stringOf(actor["id"])
 	}
 	return payload, nil
+}
+
+// movesPost is model.ChangedNode.MovesPost of a node as the payload stores it.
+func movesPost(node map[string]json.RawMessage) bool {
+	kind := stringOf(node["kind"])
+	return (kind == "ask" || kind == "comment") && stringOf(node["act"]) == "moved"
 }
 
 func actingSession(actor map[string]json.RawMessage) string {

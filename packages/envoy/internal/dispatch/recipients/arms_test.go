@@ -46,6 +46,22 @@ func TestAPayloadIDBindsItsCanonicalFormAndANonUUIDAddsNoArm(t *testing.T) {
 	}
 }
 
+func TestAMovedQuestionOrPostNamesNoNodeAuthor(t *testing.T) {
+	t.Parallel()
+	payload, err := recipients.DecodePayload([]byte(`{"by_person":true,"nodes":[
+		{"kind":"ask","act":"moved","author":{"kind":"session","id":"asker"}},
+		{"kind":"requirement","act":"moved","author":{"kind":"session","id":"proposer"}},
+		{"kind":"comment","act":"moved","author":{"kind":"user","id":"alice","act":{"session":"poster"}}},
+		{"kind":"check","act":"edited","author":{"kind":"user","id":"alice","act":{"session":"writer"}}}
+	]}`))
+	if err != nil {
+		t.Fatalf("decode the payload of a write that moves posts and changes a requirement: %v", err)
+	}
+	if want := []string{"proposer", "writer"}; !slices.Equal(payload.NodeAuthors, want) {
+		t.Errorf("the node authors are %q, want %q: the author of a moved post is told of no move", payload.NodeAuthors, want)
+	}
+}
+
 // Rules that leave a rule out would build a statement that records no row, or the wrong rows,
 // with no error, so Arms and Statement refuse them.
 func TestArmsAndStatementRefuseRulesThatLeaveARuleOut(t *testing.T) {

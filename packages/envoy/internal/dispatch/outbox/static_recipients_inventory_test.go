@@ -353,6 +353,7 @@ const (
 	worldPrevious    = "session-v"
 	worldProposer    = "session-g"
 	worldHand        = "session-h"
+	worldPoster      = "session-q"
 	worldRole        = "r"
 )
 
@@ -469,6 +470,8 @@ func worldPayloads(t *testing.T, eventType string, w worldIssue) []namedPayload 
 			{Kind: "requirement", Author: model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: worldHand}}},
 			{Kind: "check", Author: model.Actor{Kind: "user", ID: "alice"}},
 			{Kind: "check", Author: model.Actor{Kind: "session", ID: worldProposer}},
+			{Kind: "ask", Act: model.NodeActMoved, Author: model.Actor{Kind: "session", ID: worldPoster}},
+			{Kind: "comment", Act: model.NodeActMoved, Author: model.Actor{Kind: "session", ID: worldPoster}},
 		}}}}
 	}
 	empty := model.Event{Type: eventType, Payload: walkedPayloadOf(t, eventType, map[string]any{})}
