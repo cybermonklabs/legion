@@ -90,13 +90,11 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 	var logs lockedBuffer
 	l := startOwnLease(t, []string{relay.URL()}, "pod-silent", &logs)
 	kv := watchListenerState(t, uri)
-	_, before := readLease(t, kv)
-	awaitLeaseLogged(t, "pod-silent's next renewal", 5*time.Second, &logs, func() bool {
-		_, entry := readLease(t, kv)
-		renewed := entry.Revision() > before.Revision()
-		before = entry
-		return renewed
+	until := l.Status().ValidUntil
+	awaitLeaseLogged(t, "pod-silent to hear the answer to its next renewal", 5*time.Second, &logs, func() bool {
+		return l.Status().ValidUntil.After(until)
 	})
+	_, before := readLease(t, kv)
 
 	relay.Stall()
 	awaitLeaseLogged(t, "pod-silent's record renewed twice past its silent link", 10*time.Second, &logs, func() bool {
