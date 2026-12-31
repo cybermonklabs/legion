@@ -281,7 +281,10 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := rewindable(t)
+				var log logged
+				r := rewinding(t)
+				r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
+				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if strings.Contains(turn.Text(), "m-2") {
 						return turn.Hold()
@@ -307,6 +310,9 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 				if tc.want == rewound {
 					writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana)
 					writer.isTakenBack("m-2")
+					if strings.Contains(log.String(), "the conversation does not show it") {
+						t.Errorf("the launcher still looks for a message that was taken back:\n%s", log.String())
+					}
 				} else {
 					writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
 				}

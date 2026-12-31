@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -201,21 +202,33 @@ func TestNoClientChoosesThePlanMode(t *testing.T) {
 
 func TestTheLaunchersQuestionWaitsForAChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := settable(t)
-		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
-		var before, last time.Time
-		r.agent.Answer = func() *acp.RequestError {
-			before, last = last, time.Now()
-			return nil
+		r := newRig(t)
+		r.agent.Settings = map[string]string{"model": "haiku", "effort": "low", "mode": "auto"}
+		var asked struct {
+			sync.Mutex
+			at []time.Time
 		}
-		pass(time.Minute)
+		var changing atomic.Bool
 		goes := make(chan struct{})
 		release := sync.OnceFunc(func() { close(goes) })
 		defer release()
 		r.agent.Answer = func() *acp.RequestError {
-			<-goes
+			if changing.Load() {
+				<-goes
+				return nil
+			}
+			asked.Lock()
+			defer asked.Unlock()
+			asked.at = append(asked.at, time.Now())
 			return nil
 		}
+		r.launch()
+		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
+		pass(time.Minute)
+		asked.Lock()
+		before, last := asked.at[len(asked.at)-2], asked.at[len(asked.at)-1]
+		asked.Unlock()
+		changing.Store(true)
 		writer.sets(acp.AgentMethodSessionSetConfigOption, "mode", "default")
 		sent := len(r.got(acp.AgentMethodSessionSetConfigOption))
 		time.Sleep(time.Until(last.Add(last.Sub(before))))
