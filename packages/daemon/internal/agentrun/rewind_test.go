@@ -297,6 +297,7 @@ func TestATakeBackOfAMessageThatMayNotBeInStopsNoOtherTurn(t *testing.T) {
 					case turn.Text() != "Do m-2.":
 						return holdsOn("m-3")(turn)
 					case completes:
+						time.AfterFunc(499*time.Millisecond, turn.Show)
 						return agentruntest.Outcome{}
 					default:
 						return turn.Hold()
