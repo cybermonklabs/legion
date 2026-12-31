@@ -123,9 +123,16 @@ func (f preparedPlacementFixture) binding(t *testing.T) report.Binding {
 
 func (f preparedPlacementFixture) observePull(t *testing.T, repository, head, state string, owner *string, attributed bool) {
 	t.Helper()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+	f.observePullWithIDs(t, repository, head, state, owner, attributed, repositoryID, pullID)
+}
+
+func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, head, state string, owner *string, attributed bool, repositoryID, pullID int64) {
+	t.Helper()
 	at := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
 		Repo: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key + ".d",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
 	}); err != nil {
@@ -554,6 +561,32 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			worker := f.Worker(t, "session-prepared-identity")
 			binding.Session = worker.Token
 			confirm("attach the session", true)
+			f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, 0, 0)
+			confirm("repeat the same binding while the stored pull has no IDs", tc.imported == identity{})
+			savedBinding := binding.BindingID
+			binding.BindingID = uuid.NewString()
+			confirm("refuse a different binding while the stored pull has no IDs", false)
+			binding.BindingID = savedBinding
+
+			facts := report.Facts{
+				Summary: "Finished the prepared task", Commit: preparedFixtureHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber},
+			}
+			submit := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Submit(t, f.attempt, binding.BindingID, worker, facts)
+			}
+			if tc.imported == pullAlone {
+				f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, repositoryID, 0)
+				apitest.RequireRefused(t, submit(), http.StatusServiceUnavailable, pending)
+				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`,
+					f.Issue.Key, f.attempt); got != 0 {
+					t.Fatalf("the pending prepared report left %d receipts, want zero", got)
+				}
+			}
+
+			f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, repositoryID, pullID)
+			confirm("repeat the same binding when the pull has its IDs again", true)
 			store(identity{repositoryID, pullID + 1})
 			confirm("repeat it once the number names another pull", false)
 			store(identity{repositoryID + 1, pullID})
@@ -561,6 +594,17 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 
 			store(whole)
 			confirm("repeat it with the original pull observation", true)
+
+			facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
+			response := apitest.WantStatus(t, "accept the prepared report with both recorded IDs", submit(), http.StatusOK)
+			receipt := apitest.DecodeBody[report.Receipt](t, response)
+			if pull := receipt.PullRequest; receipt.Status != report.Accepted || pull == nil || pull.RepositoryID != repositoryID || pull.PullID != pullID {
+				t.Fatalf("the prepared report is %+v, want accepted with both IDs", receipt)
+			}
+			if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports
+				where id = $1 and pull_repository_id = $2 and pull_request_id = $3`, receipt.ID, repositoryID, pullID); got != 1 {
+				t.Fatalf("receipt %s did not store the exact original pair", receipt.ID)
+			}
 		})
 	}
 }
