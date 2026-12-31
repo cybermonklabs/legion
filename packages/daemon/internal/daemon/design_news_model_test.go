@@ -825,6 +825,10 @@ func (m *newsModel) quiesce() {
 				m.wait()
 			}
 			m.do("hello")
+			if !rev.reads().written {
+				// The fixture serves the child task read with a legacy phase entry.
+				m.enterReadmittedReviewer()
+			}
 			m.r.inTx(func(tx pgx.Tx) error {
 				_, err := m.r.engine.PhaseWorkerOwedEntry(m.r.ctx, tx, pathChild, m.childGen, claim.RoleReviewer, rev.token)
 				return err

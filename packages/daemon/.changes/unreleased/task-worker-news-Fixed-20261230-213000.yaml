@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  An agent that holds a task is told again when a person approves a new version of its tree's design.
+  Since tasks replaced phases, only the architect got that news, and a planner, implementer, tester or
+  reviewer worked on against the version that it started with. Each such agent now gets one message with
+  the new version, the sections and checks that changed, and the command that reads them. A message that
+  could not be sent stays owed, over a restart of the daemon too.
+
+  An agent that starts a later task begins with the approved version and gets no message about it. An
+  agent that takes over a task from another one is told what the agent before it had not taken. When an
+  agent that is owed the news is passed over, the daemon logs
+  `outbox news of the approved design passes over a task worker` with the reason.
+time: 2026-12-30T21:30:00Z
+custom:
+  Issue: INFRA-3570

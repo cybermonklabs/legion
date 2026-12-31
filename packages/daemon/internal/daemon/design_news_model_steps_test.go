@@ -451,17 +451,16 @@ func (m *newsModel) handover() {
 		m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
 	}
 	m.drain()
-	m.reviewerTakesTheTesters()
+	m.reviewerTakes(m.child.record(claim.Agent(claim.RoleTester)))
 	m.approve(false)
 	m.reconcile()
 	m.startReviewer()
 	m.reviewed = false
 }
 
-func (m *newsModel) reviewerTakesTheTesters() {
+func (m *newsModel) reviewerTakes(took *newsModelRecord) {
 	m.t.Helper()
 	_, stored := m.storedClaims()
-	took := m.child.record(claim.Agent(claim.RoleTester))
 	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
 	in.base, _ = newsModelClosure(took.base, took.final)
 	for _, a := range m.child.agents {
@@ -490,7 +489,15 @@ func (m *newsModel) readmit() {
 	before := readIssue(m.t, m.r.pool, pathRoot)
 	m.r.statusEvent(pathRoot, record.DoneStatus)
 	confirmOutboxNeverMerged(m.t, m.r.pool, pathRoot)
+	requested := false
+	m.r.admission.UseTaskReader(func(issue string) {
+		requested = requested || issue == pathChild
+	})
 	m.r.statusEvent(pathRoot, "todo")
+	m.r.admission.UseTaskReader(nil)
+	if !requested {
+		m.fail("readmitting the tree did not request a read of %s's tasks", pathChild)
+	}
 	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
 		m.fail("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
 	}
@@ -498,9 +505,9 @@ func (m *newsModel) readmit() {
 	m.clear(m.child)
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child == nil || len(child.Running) == 0 {
-		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
+		m.fail("%s runs no step after the re-admission of its tree, want its previous step to stand: %+v", pathChild, child)
 	}
-	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
+	// Readmission restores the child's standing step without recording a new phase entry.
 	m.clear(m.root)
 	m.root.record("").base = m.latest
 	m.r.marks++
@@ -510,6 +517,19 @@ func (m *newsModel) readmit() {
 	m.opened()
 	m.markOpenings(m.rows()...)
 	m.startReviewer()
+}
+
+func (m *newsModel) enterReadmittedReviewer() {
+	m.t.Helper()
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if child == nil {
+		m.fail("the readmitted child %s is absent", pathChild)
+	}
+	if err := startPromoted(m.r.ctx, m.r.pool, m.r.engine, *child, claim.RoleReviewer); err != nil {
+		m.fail("start the reviewer's phase after the child task read: %v", err)
+	}
+	m.reviewerTakes(m.reviewer.reads())
+	m.entryStarts = true
 }
 
 func (m *newsModel) rootTask() {

@@ -618,6 +618,11 @@ type TaskLaunchTextClient interface {
 	TaskLaunchText(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (TaskLaunchWord, error)
 }
 
+// TaskLaunchNoticeClient accepts notices in the same Dispatch transaction as its custody check.
+type TaskLaunchNoticeClient interface {
+	PostTaskLaunchNotice(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof, string, string) (report.TaskLaunchNoticeReceipt, error)
+}
+
 // TaskLaunchWord is what Dispatch says of one launch: whether it may receive work, and what it holds
 // of its task text. A Dispatch that keeps no task texts names no text, and so does a launch whose
 // text was never saved.
@@ -638,10 +643,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")
 	}
-	headers := http.Header{}
-	headers.Set("X-Dispatch-Task-Session", session)
-	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
-	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	headers := taskLaunchHeaders(session, proof)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
 	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
@@ -652,6 +654,37 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
 	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil
+}
+
+// PostTaskLaunchNotice submits or replays one notice with its original key and launch proof.
+func (c *HTTPClient) PostTaskLaunchNotice(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
+	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("the current claim has no exact task launch proof")
+	}
+	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "/notices"
+	input := report.TaskLaunchNotice{Task: launch.Task, NoticeKey: key, Text: text}
+	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodPost, path, "", input, true, taskLaunchHeaders(session, proof))
+	if err != nil {
+		return report.TaskLaunchNoticeReceipt{}, err
+	}
+	var receipt report.TaskLaunchNoticeReceipt
+	if err := json.Unmarshal(payload, &receipt); err != nil {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("decode the task launch notice receipt: %w", err)
+	}
+	if receipt.MessageID == "" || receipt.Issue != launch.Issue || receipt.Run != launch.Attempt || receipt.Task != launch.Task ||
+		receipt.Launch != launch.Launch || receipt.Session != session || receipt.TeamRun != proof.TeamRun ||
+		receipt.BindingID != proof.BindingID || receipt.NoticeKey != key {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("Dispatch returned a different receipt for launch %d of %s's %s", launch.Launch, launch.Issue, launch.Task)
+	}
+	return receipt, nil
+}
+
+func taskLaunchHeaders(session string, proof claim.TaskLaunchProof) http.Header {
+	headers := http.Header{}
+	headers.Set("X-Dispatch-Task-Session", session)
+	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
+	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	return headers
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {

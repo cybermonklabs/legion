@@ -113,6 +113,11 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
+	if isTaskLaunchNotice(m.message) {
+		session := m.intent.Addressee
+		return ResolvedMention{Target: route, Delivery: m.read.Delivery,
+			SessionID: &session, attemptSessionID: session}
+	}
 	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
 }
 
@@ -140,6 +145,10 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		}, nil
 	}
 	m.message, m.pending = pending.message, pending
+	exact, sourceSession := isTaskLaunchNotice(m.message), ""
+	if exact {
+		pending.frame, sourceSession = nil, m.actor.ID
+	}
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
@@ -151,8 +160,9 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: pending.project, target: pending.resolved, route: core.MessageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, checked: strings.HasPrefix(m.intent.DedupeID, core.TaskFixFindingIntentPrefix),
+		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly && !exact,
+		plainAgentFrom: sourceSession,
+		directSend:     directSend, checked: strings.HasPrefix(m.intent.DedupeID, core.TaskFixFindingIntentPrefix),
 	}, nil, nil
 }
 

@@ -28,6 +28,13 @@ type taskNoticeMessage struct {
 	sourceID  int64
 	sourceSeq int64
 	dedupeID  string
+	launch    *launchNoticeWrite
+}
+
+type launchNoticeWrite struct {
+	id        string
+	requester model.Actor
+	intents   []string
 }
 
 type taskFixNoticeSource struct {
@@ -103,11 +110,7 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			return nil, err
 		}
 	}
-	actor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
-	author, err := json.Marshal(actor)
-	if err != nil {
-		return nil, err
-	}
+	workflowActor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&createdAt); err != nil {
 		return nil, err
@@ -116,8 +119,12 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	nodes := make([]graphstore.Uncaused, len(notices))
 	for i, notice := range notices {
 		target := "session:" + notice.session
+		id, actor := uuid.NewString(), workflowActor
+		if notice.launch != nil {
+			id, actor.ID = notice.launch.id, taskLaunchNoticeAuthor
+		}
 		message := model.Message{
-			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
+			ID: id, IssueKey: issue, Author: actor, Target: &target,
 			Body: notice.body, CreatedAt: createdAt,
 		}
 		node, err := core.PlanMessageNode(ctx, tx, message.ID, message.IssueKey, nil, actor, message.Target, createdAt)
@@ -143,6 +150,10 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	for i, notice := range notices {
 		message := messages[i]
 		target := *message.Target
+		author, err := json.Marshal(message.Author)
+		if err != nil {
+			return nil, err
+		}
 		index, err := refs.PlanNewItemIndex(refs.ItemMessage, message.Body, text.Origins{}, nil)
 		if err != nil {
 			return nil, err
@@ -151,10 +162,23 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if notice.sourceID != 0 {
 			delivery, session = "btw", notice.session
 		}
+		exact := notice.launch != nil
+		requester := author
+		var intents []string
+		intentIDs := &intents
+		if exact {
+			session = notice.session
+			requester, err = json.Marshal(notice.launch.requester)
+			if err != nil {
+				return nil, err
+			}
+			intentIDs = &notice.launch.intents
+		}
 		intent := core.DeliveryIntentInsert{
 			PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: 1,
 			EventOwner: core.MessageEventOwnerKey(message, target), Addressee: notice.session,
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
+			ConnectedOnly: exact,
 		}
 		if notice.dedupeID != "" {
 			intent.DedupeID = notice.dedupeID
@@ -165,7 +189,7 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 				values ($1, $2, $3, $4, $5, $6)`, message.ID, issue, author, message.Body, target, createdAt)
 			index.For(message.ID, createdAt).Queue(batch)
 			payload := (core.MessageReplyThread{}).Payload(message, model.ReferenceChanges{})
-			if err := broker.QueueAppend(batch, core.MessageEvent(message, model.MessageCreated, actor, payload), func(event model.Event) {
+			if err := broker.QueueAppend(batch, core.MessageEvent(message, model.MessageCreated, message.Author, payload), func(event model.Event) {
 				emitted = append(emitted, event)
 			}); err != nil {
 				return err
@@ -175,11 +199,10 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			graphstore.QueueCaused(batch, nodes[i], cause)
 			batch.Queue("claim task notice delivery", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-				values ($1, 1, $2, $3, 'pending', now(), $4)`, message.ID, delivery, session, author)
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by, connected_only)
+				values ($1, 1, $2, $3, 'pending', now(), $4, $5)`, message.ID, delivery, session, requester, model.ConnectedOnlyColumn(exact))
 			if notice.sourceID == 0 {
-				var intents []string
-				core.QueueLatestEventDeliveryIntent(batch, intent, &intents)
+				core.QueueLatestEventDeliveryIntent(batch, intent, intentIDs)
 			}
 			return nil
 		}); err != nil {

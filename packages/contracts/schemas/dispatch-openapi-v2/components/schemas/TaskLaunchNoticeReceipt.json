@@ -1,0 +1,61 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "binding_id": {
+      "type": "string"
+    },
+    "delivery_error": {
+      "type": "string"
+    },
+    "delivery_state": {
+      "enum": [
+        "pending",
+        "sent",
+        "queued",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "message_id": {
+      "type": "string"
+    },
+    "notice_key": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "message_id",
+    "issue",
+    "run",
+    "launch",
+    "task",
+    "session",
+    "team_run",
+    "binding_id",
+    "notice_key",
+    "delivery_state"
+  ],
+  "type": "object"
+}

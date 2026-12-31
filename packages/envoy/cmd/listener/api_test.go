@@ -3397,6 +3397,16 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	if repeated := send(t, transportSend); !repeated.Duplicate {
 		t.Fatalf("the transport's re-send under its minted key must answer duplicate: %+v", repeated)
 	}
+
+	const taskNotice = `{"target_session":"ses_target","source":"agent","source_session":"legion-daemon:TEST","message":"Approved design changed.","idempotency_key":"design-news:00000000-0000-0000-0000-000000000001:spec@5","handoff":false}`
+	legacy := send(t, taskNotice)
+	if legacy.Duplicate {
+		t.Fatal("the legacy daemon's first task notice must store an envelope")
+	}
+	replayed := dispatchSends(t, taskNotice)
+	if !replayed.Duplicate || replayed.EventID != legacy.EventID || replayed.Recipient != "ses_target" {
+		t.Fatalf("the relay's plain-agent replay got %+v, want the legacy envelope %s for ses_target", replayed, legacy.EventID)
+	}
 }
 func TestMessageHandlersRejectPresentEmptyOptionalFields(t *testing.T) {
 	t.Parallel()

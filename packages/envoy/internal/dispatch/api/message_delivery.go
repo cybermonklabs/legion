@@ -67,6 +67,10 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		core.WriteError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
+	if isTaskLaunchNotice(message) {
+		core.WriteError(w, r, apicode.MessageInput, "a task launch notice may be retried only through its launch")
+		return
+	}
 	if message.DeletedAt != nil {
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
 		return

@@ -1198,8 +1198,7 @@ func (e *Engine) newsDue(ctx context.Context, tx pgx.Tx, before record.DesignGat
 	if err != nil {
 		return false, nil, err
 	}
-	owed := record.OwedNews(facts)
-	return len(owed.Members) > 0 || owed.ArchitectOwed(), &facts, nil
+	return record.OwedNews(facts).Due(), &facts, nil
 }
 
 func approvedNamed(gate record.DesignGate, version int) int {

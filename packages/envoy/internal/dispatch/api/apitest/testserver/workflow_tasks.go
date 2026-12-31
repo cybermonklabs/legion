@@ -155,6 +155,25 @@ func (rig TaskWorkflowRig) Submit(t *testing.T, attempt, binding string, caller 
 	return rig.Serve(rig.ReportRequest(t, attempt, caller, report.Submission{Launch: 1, BindingID: binding, Facts: facts}, uuid.NewString()))
 }
 
+const TaskLaunchNoticePattern = "/issues/{key}/runs/{run}/launches/{number}/notices"
+
+func taskLaunchNoticeRequest(t *testing.T, tour *RouteTour, issue apitest.TourIssue) TourRequest {
+	t.Helper()
+	daemon := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
+	rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: daemon}
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	worker := rig.Worker(t, "session-task-launch-notice")
+	attempt := rig.Take(t, "work", team)
+	binding := rig.Confirm(t, attempt, team, worker)
+	return TourRequest{
+		Path:   map[string]string{"key": issue.Key, "run": attempt, "number": "1"},
+		As:     daemon,
+		Body:   report.TaskLaunchNotice{Task: "default/work", NoticeKey: "design-news:" + binding + ":spec@5", Text: "The approved design changed."},
+		Header: http.Header{"X-Dispatch-Task-Session": {worker.Token}, "X-Dispatch-Task-Team": {team}, "X-Dispatch-Task-Binding": {binding}},
+	}
+}
+
 func ManualOutsideTask(t *testing.T) (TaskWorkflowRig, TaskWorkflowRig, string, func() string) {
 	t.Helper()
 	source := NewTaskWorkflowRig(t)

@@ -694,21 +694,33 @@ type ImportedTaskProcess struct {
 	DeliveryID string
 }
 
+func (p ImportedTaskProcess) startDesign(ctx context.Context, tx pgx.Tx, issue string) error {
+	saved := SavedTaskLaunch{TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
+	saved.Issue = issue
+	return startLaunchDesign(ctx, tx, saved, true)
+}
+
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return TransactScoped(ctx, pool, "complete the task workflow import", treelock.ForIssueIfRecorded(issue), func(ctx context.Context, tx pgx.Tx) error {
 		for _, run := range opened {
 			if err := openImportedUncountedRun(ctx, tx, issue, run); err != nil {
 				return err
 			}
 		}
 		for _, p := range processes {
-			if _, err := tx.Exec(ctx, `insert into task_agent_launches
+			tag, err := tx.Exec(ctx, `insert into task_agent_launches
 				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
 				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
 					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
-				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
+				p.Claim, p.Session, int64(p.Generation), p.TeamRun)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() == 1 {
+				if err := p.startDesign(ctx, tx, issue); err != nil {
+					return err
+				}
 			}
 			if p.DeliveryID != "" {
 				launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
@@ -1320,7 +1332,7 @@ func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage 
 
 // CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
 func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return TransactScoped(ctx, pool, "complete the task workflow continuation", treelock.ForIssueIfRecorded(issue), func(ctx context.Context, tx pgx.Tx) error {
 		var same bool
 		err := tx.QueryRow(ctx, `update task_workflow_continuations c set receipt = coalesce(c.receipt, $5::jsonb)
 			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
@@ -1354,6 +1366,6 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if tag.RowsAffected() != 1 {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		return nil
+		return p.startDesign(ctx, tx, issue)
 	})
 }

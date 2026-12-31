@@ -492,7 +492,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 		}
 	}
 	step := ownerStepOfRow(row)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	write := func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -517,7 +517,21 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 			}
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
-	}); err != nil {
+	}
+	var err error
+	if row.Kind == record.OutboxKindSupervise {
+		decoded, decodeErr := record.DecodeOutboxPayload(row)
+		if payload, ok := decoded.(record.SuperviseRequest); decodeErr == nil && ok && workerNewsStart(row, payload) {
+			err = r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return r.finishWorkerNews(ctx, tx, row, payload, write)
+			})
+			if err != nil {
+				return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+			}
+			return nil
+		}
+	}
+	if err := store.Transact(ctx, r.pool, write); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
@@ -3025,6 +3039,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return errors.New("outbox has no current issue reader for a retained role message")
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
+	}
+	if payload.Op == "start" && payload.News {
+		if told, err := r.tellTaskWorker(ctx, row, payload); told || err != nil {
+			return err
+		}
 	}
 	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
 		return err

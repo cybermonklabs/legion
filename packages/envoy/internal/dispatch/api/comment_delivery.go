@@ -107,6 +107,7 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	plainAgentFrom string
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
 	checked        bool
@@ -158,6 +159,10 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
 	)
+	if d.plainAgentFrom != "" {
+		input.PlainAgentFrom = d.plainAgentFrom
+		input.Message = d.body
+	}
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
@@ -166,6 +171,9 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 	send, err := s.Deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return sendOutcome{notSent: true}
+	}
+	if d.plainAgentFrom != "" && err == nil && (send.Kept || send.Recipient != *target.SessionID || send.EnvelopeID == "" && !send.Duplicate) {
+		return sendOutcome{sendMade: true, failure: "the listener did not accept the message for the exact task session"}
 	}
 	outcome := sendAnswer(d.resolvedDelivery, send, err)
 	outcome.sendMade = true

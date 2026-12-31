@@ -22,6 +22,13 @@ func stepsTourSteps() []TourStep {
 	issueMissing := TourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []TourStep{
 		{
+			Method: http.MethodPost, Pattern: TaskLaunchNoticePattern, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return taskLaunchNoticeRequest(t, tour, tour.Issue(t))
+			},
+			Missing: []TourMissing{{Param: "run", Value: "00000000-0000-4000-8000-000000000000", Code: apicode.RunReportMissing}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
