@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -600,25 +601,27 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 }
 
 // A push time more than envelopeClockLead past the time the listener received the push counts as
-// no time, for a push with its body and for a marker, as a push time at the epoch does. A time that
-// far ahead orders every later push of the branch before it, so the window would take none of them
-// as the branch's newest move.
+// no time, for a push with its body, for a marker and for a push the window parks, as a push time
+// at the epoch does. A time that far ahead orders every later push of the branch before it, so the
+// window would take none of them as the branch's newest move.
 //
 // Fails where the window keeps a push time an hour ahead: the branch's record holds that time.
 func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	for _, row := range []struct {
-		name     string
-		marker   bool
-		pushedAt time.Time
-		kept     bool
+		name           string
+		marker, parked bool
+		pushedAt       time.Time
+		kept           bool
 	}{
 		{name: "a push with its body an hour ahead", pushedAt: now.Add(time.Hour)},
 		{name: "a marker an hour ahead", marker: true, pushedAt: now.Add(time.Hour)},
+		{name: "a parked push an hour ahead", parked: true, pushedAt: now.Add(time.Hour)},
 		{name: "a marker at the epoch", marker: true, pushedAt: time.Unix(0, 0)},
 		{name: "a push with its body a minute ago", pushedAt: now.Add(-time.Minute), kept: true},
 		{name: "a marker a minute ago", marker: true, pushedAt: now.Add(-time.Minute), kept: true},
+		{name: "a parked push a minute ago", parked: true, pushedAt: now.Add(-time.Minute), kept: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -635,18 +638,58 @@ func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
 				envelope = contracts.GithubEnvelopes(input, "@legion")[0]
 			}
 			in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			if _, err := in.route(ctx, nil, &envelope); err != nil {
+			record := `select nullif(pushed_at, '-infinity') from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'`
+			if row.parked {
+				if _, err := pool.Exec(ctx, `
+					create function refuse_force_push() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+					create trigger refused before insert on merge_window_base_force_pushes for each row execute function refuse_force_push()`); err != nil {
+					t.Fatal(err)
+				}
+				_, err := in.route(ctx, nil, &envelope)
+				var window *windowDeliveryError
+				if !errors.As(err, &window) {
+					t.Fatalf("route the push while its record is refused: %v; want the window's delivery error", err)
+				}
+				if _, err := in.parkPastCap(ctx, envelope.Topic, window); err != nil {
+					t.Fatalf("park the push: %v", err)
+				}
+				record = `select case when pushed_owed_at = owed_at then pushed_at end from merge_window_base_moves_owed where repo = 'acme/widgets' and base_ref = 'release'`
+			} else if _, err := in.route(ctx, nil, &envelope); err != nil {
 				t.Fatalf("route the push: %v", err)
 			}
 			var pushedAt *time.Time
-			if err := pool.QueryRow(ctx, `select nullif(pushed_at, '-infinity') from merge_window_base_force_pushes
-				where repo = 'acme/widgets' and base_ref = 'release'`).Scan(&pushedAt); err != nil {
+			if err := pool.QueryRow(ctx, record).Scan(&pushedAt); err != nil {
 				t.Fatalf("read the record of the push to release: %v", err)
 			}
 			if row.kept != (pushedAt != nil) || pushedAt != nil && !pushedAt.Equal(row.pushedAt) {
 				t.Errorf("the push to release at %v is recorded at push time %v; want the push time kept %t", row.pushedAt, pushedAt, row.kept)
 			}
 		})
+	}
+}
+
+// A push time counts from the first instant after the epoch up to envelopeClockLead after the
+// listener received the push.
+//
+// Fails where the epoch bound reads the time in whole seconds: half a second after the epoch counts
+// as no time.
+func TestAPushTimeCountsAfterTheEpochAndWithinTheClockLead(t *testing.T) {
+	t.Parallel()
+	received := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		value string
+		kept  bool
+	}{
+		{"", false},
+		{"1970-01-01T00:00:00Z", false},
+		{"1969-12-31T23:59:59Z", false},
+		{"1970-01-01T00:00:00.5Z", true},
+		{received.Add(envelopeClockLead).Format(time.RFC3339), true},
+		{received.Add(envelopeClockLead + time.Second).Format(time.RFC3339), false},
+	} {
+		if got := windowPushTime(row.value, received); (got != nil) != row.kept {
+			t.Errorf("the push time %q, received at %v, counts as %v; want it kept %t", row.value, received, got, row.kept)
+		}
 	}
 }
 

@@ -53,6 +53,7 @@ type codeOwnersGitHub struct {
 	comparison        string
 	lostCommits       bool
 	comparisons       []string
+	comparing         func()
 	slow              func()
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
@@ -199,6 +200,13 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		mustEncode(t, w, map[string]any{"data": data})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		comparing := g.comparing
+		g.comparing = nil
+		g.mu.Unlock()
+		if comparing != nil {
+			comparing()
+		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.comparisons = append(g.comparisons, req.PathValue("basehead"))
@@ -1436,9 +1444,11 @@ func TestNewHeadsAreChosenBeforeTheBootstrapBacklog(t *testing.T) {
 // A head whose last read of its files failed keeps a place in each pass of the file step, however
 // many heads with no failure wait: a branch rewritten before every pass leaves as many lists to read
 // again as the step reads, and a failed head sorts after each of them. #20's read failed, and 101
-// approved heads with no list wait for the step's 100 places.
+// approved heads with no list wait for the step's 100 places. The reserved place comes first in its
+// group, so a pass that runs out of time after two reads still reads #20.
 //
 // Fails where every place goes first to the heads with no failure: #20 is left out of every pass.
+// Fails too where the reserved place comes last: the pass ends before it reads #20.
 func TestAFailedFileReadKeepsAPlaceInAFullPass(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -1466,6 +1476,16 @@ func TestAFailedFileReadKeepsAPlaceInAFullPass(t *testing.T) {
 	}
 	if !slices.ContainsFunc(heads, func(h PullRequestHead) bool { return h.Number == 20 }) {
 		t.Errorf("the file step chose %d heads without #20, whose read failed; want #20 among them", len(heads))
+	}
+	fake := r.clock.(*clocktest.Fake)
+	g.mu.Lock()
+	g.slowFiles = func(int) { fake.Advance(20 * time.Second) }
+	g.mu.Unlock()
+	bounded, cancel := r.clock.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	_ = r.readPassFiles(bounded, r.clock.Now(), []string{repo}, &windowPassCost{})
+	if got := fileReadsOf(g, 20); !slices.Equal(got, []int{1}) {
+		t.Errorf("the pass that ran out of time read the files of #20 %v times; want [1]: its reserved place comes first", got)
 	}
 }
 

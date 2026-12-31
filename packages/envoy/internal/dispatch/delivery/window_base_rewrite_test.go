@@ -2,7 +2,10 @@ package delivery
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A base rewrite that GitHub proves, where the repair pass finds the base moved with no push event,
@@ -331,16 +335,20 @@ func TestARepairRecordsAParkedPushAtItsPushTime(t *testing.T) {
 // A repair pass that reads from GitHub a base tip older than the one a push event stored, where
 // GitHub's compare answers that the stored tip descends from GitHub's, takes the answer for
 // GitHub's lag while the push was applied less than a minute before the read began: it marks no
-// rewrite, keeps the base's file lists and the stored tip, and asks again at the next pass. Once the
-// push is older than that, the same answer is a base reset to an older commit, as it is where no
-// push moved the stored tip.
+// rewrite, keeps the base's file lists and the stored tip, reads no CODEOWNERS file, counts as no
+// complete read in its own line or in the pass's, and asks again at the next pass. Once the push is
+// older than that, the same answer is a base reset to an older commit, as it is where no push moved
+// the stored tip.
 //
 // Fails where every such answer counts as a rewrite: the first pass drops both lists and moves the
-// stored base back to GitHub's older tip.
+// stored base back to GitHub's older tip. Fails too where the pass that read every pull request at
+// the lagging tip counts as a complete read.
 func TestARepairTakesAnOlderGitHubTipJustAfterAPushForItsLag(t *testing.T) {
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
 	ctx := t.Context()
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	if wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
 		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base","after":"base-2","forced":"false","code_owners_owed":"false"}`); err != nil || !wrote {
 		t.Fatalf("record the push of main to base-2: wrote %t, %v", wrote, err)
@@ -358,11 +366,40 @@ func TestARepairTakesAnOlderGitHubTipJustAfterAPushForItsLag(t *testing.T) {
 		}
 		return base, records
 	}
+	var completeBefore, completeAfter time.Time
+	if err := r.pool.QueryRow(ctx, `select complete_read_at from merge_window_repositories where repo = 'acme/widgets'`).Scan(&completeBefore); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	codeOwnersReads := g.codeOwnersReads
+	g.mu.Unlock()
 	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
 		t.Fatalf("the pass a moment after the push: %v", err)
 	}
 	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{1, 1}) {
 		t.Errorf("after the pass that GitHub answered the older tip a moment after the push, the files of #7 and #8 were read %v times; want [1 1]", got)
+	}
+	if err := r.pool.QueryRow(ctx, `select complete_read_at from merge_window_repositories where repo = 'acme/widgets'`).Scan(&completeAfter); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	codeOwnersReadsAfter := g.codeOwnersReads
+	g.mu.Unlock()
+	if !completeAfter.Equal(completeBefore) || codeOwnersReadsAfter != codeOwnersReads {
+		t.Errorf("the pass at the lagging tip left complete_read_at %v (was %v) and read CODEOWNERS %d times (was %d); want both kept", completeAfter, completeBefore, codeOwnersReadsAfter, codeOwnersReads)
+	}
+	var reads []int
+	for line := range strings.Lines(logs.Lines("dispatch: merge window reconcile pass")) {
+		var logged struct {
+			CompleteReads int `json:"complete_reads"`
+		}
+		if err := json.Unmarshal([]byte(line), &logged); err != nil {
+			t.Fatalf("decode the line %q: %v", line, err)
+		}
+		reads = append(reads, logged.CompleteReads)
+	}
+	if lines := logs.Lines("dispatch: merge window repository read"); !slices.Equal(reads, []int{0}) || lines != "" {
+		t.Errorf("the pass at the lagging tip logged complete_reads %v and the repository lines %q; want [0] and no repository read line", reads, lines)
 	}
 	if base, records := state(); base != "base-2" || records != 0 {
 		t.Fatalf("after the pass a moment after the push, the stored base is %q and %d force pushes are recorded; want base-2 and none", base, records)
@@ -384,6 +421,98 @@ func TestARepairTakesAnOlderGitHubTipJustAfterAPushForItsLag(t *testing.T) {
 	defer g.mu.Unlock()
 	if want := []string{"base...base-2", "base...base-2"}; !slices.Equal(g.comparisons, want) {
 		t.Errorf("GitHub was asked to compare %q; want %q, once a pass", g.comparisons, want)
+	}
+}
+
+// A repair pass that records a parked forced push and a later parked push with no force flag of the
+// same branch keeps the forced push's time as the rewrite's. The window already recorded a newer
+// move with no force flag, so neither parked push moves the branch's invalidation. #7's list was
+// read before the forced push and goes to the regular file step; #8's list was read between the two
+// parked pushes, so only a move nobody can judge dropped it, and it waits for the catch-up
+// allowance, which is spent before the pass.
+//
+// Fails where the parked pushes share one time, the later one's: the rewrite takes that time, and
+// #8's list is read past the allowance.
+func TestARepairKeepsAParkedForcePushsTimeApartFromALaterParkedMove(t *testing.T) {
+	t.Parallel()
+	r, g := codeOwnersRepairRig(t)
+	ctx := t.Context()
+	spendWindowCatchUpAllowance(t, r)
+	var now time.Time
+	if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_files
+		set read_at = case number when 7 then $1::timestamptz else $2::timestamptz end
+		where repo = 'acme/widgets' and number in (7, 8)`, now.Add(-10*time.Minute), now.Add(-3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	newer := now.Add(-time.Minute)
+	markWindowMove(t, r, true, &newer)
+	forced, later := now.Add(-5*time.Minute), now.Add(-2*time.Minute)
+	for _, move := range []windowBaseMoveOwed{{ref: "main", pushedAt: &forced}, {ref: "main", uncertain: true, pushedAt: &later}} {
+		if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, "not_applied", errors.New("refused"), &move); err != nil {
+			t.Fatalf("park the push of main at %v (uncertain %t): %v", move.pushedAt, move.uncertain, err)
+		}
+	}
+	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+		t.Fatalf("the pass after both parked pushes: %v", err)
+	}
+	var rewritten *time.Time
+	if err := r.pool.QueryRow(ctx, `select rewritten_at from merge_window_base_force_pushes
+		where repo = 'acme/widgets' and base_ref = 'main'`).Scan(&rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 1}) || rewritten == nil || !rewritten.Equal(forced) {
+		t.Errorf("with the catch-up allowance spent, the files of #7 and #8 were read %v times and main is rewritten at %v; want [2 1] and the parked forced push's time %v", got, rewritten, forced)
+	}
+}
+
+// A push event applied while the repair pass asks GitHub to compare its tip with the stored one
+// leaves the pass's answer about a tip that is no longer the stored one, even where the branch
+// moved away and back to the same commit. The pass marks no rewrite and keeps the stored tip, and
+// the next pass asks again.
+//
+// Fails where the pass judges the stored tip by its commit alone: it marks a rewrite and moves the
+// stored base back to GitHub's older tip, which a push just left.
+func TestARepairKeepsABaseTipPushedAgainDuringItsComparison(t *testing.T) {
+	t.Parallel()
+	r, g := codeOwnersRepairRig(t)
+	ctx := t.Context()
+	push := func(before, after string) error {
+		wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false"}`, before, after))
+		if err == nil && !wrote {
+			err = fmt.Errorf("the push of main from %s to %s wrote nothing", before, after)
+		}
+		return err
+	}
+	if err := push("base", "base-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = base_moved_at - interval '2 minutes'
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.base, g.comparison = "base", "ahead"
+	g.comparing = func() {
+		if err := errors.Join(push("base-2", "base"), push("base", "base-2")); err != nil {
+			t.Errorf("move main away and back during the comparison: %v", err)
+		}
+	}
+	g.mu.Unlock()
+	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+		t.Fatalf("the pass whose comparison a push outran: %v", err)
+	}
+	var base string
+	var records int
+	if err := r.pool.QueryRow(ctx, `select base_sha, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
+		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
+		t.Fatal(err)
+	}
+	if base != "base-2" || records != 0 {
+		t.Errorf("after the pass whose comparison a push outran, the stored base is %q and %d force pushes are recorded; want base-2 and none", base, records)
 	}
 }
 
