@@ -402,7 +402,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 			switch {
 			case code == apicode.DocServiceUnavailable:
-				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(answer))
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(code, answer))
 			case code == apicode.WriteConflict:
 				refused = core.WriteConflictRefusal()
 			case code == apicode.IssueChecksChanged:
