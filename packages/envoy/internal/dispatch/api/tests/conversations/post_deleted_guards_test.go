@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -146,6 +147,103 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 	}
 	if replies != 0 {
 		t.Fatalf("the deleted answer holds %d replies, want none: the follow-up was refused", replies)
+	}
+}
+
+func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An answer that goes again", "before")
+	session := apitest.SessionActor()
+	target := "session:" + session["id"].(string)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("seed the attempt the session answers: %v", err)
+		}
+	}
+	sentComment := func(t *testing.T) string {
+		id := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Which host?"}, "alice").ID
+		exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, id, target)
+		exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, id, target, session["id"])
+		return id
+	}
+	sentMessage := func(t *testing.T) string {
+		id := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Which host?"}, "alice").ID
+		exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+			values ($1, 1, 'steer', $2, 'pending')`, id, session["id"])
+		return id
+	}
+	deleteComment := func(t *testing.T, id string) { apitest.DeleteThreadComment(t, handler, id, "alice") }
+	deleteMessage := func(t *testing.T, id string) { apitest.DeleteIssueMessage(t, handler, id, "alice") }
+
+	for _, route := range []struct {
+		path     string
+		sent     func(*testing.T) string
+		delete   func(*testing.T, string)
+		messages bool
+	}{
+		{path: "/api/v1/comments/{id}/reply", sent: sentComment, delete: deleteComment},
+		{path: "/api/v2/comments/{id}/replies", sent: sentComment, delete: deleteComment},
+		{path: "/api/v1/messages/{id}/reply", sent: sentMessage, delete: deleteMessage, messages: true},
+		{path: "/api/v2/messages/{id}/replies", sent: sentMessage, delete: deleteMessage, messages: true},
+	} {
+		send := func(t *testing.T, id, query, member, text string, actor map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.SessionRequest(t, handler, http.MethodPost, strings.ReplaceAll(route.path, "{id}", id)+query,
+				map[string]any{"actor": actor, "attempt": 1, member: text})
+		}
+		answered := func(t *testing.T, response *httptest.ResponseRecorder, status int) map[string]any {
+			t.Helper()
+			if response.Code != status {
+				t.Fatalf("status=%d body=%s, want %d", response.Code, response.Body.String(), status)
+			}
+			return apitest.DecodeBody[map[string]any](t, response)
+		}
+		t.Run("an answer on "+route.path, func(t *testing.T) {
+			id := route.sent(t)
+			stored := answered(t, send(t, id, "", "body", "The second one.", session), http.StatusCreated)
+			route.delete(t, id)
+			again := answered(t, send(t, id, "", "body", "The second one.", session), http.StatusOK)
+			if again["id"] != stored["id"] || again["body"] != "The second one." {
+				t.Errorf("the answer that went again got %v, want the stored %v", again, stored)
+			}
+			another := send(t, id, "", "body", "The second one.", map[string]any{"kind": "session", "id": "session-another"})
+			if code, _ := testserver.RefusalOf(t, another); another.Code != http.StatusForbidden || code != "REPLY_FORBIDDEN" {
+				t.Errorf("another session's answer: status=%d body=%s, want 403 REPLY_FORBIDDEN", another.Code, another.Body.String())
+			}
+		})
+		t.Run("an error report on "+route.path, func(t *testing.T) {
+			id := route.sent(t)
+			answered(t, send(t, id, "", "error", "the host is gone", session), http.StatusOK)
+			route.delete(t, id)
+			again := answered(t, send(t, id, "", "error", "the host is gone", session), http.StatusOK)
+			if again["state"] != "failed" || again["error"] != "the host is gone" {
+				t.Errorf("the error report that went again got %v, want the failed attempt", again)
+			}
+			refusedAsDeleted(t, "a first answer after the error report", send(t, id, "", "body", "The second one.", session))
+		})
+		t.Run("a first answer on "+route.path, func(t *testing.T) {
+			id := route.sent(t)
+			route.delete(t, id)
+			refusedAsDeleted(t, "a first answer", send(t, id, "", "body", "The second one.", session))
+			refusedAsDeleted(t, "a first error report", send(t, id, "", "error", "the host is gone", session))
+		})
+		if !route.messages {
+			continue
+		}
+		t.Run("a follow-up on "+route.path, func(t *testing.T) {
+			id := route.sent(t)
+			answered(t, send(t, id, "", "body", "The second one.", session), http.StatusCreated)
+			stored := answered(t, send(t, id, "?follow_up=true", "body", "It is up again.", session), http.StatusCreated)
+			route.delete(t, id)
+			again := answered(t, send(t, id, "?follow_up=true", "body", "It is up again.", session), http.StatusOK)
+			if again["id"] != stored["id"] || again["duplicate"] != true {
+				t.Errorf("the follow-up that went again got %v, want the stored %v marked duplicate", again, stored)
+			}
+			refusedAsDeleted(t, "a follow-up with new text", send(t, id, "?follow_up=true", "body", "It is down again.", session))
+		})
 	}
 }
 

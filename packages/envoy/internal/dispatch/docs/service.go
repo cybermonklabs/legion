@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
@@ -123,6 +124,7 @@ type VersionedStore interface {
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
+	RebuildSource(ctx context.Context, room string) (RebuildSource, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
@@ -265,7 +267,6 @@ type Service struct {
 	suppressMu                  sync.Mutex
 	suppressed                  map[string][]*suppressSlot
 	serviceOrigins              sync.Map
-	editGates                   sync.Map
 	rebuilding                  sync.Map
 	preloads                    sync.Map
 	schemaAdmissions            schemaAdmissions
@@ -310,8 +311,6 @@ type Service struct {
 	readsBehind                 chan struct{}
 	beforeRowsBehindRead        func(room string)
 	beforeRowsBehindDecode      func(room string)
-
-	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -708,7 +707,7 @@ func New(deps Deps) *Service {
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
 	})
-	service.roomOwners = roomowner.New(processID, service.roomBus.Probe)
+	service.roomOwners = roomowner.New(processID, service.probeRoomOwner)
 	pg := persist.pgVersioned()
 	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
 	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
@@ -775,6 +774,7 @@ func New(deps Deps) *Service {
 	srv.Authorize = service.authorize
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
+	srv.OnStateAnswer = service.refuseReplacedHistory
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnPeerSend = service.onPeerSend
 	srv.OnPeerJoin = service.joinDelivery
@@ -1709,8 +1709,9 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	var locks advisorystore.Batch
+	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
+	err := locks.Send(ctx, tx, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)

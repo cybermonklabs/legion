@@ -206,8 +206,8 @@ func (f closedSettlementFixture) storedText() string {
 
 func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
-		t.Fatalf("timed out waiting for %s\n%s", description, f.settlementState())
+	if err := testwait.InHelper(t.Name(), description, condition); err != nil {
+		t.Fatalf("%v\n%s", err, f.settlementState())
 	}
 }
 

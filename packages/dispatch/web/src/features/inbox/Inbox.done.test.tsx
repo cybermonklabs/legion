@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
@@ -1395,6 +1396,47 @@ test("Show more reads the next page of answers and draws it", async () => {
     expect(shortRow("ask-last")).toHaveAttribute("aria-setsize", "51");
     expect(rowIds().length).toBeLessThan(51);
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("Show more pressed without a connection hands the focus on once the last page is in", async () => {
+  const widthWas = widenToReadingPane();
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  listMyAnswers.mockImplementation(async ({ offset }) =>
+    offset === 0
+      ? answersPage(firstPage, 51, 0)
+      : answersPage(
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          51,
+          50
+        )
+  );
+  const { unmount } = renderInbox("/?show=done", { main: true });
+  try {
+    const more = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+      if (found === null) throw new Error("no Show more");
+      return found;
+    });
+    await pressWithoutConnection(userEvent.setup(), more, "Show more");
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("separator", { name: "Resize the list" })).toHaveFocus();
   } finally {
     unmount();
     widthWas();

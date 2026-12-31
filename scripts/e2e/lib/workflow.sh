@@ -5,6 +5,9 @@ dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
   curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
 }
+dispatch_get_v2() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+}
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
   if [ -n "$dispatch_actor" ]; then
@@ -15,12 +18,13 @@ proof_human_body() {
 }
 dispatch_human() {
   local method=$1 path=$2 body=${3:-}
+  [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)/api/v1/$path"
+      --data "$body" "$(dispatch_url)$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
   fi
 }
 new_issue() {
