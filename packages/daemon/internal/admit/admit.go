@@ -231,7 +231,7 @@ func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue
 }
 
 func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {
-	if a.taskReader != nil {
+	if a.taskReader != nil && false {
 		pg.OnCommit(ctx, func() { a.taskReader(issue) })
 	}
 }
