@@ -1192,8 +1192,9 @@ the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
 users share. One link serves one mod: the first mod instance to name itself holds it, and a
-second Claude Code process booted on the same session id is refused and stops, so one
-conversation is in the live view and a person's Send has one place to go.
+second Claude Code process on the same session id is refused and does not ask there again while
+it stays in that session, so one conversation is in the live view and a person's Send has one
+place to go.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
@@ -1212,6 +1213,13 @@ In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since
 Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
 While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
+A server binds the socket of the session in which Claude Code is when the server starts, and it stays there when Claude Code goes on to another session.
+So the mod looks at the socket of each session that it has been in.
+The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
+On the socket of its present session the mod takes any server.
+On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
+A server that cannot read that file names no session.
+A mod that a server refuses leaves that socket out of its search, and with no other socket left it waits for the next session.
 A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
 Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.
 A server leaves out a `session-id` that names the session it already has.

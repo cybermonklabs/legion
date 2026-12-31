@@ -557,6 +557,7 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly sessionId?: string | undefined
 }
 
 export interface ModEventsBody {
