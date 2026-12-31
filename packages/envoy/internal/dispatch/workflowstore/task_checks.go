@@ -342,6 +342,16 @@ func (w *TaskWorkflow) testedPullsClosed(a *TaskAttempt, placement *report.Place
 	return visited != 0 && closed == visited
 }
 
+// testReadsClosedPulls reports whether a's report is a test whose pull requests all closed without a merge.
+func (w *TaskWorkflow) testReadsClosedPulls(a *TaskAttempt) bool {
+	latest := a.LatestLaunch()
+	if a.Report == nil || latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch ||
+		!PlanTask(a.Definition).Testing() {
+		return false
+	}
+	return w.testedPullsClosed(a, latest.Placement, testedHead(a, latest.Placement))
+}
+
 func (task PlanTask) ReviewsWork() bool {
 	return task.Role != "acceptance" && !task.Testing() &&
 		(task.Role == "reviewer" || task.Type == "review" || task.Type == "reviewing")

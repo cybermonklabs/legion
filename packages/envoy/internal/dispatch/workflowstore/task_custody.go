@@ -393,6 +393,10 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
+	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
+	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
+		return false
+	}
 	return !a.Delivered && a.Decision != report.TaskWaiting
 }
 

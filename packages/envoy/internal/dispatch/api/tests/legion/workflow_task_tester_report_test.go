@@ -230,8 +230,9 @@ func TestTaskTesterReportWithoutACommitTellsTheOwnerOnce(t *testing.T) {
 }
 
 // R7: a tester's report that waits on a check of a pull request that closes without a merge does
-// not stay in testing for ever: the report ends as one whose input was replaced, the task can run
-// again, and the architect is told once. Control: keep the report waiting, and nothing runs.
+// not stay in testing for ever: the report ends and the architect is told once. The test does not
+// run again on the same closed work, and if the pull request reopens its checks decide the report.
+// Control: keep the report waiting, and nothing changes.
 func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
 	owner := f.Worker(t, "session-architect")
@@ -253,13 +254,21 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 		}
 	}
 	after := f.Workflow(t)
-	if got := apitest.TaskAttemptIn(t, after, attempt); got.Decision == report.TaskWaiting || got.PassStands || !apitest.TaskSlotIn(t, after, "test").Ready {
-		t.Fatalf("after its pull request closed unmerged the report decided %q (pass stands %t, slot ready %t), want it ended and the task ready",
+	if got := apitest.TaskAttemptIn(t, after, attempt); got.Decision == report.TaskWaiting || got.PassStands || apitest.TaskSlotIn(t, after, "test").Ready {
+		t.Fatalf("after its pull request closed unmerged the report decided %q (pass stands %t, slot ready %t), want it ended and the task not ready on the same inputs",
 			got.Decision, got.PassStands, apitest.TaskSlotIn(t, after, "test").Ready)
 	}
 	notices := taskNoticeDeliveries(t, f)
 	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, receipt.ID) {
 		t.Fatalf("notices = %+v, want one notice to %s naming receipt %s", notices, owner.Token, receipt.ID)
+	}
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !got.PassStands {
+		t.Fatalf("after the pull request reopened with its check passed the report decided %q, want its pass to stand", got.Decision)
+	}
+	if notices := taskNoticeDeliveries(t, f); len(notices) != 1 {
+		t.Fatalf("notices after the reopen = %+v, want still the one notice", notices)
 	}
 }
 

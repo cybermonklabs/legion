@@ -1591,7 +1591,8 @@ func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, is
 	notices := make([]taskNoticeMessage, 0, len(tests))
 	for _, test := range tests {
 		notices = append(notices, taskNoticeMessage{session: architect, body: fmt.Sprintf(
-			"Tester report `%s` for task `%s` waited on checks of a pull request that closed without a merge, so Dispatch ended the report and the task can run again.",
+			"Tester report `%s` for task `%s` waited on checks of a pull request that closed without a merge, so those checks will not come and Dispatch ended the report. "+
+				"If the pull request reopens, its checks decide the report again. Otherwise give the test new inputs; on the same inputs it does not run again.",
 			test.Receipt, test.Task)})
 	}
 	return appendTaskNotices(ctx, tx, broker, issue, notices)
