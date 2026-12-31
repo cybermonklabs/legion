@@ -1040,10 +1040,10 @@ pub fn main() {
             show(s(1));
             std::fs::remove_file(s(1)).unwrap();
         }
-        // Starts a process for each of these files, which does this to it, and kills that at another moment each time. Then somebody else
-        // has a turn, and after that it looks at what is there itself.
+        // Starts a process for each of these files, which does this to it, and kills that so many microseconds later each time. Then
+        // somebody else has a turn, and after that it looks at what is there itself.
         "killed" => {
-            let (what, many) = (s(1), s(2).parse::<u64>().unwrap());
+            let (what, many, later) = (s(1), s(2).parse::<u64>().unwrap(), s(3).parse::<u64>().unwrap());
             for number in 0..many {
                 let (path, other) = (format!("d{number}/f"), format!("d{number}/g"));
                 let (at, to) = (c(&path), c(&other));
@@ -1064,7 +1064,7 @@ pub fn main() {
                         _exit(0)
                     }
                 }
-                let until = std::time::Instant::now() + std::time::Duration::from_micros(number % 120 * 5);
+                let until = std::time::Instant::now() + std::time::Duration::from_micros(number % 120 * later);
                 while std::time::Instant::now() < until {
                     std::hint::spin_loop();
                 }
