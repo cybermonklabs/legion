@@ -50,15 +50,15 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 
 var (
 	closedAnchoredRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
-		return fmt.Sprintf(`%s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[])`, namingABlock, target.open)
+		return fmt.Sprintf(`%s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[]) and %s`, namingABlock, target.open, target.follows)
 	})
 	clearedClosedRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
 		return fmt.Sprintf(`%s and not (%s) and anchor->>'block_id' is null and anchor ? 'cleared_block_id'
-					and anchor->>'mark_id' = any($2::text[])`, target.anchoredOn(), target.open)
+					and anchor->>'mark_id' = any($2::text[]) and %s`, target.anchoredOn(), target.open, target.follows)
 	})
 	unplacedClosedRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
 		return fmt.Sprintf(`%s and not (%s) and anchor->>'block_id' is null and not anchor ? 'cleared_block_id'
-					and (anchor->>'mark_id' = any($2::text[]) or (anchor->>'orphaned')::boolean and anchor->>'mark_id' = any($3::text[]))`, target.anchoredOn(), target.open)
+					and (anchor->>'mark_id' = any($2::text[]) or (anchor->>'orphaned')::boolean and anchor->>'mark_id' = any($3::text[])) and %s`, target.anchoredOn(), target.open, target.follows)
 	})
 )
 

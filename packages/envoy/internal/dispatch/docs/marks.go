@@ -471,17 +471,19 @@ type anchorTarget struct {
 	clearedIndex string
 	blockIndex   string
 	open         string
+	follows      string
 }
 
 var (
 	asksAnchorTarget = anchorTarget{
 		table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`,
 		artifactID:   store.CanonicalUUID(`anchor->>'artifact_id'`),
-		clearedIndex: "asks_anchor_cleared", blockIndex: "asks_anchor_block_id_idx", open: "row_open",
+		clearedIndex: "asks_anchor_cleared", blockIndex: "asks_anchor_block_id_idx", open: "row_open", follows: "true",
 	}
 	commentsAnchorTarget = anchorTarget{
 		table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`,
 		clearedIndex: "comments_anchor_cleared", blockIndex: "comments_anchor_block_id_idx", open: "not resolved",
+		follows: "suggestion->>'accepted' is null",
 	}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
@@ -502,7 +504,7 @@ var (
 	recordedCommentMarksQuery = `
 		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
 		from ` + commentsAnchorTarget.from + `
-		where ` + commentsAnchorTarget.anchoredOn() + ` and suggestion->>'accepted' is null
+		where ` + commentsAnchorTarget.anchoredOn() + ` and ` + commentsAnchorTarget.follows + `
 	`
 )
 
