@@ -6,7 +6,6 @@
 // all cases, so it never stops the tool's result.
 
 const READ_ONLY_TOOLS: Readonly<Record<string, true>> = {
-  Read: true,
   Glob: true,
   Grep: true,
   LS: true,
