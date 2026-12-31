@@ -30,6 +30,7 @@ import {
   type WriteBounds,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 
@@ -1451,6 +1452,42 @@ test("API client mints an agent token and sets its scopes on v2 under the write'
   ]);
 });
 
+test("API client reads every person who can sign in, page by page", async () => {
+  const people = Array.from({ length: 201 }, (_, index) => ({
+    login: `person-${index}@example.com`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: people.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: people.length,
+    });
+  });
+
+  expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/users?limit=200&offset=0",
+    "/api/v2/users?limit=200&offset=200",
+  ]);
+});
+
+test("API client reads a project's architecture and a person's nodes from their routes", async () => {
+  const stub = stubFetch();
+  const client = createApiClient(stub.fetch);
+
+  await client.getArchitecture("CORE");
+  await client.listPersonNodes("a&b@example.com", { limit: 50, offset: 100 });
+
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/projects/CORE/architecture"],
+    ["GET", "/api/v2/nodes?person=a%26b%40example.com&limit=50&offset=100"],
+  ]);
+});
+
 test("API client sends inline artifacts as JSON", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1650,6 +1687,31 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["POST", "/api/v1/agents/ses%2F1/artifacts"],
     ["GET", "/api/v1/agents/ses%2F1/artifacts/shot-png"],
+  ]);
+});
+
+test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+  const sent = {
+    author: { id: "alice", kind: "user" },
+    body: "The build is green.",
+    created_at: "2026-09-10T00:00:00Z",
+    delivery: "steer",
+    id: "broadcast-1",
+  };
+  const listed: BroadcastSummary = { ...sent, recipients: 2, replies: 1 };
+  const opened: BroadcastRead = { ...sent, recipients: [] };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/broadcasts" ? { items: [listed], total: 1, limit: 50, offset: 0 } : opened
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listBroadcasts()).toEqual([listed]);
+  expect(await api.getBroadcast("broadcast-1")).toEqual(opened);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/broadcasts",
+    "/api/v2/broadcasts/broadcast-1",
   ]);
 });
 
