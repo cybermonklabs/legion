@@ -9,6 +9,7 @@ import { type Json, record, Refusal, rowText } from "./host-records-runtime";
 const STEP_MS = 120_000;
 const TOLD_MS = 30_000;
 const QUIET_MS = 10_000;
+const CARD_WAITS_MS = 3_000;
 
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (await read()) return true;
@@ -41,32 +42,52 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
     gate.become("signed-out");
     const words = piTag("waits-as-a-card");
     const { id, delivery } = await scenarios.personMail(host, words);
-    await orRefuse("Oh My Pi queued no card", async () => ((await host.state()).queued as number) > queued);
+    // The plugin's own word on the refused take decides, whether or not Oh My Pi counts the card as queued.
+    await orRefuse("The refused take made no card", () =>
+      host.programLog().split("\n").some((line) => line.includes("it arrives as a card") && line.includes(id))
+    );
+    await Bun.sleep(CARD_WAITS_MS);
+    const queuedMore = ((await host.state()).queued as number) - queued;
     const refusedTakes = gate.acceptReads.filter(({ message }) => message === id).length;
     const rowsBefore = (await scenarios.rows(host, words)).length;
     gate.become(then === "the-agent-goes-on" ? "open" : "holds");
-    const told = async (): Promise<{ notKnown: number; all: string[] }> => {
+    const told = async (): Promise<{ notKnown: number; all: string[]; isWithdrawn: boolean }> => {
       const { attempts, replies } = await scenarios.told(host, id);
-      const all = [...replies, ...attempts.map(({ error }) => error)].filter((each): each is string => !!each);
-      return { notKnown: all.filter((each) => /not known|unknown/i.test(each)).length, all };
+      // Dispatch can show one report beside the attempt and as a reply.
+      const all = [...new Set([...replies, ...attempts.map(({ error }) => error)].filter((each): each is string => !!each))];
+      return {
+        notKnown: all.filter((each) => /not known|unknown/i.test(each)).length,
+        all,
+        isWithdrawn: attempts.some(({ withdrawn }) => withdrawn === true),
+      };
     };
+    const kinds = async (): Promise<string[]> =>
+      (await scenarios.records(host, "completion"))
+        .filter(({ payload }) => payload.identity.person?.id === id)
+        .map(({ payload }) => payload.outcome.kind);
+    const kindsBefore = await kinds();
     const saidBefore = await told();
     const stoppedAt = Date.now();
     const stopped = await relay.interrupt(host.id, turnId).catch((error: unknown): Json => ({ unanswered: String(error).slice(0, 300) }));
     model.release(busy);
     held = undefined;
     let toldAfterMs: number | null = null;
+    let isOnItsWay: boolean | null = null;
+    let isSentAgain: boolean | null = null;
     if (then === "the-agent-goes-on") {
       if (await soon(async () => (await told()).notKnown > 0, TOLD_MS)) toldAfterMs = Date.now() - stoppedAt;
     } else {
-      const isOnItsWay = await soon(() => gate.triesOf(id).length > 0, TOLD_MS);
-      record(join(at, "notice.jsonl"), { at: Date.now(), isOnItsWay, tries: gate.triesOf(id) });
-      await scenarios.restart(host, async () => gate.become("open"));
+      isOnItsWay = await soon(() => gate.triesOf(id).length > 0, TOLD_MS);
+      // The dead process's notice reaches Dispatch only once the next process has sent its own.
+      await scenarios.restart(host);
       await relay.deliverDirectly(host.id, delivery.data);
+      isSentAgain = await soon(() => gate.triesOf(id).length > 1, STEP_MS);
+      gate.become("open");
       if (await soon(async () => (await told()).notKnown > 0, TOLD_MS)) toldAfterMs = Date.now() - stoppedAt;
     }
     await Bun.sleep(QUIET_MS);
     await host.capture("after-the-stop");
+    const kindsAfterTheStop = await kinds();
     const afterTheStop = { ...(await told()), rows: (await scenarios.rows(host, words)).length, requests: door.requests(words).length };
     // The person goes on in the session, stops it once more, and the session starts again and gets the message once more.
     const next = await scenarios.busyTurn(host);
@@ -86,9 +107,16 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
       storage,
       then,
       id,
+      placedIn: host.storage,
       refusedTakes,
+      queuedMore,
       rowsBefore,
       saidBefore,
+      kindsBefore,
+      isOnItsWay,
+      isSentAgain,
+      kindsAfterTheStop,
+      kindsAtTheEnd: await kinds(),
       stopped,
       toldAfterMs,
       afterTheStop,
@@ -96,27 +124,35 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
       afterASecondStop,
       isCopyDone,
       afterARestart,
-      outcome: (await scenarios.outcome(host, id))?.payload.outcome.kind ?? null,
       tries: gate.triesOf(id).map(({ sent, key, end }) => ({ sent, key, end })),
       row: rows.map((each) => rowText(each).slice(0, 200)),
     };
     record(join(dir, "stop-meets-a-card.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("final");
     const said = JSON.stringify(seen);
-    if (stopped.withdrawn?.includes(id)) throw new Refusal(`The message waited as no card: ${said}`);
-    if (rowsBefore > 0 || saidBefore.all.length > 0) throw new Refusal(`The Stop came too late: ${said}`);
+    if (refusedTakes === 0) throw new Refusal(`Dispatch refused no take: ${said}`);
+    if (rowsBefore > 0 || saidBefore.all.length > 0 || kindsBefore.length > 0) throw new Refusal(`The Stop came too late: ${said}`);
     assert.equal(stopped.outcome, "stopped", `The Stop ended no turn: ${said}`);
-    assert(toldAfterMs !== null, `The Stop says nothing of a message that waits as a card: ${said}`);
+    assert(!stopped.withdrawn?.includes(id), `The Stop names a card as taken back that the agent can still read: ${said}`);
+    assert(toldAfterMs !== null && isOnItsWay !== false, `The Stop says nothing of a message that waits as a card: ${said}`);
     for (const each of [afterTheStop, afterASecondStop, afterARestart]) {
-      assert.equal(each.notKnown, 1, `The person reads the notice more than once: ${said}`);
-      assert(!each.all.some((text) => /did not run|not run|withdr[ae]w/i.test(text)), `The person reads that the message did not run: ${said}`);
+      assert.equal(each.notKnown, 1, `The person does not read the notice once: ${said}`);
+      assert(
+        !each.isWithdrawn && !each.all.some((text) => /not run|withdr[ae]w/i.test(text)),
+        `The person reads that the message did not run: ${said}`
+      );
       assert(each.rows <= 1, `The message shows twice: ${said}`);
     }
+    assert(!second.withdrawn?.includes(id), `The second Stop names the message as taken back: ${said}`);
     assert(isCopyDone, `The session gave the message's copy no answer: ${said}`);
-    assert.equal(afterARestart.rows, afterTheStop.rows, `The message shows again by itself: ${said}`);
-    assert.equal(seen.outcome, "stop-not-known", `The record does not say what the person was told: ${said}`);
-    if (refusedTakes === 0) throw new Refusal(`Dispatch refused no take: ${said}`);
-    if (then !== "the-agent-goes-on" && seen.tries.length < 2) throw new Refusal(`The notice was sent once: ${said}`);
+    assert.equal(afterARestart.rows, afterASecondStop.rows, `The message shows again by itself: ${said}`);
+    assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["stop-not-known"], `The record does not say what the person was told: ${said}`);
+    assert.equal(new Set(seen.tries.map(({ key, sent }) => JSON.stringify([key, sent.error]))).size, 1, `Two notices have two keys: ${said}`);
+    if (then === "the-agent-goes-on") {
+      assert.deepEqual([...new Set(kindsAfterTheStop)], ["stop-not-known"], `The Stop saved no word of what the person was told: ${said}`);
+      assert.equal(seen.tries.length, 1, `The notice was sent more than once: ${said}`);
+    } else if (!isSentAgain) throw new Refusal(`The next process sent the notice of the dead one not again: ${said}`);
+    if (second.outcome !== "stopped") throw new Refusal(`The second Stop ended no turn: ${said}`);
   } finally {
     if (held !== undefined) model.release(held);
     unwatch();
