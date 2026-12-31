@@ -57,21 +57,41 @@ func (p *Passkeys) readListing(ctx context.Context, q store.Queryer, email strin
 	return invited, nil
 }
 
-func (p *Passkeys) recheckLockedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
-	admitted, err := p.admitted(ctx, tx, email)
-	if err != nil {
+// endUnadmittedTx ends the passkey sign-in of an account its caller locked (LockAccountTx) unless
+// its listing admits it, and answers whether it does. It reads the listing under the email's link
+// lock (store.LockPasskeyLinks), which a link's mint takes before its own listing read
+// (store.MakeLinkTx): a relisting and a link minted after this read wait for the end, and a link
+// minted before it was minted for a listing this read sees.
+func (p *Passkeys) endUnadmittedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+	if err := store.LockPasskeyLinks(ctx, tx, fold.Login(email)); err != nil {
 		return false, err
 	}
-	if !admitted {
-		_, err = store.EndPasskeySignInTx(ctx, tx, email)
+	admitted, err := p.admitted(ctx, tx, email)
+	if err != nil || admitted {
+		return admitted, err
+	}
+	_, err = store.EndPasskeySignInTx(ctx, tx, email)
+	return false, err
+}
+
+func (p *Passkeys) recheckLockedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+	admitted, err := p.endUnadmittedTx(ctx, tx, email)
+	if err != nil || !admitted {
 		return false, err
 	}
 	return p.store.ConfirmLockedTx(ctx, tx, email)
 }
 
+// end ends the passkey sign-in of a refused sign-in in a transaction of its own, after the
+// refusal's transaction rolled back. It locks the account and reads the listing again
+// (endUnadmittedTx), so a relisting, a new link or an enrollment that committed since the refusal
+// keeps what it made.
 func (p *Passkeys) end(ctx context.Context, email string) error {
 	err := pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
-		_, err := store.EndPasskeySignInTx(ctx, tx, email)
+		if _, _, err := p.store.LockAccountTx(ctx, tx, email); err != nil {
+			return err
+		}
+		_, err := p.endUnadmittedTx(ctx, tx, email)
 		return err
 	})
 	if err == nil {
