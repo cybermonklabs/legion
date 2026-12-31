@@ -2,15 +2,18 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 
 import {
-  type AgentToken,
-  type CreateAgentTokenInput,
-  type CreatedAgentToken,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_TOKEN_SCOPES,
   type DispatchTokenScope,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts";
+import type {
+  AgentToken,
+  CreateAgentTokenInput,
+  CreatedAgentToken,
+} from "@legion/contracts/dispatch-api-v2";
 
+import { everyRow } from "../web/src/api/every-row";
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
@@ -61,7 +64,7 @@ async function makeToken(page: Page, label: string): Promise<CreatedAgentToken> 
   const minted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/me/agent-tokens"
+      new URL(response.url()).pathname === "/api/v2/me/agent-tokens"
   );
   await dialog.getByRole("button", { name: "Create token" }).click();
   const answer = await minted;
@@ -208,7 +211,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
   page,
 }) => {
   const label = "Issue filer";
-  const path = "/api/v1/me/agent-tokens";
+  const path = "/api/v2/me/agent-tokens";
   const withCreation = ["person", "approve", "issue-create"];
   const withoutCreation = ["person", "approve"];
   const savedScopes = async (scopes: readonly string[], expiresAt: string): Promise<string> => {
@@ -240,7 +243,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
   const minting = answerTo(page, "POST", path);
   const made = await makeToken(page, label);
   const minted = await minting;
-  expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
+  expect(minted.status(), "POST /api/v2/me/agent-tokens").toBe(201);
   expect(keyedWrite(minted.request()).input).toEqual({
     expires_at: new Date(made.expires_at).toISOString(),
     name: label,
@@ -402,7 +405,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   const patched = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      /^\/api\/v1\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v2\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
   );
   await edit.getByRole("button", { name: "Save" }).click();
   expect((await patched).status(), "PATCH scopes of Without P0").toBe(200);
@@ -447,7 +450,7 @@ const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
 );
 
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+  const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
@@ -458,7 +461,7 @@ async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentT
 }
 
 async function revokeAsAlice(id: string): Promise<void> {
-  const response = await fetch(new URL(`/api/v1/me/agent-tokens/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/me/agent-tokens/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
     method: "DELETE",
   });
@@ -466,11 +469,13 @@ async function revokeAsAlice(id: string): Promise<void> {
 }
 
 async function aliceTokens(): Promise<AgentToken[]> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
-    headers: await userHeaders("alice"),
+  const headers = await userHeaders("alice");
+  return everyRow(async (offset) => {
+    const page = new URL(`/api/v2/me/agent-tokens?limit=200&offset=${offset}`, baseUrl);
+    const response = await fetch(page, { headers });
+    expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
+    return (await response.json()) as { items: AgentToken[]; total: number };
   });
-  expect(response.status, "GET /api/v1/me/agent-tokens").toBe(200);
-  return (await response.json()) as AgentToken[];
 }
 
 function drawnLinesOf(element: Locator): Promise<number> {
@@ -692,10 +697,10 @@ async function scopeBoxDrawn(box: Locator) {
   };
 }
 
-async function mintExpiryNoticeTokens(shortLivedMs: number) {
+async function mintExpiryNoticeTokens() {
   const now = Date.now();
   const shortLived = await mintAsAlice({
-    expires_at: new Date(now + shortLivedMs).toISOString(),
+    expires_at: new Date(now + 15_000).toISOString(),
     name: "Short-lived token",
   });
   const sixDays = await mintAsAlice({
@@ -731,12 +736,12 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// SLOW(>=2s): the 30-second token must expire before the ended rows are read.
+// SLOW(>=2s): the short-lived token must expire before the ended rows are read.
 test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const tokens = await mintExpiryNoticeTokens(30_000);
+  const tokens = await mintExpiryNoticeTokens();
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
   const reads: {
@@ -799,10 +804,12 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
         : []
     );
   }
+  await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) - 1_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
+  await expect(tokenCard(page, "Short-lived token")).toBeVisible();
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   await page
     .getByRole("region", { name: "Agent tokens" })
@@ -812,6 +819,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await setSettingsColumn(page, tableColumnWidth);
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(tokenRow(page, "Six days left")).toBeVisible();
+  await expect(tokenRow(page, "Short-lived token")).toBeVisible();
 
   const expectOneLineEach = async (names: readonly string[]) => {
     expect(await drawnLinesOf(table.getByRole("row").first()), "the head's lines").toBe(1);
@@ -884,6 +892,8 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   expect(changed?.scopes, "the scopes Dispatch lists for Eight days left").toEqual(["person"]);
   expect(changed?.expires_at).toBe(tokens.eightDays.expires_at);
 
+  // New token derives its expiry from the browser clock, while the server timestamps the mint.
+  await page.clock.setSystemTime(Date.now());
   const newToken = await openNewToken(page);
   await newToken.getByText("30 days", { exact: true }).click();
   await expect(newToken.getByRole("radio", { name: "30 days" })).toBeChecked();
@@ -974,13 +984,14 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expectOneLineEach(["Short-lived token", "Revoked before the read"]);
 });
 
-// SLOW(>=2s): six tokens minted and a 30-second one waited out before the cards are read.
+// SLOW(>=2s): six tokens are minted and the short-lived one expires before the cards are read.
 test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines, four where its scopes wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const tokens = await mintExpiryNoticeTokens(30_000);
+  const tokens = await mintExpiryNoticeTokens();
   await expiryPassed(tokens.shortLived);
+  await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) + 1_000);
   await page.goto("/settings");
   const cards = page.getByRole("list", { name: "Agent tokens" });
   await expect(cards).toBeVisible();
@@ -1708,7 +1719,7 @@ test("a form changed after its creation was refused offers no Retry and is sent 
   await page.setViewportSize({ height: 900, width: 1440 });
   const answer = Promise.withResolvers<void>();
   const sent: { expires_at: string; name: string }[] = [];
-  await page.route("**/api/v1/me/agent-tokens", async (route) => {
+  await page.route("**/api/v2/me/agent-tokens", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     sent.push(route.request().postDataJSON());
     if (sent.length > 1) await answer.promise;
@@ -1776,7 +1787,7 @@ for (const [now, last, drawn] of [
       const page = await alice.newPage();
       await page.clock.setFixedTime(new Date(now));
       const sent: string[] = [];
-      await page.route("**/api/v1/me/agent-tokens", async (route) => {
+      await page.route("**/api/v2/me/agent-tokens", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         sent.push(route.request().postDataJSON().expires_at);
         return route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 });
@@ -1834,7 +1845,7 @@ test("on a touch screen 1366 px wide, a touch near one button of the tokens a lo
   });
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/me/agent-tokens", async (route) => {
+    await page.route("**/api/v2/me/agent-tokens", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       for (let made = 0; made < 3; made += 1) await mintAsAlice({ name: label });
       return route.fulfill({
