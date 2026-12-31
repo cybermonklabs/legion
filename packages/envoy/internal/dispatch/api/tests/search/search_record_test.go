@@ -1219,6 +1219,28 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	}
 }
 
+func TestTheRecordOfASearchSaysThatItsTimeRanOut(t *testing.T) {
+	t.Parallel()
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	ended := fmt.Errorf("read the search's words: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"a read that the server ended", t.Context(), ended, core.SearchOutcomeTimedOutForTest},
+		{"a deadline that passed before a read was sent", t.Context(), fmt.Errorf("read the search's words: %w", core.ErrSearchDeadlinePassed), core.SearchOutcomeTimedOutForTest},
+		{"a read that ended after the search's client went", gone, ended, core.SearchOutcomeCanceledForTest},
+		{"a read that failed", t.Context(), errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
+	} {
+		if got := core.SearchOutcomeOfForTest(row.ctx, row.err); got != row.want {
+			t.Errorf("%s: %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
 // A search names its vector set, the embedder's identity and the version of the embedded text, on
 // a meaning search alone: a full search that did not fall back names fakeEmbedder's identity and
 // refs.EmbeddedTextVersion, and a keyword-only search, one that fell back and a query of no lexeme
