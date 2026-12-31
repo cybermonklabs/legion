@@ -10,7 +10,7 @@ import (
 
 func TestTheAnswerOverHTTPShowsThePathFieldsAloneAndOnlyWhereTheyAreSet(t *testing.T) {
 	inProcess := oauthwire.Introspection{
-		Active: true, Session: "ada-box-1", HoldPerson: "ada@example.com",
+		Active: true, Session: "ada-box-1",
 		Path:    oauthwire.SessionPath{Path: "native", Problem: "program_too_old", Programs: []string{"legacy"}},
 		Records: oauthwire.TokenRecords{Request: "example-request", Credential: "example-credential", SignIn: "example-sign-in", Registration: `["pod","example-pod","example-session"]`, Binding: "example-binding"},
 	}

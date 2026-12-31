@@ -30,24 +30,14 @@ const (
 	kickWait   = 5 * time.Second
 )
 
-// Connection contains only the authenticated session user and the tags supplied by the callout: the labels,
-// and beside them the tag of the login level.
-type Connection struct {
-	User   string
-	Labels []string
-}
-
 // Row is one end whose connections have to go. Number and Cause are the caller's own: a Cut brings
 // them back, and the closer reads neither. Label is the ended record as natscallout.NewLabel spells it
-// on a connection. Age is the time since the row was found. ReadAt is a reading of Options.Clock from after
-// Age was read, so that no row counts as older than it is; its zero value stands for the start of Look.
+// on a connection. Age is the time since the row was found, read just before the look.
 type Row struct {
 	Number int64
 	Label  string
-	ReadAt time.Time
 	Cause  string
 	Age    time.Duration
-	Holds  func(Connection) bool
 }
 
 // Cut is one connection that the closer had its server end: the server's name and the number that the
@@ -128,14 +118,12 @@ func (c *Closer) Look(ctx context.Context, rows []Row, inquiries ...Inquiry) (Re
 	if err := ctx.Err(); err != nil || len(rows)+len(inquiries) == 0 {
 		return Report{}, err
 	}
-	readAt := c.o.Clock.Now()
 	c.forgetKicks()
 	c.mu.Lock()
 	held, dialErr := maps.Clone(c.held), c.dialErr
 	c.mu.Unlock()
 
 	l := newLook(rows, inquiries, c.o.Servers)
-	l.readAt = readAt
 	if len(held) > 0 {
 		survey := c.o.Clock.NewTimer(answerWait)
 		defer survey.Stop()
@@ -260,9 +248,8 @@ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
 	}
 	stays := make([]bool, len(l.rows))
 	for _, each := range a.Data.Connections {
-		age := a.Data.Now.Sub(each.Start)
 		unlabelled := c.lacksLabels(each)
-		found := l.rowsOf(each, age, asked, unlabelled)
+		found := l.rowsOf(each, a.Data.Now.Sub(each.Start), unlabelled)
 		if len(found) == 0 {
 			continue
 		}
@@ -361,15 +348,13 @@ func (c *Closer) forgetKicks() {
 }
 
 type look struct {
-	rows       []Row
-	readAt     time.Time
-	byLabel    map[string][]int
-	predicates []int
-	inquiries  []Inquiry
-	user       string
-	named      []string
-	asked      []string
-	answered   chan struct{}
+	rows      []Row
+	byLabel   map[string][]int
+	inquiries []Inquiry
+	user      string
+	named     []string
+	asked     []string
+	answered  chan struct{}
 
 	mu      sync.Mutex
 	ended   bool
@@ -392,45 +377,27 @@ func newLook(rows []Row, inquiries []Inquiry, servers []string) *look {
 		}
 	}
 	for i, row := range rows {
-		if row.Holds == nil {
-			l.byLabel[row.Label] = append(l.byLabel[row.Label], i)
-		} else {
-			l.predicates = append(l.predicates, i)
-		}
+		l.byLabel[row.Label] = append(l.byLabel[row.Label], i)
 	}
 	return l
 }
 
-func (l *look) ageAt(i int, asked time.Time) time.Duration {
-	readAt := l.rows[i].ReadAt
-	if readAt.IsZero() {
-		readAt = l.readAt
-	}
-	return l.rows[i].Age + asked.Sub(readAt)
-}
-
-func (l *look) rowsOf(each connection, age time.Duration, asked time.Time, unlabelled bool) []int {
+func (l *look) rowsOf(each connection, age time.Duration, unlabelled bool) []int {
 	var found []int
+	older := func(i int) {
+		if age > l.rows[i].Age {
+			found = append(found, i)
+		}
+	}
 	if unlabelled {
 		for i := range l.rows {
-			if age > l.ageAt(i, asked) {
-				found = append(found, i)
-			}
+			older(i)
 		}
 		return found
 	}
-	if each.SignedInBy != "" && strings.HasPrefix(each.User, sessionUserPrefix) {
-		for _, i := range l.predicates {
-			if age > l.ageAt(i, asked) && l.rows[i].Holds(Connection{User: each.User, Labels: each.Tags}) {
-				found = append(found, i)
-			}
-		}
-	}
 	for _, tag := range each.Tags {
 		for _, i := range l.byLabel[tag] {
-			if age > l.rows[i].Age {
-				found = append(found, i)
-			}
+			older(i)
 		}
 	}
 	return found

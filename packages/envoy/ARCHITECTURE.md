@@ -1562,7 +1562,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
 
 - `accesswire` is the one form of Dispatch's list of who may see which project, for Dispatch and for each service that follows the list, and imports the standard library and go-jose alone.
-  The broker's NATS auth service judges its sessions by that list.
+  No server imports it yet.
   A follower gets the same bytes that Dispatch keeps outside its database, and their number is signed beside them with their hash, so a follower's record can be compared with that copy.
   An answer that brings no list is signed too, over the follower's own challenge, since a copied answer or a stuck server could otherwise pass for a fresh one.
   Each follower judges an answer by `Keys.Judge` and reads the list by `List.Sees`, so no two services decide differently.
@@ -1805,65 +1805,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A finished look only permits.
   The login that brings the other list uses it up in its own statement, where the look's stamp has to be that of the row it has locked.
   The database gives the row another stamp at each login by the first list, so one at an auth process of an older release counts too, and so does one that changes neither the list's id nor its end.
-  Requested keys are retained keys plus verified issuer omissions; an effective change gets a fresh id without changing the request or shortening its reservation.
-  Requested keys and membership count only with the stamp of their admission, since an older writer can preserve both id and expiry while replacing their authority.
-  A mismatched stamp falls back to retained projects and unknown membership.
   A look ends no connection and has no time limit: a silent server leaves the wait for the first list's end as it is.
 
-- The login's `internal/login/people` owns the applied Dispatch list and its semantic loss rows in one login-local transaction.
-  Source verification belongs to `accesswire`, outside the state-row lock; a generation check retries a concurrent application against the new state.
-  Its pure `rights` leaf compares token-neutral authority without token encodings, database access or NATS.
-  Requested keys include verified issuer omissions beside retained keys and never grant omitted authority.
-  `projectaccess.ClassifyMember` is the one place that decides for the login whether a person is a full or a limited member, from Dispatch's answer about them.
+- `projectaccess.ClassifyMember` is the one place that decides for the login whether a person is a full or a limited member, from Dispatch's answer about them.
   `none` is a full member's only for an address on a configured Workspace domain, and a missing or unknown answer is an error, never a kind.
   `projectaccess.Restricted` and the token exchange ask another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
-  While Dispatch cannot be asked, the hub's sign-in (`projectaccess.Client.MemberKindOrKept`) judges by the kind Dispatch last answered, whichever it is, for less than `projectaccess.KeptAnswerTTL`.
-  An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
-  The question to Dispatch and the read of the kept kind share one time (`memberLimit` in `natscallout`), which never takes from the path's and the list's, so a sign-in with none left is judged only by a kind that the broker still has in memory.
-  Every other reader of the member kind (`MemberKind`) serves a kept full alone.
-  Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
-  The broker can ask for a kind wherever Dispatch's address for access is set, but the sign-in at the hub (`natscallout.Deps.EachMember`) and the check of a token for a listener ask only where the applied list judges.
-  A broker that has the list's keys and could not ask, or whose sign-in would not, refuses its start (`checkJudges` in `cmd/cipherd`), since the sign-in reads each session's right without a check for a missing one.
-  A broker without a hub judges a listener's question (`sessionpath.Store.Serves`) by the same applied list and the same kind as the sign-in at the hub, where it has the keys, and only reads the list.
-  There every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
-  A personless session carries no member label.
-  A token that names no person can still be judged by a person's hold: the operator's of its machine login, or that of the person whose enrolled key let a machine write under their session name.
-  The introspection carries that person inside the broker's process alone.
-  The sign-in asks the applied list for their hold and for nothing else, and the connection names them in a label of its own kind, `hold`: their projects, member kind and limits never judge the machine.
-  A machine's own service sees public projects alone, at the sign-in and in the cut, also where a private project names it.
-
-- The follower in `internal/login/people` (`Follower`) keeps the applied Dispatch list up to date.
-  It asks through `projectaccess`, verifies with `accesswire`, applies with its `Store`, and has the cut of `cmd/cipherd` begin with the rows of what was lost.
-  `cmd/cipherd` composes it and translates the errors of `projectaccess` to a fixed `people.Cause`, so `people` knows no HTTP client.
-  A question to Dispatch holds no transaction and no lock on the state's row, since a Dispatch that answers slowly would then keep the other processes from applying an answer or storing a lost contact.
-  Every process of the login that has a hub asks for itself over the one state in the login's database, and none leads.
-  Contact counts from the database's request-send time, and with cuts enabled a newer contact cannot extend admission or confirm Dispatch until its durable closure work has begun.
-  The preceding usable deadline remains in force meanwhile.
-  The metric of the contact is what the follower's own statements find in the state's row, so it covers the other processes and a restart.
-  Without a login database of its own (`BROKER_NATS_LOGIN_DATABASE_URL`) the follower uses the broker's pool, and a full pool there delays a cut.
-
-- A sign-in is judged by the applied list without a further trip to the login's database.
-  Its prepared path statement also reads the current list hash and remaining database-clock contact, and takes no state-row lock.
-  The token-neutral verdict runs before a first path is written, and the write stands only while its judged hash is still applied.
-  A listener's word renews an existing legacy path even where that verdict refuses the token.
-  Native admission stores its held authority only if that statement still sees the hash by which it was judged.
-  A changed hash is judged again within the same admission budget and counted as a changed read, not a refused connection.
-  A dependent login uses only the database contact's remaining time, less the server margin of two seconds and cut to a whole second, on the hub's request clock.
-  Each process keeps the decoded list by hash, but every statement returns its own current record and contact.
-  A restored database needs an answer to a question sent after restore before any stored source authority counts.
-  A process with `BROKER_NATS_SESSION_PROFILES=restore` marks such a database, with or without Dispatch's keys: the state that it finds at its start, and each later one that is from before the one that it saw last.
-  It compares the time of the newest answer or mark, since the `generation` of a database that was loaded from a backup can be higher than the last one seen.
-  Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
-  Resolution reads current retained authority and rights in one repeatable-read snapshot; only a matching list id identifies the admitted authority.
-  Each connection's keyed member label supplies its full or limited kind; absent kind counts as full, and the shared held row supplies no connection's kind.
-  The label and the held list carry the kind by the list that let the login in, so a person whom that list limits is recorded as limited while the kept answer still says full, and one whom Dispatch last answered restricted is recorded as limited while Dispatch is away.
-  A missing list still holds every project, while present rights decide which are lost.
-  A connection that holds no project authority at the hub is excluded only with a positive label: that of a legacy path, or the list label by which the login of a program too old for its native path says that it holds no list.
-  Completion names its own events, checks that the rights hash and contact epoch still stand, and changes no held list.
-  The closer accepts pure predicates but retains authenticated candidate selection, connection ages and server coverage.
-  For predicate and unlabelled matches, the closer advances the row's age on its own clock from after the read until it asks the server.
-  A server works its answer out later than that, so a connection from before the find is always older than the row, and the first answer that lists it ends it, however late it comes.
-  One that began after the find, within the server's own delay, can be cut once without need; it comes back by itself, and the same delay cannot cut it again.
 
 - The secrets broker uses Dispatch's answer about a person before it has stored it (`projectaccess`, `keepPerson`) only where the answer takes nothing away: a full member, not held, whose answer the hold gate accepts by its deadline.
   The gate and this decision ask one function, `NotHeldDeadline`, so an answer that the gate refuses is always stored first: one that has passed its deadline, or one without a deadline where `BROKER_HOLD_REQUIRES_DEADLINE` is on.

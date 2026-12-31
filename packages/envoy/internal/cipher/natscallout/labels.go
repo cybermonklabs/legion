@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -31,16 +30,13 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 	}, nil
 }
 
-// IsPersonLabel reports whether label identifies a represented person without revealing the identity.
-func IsPersonLabel(label string) bool { return strings.HasPrefix(label, "envoy-person:") }
-
 type record struct{ kind, id string }
 
 // IsLabelKind reports whether a connection can carry a label of kind. A label of another kind finds no
 // connection, which says nothing about whether one stands.
 func IsLabelKind(kind string) bool {
 	switch kind {
-	case "token", "credential", "signin", "registration", "binding", "person", "hold", "service", "pod", "path", "list", "member":
+	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
 		return true
 	}
 	return false
@@ -72,9 +68,9 @@ func (d Deps) labelsWhereRead(records ...record) (labels []string, unread ReadRe
 	return labels, ""
 }
 
-func sessionRecords(answer oauthwire.Introspection, link string, member rights.Member) []record {
+func sessionRecords(answer oauthwire.Introspection, link string) []record {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
-	records := []record{
+	return []record{
 		{"token", answer.Records.Request},
 		{"credential", answer.Records.Credential},
 		{"signin", answer.Records.SignIn},
@@ -82,13 +78,7 @@ func sessionRecords(answer oauthwire.Introspection, link string, member rights.M
 		{"binding", answer.Records.Binding},
 		{holder, name},
 		{"path", link},
-		{"member", string(member)},
 	}
-	if answer.Person == "" {
-		_, held, _ := strings.Cut(sessionpath.HolderOf(answer.HoldPerson, ""), ":")
-		records = append(records, record{"hold", held})
-	}
-	return records
 }
 
 func serviceRecords(account, pod string) []record {

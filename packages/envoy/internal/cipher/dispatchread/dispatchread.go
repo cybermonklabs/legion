@@ -17,14 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token was refused or could not be read")
 
 var ErrNoAnswer = errors.New("dispatchread: dispatch gave no whole answer")
-
-var ErrTooLong = errors.New("dispatchread: dispatch's answer exceeds its size limit")
 
 type Reader struct {
 	program string
@@ -44,12 +41,7 @@ func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Acco
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: redirects.Refused(httpClient), clock: clk, timeout: timeout, limit: limit}
-}
-
-func (r Reader) Limited(limit int) Reader {
-	r.limit = limit
-	return r
+	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
 }
 
 func (r Reader) timeouts() clock.Timeouts {
@@ -72,8 +64,12 @@ func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) 
 	return r.request(ctx, commit, http.MethodGet, target, path, nil)
 }
 
-// Post sends JSON with the same configured account and bounded answer rules as Get.
+// Post sends JSON with the same configured account and bounded answer rules as Get. It follows no
+// redirect, which would send the body and the account's token to another address: a redirect is the answer.
 func (r Reader) Post(ctx context.Context, commit, path string, body []byte) (Answer, error) {
+	direct := *r.http
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	r.http = &direct
 	return r.request(ctx, commit, http.MethodPost, r.base+path, path, body)
 }
 
@@ -114,7 +110,7 @@ func (r Reader) request(ctx context.Context, commit, method, target, path string
 		return Answer{}, fmt.Errorf("%w to %s: read its body: %w", ErrNoAnswer, path, err)
 	}
 	if len(body) > r.limit {
-		return Answer{}, fmt.Errorf("%w: dispatch's answer to %s is over %d bytes", ErrTooLong, path, r.limit)
+		return Answer{}, fmt.Errorf("dispatchread: dispatch's answer to %s is over %d bytes", path, r.limit)
 	}
 	return Answer{Status: response.StatusCode, Body: body}, nil
 }

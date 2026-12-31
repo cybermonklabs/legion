@@ -385,7 +385,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	}
 	answer := f.introspected(t, token)
 	want := oauthwire.Introspection{
-		Active: true, Session: "implementer-g1", Person: person, HoldPerson: person, ProjectScope: oauthwire.ProjectScopeNamed,
+		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
 		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 	}
@@ -495,7 +495,7 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(c *oauth.Config) { c.AccessLifetime = noScopeLifetime })
-	named := oauthwire.Introspection{Active: true, Person: person, HoldPerson: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
+	named := oauthwire.Introspection{Active: true, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
 	today := map[string]oauthwire.Introspection{
 		"pod-entry":           named,
 		"workflow-entry":      named,
@@ -504,9 +504,9 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			ClientID: oauthwire.ExchangeClientID},
 		"google-identity-no-person":     {Active: true, Service: signInFleet, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
 		"google-identity-with-a-person": named,
-		"person-sign-in": {Active: true, Person: person, HoldPerson: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
+		"person-sign-in": {Active: true, Person: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
 			ClientID: oauthwire.ExchangeClientID},
-		"machine-login": {Active: true, Person: person, HoldPerson: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
+		"machine-login": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
 		"pane-session":  named,
 	}
 	if len(today) != len(narrowingRows) {
@@ -542,10 +542,10 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	}{
 		{name: "a pod of the Legion daemon's account, whose entry fixes legion-daemon:ACME",
 			token: f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, ""), key),
-			want:  oauthwire.Introspection{Active: true, Scope: oauthwire.ScopeLegionStatus, Session: daemonSession, Person: person, HoldPerson: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
+			want:  oauthwire.Introspection{Active: true, Scope: oauthwire.ScopeLegionStatus, Session: daemonSession, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
 		{name: "a run of a fixed-session workflow",
 			token: f.exchanged(t, exchangeForm(f.workflowToken(t, "4242", deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key),
-			want:  oauthwire.Introspection{Active: true, Session: deploySession, Person: person, HoldPerson: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
+			want:  oauthwire.Introspection{Active: true, Session: deploySession, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
 	}
 	after := time.Now()
 	for _, c := range cases {
@@ -2260,7 +2260,6 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 				Scope:        oauthwire.ScopeIssueCreate,
 				Session:      step.session,
 				Person:       person,
-				HoldPerson:   person,
 				ProjectScope: oauthwire.ProjectScopeNamed,
 				Projects:     []string{project},
 				ExpiresAt:    answer.ExpiresAt,
@@ -2285,7 +2284,6 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			Scope:        oauthwire.ScopeRead,
 			Session:      "ses_ctrl_2",
 			Person:       person,
-			HoldPerson:   person,
 			ProjectScope: oauthwire.ProjectScopeReadNamed,
 			Projects:     []string{project},
 			ExpiresAt:    answer.ExpiresAt,

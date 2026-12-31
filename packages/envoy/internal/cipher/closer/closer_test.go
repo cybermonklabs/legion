@@ -3,7 +3,6 @@ package closer
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,11 +27,8 @@ const (
 )
 
 type cuts struct {
-	clock clock.Clock
-
 	mu       sync.Mutex
 	seen     []Cut
-	at       []time.Time
 	signedIn []string
 }
 
@@ -51,25 +47,13 @@ func (c *cuts) kept() []string {
 func (c *cuts) add(cut Cut) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seen, c.at = append(c.seen, cut), append(c.at, c.clock.Now())
+	c.seen = append(c.seen, cut)
 }
 
 func (c *cuts) all() []Cut {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.seen)
-}
-
-func (c *cuts) times(each *client) []time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var at []time.Time
-	for i, cut := range c.seen {
-		if cut.Server == each.server && cut.Connection == each.id {
-			at = append(at, c.at[i])
-		}
-	}
-	return at
 }
 
 func (c *cuts) of(t testing.TB, server string, connection uint64) Cut {
@@ -86,7 +70,7 @@ func (c *cuts) of(t testing.TB, server string, connection uint64) Cut {
 
 func startCloser(t *testing.T, h *hub, d *door, on clock.Clock, servers []string, services ...string) (*Closer, *cuts) {
 	t.Helper()
-	seen := &cuts{clock: on}
+	seen := &cuts{}
 	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: seen.keep, Cut: seen.add})
 	require.NoError(t, err)
 	run(t, c)
@@ -304,15 +288,11 @@ type stepped struct {
 	fake *clocktest.Fake
 	door *door
 	seen *cuts
-	late time.Duration
 }
 
 func startStepped(t *testing.T, h *hub, d *door, servers []string, unheld ...string) *stepped {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
-	d.mu.Lock()
-	d.clock = fake
-	d.mu.Unlock()
 	c, seen := startCloser(t, h, d, fake, servers)
 	awaitHeld(t, c, unheld...)
 	s := &stepped{Closer: c, fake: fake, door: d, seen: seen}
@@ -389,38 +369,10 @@ func (s *stepped) inquire(t *testing.T, rows []Row, inquiries []Inquiry, during 
 			}
 			return waiting == second[1]
 		})
-		s.settle(t, second[1])
 		s.fake.AwaitArmedAt(t, "the end of the look's second", s.fake.Now().Add(answerWait))
 		s.fake.Advance(answerWait)
 	}
 	return testwait.Receive(t, "the look to end", reports)
-}
-
-func (s *stepped) settle(t *testing.T, held int) {
-	t.Helper()
-	if s.late > 0 {
-		now := s.fake.Now()
-		testwait.Until(t, "the late server's lists of this second to be held back", func() (int, bool) {
-			lists := s.door.heldListsFrom(now)
-			return lists, lists == held
-		})
-		s.door.releaseUntil(now.Add(-s.late))
-		s.awaitRead(t, now.Add(-s.late))
-	}
-	testwait.Until(t, "the end of each connection that was asked for", func() (map[connectionID]time.Time, bool) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		kicks := maps.Clone(s.kicks)
-		return kicks, len(s.seen.all()) >= len(kicks) && !slices.ContainsFunc(slices.Collect(maps.Values(kicks)), time.Time.IsZero)
-	})
-}
-
-func (s *stepped) awaitRead(t *testing.T, asked time.Time) {
-	t.Helper()
-	first := s.fake.Now().Add(answerLife / 2)
-	s.fake.AwaitArmedWhere(t, "each answer that is due to be read", func(armed []time.Time) bool {
-		return !slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(first) && !at.After(asked.Add(answerLife)) })
-	})
 }
 
 func TestAnAnswerThatComesLateCutsAndFinishesNothing(t *testing.T) {

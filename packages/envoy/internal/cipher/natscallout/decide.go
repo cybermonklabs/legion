@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -36,8 +35,7 @@ import (
 // NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
 // (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about. Member tells what kind of member a person is, and the sign-in of a
-// person's session asks it only with EachMember.
+// without it no service is asked about.
 type Deps struct {
 	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
@@ -45,8 +43,6 @@ type Deps struct {
 	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant    func(session string) (natsgrant.Permissions, error)
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
-	Member         sessionpath.MemberOf
-	EachMember     bool
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now            func() time.Time
@@ -173,9 +169,6 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
-	labelAccessLost        = "access_lost"
-	labelAccessContactLost = "access_contact_lost"
-	labelAccessListUnread  = "access_list_unread"
 )
 
 func credentialKind(req Request) string {
@@ -549,7 +542,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, sessionRefusal(err)
 	}
-	valid := answerDeadline{answer: answer, at: sent.Add(validFor), received: req.Received}
+	valid := answerDeadline{answer: answer, at: sent.Add(validFor)}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
 		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
@@ -566,18 +559,6 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	}
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
-	}
-	if deps.EachMember {
-		read, cancel := projectaccess.ReadContext(ctx, memberLimit, pathLimit+listLimit)
-		right := sessionpath.RightOf(read, answer, deps.Member)
-		cancel()
-		if err := right.Known(); err != nil {
-			return Decision{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
-		}
-		valid.right = &right
-		if refused := valid.refusal(deps.clock().Now()); refused != nil {
-			return Decision{}, refused
-		}
 	}
 	return onStoredPath(ctx, deps, valid, decision)
 }
@@ -601,16 +582,12 @@ func sessionRefusal(err error) *Refusal {
 	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
 }
 
-// answerDeadline is a session's live answer with two moments of two clocks, which are never compared
-// with each other. at is the moment, on the decision's own clock (Deps.Clock), from which the answer
-// admits nobody: the clock's reading as the introspection was asked, plus the answer's validity.
-// Neither the answer's arrival nor anything later moves it. received is when this service read the
-// hub's request, on the clock that the login's end is counted by (Deps.Now, Request.Received).
+// answerDeadline is a session's live answer and the moment, on the decision's own clock
+// (Deps.Clock), from which it admits nobody: the clock's reading as the introspection was asked,
+// plus the answer's validity. Neither the answer's arrival nor anything later moves it.
 type answerDeadline struct {
-	answer   oauthwire.Introspection
-	at       time.Time
-	received time.Time
-	right    *sessionpath.Right
+	answer oauthwire.Introspection
+	at     time.Time
 }
 
 // refusal is nil while now is before the deadline, and otherwise the refusal of an answer that

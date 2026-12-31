@@ -13,5 +13,5 @@
 +		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
 +	}
  	if settings.URLs == nil {
- 		needsTheHub := slices.DeleteFunc([]string{
- 			"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE",
+ 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+ 	}

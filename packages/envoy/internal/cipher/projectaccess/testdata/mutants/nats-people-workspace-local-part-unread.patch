@@ -7,20 +7,18 @@
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/local-part-with-two-dots
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/local-part-with-a-space
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/local-part-with-a-control
-# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/local-part-with-an-invisible-character
-# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/local-part-with-an-invisible-letter
-# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/broken-text
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
-@@ -38,10 +38,7 @@
+@@ -34,10 +34,8 @@
  }
  
  func onWorkspace(address string, workspace []string) bool {
--	local, domain, _ := strings.Cut(address, "@")
--	if !utf8.ValidString(address) || !isDotAtom(local) {
--		return false
--	}
-+	_, domain, _ := strings.Cut(address, "@")
- 	domain = fold.ASCII(domain)
- 	return slices.ContainsFunc(workspace, func(configured string) bool {
- 		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))
+-	local, domain, found := strings.Cut(address, "@")
+-	if !found || local == "" || strings.ContainsAny(local, "<>(),;:\\\"[]") ||
+-		strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") ||
+-		strings.ContainsFunc(address, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
++	_, domain, found := strings.Cut(address, "@")
++	if !found || strings.ContainsFunc(domain, unicode.IsSpace) {
+ 		return false
+ 	}
+ 	ascii, err := idna.Lookup.ToASCII(domain)
