@@ -138,6 +138,7 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 // The launcher looks for a message for some seconds before it says that a stop dropped it, and lines of
 // the next turn can come first.
 func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -164,6 +165,7 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 }
 
 func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
