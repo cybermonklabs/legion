@@ -310,7 +310,7 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-const searchRerankAskLeftOpen = `'(?s)(?:^|\n)[ \t>]*:{3,}ask\{(?:(?!\n[ \t>]*:{3,}[ \t]*\r?(?:\n|$)).)*$', ''`
+const searchRerankAskLeftOpen = `'(?s)(?:^|\n)[ \t>]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+[ \t>]*)*:{3,}ask\{(?:(?!\n[ \t>]*:{3,}[ \t]*\r?(?:\n|$)).)*$', ''`
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
 	pageStart, pageEnd := "", "limit $3 offset $6"
