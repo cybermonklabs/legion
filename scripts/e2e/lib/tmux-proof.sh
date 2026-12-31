@@ -673,7 +673,7 @@ proof_rig() {
   start_postgres
   start_nats
   note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
-  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "" -private-projects
 
 
   (cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
@@ -691,7 +691,7 @@ proof_rig() {
 
   start_dispatch
   dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
-  dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+  dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
   stop_pid "$dispatch_pid"
   start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"
   pin=$(<"$release/.omp-pin")

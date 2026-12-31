@@ -26,7 +26,7 @@ func TestReferenceFramesKeepPublicBytesAndProjectUnknownItemsWhenPrivate(t *test
 		if private {
 			projects = []string{"PRIV"}
 		}
-		listing.view.Store(&privateProjectsView{projects: projects, readAt: listing.now(), known: true})
+		listing.view.Store(&privateProjectsView{projects: projects, readAt: listing.now()})
 		relays := &sessionRelays{sessions: rig.deps.sessions, private: listing}
 		for _, kind := range []string{
 			"issue.created", "issue.updated", "issue.closed", "artifact.created", "artifact.version",
@@ -80,7 +80,7 @@ func TestAQuoteOfUnknownSourceAndWhatHasNoProjectFollowSeparateRules(t *testing.
 	t.Parallel()
 	rig := newPrivateRig(t)
 	listing := newPrivateProjects(nil, nil)
-	listing.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: listing.now(), known: true})
+	listing.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: listing.now()})
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: listing}
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
 	data := routed(t, issueEvent("ALPHA", "comment.created", map[string]any{

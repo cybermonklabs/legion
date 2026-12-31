@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -51,15 +50,52 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
 }
 
-func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
-	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
+// WriteNoPrivateProject writes in the private-projects bucket on the server at uri a finished list
+// that names no private project, through the writer Dispatch writes its list with
+// (bus.PrivateProjects.Sync, which cmd/dispatch's startup_private_projects.go runs), over a database
+// that holds no private project: a bucket with no project key gets its completion marker and nothing
+// else, and one that already holds a list keeps it, since Sync deletes no key its database does not
+// explain. The bucket must exist (ProvisionPrivateProjects). options set how the writer connects.
+func WriteNoPrivateProject(ctx context.Context, uri string, options ...bus.ConnectOption) error {
+	writer, err := bus.ConnectPrivateProjects([]string{uri}, append([]bus.ConnectOption{bus.WithName("bustest-private-projects")}, options...)...)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
+		return fmt.Errorf("connect the private-projects writer: %w", err)
 	}
-	if _, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
-		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
+	defer writer.Close()
+	if !writer.AwaitConnected(ctx) {
+		return fmt.Errorf("the private-projects writer did not connect to %s: %w", bus.NATSURLWithoutUserinfo(uri), ctx.Err())
+	}
+	noPrivateProject := func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
+		return map[string]bus.ProjectPrivacy{}, nil
+	}
+	if _, err := writer.Sync(ctx, noPrivateProject); err != nil {
+		return fmt.Errorf("write a finished list that names no private project in KV_%s: %w", bus.PrivateProjectsBucket, err)
 	}
 	return nil
+}
+
+// FinishPrivateProjects makes the private-projects bucket on the test's own server at uri where it
+// is missing, and writes in it a finished list that names no private project (WriteNoPrivateProject),
+// so a listener on the server acts as one whose Dispatch has no private project. A test asks for it:
+// no fixture writes the list by itself, and a listener on a server without it knows no list and
+// answers each act that needs one 503 private_projects_unknown. options set how the fixture
+// connects, as for ProvisionURL.
+func FinishPrivateProjects(t testing.TB, uri string, options ...bus.ConnectOption) {
+	t.Helper()
+	options = append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(""))}, options...)
+	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-private-projects-bucket")}, options...)...))
+	defer Close(t, client)
+	testnats.AwaitJetStream(t, client.Connection())
+	js, err := client.Connection().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream at %s: %v", uri, err)
+	}
+	if err := ProvisionPrivateProjects(js, 1); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+		t.Fatalf("make the private-projects bucket at %s: %v", uri, err)
+	}
+	if err := WriteNoPrivateProject(testwait.Context(t), uri, options...); err != nil {
+		t.Fatalf("finish the private-projects list at %s: %v", uri, err)
+	}
 }
 
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {

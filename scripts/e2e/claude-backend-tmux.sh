@@ -762,7 +762,7 @@ start_nats
 note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
 
 
-provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "" -private-projects
 
 (cd "$root" && "$realbin/bun" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
@@ -771,7 +771,7 @@ start_listener
 # shellcheck disable=SC2119 # the Claude Code proof's Dispatch takes no setting of its own
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
 
 "$realbin/bun" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null

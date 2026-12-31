@@ -195,6 +195,7 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
+	listenertest.ProvisionFinished(t, uri, nil)
 	const machineA, machineB = "relay-log-a", "relay-log-b"
 	const third, fourth, fifth = "ses_relay_log_third", "ses_relay_log_fourth", "ses_relay_log_fifth"
 	publisher := connectPublisher(t, uri)

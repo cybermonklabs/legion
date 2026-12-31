@@ -2,10 +2,10 @@
 +++ b/packages/envoy/cmd/listener/private_frames.go
 @@ -91,7 +91,7 @@
  
- func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
+ func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
  	if scope.refusal == "" {
--		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
-+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass && !held.noToken {
+-		if verdict := privateListVerdict(privateOriginFamily(scope.origin), current); verdict.action != framePass {
++		if verdict := privateListVerdict(privateOriginFamily(scope.origin), current); verdict.action != framePass && !held.noToken {
  			return verdict
  		}
  	}

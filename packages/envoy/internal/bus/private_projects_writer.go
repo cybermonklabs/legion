@@ -104,7 +104,7 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // database explains and deletes each key a cancelled one ends, and answers the projects neither
 // explains, also where a write failed. It never deletes the key of one of those. The completion
 // marker waits for each private project to have its key and not for an explanation: a listener that
-// has read no marker since it started takes every project for public.
+// has read no marker holds no list, and answers 503 private_projects_unknown where it needs one.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

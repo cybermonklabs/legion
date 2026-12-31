@@ -88,6 +88,28 @@ _FANOUT_VISIBILITY = [
 ]
 
 # keep
+_KEPT_COPY_CHAINS = [
+    "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
+    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
+]
+
+# keep
+_ROLE_PASS_LIFETIME = [
+    "TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers",
+    "TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub",
+    "TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged",
+    "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
+    "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
+    "TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns",
+    "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
+    "TestAStopAnswersAHandOverThatItsSubscriptionAlreadyHolds",
+    "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
+    "TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns",
+    "TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers",
+]
+
+# keep
 _EXPIRY_RUNS = [
     "TestALossAfterANoticeWhoseEndWasNotSavedIsTold",
     "TestALossOfAHandedOutMessageIsToldByTheNextListener",
@@ -227,6 +249,7 @@ go_library(
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
+        "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
         "role_lane.go",
@@ -1370,6 +1393,7 @@ go_test(
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
         "role_holder_unread_test.go",
+        "role_identity_output_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -1395,6 +1419,9 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_kept_refused_test.go",
+        "role_kept_repeat_test.go",
+        "role_kept_unread_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",
@@ -1404,7 +1431,10 @@ go_test(
         "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
         "role_pass_dispatch_test.go",
+        "role_pass_install_test.go",
+        "role_pass_lifetime_test.go",
         "role_pass_mail_test.go",
+        "role_pass_repeat_test.go",
         "role_pass_rig_test.go",
         "role_pass_start_test.go",
         "role_pass_test.go",
@@ -1594,7 +1624,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2122,6 +2152,36 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_role_pass_lifetime_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_ROLE_PASS_LIFETIME),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "listener_missing_store_line_test",
     size = "small",
     timeout = "short",
@@ -2374,10 +2434,9 @@ _FANOUT_CONTROLS = [
     ("no_server_measure", "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge", "keyed wire-limit refusal status"),
     ("count_server_refusal", "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge", "server-only 413 counted"),
     ("no_slack_private_hold", "TestSlackWaitsForAReadablePrivateList/unreadable", "Slack with unreadable private list:"),
-    ("no_slack_absent_hold", "TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynced", "Slack over a missing bucket:"),
     ("slack_hold_live_only", "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list", "Slack to ses_slack_record with the unread_list: its delivery is judged"),
     ("slack_hold_token_only", "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list", "Slack to ses_slack_tokenless with the unread_list: its delivery is judged"),
-    ("slack_wake_held", "TestAFollowedWakeForSlackNeedsNoPrivateList/absent_bucket", "Slack wake with the absent_bucket: the handler sent"),
+    ("slack_wake_held", "TestAFollowedWakeForSlackNeedsNoPrivateList/missing_or_unsynced_bucket", "Slack wake with the missing_or_unsynced_bucket: the handler sent"),
     ("unknown_origin_as_known", "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList", "pre-upgrade record with no synced list:"),
     ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/other_role", "forwarded to ses_holder 1 times, want 0"),
     ("no_durable_comparison", "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole", "the durable path logged"),

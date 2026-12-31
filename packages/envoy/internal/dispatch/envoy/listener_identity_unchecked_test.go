@@ -28,7 +28,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			t.Parallel()
 			tag := fmt.Sprintf("served-%t", keysServed)
 			role := "issuer-unavailable-" + tag
-			var options []listenerservertest.Option
+			options := []listenerservertest.Option{listenerservertest.WithFinishedPrivateProjects()}
 			if !keysServed {
 				options = append(options, listenerservertest.WithKeysFailing(http.StatusServiceUnavailable))
 			}
