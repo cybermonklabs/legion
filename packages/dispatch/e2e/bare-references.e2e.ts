@@ -17,6 +17,7 @@ import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
 import { DONE, inboxList, inboxRow } from "./inbox-pane";
 import { loadedDoneIds } from "./inbox-window";
+import { referencePreviewSnapshotProof } from "./psql";
 import {
   ANCHOR,
   ANSWER_PREVIEW,
@@ -466,7 +467,7 @@ test("a margin thread's replies link each reference the shared table links and n
 // SLOW(>=2s): the reference world, one answered ask per row of the shared table, and every row's
 test("the one-line preview shows each reference the shared table links as its target's name, an issue as its status mark and its key", async ({
   browser,
-}) => {
+}, testInfo) => {
   test.setTimeout(60_000 + DISPATCH_TEXT_REFERENCES.length * 1_500);
   const world = await seedReferenceWorld();
   const cases = casesFor(world, world.questions).filter(
@@ -486,6 +487,15 @@ test("the one-line preview shows each reference the shared table links as its ta
     );
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
     asks.set(item, ask.id);
+  }
+  if (process.env.DISPATCH_E2E_LEG_NAME === "full-shard-2020") {
+    const proof = await referencePreviewSnapshotProof([...asks.values()]);
+    await testInfo.attach("reference-preview fixture round-trip", {
+      body: JSON.stringify({ origin: dashboardOrigin, proof }),
+      contentType: "application/json",
+    });
+    expect.soft(proof, "restore preserves full fixture and detects a missing projected answer")
+      .toMatchObject({ projected: 235, faultProjectionCount: 234, sameDump: true, changedDump: true });
   }
   const questions = new Map<string, string>();
   for (let offset = 0; ; ) {

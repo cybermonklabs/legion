@@ -1,5 +1,9 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
@@ -295,4 +299,80 @@ export async function dropDatabase(server: string, name: string): Promise<void> 
       `where datname = '${name}' and usename = current_user and pid <> pg_backend_pid()`,
     `drop database if exists ${name}`,
   ]);
+}
+
+async function dumpDigest(file: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const part of createReadStream(file)) digest.update(part);
+  return digest.digest("hex");
+}
+
+export async function referencePreviewSnapshotProof(answerIds: readonly string[]): Promise<unknown> {
+  const bin = process.env.DISPATCH_E2E_PG_BIN;
+  if (!bin || process.env.PLAYWRIGHT_BASE_URL) {
+    throw new Error("reference preview snapshot proof requires the private native PostgreSQL stack");
+  }
+  if (answerIds.length !== 235 || new Set(answerIds).size !== 235 ||
+      answerIds.some((id) => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))) {
+    throw new Error("reference preview snapshot proof requires all 235 distinct answer IDs");
+  }
+  const sourceUrl = databaseUrl();
+  const name = `reference_preview_${randomUUID().replaceAll("-", "")}`;
+  const targetUrl = new URL(sourceUrl);
+  targetUrl.pathname = `/${name}`;
+  const scratch = await mkdtemp(join(tmpdir(), "reference-preview-proof-"));
+  const originalPath = join(scratch, "original.sql");
+  const restoredPath = join(scratch, "restored.sql");
+  const faultPath = join(scratch, "fault.sql");
+  const ids = answerIds.map((id) => `'${id}'::uuid`).join(",");
+  const projection = `select count(*) from public.person_answers
+    where login = 'alice' and ask_id in (${ids}) and event_id is not null`;
+  const dump = async (url: string, path: string): Promise<void> => {
+    const command = psqlCommand(url, []);
+    await execFileAsync(join(bin, "pg_dump"), [
+      "--format=plain", "--restrict-key=DispatchReferencePreviewFixtureProof",
+      `--file=${path}`, ...command.args,
+    ], { env: command.env });
+  };
+  let created = false;
+  try {
+    const projected = Number(await sqlAt(sourceUrl, [projection]));
+    if (projected !== answerIds.length) throw new Error(`expected 235 projected answers, saw ${projected}`);
+    await dump(sourceUrl, originalPath);
+    await sqlAt(sourceUrl, [`create database ${name} template template0`]);
+    created = true;
+    const command = psqlCommand(targetUrl.href, [
+      "-X", "--set=ON_ERROR_STOP=1", "--single-transaction", `--file=${originalPath}`,
+    ]);
+    const started = performance.now();
+    await execFileAsync(join(bin, "psql"), command.args, { env: command.env });
+    const restoreMs = performance.now() - started;
+    await dump(targetUrl.href, restoredPath);
+    const removed = await sqlAt(targetUrl.href, [
+      `delete from public.person_answers where login = 'alice' and ask_id = '${answerIds[0]}'::uuid
+        returning ask_id`,
+    ]);
+    if (removed !== answerIds[0]) throw new Error("fixture fault did not delete the selected projected answer");
+    await dump(targetUrl.href, faultPath);
+    const original = await dumpDigest(originalPath);
+    const restored = await dumpDigest(restoredPath);
+    const fault = await dumpDigest(faultPath);
+    if (restored === fault) throw new Error("fixture proof missed a deleted projected answer");
+    return {
+      projected,
+      faultProjectionCount: Number(await sqlAt(targetUrl.href, [projection])),
+      sameDump: original === restored,
+      changedDump: restored !== fault,
+      restoreMs,
+      originalBytes: (await stat(originalPath)).size,
+      restoredBytes: (await stat(restoredPath)).size,
+      faultBytes: (await stat(faultPath)).size,
+    };
+  } finally {
+    try {
+      if (created) await dropDatabase(sourceUrl, name);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
 }
