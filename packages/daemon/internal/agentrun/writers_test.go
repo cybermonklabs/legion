@@ -180,10 +180,9 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 		r.savesIn("Do it.", nil)
 		r.daemon.refusal = replaced
 		r.launch()
-		v := r.view("watch")
 		r.turn("m-1", "Do it.").next()
 		pass(time.Hour)
-		live := v.messages()
+		live := r.view("watch").messages()
 		if len(live) != 2 || !strings.Contains(live[1], "the task was replaced") || !strings.Contains(live[1], fmt.Sprintf(" by %q at ", legionacp.ActorLegion)) {
 			t.Fatalf("the client has the messages %q, want the one of the daemon and then the refusal by %q", live, legionacp.ActorLegion)
 		}
