@@ -192,7 +192,8 @@ var PostReaders = []postReader{
 		if err := json.Unmarshal(actor, &event.Actor); err != nil {
 			t.Fatalf("decode the reply's actor: %v", err)
 		}
-		if err := json.Unmarshal(payload, &event.Payload); err != nil {
+		var err error
+		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
 			t.Fatalf("decode the reply's payload: %v", err)
 		}
 		recipients := []model.WriteRecipient{}
