@@ -1390,7 +1390,11 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		}
 	}
 	held := issue.StoppedBy != ""
-	reaches, err := e.stopReaches(ctx, tx, *issue)
+	judged := *issue
+	if shown, ok := intake.StopShown(ctx, issue.Key, fact.Seq); ok && shown.Seq > judged.LastDispatchSeq {
+		judged.DispatchStatus, judged.LastDispatchSeq = shown.Status, shown.Seq
+	}
+	reaches, err := e.stopReaches(ctx, tx, judged)
 	if err != nil {
 		return intake.Result{}, err
 	}

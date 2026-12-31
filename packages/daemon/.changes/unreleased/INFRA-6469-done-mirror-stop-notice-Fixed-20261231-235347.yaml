@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A stop notice to a running issue is no longer lost when the blockers mirror shows the issue done at
+  an older event than the notice: the issue worker reads the issue's own history from that event to
+  the notice, and where the issue left done before the notice, the stop holds the issue.
+time: 2026-12-31T23:53:47Z
+custom:
+    Issue: INFRA-6469

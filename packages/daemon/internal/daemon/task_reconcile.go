@@ -767,6 +767,9 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
+	if ctx, err = q.stopShownBeforeNotice(ctx, recipient, fact); err != nil {
+		return err
+	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
@@ -805,6 +808,27 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+}
+
+func (q *taskIssueQueue) stopShownBeforeNotice(ctx context.Context, recipient *record.Issue, fact intake.StopReached) (context.Context, error) {
+	if recipient == nil || fact.Seq <= 0 || recipient.DispatchStatus == record.DoneStatus {
+		return ctx, nil
+	}
+	rows, err := store.ReadOnly(ctx, q.work.pool, "read the mirror of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+		return q.work.records.DispatchIssuesOf(ctx, tx, []string{recipient.Key})
+	})
+	if err != nil || len(rows) == 0 {
+		return ctx, err
+	}
+	mirrored := rows[0]
+	if mirrored.Status != record.DoneStatus || mirrored.Seq <= recipient.LastDispatchSeq || mirrored.Seq >= fact.Seq {
+		return ctx, nil
+	}
+	change, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, mirrored.Seq, fact.Seq-1)
+	if err != nil || change == nil || change.Status == record.DoneStatus {
+		return ctx, err
+	}
+	return intake.WithStopShown(ctx, recipient.Key, fact.Seq, *change), nil
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
