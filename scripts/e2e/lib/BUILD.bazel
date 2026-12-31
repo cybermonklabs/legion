@@ -20,6 +20,26 @@ filegroup(
 )
 
 bun_test(
+    name = "staging_stop_resume_check_test",
+    size = "small",
+    srcs = [
+        "staging-stop-resume-check.test.ts",
+        "staging-stop-resume-evidence.test.ts",
+    ],
+    bun_args = [
+        "scripts/e2e/lib/staging-stop-resume-check.test.ts",
+        "scripts/e2e/lib/staging-stop-resume-evidence.test.ts",
+    ],
+    data = [
+        "staging-stop-resume-check.ts",
+        "staging-stop-resume-evidence.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_module_reader_overlays",
     size = "small",
     srcs = ["module-reader-overlays.test.ts"],
@@ -30,6 +50,7 @@ bun_test(
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",
         "module-reader-fixture.ts",
+        "nats-server.sh",
         "script-functions.ts",
         "two-tree-completion.sh",
         ":target_go",

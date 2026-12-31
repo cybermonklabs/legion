@@ -124,7 +124,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
+		err = writeFollowedTopics(ctx, d, sessionID, storedTopics, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
 		if err != nil && !errors.Is(err, errInterestRowMissing) {
 			return unavailable("write the known-session record's topics", err)
 		}
@@ -191,7 +191,7 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-const registrationRepairFailed = "registration_repair_failed"
+const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed
 
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration
 // repairs what this one could not. It names no cause, which the listener logs.
@@ -208,13 +208,13 @@ const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
 
-const privateProjectsUnknown = "private_projects_unknown"
+const privateProjectsUnknown = listenerwire.CodePrivateProjectsUnknown
 
 const privateProjectsUnknownLogEvery = 30 * time.Second
 
 const privateProjectsUnknownLine = "listener holds no list of private projects it may act on"
 
-const privateProjectsAbsentLine = "listener finds no synced list of private projects: it reads no project as private until Dispatch writes one"
+const privateProjectsAbsentLine = "listener finds no synced list of private projects: until Dispatch writes one, it reads no project as private and holds Slack messages"
 
 const privateProjectsFoundLine = "listener found the bucket of private projects: it holds each broker token to the private projects it names"
 
@@ -228,13 +228,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn         func() *nats.Conn
-	logger       *logging.Logger
-	now          func() time.Time
-	stale        time.Duration
-	static       bool
-	operatorMade bool
-	view         atomic.Pointer[privateProjectsView]
+	conn            func() *nats.Conn
+	logger          *logging.Logger
+	now             func() time.Time
+	stale           time.Duration
+	static          bool
+	missingIsUnread bool
+	view            atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -257,19 +257,23 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
-	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 {
+		return nil
+	}
+	static := bus.ConnectsAsStaticUser(lookup)
+	if static && cfg.NoSessionConsumerGrant {
 		return nil
 	}
 	private := newPrivateProjects(client.Connection, logger)
-	private.static = bus.ConnectsAsStaticUser(lookup)
-	private.operatorMade = client.StreamsOperatorMade()
+	private.static = static
+	private.missingIsUnread = client.StreamsOperatorMade() || endpointsOn
 	return private
 }
 
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
 	if cfg.NoSessionConsumerGrant && broker.configured() {
-		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+		return fmt.Errorf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
 			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
 	}
 	return nil
@@ -313,6 +317,11 @@ func (p *privateProjects) absent() int64 {
 	return 0
 }
 
+func (p *privateProjects) present() bool {
+	view := p.fresh()
+	return view != nil && !view.absent
+}
+
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
@@ -347,7 +356,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 			p.recordRead(projects, "", asked)
 			p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, *held)
 		}
-	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.missingIsUnread && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		}
@@ -356,15 +365,13 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.view.Store(nil)
 		p.failed(err)
-	case errors.Is(err, errPrivateProjectsUnsynced):
-		p.view.Store(nil)
+	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
+		p.dropView()
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
-		if view := p.view.Swap(nil); view != nil && view.absent {
-			p.leftAbsent = true
-		}
+		p.dropView()
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
@@ -372,11 +379,16 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 }
 
+func (p *privateProjects) dropView() {
+	if view := p.view.Swap(nil); view != nil && view.absent {
+		p.leftAbsent = true
+	}
+}
+
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
 	if view := p.view.Load(); view != nil && view.absent {
-		p.view.Store(nil)
-		p.leftAbsent = true
+		p.dropView()
 	}
 	if !p.failing || p.now().Sub(p.failedLogged) >= privateProjectsUnknownLogEvery {
 		p.failedLogged = p.now()
@@ -393,7 +405,7 @@ func (p *privateProjects) recordAbsent(err error, asked time.Time) {
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
-			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
+			slog.String("effect", "until Dispatch writes a synced list, no project is private on this listener and Slack messages wait for every session; the stream drops one that still waits after 72 hours, and its session is not told; envoy_private_projects_absent reads 1"),
 			slog.String("error", err.Error()))
 	}
 }
@@ -467,17 +479,17 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	if err != nil {
 		return nil, nil, err
 	}
-	projects := make([]string, 0, len(held.Entries))
-	synced := false
-	for _, entry := range held.Entries {
-		if entry.Key() == bus.PrivateProjectsSyncedKey {
-			synced = true
-			continue
-		}
-		projects = append(projects, entry.Key())
-	}
-	if !synced {
+	switch found, counts := bus.PrivateProjectsMarker(held); {
+	case !found:
 		return nil, nil, errPrivateProjectsUnsynced
+	case !counts:
+		return nil, nil, errPrivateProjectsMarker
+	}
+	projects := make([]string, 0, len(held.Entries))
+	for _, entry := range held.Entries {
+		if entry.Key() != bus.PrivateProjectsSyncedKey {
+			projects = append(projects, entry.Key())
+		}
 	}
 	slices.Sort(projects)
 	p.listed, p.fullAt = state, asked
@@ -485,6 +497,8 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
+
+var errPrivateProjectsMarker = fmt.Errorf("the bucket's %q entry is no completion marker that Dispatch wrote", bus.PrivateProjectsSyncedKey)
 
 type privateHold struct {
 	allowed []string

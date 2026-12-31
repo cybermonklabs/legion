@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -160,7 +162,7 @@ func runtimeResultsReads(t *testing.T) {
 		listings = followRuntimeHeadListings(h)
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
-	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool))
+	decided := waitForRuntimeResultsGroups(h)
 
 	head := func(number int) string { return h.pulls[number-1].Head }
 	issueHeads := []string{head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
@@ -199,28 +201,6 @@ func runtimeResultsReads(t *testing.T) {
 		}
 	}
 	output := h.process.Output.String()
-	judged := func(number int) string {
-		if slices.ContainsFunc(last.Members, func(m mergebot.Member) bool { return m.Number == number }) {
-			return "member"
-		}
-		for _, left := range last.LeftOut {
-			if left.Number == number {
-				return strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", left.Reason, left.Fact, left.Check)), " ")
-			}
-		}
-		return "not in the window's admission list"
-	}
-	free := func(number int) bool {
-		return judged(number) == "member" || judged(number) == string(mergebot.LeftOutBeyondSize)
-	}
-	notPassing := func(number int) bool { return judged(number) == string(mergebot.LeftOutIssueResultsNotPassed) }
-	judgedOf := func(numbers ...int) map[int]string {
-		states := map[int]string{}
-		for _, number := range numbers {
-			states[number] = judged(number)
-		}
-		return states
-	}
 
 	var window cirecord.Summary
 	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
@@ -292,7 +272,9 @@ func runtimeResultsReads(t *testing.T) {
 		}
 	}
 
-	t.Logf("the last group %+v", judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	for _, g := range decided {
+		t.Logf("the %s %+v", g.name, g.each(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	}
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; key listings of ACME-1's heads on the bucket against their reads and logged listings %+v, "+
 		"counts above the logged listings before one equalled them %d; "+
@@ -304,17 +286,19 @@ func runtimeResultsReads(t *testing.T) {
 	h.expect("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
 	h.expect("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0 && branchListed == 0,
 		fmt.Sprintf("%d listings of ACME-1's heads, %d of the heads of the issues whose checks name branches", listed, branchListed))
-	h.expect("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
-	h.expect("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
-	h.expect("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
-	h.expect("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateOverflow]),
-		judgedOf(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
-	h.expect("gap-and-overflow-not-passing-read", check, nil, notPassing(gateGap) && notPassing(gateOverflow), judgedOf(gateGap, gateOverflow))
-	h.expect("branch-lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"},
-		free(gateLowerOf[gateBranchGap]) && free(gateLowerOf[gateBranchOverflow]), judgedOf(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
-	h.expect("branch-gap-and-overflow-not-passing-read", check, nil, notPassing(gateBranchGap) && notPassing(gateBranchOverflow),
-		judgedOf(gateBranchGap, gateBranchOverflow))
-	h.expect("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
+	for _, g := range decided {
+		h.expect(g.assertion("other-app-not-passing"), check, []string{"results-any-app"}, g.notPassing(gateOtherApp), g.each(gateOtherApp))
+		h.expect(g.assertion("ci-app-passes"), check, []string{g.fault("")}, g.free(gateCIApp), g.each(gateCIApp))
+		h.expect(g.assertion("old-name-passes-through-map"), check, []string{"results-no-map"}, g.free(gateOldName), g.each(gateOldName))
+		h.expect(g.assertion("lower-conflicting-free"), check, []string{"results-gap-read-failed-at-head"},
+			g.free(gateLowerOf[gateGap]) && g.free(gateLowerOf[gateOverflow]), g.each(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
+		h.expect(g.assertion("gap-and-overflow-not-passing-read"), check, nil, g.notPassing(gateGap) && g.notPassing(gateOverflow), g.each(gateGap, gateOverflow))
+		h.expect(g.assertion("branch-lower-conflicting-free"), check, []string{"results-gap-read-failed-at-head"},
+			g.free(gateLowerOf[gateBranchGap]) && g.free(gateLowerOf[gateBranchOverflow]), g.each(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
+		h.expect(g.assertion("branch-gap-and-overflow-not-passing-read"), check, nil, g.notPassing(gateBranchGap) && g.notPassing(gateBranchOverflow),
+			g.each(gateBranchGap, gateBranchOverflow))
+		h.expect(g.assertion("earlier-attempts-not-passing"), check, nil, g.notPassing(gateLaterAttempt), g.each(gateLaterAttempt))
+	}
 	h.expect("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
 	h.expect("earlier-attempts-logged", check, []string{"results-no-attempts-line"}, attemptsLogged,
 		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
@@ -359,20 +343,10 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		}
 		return last
 	}
-	alive := func() {
-		t.Helper()
-		select {
-		case <-h.process.Exited:
-			t.Fatalf("Dispatch exited:\n%s", h.process.Output.String())
-		case <-h.worker.Exited:
-			t.Fatalf("the conflict worker exited:\n%s", h.worker.Output.String())
-		default:
-		}
-	}
 	var before int64
 	var warmedOutput string
 	testwait.Until(t, "the window pass that holds #2 by #1 and #3 to finish and its judgement to be recorded", func() (withOutput[string], bool) {
-		alive()
+		h.alive()
 		warmedOutput = h.process.Output.String()
 		plan := planAt(warmedOutput, lower)
 		planLine, passLine, leaseLine := -1, -1, -1
@@ -414,12 +388,6 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		}
 		return count
 	}
-	wake := func() {
-		t.Helper()
-		if _, err := h.database.Pool.Exec(t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
-			t.Fatal(err)
-		}
-	}
 	passLines := func() []map[string]string {
 		return groupCancelLines(h.process.Output.String(), passMessage)
 	}
@@ -435,7 +403,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		}
 		var marker int64
 		testwait.Until(t, "the bot to record the judgement of "+what, func() (withOutput[string], bool) {
-			alive()
+			h.alive()
 			var err error
 			marker, err = records.LatestJudgement(t.Context(), runtimeRepo)
 			return readWith(fmt.Sprintf("marker=%d want at least %d error=%v", marker, drawn, err), h.process.Output), err == nil && marker >= drawn
@@ -465,9 +433,9 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		}
 		return ended, open
 	}
-	wake()
+	h.wakeWindow()
 	testwait.Until(t, "the first whole window pass after the one that learned the records", func() (withOutput[string], bool) {
-		alive()
+		h.alive()
 		ended, open := endedSinceHeld(h.process.Output.String())
 		var completed bool
 		err := h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
@@ -477,9 +445,9 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	judged := len(passLines())
 	before = botRecordsPasses("the pass that read the learned records", judged)
 	passes := windowPasses(h.process.Output.String())
-	wake()
+	h.wakeWindow()
 	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
-		alive()
+		h.alive()
 		count := windowPasses(h.process.Output.String())
 		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
 	})
@@ -493,7 +461,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	readStart := len(output)
 	written := h.failRecordedRun(3, "go-checks")
 	h.t.Logf("warm-record-write: folded_pr=3 head=%s judgement_before=%d run=%d", head, before, written.CheckRunID)
-	wake()
+	h.wakeWindow()
 	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
 		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
 	}))
@@ -502,7 +470,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	var changed bool
 	lastWake := steps
 	testwait.Until(t, "a changed window judgement after the folded record write, or ten gate reads at #1's head", func() (withOutput[string], bool) {
-		alive()
+		h.alive()
 		var err error
 		after, err = records.LatestJudgement(t.Context(), runtimeRepo)
 		output := h.process.Output.String()
@@ -510,7 +478,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		changed = err == nil && after > before && plan["conclusion"] == "failure" && plan["title"] == "Held by #1"
 		if readSteps := runtimeResultsStepsAfterFirstGroup(output, head); !changed && readSteps > lastWake {
 			lastWake = readSteps
-			wake()
+			h.wakeWindow()
 		}
 		return readWith(fmt.Sprintf("judgement=%d want greater than %d lower=%v error=%v", after, before, plan, err), h.process.Output),
 			changed || runtimeResultsStepsAfterFirstGroup(output, head) >= steps+runtimeResultsSteps
@@ -571,8 +539,7 @@ func runtimeResultsEventReads(t *testing.T) {
 		runtimeSeedResultsFallbacks(h, gateGap, gateBranchGap)
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
-	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool),
-		gateNoRow, gateBranchNoRow, gateLowerOf[gateNoRow], gateLowerOf[gateBranchNoRow])
+	decided := waitForRuntimeResultsGroups(h)
 	head := func(number int) string { return h.pulls[number-1].Head }
 
 	var gateHeads []string
@@ -583,29 +550,6 @@ func runtimeResultsEventReads(t *testing.T) {
 	}
 	listed := h.listingsAt(gateHeads)
 	output := h.process.Output.String()
-	const notAdmitted = "not in the window's admission list"
-	judged := func(number int) string {
-		if slices.ContainsFunc(last.Members, func(m mergebot.Member) bool { return m.Number == number }) {
-			return "member"
-		}
-		for _, left := range last.LeftOut {
-			if left.Number == number {
-				return strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", left.Reason, left.Fact, left.Check)), " ")
-			}
-		}
-		return notAdmitted
-	}
-	free := func(number int) bool {
-		return judged(number) == "member" || judged(number) == string(mergebot.LeftOutBeyondSize)
-	}
-	notPassing := func(number int) bool { return judged(number) == string(mergebot.LeftOutIssueResultsNotPassed) }
-	judgedOf := func(numbers ...int) map[int]string {
-		states := map[int]string{}
-		for _, number := range numbers {
-			states[number] = judged(number)
-		}
-		return states
-	}
 
 	var window cievents.WindowChecks
 	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_serving_window_checks where repo = $1 and number = $2 and head_sha = $3`,
@@ -649,7 +593,11 @@ func runtimeResultsEventReads(t *testing.T) {
 			applied = applied && headings[id] == 1 && slices.Equal(subjects[id], appliesTo[id])
 		}
 	}
-	noRowInWindow := map[int]string{}
+	type noRowWindow struct {
+		cause string
+		err   error
+	}
+	noRowWindows := map[int]noRowWindow{}
 	noRowResults := map[int]string{}
 	noRowRead := true
 	type resultCheck struct {
@@ -664,11 +612,7 @@ func runtimeResultsEventReads(t *testing.T) {
 		err := h.database.Pool.QueryRow(t.Context(), `select coalesce(unread_causes ->> ('event-checks@' || head_sha), '')
 			from pull_request_window_facts where repo = $1 and number = $2 and head_sha = $3`,
 			runtimeRepo, probe.number, head(probe.number)).Scan(&cause)
-		judgment := judged(probe.number)
-		if err != nil || !strings.Contains(cause, "no CI record of the head") ||
-			(judgment != notAdmitted && judgment != string(mergebot.LeftOutNotJudged) && judgment != string(mergebot.LeftOutFactNotRead)+" "+mergebot.LeftOutFactChecks) {
-			noRowInWindow[probe.number] = fmt.Sprintf("window: %q (%v); bot: %s", cause, err, judgment)
-		}
+		noRowWindows[probe.number] = noRowWindow{cause, err}
 		report := h.cli("results", "--issue", fmt.Sprintf("ACME-%d", probe.issue), "--at", head(probe.number), "--json")
 		noRowResults[probe.number] = report
 		var result struct {
@@ -683,6 +627,17 @@ func runtimeResultsEventReads(t *testing.T) {
 				strings.Contains(check.CI.Detail, "the record holds no row of the head")
 		})
 	}
+	noRowInWindow := func(g runtimeJudged) map[int]string {
+		unadmitted := map[int]string{}
+		for number, facts := range noRowWindows {
+			judgment := g.of(number)
+			if facts.err != nil || !strings.Contains(facts.cause, "no CI record of the head") ||
+				(judgment != runtimeNotAdmitted && judgment != string(mergebot.LeftOutNotJudged) && judgment != string(mergebot.LeftOutFactNotRead)+" "+mergebot.LeftOutFactChecks) {
+				unadmitted[number] = fmt.Sprintf("window: %q (%v); bot: %s", facts.cause, facts.err, judgment)
+			}
+		}
+		return unadmitted
+	}
 	branchListed := h.listingsAt([]string{head(gateBranchGap), head(gateBranchNoRow)})
 	noRowListed := h.listingsAt([]string{head(gateNoRow), head(gateBranchNoRow)})
 	var greenAtGitHub []int
@@ -696,7 +651,9 @@ func runtimeResultsEventReads(t *testing.T) {
 	}
 	h.mu.Unlock()
 
-	t.Logf("the last group %+v", judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	for _, g := range decided {
+		t.Logf("the %s %+v", g.name, g.each(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	}
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"listings of the gate's %d heads before dispatch results ran %d, of ACME-2's heads after it %d; each check at its pull requests in dispatch results %t",
 		gateOtherApp, window.AppRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, len(gateHeads), listed, branchListed, applied)
@@ -716,20 +673,23 @@ func runtimeResultsEventReads(t *testing.T) {
 		fmt.Sprintf("%d listings of the %d heads whose issues hold checks CI proves, before dispatch results ran", listed, len(gateHeads)))
 	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
 		fmt.Sprintf("%d listings of ACME-2's heads through dispatch results", branchListed))
-	h.assert("other-app-not-passing", check, []string{"results-any-app-event", "unnamed-check-nowhere"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
-	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
-	h.assert("old-name-passes-through-map", check, []string{"results-no-map-event"}, free(gateOldName), judgedOf(gateOldName))
-	h.assert("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head-event"}, free(gateLowerOf[gateGap]), judgedOf(gateLowerOf[gateGap]))
-	h.assert("gap-not-passing-read", check, nil, notPassing(gateGap), judgedOf(gateGap))
-	h.assert("branch-lower-conflicting-free", check, []string{"results-gap-read-failed"},
-		free(gateLowerOf[gateBranchGap]), judgedOf(gateLowerOf[gateBranchGap]))
-	h.assert("branch-gap-not-passing-read", check, nil, notPassing(gateBranchGap), judgedOf(gateBranchGap))
-	h.assert("no-row-not-admitted", check, nil, len(noRowInWindow) == 0, noRowInWindow)
+	for _, g := range decided {
+		h.assert(g.assertion("other-app-not-passing"), check, []string{"results-any-app-event", "unnamed-check-nowhere"}, g.notPassing(gateOtherApp), g.each(gateOtherApp))
+		h.assert(g.assertion("ci-app-passes"), check, []string{g.fault("-event")}, g.free(gateCIApp), g.each(gateCIApp))
+		h.assert(g.assertion("old-name-passes-through-map"), check, []string{"results-no-map-event"}, g.free(gateOldName), g.each(gateOldName))
+		h.assert(g.assertion("lower-conflicting-free"), check, []string{"results-gap-read-failed-at-head-event"}, g.free(gateLowerOf[gateGap]), g.each(gateLowerOf[gateGap]))
+		h.assert(g.assertion("gap-not-passing-read"), check, nil, g.notPassing(gateGap), g.each(gateGap))
+		h.assert(g.assertion("branch-lower-conflicting-free"), check, []string{"results-gap-read-failed"},
+			g.free(gateLowerOf[gateBranchGap]), g.each(gateLowerOf[gateBranchGap]))
+		h.assert(g.assertion("branch-gap-not-passing-read"), check, nil, g.notPassing(gateBranchGap), g.each(gateBranchGap))
+		unadmitted := noRowInWindow(g)
+		h.assert(g.assertion("no-row-not-admitted"), check, nil, len(unadmitted) == 0, unadmitted)
+		h.assert(g.assertion("earlier-attempts-not-passing"), check, nil, g.notPassing(gateLaterAttempt), g.each(gateLaterAttempt))
+	}
 	h.assert("no-row-cli-unread", check, []string{"results-no-row-absent"}, noRowRead, noRowResults)
 	h.assert("no-row-cli-no-fallback", check, []string{"results-ordinary-lists-github"},
 		slices.Equal(greenAtGitHub, []int{gateNoRow, gateBranchNoRow}) && noRowListed == 0,
 		fmt.Sprintf("green GitHub heads %v; check-run listings %d", greenAtGitHub, noRowListed))
-	h.assert("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
 	h.assert("undecided-logged", check, []string{"results-no-undecided-line-event"}, len(unlogged) == 0, unlogged)
 	h.assert("earlier-attempts-logged", check, []string{"results-no-attempts-line-event"}, attemptsLogged,
 		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
@@ -832,31 +792,19 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 		scenario.CIRuns[number] = []runtimeCIRun{{Name: "go-checks", Conclusion: goChecks}, {Name: "lint", Conclusion: lint}}
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
-	records := mergebotstore.New(h.database.Pool)
-	waitForRuntimeResultsGroup(h, records)
-
-	var groups []mergebot.Group
-	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
-		recorded, err := records.DayGroups(t.Context(), runtimeRepo, day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		groups = append(groups, recorded...)
+	decided := waitForRuntimeResultsGroups(h)
+	groups, err := runtimeGroups(testwait.Context(t), h)
+	if err != nil {
+		t.Fatal(err)
 	}
 	forResults := func(left mergebot.LeftOut) bool {
 		return left.Reason == mergebot.LeftOutIssueResultsNotPassed ||
 			(left.Reason == mergebot.LeftOutFactNotRead && left.Fact == mergebot.LeftOutFactIssueResults)
 	}
-	leftOutTwo, leftOutThree := false, false
 	var namedElsewhere, others []mergebot.LeftOut
 	for _, g := range groups {
 		for _, left := range g.LeftOut {
-			switch {
-			case left.Number == 2 && left.Reason == mergebot.LeftOutIssueResultsNotPassed:
-				leftOutTwo = true
-			case left.Number == 3 && left.Reason == mergebot.LeftOutIssueResultsNotPassed:
-				leftOutThree = true
-			case left.Number == 5 && forResults(left):
+			if left.Number == 5 && forResults(left) {
 				namedElsewhere = append(namedElsewhere, left)
 			}
 			if left.Number != 2 && left.Number != 3 && forResults(left) {
@@ -869,14 +817,28 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	cliMatches := headings["c1"] == 1 && headings["c2"] == 1 &&
 		slices.Equal(subjects["c1"], []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}) &&
 		slices.Equal(subjects["c2"], []int{2}) && !strings.Contains(report, "not yet due")
-	t.Logf("%d groups, #2 left out: %t, #3 left out: %t, #5 left out for its results: %v, others: %v",
-		len(groups), leftOutTwo, leftOutThree, namedElsewhere, others)
+	notFree := func(g runtimeJudged) map[int]string {
+		held := map[int]string{}
+		for _, number := range []int{1, 4, 5, 6, 7, 8, 9, 10, 11, 12} {
+			if !g.free(number) {
+				held[number] = g.of(number)
+			}
+		}
+		return held
+	}
+	t.Logf("%d groups, #5 left out for its results: %v, others: %v", len(groups), namedElsewhere, others)
 	const check = "c-results-snapshot"
-	h.expect("failed-ci-left-out", check, nil, leftOutTwo, groups)
 	h.expect("results-cli-applies-by-branch", check, []string{"named-check-everywhere"}, cliMatches, report)
 	h.expect("named-check-gates-its-branch-alone", check, []string{"named-check-everywhere"}, len(namedElsewhere) == 0, namedElsewhere)
-	h.expect("unnamed-check-gates-unnamed-branches", check, []string{"unnamed-check-nowhere"}, leftOutThree, groups)
-	h.expect("no-other-left-out-for-results", check, nil, len(others) == 0, others)
+	h.expect("no-other-left-out-for-results", check, []string{"first-group-results-failing-branches", "later-group-results-failing-branches"}, len(others) == 0, others)
+	for _, g := range decided {
+		held := notFree(g)
+		t.Logf("in the %s, #2 left out for its results: %t, #3: %t, #1 and #4 to #12 neither members nor left out for its size: %v",
+			g.name, g.notPassing(2), g.notPassing(3), held)
+		h.expect(g.assertion("failed-ci-left-out"), check, nil, g.notPassing(2), g.group)
+		h.expect(g.assertion("unnamed-check-gates-unnamed-branches"), check, []string{"unnamed-check-nowhere"}, g.notPassing(3), g.group)
+		h.expect(g.assertion("passing-pulls-free"), check, []string{"named-check-everywhere", "passing-pull-left-out", g.fault("-branches")}, len(held) == 0, held)
+	}
 }
 
 func requireResultsRuntime(t *testing.T, subtest, scenario string) {
@@ -892,56 +854,127 @@ func requireResultsRuntime(t *testing.T, subtest, scenario string) {
 	}
 }
 
-func waitForRuntimeResultsGroup(h *mergeBotRuntime, records *mergebotstore.Store, omit ...int) mergebot.Group {
+const runtimeNotAdmitted = "not in the window's admission list"
+
+type runtimeJudged struct {
+	name  string
+	group mergebot.Group
+}
+
+func (g runtimeJudged) assertion(name string) string { return g.name + "-" + name }
+
+func (g runtimeJudged) fault(suffix string) string { return g.name + "-results-failing" + suffix }
+
+func (g runtimeJudged) of(number int) string {
+	if slices.ContainsFunc(g.group.Members, func(m mergebot.Member) bool { return m.Number == number }) {
+		return "member"
+	}
+	for _, left := range g.group.LeftOut {
+		if left.Number == number {
+			return strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", left.Reason, left.Fact, left.Check)), " ")
+		}
+	}
+	return runtimeNotAdmitted
+}
+
+func (g runtimeJudged) free(number int) bool {
+	judged := g.of(number)
+	return judged == "member" || judged == string(mergebot.LeftOutBeyondSize)
+}
+
+func (g runtimeJudged) notPassing(number int) bool {
+	return g.of(number) == string(mergebot.LeftOutIssueResultsNotPassed)
+}
+
+func (g runtimeJudged) each(numbers ...int) map[int]string {
+	judged := map[int]string{}
+	for _, number := range numbers {
+		judged[number] = g.of(number)
+	}
+	return judged
+}
+
+func runtimeGroups(ctx context.Context, h *mergeBotRuntime) ([]mergebot.Group, error) {
+	records := mergebotstore.New(h.database.Pool)
+	var groups []mergebot.Group
+	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
+		recorded, err := records.DayGroups(ctx, runtimeRepo, day)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, recorded...)
+	}
+	return groups, nil
+}
+
+func waitForRuntimeResultsGroups(h *mergeBotRuntime) []runtimeJudged {
 	t := h.t
 	t.Helper()
+	records, reading := mergebotstore.New(h.database.Pool), testwait.ReadingContext(t)
 	want := map[int]string{}
 	for _, pull := range h.pulls {
-		if !slices.Contains(omit, pull.Number) {
+		if !slices.Contains(h.scenario.NoRecordRow, pull.Number) && !slices.Contains(h.scenario.NoRecordRow, h.scenario.SameFile[pull.Number]) {
 			want[pull.Number] = pull.Head
 		}
 	}
-	allowUnreadResults := false
-	switch *mergeBotRuntimeControl {
-	case "results-gap-read-failed-at-head", "results-gap-read-failed-at-head-event", "results-gap-read-failed":
-		allowUnreadResults = true
+	var first mergebot.Group
+	testwait.Until(t, "the bot to record a group that decides each expected head", func() (withOutput[string], bool) {
+		h.alive()
+		groups, err := runtimeGroups(reading, h)
+		at := slices.IndexFunc(groups, func(g mergebot.Group) bool { return runtimeGroupDecides(h, g, want) })
+		var last mergebot.Group
+		if len(groups) > 0 {
+			last = groups[len(groups)-1]
+		}
+		if at >= 0 {
+			first = groups[at]
+		}
+		complete := err == nil && at >= 0 &&
+			h.process.loggedLine(logLine("dispatch: merge bot: recorded the group it would build", "group", first.ID.String()))
+		return readWith(fmt.Sprintf("%d groups, the first that decides each expected head at %d, the last %+v, error %v, expected heads %v", len(groups), at, last, err, want), h.process.Output), complete
+	})
+	h.nextRecord()
+	later, found, err := records.LastGroup(testwait.Context(t), runtimeRepo)
+	if err != nil || !found || !runtimeGroupDecides(h, later, want) {
+		t.Fatalf("the bot's last group after its next record does not decide each expected head %v on base %s: group %+v, found %t, error %v", want, h.base, later, found, err)
 	}
-	var group mergebot.Group
-	testwait.Until(t, "the bot to record a decision for each expected head", func() (withOutput[string], bool) {
-		select {
-		case <-h.process.Exited:
-			t.Fatalf("Dispatch exited before recording the decision:\n%s", h.process.Output.String())
-		case <-h.worker.Exited:
-			t.Fatalf("the conflict worker exited before the decision was recorded:\n%s", h.worker.Output.String())
-		default:
-		}
-		var found bool
-		var err error
-		group, found, err = records.LastGroup(t.Context(), runtimeRepo)
-		decided := map[int]string{}
-		for _, member := range group.Members {
-			decided[member.Number] = member.Head
-		}
-		for _, left := range group.LeftOut {
-			if left.Reason == mergebot.LeftOutNotJudged ||
-				left.Reason == mergebot.LeftOutFactNotRead && !(allowUnreadResults && left.Fact == mergebot.LeftOutFactIssueResults) {
-				continue
-			}
+	return []runtimeJudged{{"first-group", first}, {"later-group", later}}
+}
+
+func runtimeGroupDecides(h *mergeBotRuntime, group mergebot.Group, want map[int]string) bool {
+	decided, unread := map[int]string{}, map[int]bool{}
+	for _, member := range group.Members {
+		decided[member.Number] = member.Head
+	}
+	for _, left := range group.LeftOut {
+		if runtimeDecided(left) {
 			decided[left.Number] = left.Head
 		}
-		complete := err == nil && found && group.BaseSHA == h.base
-		for number, head := range want {
-			complete = complete && decided[number] == head
-		}
-		if complete {
-			logged := groupCancelLines(h.process.Output.String(), "dispatch: merge bot: recorded the group it would build")
-			complete = slices.ContainsFunc(logged, func(line map[string]string) bool {
-				return line["group"] == group.ID.String()
-			})
-		}
-		return readWith(fmt.Sprintf("group %+v, found %t, error %v, expected heads %v", group, found, err, want), h.process.Output), complete
-	})
-	return group
+		unread[left.Number] = runtimeUnreadOnPurpose(left)
+	}
+	complete := group.BaseSHA == h.base
+	for number, head := range want {
+		complete = complete && (decided[number] == head || unread[h.scenario.SameFile[number]])
+	}
+	return complete
+}
+
+func runtimeDecided(left mergebot.LeftOut) bool {
+	switch left.Reason {
+	case mergebot.LeftOutNotJudged:
+		return false
+	case mergebot.LeftOutFactNotRead:
+		return runtimeUnreadOnPurpose(left)
+	}
+	return true
+}
+
+func runtimeUnreadOnPurpose(left mergebot.LeftOut) bool {
+	switch *mergeBotRuntimeControl {
+	case "results-gap-read-failed-at-head", "results-gap-read-failed-at-head-event", "results-gap-read-failed":
+		return left.Reason == mergebot.LeftOutFactNotRead && left.Fact == mergebot.LeftOutFactIssueResults
+	}
+	return false
 }
 
 func storeRuntimeCIChecksMap(h *mergeBotRuntime) {
@@ -967,13 +1000,13 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 	}
 	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
 		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&held); err != nil {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
 			t.Fatalf("take the %s lease: %v", name, err)
 		}
 		return readWith(held, h.process.Output), held
 	})
 	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
 			t.Errorf("give the %s lease back: %v", name, err)
 		}
 	})

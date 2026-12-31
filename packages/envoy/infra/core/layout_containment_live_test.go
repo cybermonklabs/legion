@@ -55,8 +55,8 @@ func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 // At the containment cut Dispatch's user is in CLIENTS and every stream it uses is in another
 // account, so each answer to the outbox's own connection comes back as the response of a service
 // import. Each arrives under the outbox's inbox, where a watcher in CLIENTS sees it: a fast batch's
-// flow acknowledgements and its commit, a role forward's acknowledgement, and the five reads that
-// decide what the outbox sends.
+// flow acknowledgements and its commit, a role forward's acknowledgement, and the reads that decide
+// what the outbox sends, with the stream state that tells a removed kept copy from a damaged one.
 func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	t.Parallel()
 	r := startOutboxInboxRig(t, nil)
@@ -135,6 +135,37 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, written, read.Sequence)
 	arrives("the kept-lane cursor read's answer", names(cursor))
+	side := r.sides[bus.Stream]
+	lane, otherLane := bus.KeptRoleSubject("reviewer"), bus.KeptRoleSubject("merger")
+	kept := storeOn(t, side.Conn, lane, `{"event_id":"kept"}`)
+	storeOn(t, side.Conn, otherLane, `{"event_id":"other"}`)
+	removed := storeOn(t, side.Conn, lane, `{"event_id":"removed"}`)
+	storeOn(t, side.Conn, otherLane, `{"event_id":"other"}`)
+	stream, err := rigJetStream(t, side.Conn).Stream(ctx, bus.Stream)
+	require.NoError(t, err)
+	require.NoError(t, stream.DeleteMsg(ctx, removed))
+	held, err := outbox.StoredMessageAt(ctx, bus.KeptTopicPrefix+">", kept)
+	require.NoError(t, err)
+	require.Equal(t, kept, held.Sequence)
+	require.Equal(t, lane, held.Subject)
+	require.JSONEq(t, `{"event_id":"kept"}`, string(held.Data))
+	arrives("the kept copy's read by its sequence's answer", names(lane))
+	_, err = outbox.StoredMessageAt(ctx, bus.KeptTopicPrefix+">", removed)
+	require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+	arrives("the removed copy's read's answer", func(msg *natsgo.Msg) bool {
+		var answer struct {
+			Error *natsgo.APIError `json:"error"`
+		}
+		return json.Unmarshal(msg.Data, &answer) == nil && answer.Error != nil && answer.Error.ErrorCode == natsgo.JSErrCodeMessageNotFound
+	})
+	arrives("the stream state that lists the removed copy", func(msg *natsgo.Msg) bool {
+		var info struct {
+			State struct {
+				Deleted []uint64 `json:"deleted"`
+			} `json:"state"`
+		}
+		return json.Unmarshal(msg.Data, &info) == nil && slices.Contains(info.State.Deleted, removed)
+	})
 	for _, bucket := range outboxBuckets {
 		key := subjectIn(kvStream(bucket), "reviewer")
 		storeOn(t, r.sides[kvStream(bucket)].Conn, key, "s1")
@@ -632,20 +663,24 @@ func accountStreams(t *testing.T, data []byte) int {
 }
 
 // The catch-up storage account, rendered from the fixture input (catchupInputs): at each step
-// CATCHUP_STORE holds no JetStream and catch-up's storage alone, and catch-up's three stores sit in
+// CATCHUP_STORE holds no JetStream and catch-up's storage alone, and catch-up's two stores sit in
 // JETSTREAM at the first hold and in STORE at the containment cut. A static user in CATCHUP_STORE
 // under a grant that allows the input's calls makes each through the account's same-name imports,
 // from the account that holds its store: each stored publish and put gets a PubAck that names its
 // stream and is stored, each direct get returns the stored value, each info names its stream or
 // durable with no error code, each pull for two messages returns both, and each acknowledgement
-// takes its message from the durable's num_ack_pending; its $JS.API.INFO is JETSTREAM's. A static
+// takes its message from the durable's num_ack_pending; its $JS.API.INFO is JETSTREAM's. The input
+// reads the records of moves and puts none, so that user's put of a record, which its grant allows
+// too, is answered by no responders and stored nowhere, while it reads the store side's. A static
 // user in SERVING under the same grant gets no responders on each request of the input, so none of
 // its publishes or puts gets a PubAck or stores anything, and its acknowledgement, judged while two
 // messages are pulled and unacknowledged, leaves num_ack_pending at two.
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
 	in := catchupInputs(t, nil)
-	allow := []string{"$JS.API.INFO"}
+	const records = "KV_" + native.TransfersBucket
+	record := "$KV." + native.TransfersBucket + ".k1"
+	allow := []string{"$JS.API.INFO", record}
 	for _, c := range in.CatchupStorageCalls {
 		allow = append(allow, c.Call)
 	}
@@ -658,7 +693,9 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 		requests[1]:                              topology.CatchupRequestsStream,
 	}
 	for _, stream := range catchupBuckets {
-		publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+		if stream != records {
+			publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+		}
 	}
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -676,7 +713,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			if step == natslayout.StepContainment {
 				stores = natslayout.StoreAccount
 			}
-			for _, stream := range []string{topology.CatchupRequestsStream, "KV_" + native.TransfersBucket, "KV_" + topology.SenderBudgetBucket} {
+			for _, stream := range []string{topology.CatchupRequestsStream, "KV_" + topology.SenderBudgetBucket} {
 				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
 			}
 
@@ -723,7 +760,10 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			c := connectStatic(t, r.s.url, catchup)
 			sv := connectStatic(t, r.s.url, serving)
 
+			storeOn(t, side(records), record, "stored "+record)
 			before := held()
+			requireNoRespondersTo(t, c.Conn, record, []byte("catch-up"))
+			require.Equal(t, before, held(), "catch-up's put of a record of a move was stored")
 			for subject := range publishes {
 				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
 			}

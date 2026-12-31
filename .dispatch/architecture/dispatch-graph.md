@@ -9,6 +9,7 @@ depends_on:
   dispatch-broadcast: runtime
   dispatch-duty: build
   dispatch-events: build
+  dispatch-going: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build

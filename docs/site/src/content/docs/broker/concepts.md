@@ -106,8 +106,22 @@ A passed not-held deadline remains a separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
-It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
+It ends each user of the role service and of the read service at most 600 seconds after that time (`natsgrant.MailLoginLife`).
+The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
+A service login draws its length anew, evenly between 70 and 100 percent of the smaller of its maximum and the rest of its token, so copies that sign in together need not end together.
+With less than two minutes left it gets all that is left, without a draw, and the auth service logs a warning that the token needs renewal.
+A request in which the hub names no time keeps a reserve of two minutes, so a token with no more than that left is refused there.
+`operator` and `topology`, sessions and ClickHouse get no draw.
+Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+
+The OAuth provider defaults to the library's wall-time access-token lifecycle.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
+The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
+It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
+Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
+A fixture that also controls a listener's lifecycle time advances only after its signed calls and socket checks have completed; a timed-out or abandoned check ends further advancement.
+No broker deployment setting selects this clock.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
@@ -3085,10 +3099,15 @@ secret's `requesters` tag. If the release checks refuse the grant, the proxy dro
 refuses the request. A call the proxy already carries ends when its next watch check reads the
 refusal. The watch interval is 13 seconds.
 
-The proxy checks the grant's expiry and its cached values again after reading the entire body
-of an AWS request without a payload hash or a Limited Slack post. It refuses the request if
-the grant has expired, a refresh refuses the grant, or the refreshed channel list no longer
-allows the Slack post. AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
+The proxy reads the whole body of some requests before it sends them: an AWS request without a
+payload hash, a Limited Slack post, a post with the Legion Slack bot token, a GitHub GraphQL call,
+the create of a GitHub event subscription, a GitHub call that an operation row checks, and an Azure
+token request. After the body, it reads the grant's values again and sends the request with the
+values of that read. It refuses the request if the grant has expired (`407 GRANT_NOT_LIVE`), a
+refresh refuses the grant, the refresh no longer releases the request's slot
+(`403 NO_VALUE_RELEASED`), the refreshed channel list no longer allows the Slack post, or the
+refreshed values changed type or GitHub value, or added restrictions (`503 GRANT_UNREADABLE`, so the command
+can send the request again). AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
 stream and are checked by the watch.
 
 Minted values without an expiry get the same ten-minute check, except for minted capabilities,
@@ -3551,7 +3570,8 @@ project, and the project check asks with the broker's account token whether a pr
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
 the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old.
+projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
+or 10 seconds from its expiry.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at

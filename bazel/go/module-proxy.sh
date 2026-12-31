@@ -18,7 +18,7 @@ workspace | released | graph | sums) ;;
 esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 if [ "$mode" != graph ]; then
   module_files_of() {
@@ -32,10 +32,68 @@ fi
 
 export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
   GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
-  GOINSECURE='' GOENV=off GOWORK='' HOME="$work/home" GOPATH="$work/path"
+  GOINSECURE='' GOENV=off GOWORK='' HOME="$work/home" GOPATH=''
 export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
+
+fetch_tries=3
+fetch_wait=${GO_MODULE_PROXY_RETRY_WAIT:-5}
+fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|network is unreachable|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|server misbehaving|: (429|500|502|503|504) '
+fetch() {
+  local try=1 status what=$*
+  [ "$1" != "$go" ] || what="go ${*:2}"
+  while :; do
+    status=0
+    "$@" > "$work/fetch.out" 2> "$work/fetch.err" || status=$?
+    if [ "$status" != 0 ] && [ "$try" -lt "$fetch_tries" ] &&
+      ! grep -Eq 'checksum mismatch|SECURITY ERROR' "$work/fetch.err" && grep -Eq "$fetch_breaks" "$work/fetch.err"; then
+      cat "$work/fetch.err" >&2
+      echo "$who: $what broke off on the network on try $try of $fetch_tries; trying again" >&2
+      try=$((try + 1))
+      sleep "$fetch_wait"
+      continue
+    fi
+    cat "$work/fetch.err" >&2
+    cat "$work/fetch.out"
+    if [ "$status" != 0 ]; then
+      refused_pins >&2
+      [ "$try" = 1 ] || echo "$who: $what failed on try $try of $fetch_tries" >&2
+    fi
+    return "$status"
+  done
+}
+
+refused_pins() {
+  local module version hash at
+  awk '
+    match($0, /verifying [^@ ]+@[^: ]+: checksum mismatch/) {
+      if (m != "") print m, v, "-"
+      s = substr($0, RSTART + 10, RLENGTH - 29)
+      at = index(s, "@")
+      m = substr(s, 1, at - 1)
+      v = substr(s, at + 1)
+      next
+    }
+    m != "" && $1 != "downloaded:" && /^\t.*:[ \t]+h1:[^ \t]*$/ { print m, v, $NF; m = "" }
+    END { if (m != "") print m, v, "-" }
+  ' "$work/fetch.err" | LC_ALL=C sort -u |
+    while read -r module version hash; do
+      if [ "$hash" = - ]; then
+        printf '%s: go refused %s %s, and its output names no sums hash\n' "$who" "$module" "$version"
+        continue
+      fi
+      # shellcheck disable=SC2016 # $1, $2 and the rest are awk's own
+      at=$(cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 | LC_ALL=C sort -z |
+        xargs -0 -r awk -v m="$module" -v v="$version" -v h="$hash" \
+          '$1 == m && $2 == v && $3 == h { print substr(FILENAME, 3) ":" FNR ": go refused this pin of " m " " v ": its download does not match" }')
+      if [ -n "$at" ]; then
+        printf '%s\n' "$at"
+      else
+        printf '%s: go refused %s %s %s, and no sums file of the tree pins it\n' "$who" "$module" "$version" "$hash"
+      fi
+    done
+}
 
 if [ "$mode" = graph ]; then
   : "${skeleton:?graph takes the import skeleton}" "${worker_drops:?graph takes the -dropuse flags}"
@@ -67,7 +125,7 @@ if [ "$mode" = graph ]; then
 
   download_all() {
     cd "$1"
-    "$go" mod download all || refuse "go mod download all could not finish in the $2 workspace"
+    fetch "$go" mod download all || refuse "go mod download all could not finish in the $2 workspace"
     cp go.work.sum "$out/$2/"
   }
   (download_all "$tree" root)
@@ -75,7 +133,7 @@ if [ "$mode" = graph ]; then
 
   find . -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
   while IFS= read -r dir; do
-    (cd "$dir" && GOWORK=off "$go" mod download all) || refuse "GOWORK=off go mod download all could not finish in $dir"
+    (cd "$dir" && GOWORK=off fetch "$go" mod download all) || refuse "GOWORK=off go mod download all could not finish in $dir"
   done < "$work/modules"
   cd "$work/pristine"
   while IFS= read -r dir; do
@@ -83,10 +141,10 @@ if [ "$mode" = graph ]; then
     diff=$out/modules/$dir/tidy.diff
     : > "$diff"
     [ -f "$dir/go.sum" ] || continue
-    (cd "$dir" && GOWORK=off "$go" mod tidy -diff) > "$diff" || [ -s "$diff" ] ||
+    (cd "$dir" && GOWORK=off fetch "$go" mod tidy -diff) > "$diff" || [ -s "$diff" ] ||
       refuse "go mod tidy -diff in $dir failed with no diff"
   done < "$work/modules"
-  "$go" work sync || refuse 'go work sync could not finish'
+  fetch "$go" work sync || refuse 'go work sync could not finish'
   while IFS= read -r dir; do
     cp "$dir/go.mod" "$out/modules/$dir/"
   done < "$out/root/uses"
@@ -103,19 +161,19 @@ if [ "$mode" = sums ]; then
   cp "$work/sums" "$work/sums-module/go.sum"
   awk 'NF && $2 !~ /\/go\.mod$/ { print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/zip-versions"
   awk 'NF && $2 ~ /\/go\.mod$/ { sub("/go.mod$", "", $2); print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/mod-versions"
-  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download -- < "$work/zip-versions")
-  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json -- < "$work/mod-versions" > /dev/null)
+  (cd "$work/sums-module" && GOWORK=off fetch xargs -r -a "$work/zip-versions" "$go" mod download --)
+  (cd "$work/sums-module" && GOWORK=off fetch xargs -r -a "$work/mod-versions" "$go" list -m -json -- > /dev/null)
 else
   if [ -f go.work ]; then
-    "$go" mod download
+    fetch "$go" mod download
   fi
   if [ "$mode" = released ]; then
-    "$go" list -m -f '{{.Dir}}' > "$work/modules"
+    fetch "$go" list -m -f '{{.Dir}}' > "$work/modules"
   else
     find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
   fi
   while IFS= read -r mod; do
-    (cd "$mod" && GOWORK=off "$go" mod download)
+    (cd "$mod" && GOWORK=off fetch "$go" mod download)
   done < "$work/modules"
 fi
 

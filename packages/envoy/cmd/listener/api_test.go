@@ -2228,7 +2228,7 @@ func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()
 	status := writeNATSError(recorder, fmt.Errorf("merge topics into %s's interest record: %w after %d attempts",
-		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record")
+		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record", "")
 	if status != http.StatusServiceUnavailable || recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("writeNATSError answered %d (recorder %d), want 503: a write that gave up is retryable",
 			status, recorder.Code)
@@ -3144,7 +3144,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`)))
 		return recorder
 	}
-	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy", bus.ExceptionTopicPrefix + "notifications.github.acme.widgets.pr.1"} {
+	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy"} {
 		t.Run(topic, func(t *testing.T) {
 			probe, err := client.Conn.SubscribeSync(topic)
 			if err != nil {

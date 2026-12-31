@@ -737,10 +737,23 @@
     },
     {
       "running": false,
+      "idle": true,
       "stoppable": false,
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000023,
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
+    },
+    {
+      "running": false,
+      "stoppable": false,
+      "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
+      "kind": "turn",
+      "seq": 1794614360000024,
       "v": 1,
       "transcriptSources": {
         "kind": "incomplete",
@@ -884,7 +897,7 @@
         "stoppable": false,
         "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
         "kind": "turn",
-        "seq": 1794614360000023,
+        "seq": 1794614360000024,
         "v": 1
       },
       {
@@ -1215,7 +1228,7 @@
     ],
     "session_id": "81654ded-6405-46e0-9c8e-e176dc7ef126",
     "v": 1,
-    "seq": 1794614360000023,
+    "seq": 1794614360000024,
     "transcriptSources": {
       "kind": "incomplete",
       "sessions": []

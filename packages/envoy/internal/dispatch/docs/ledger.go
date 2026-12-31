@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -45,9 +46,12 @@ type Ledger struct {
 	versions        []ledgerVersion
 	seeds           map[string]ledgerSeed
 	rebuilds        []string
+	ownerTakes      []roomowner.Held
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	uploads         []uploadOrphans
 	owedSettlements []string
+	committed       []func()
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
 	flushes         []*RoomFlush
@@ -292,7 +296,8 @@ type PendingAnchor struct {
 	Kind   MarkKind
 	Anchor model.Anchor
 	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	Writes RefreshWrites
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.AnchorRefresh) (model.Event, error), error)
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
@@ -309,14 +314,26 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
 }
 
+func (l *Ledger) RefreshedAnchor(artifactID, id string) (model.Anchor, bool) {
+	for _, registered := range l.anchors[artifactID] {
+		if registered.ID == id {
+			return registered.Anchor, true
+		}
+	}
+	return model.Anchor{}, false
+}
+
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.writes.Sealed() {
 		return nil
 	}
-	pending := slices.Clone(ledger.anchors[artifactID])
-	for _, ask := range ledger.Asks.Anchors(artifactID) {
-		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: true})
+	unsent := ledger.Asks.Anchors(artifactID)
+	pending := slices.DeleteFunc(slices.Clone(ledger.anchors[artifactID]), func(row *PendingAnchor) bool {
+		return slices.ContainsFunc(unsent, func(ask asks.UnsentAnchor) bool { return ask.ID == row.ID })
+	})
+	for _, ask := range unsent {
+		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: ask.Open})
 	}
 	return pending
 }
@@ -548,10 +565,9 @@ type ledgerVersion struct {
 }
 
 type ledgerSeed struct {
-	actor       model.Actor
-	rendered    renderedTree
-	askBlocks   map[string]struct{}
-	owesNothing bool
+	actor     model.Actor
+	rendered  renderedTree
+	askBlocks map[string]struct{}
 }
 
 type ledgerContextKey struct{}
@@ -632,6 +648,11 @@ func (l *Ledger) Commit(ctx context.Context) error {
 // CommitReading is Commit with a last read of the written transaction before it commits.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
 	defer store.HoldTurn(l.tx)()
+	if err := CheckTransactionSchema(ctx); err != nil {
+		_ = l.writes.Tx().Rollback(ctx)
+		l.Discard()
+		return err
+	}
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
@@ -641,8 +662,13 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	for _, room := range l.owedSettlements {
 		l.service.scheduleSettle(room)
 	}
+	for _, done := range l.committed {
+		done()
+	}
 	return nil
 }
+
+func (l *Ledger) onceCommitted(done func()) { l.committed = append(l.committed, done) }
 
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
@@ -660,9 +686,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if l.service.checkRendering != nil && !write.finished {
-			l.service.checkRendering("commit", write)
-		}
+		l.service.serviceSeams.runCheckRenderingAtCommit(write)
 		if shadow := write.newShadow(); shadow != nil {
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
@@ -676,23 +700,27 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
+		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
+			l.forgetOwnerTakes()
+		}
+		l.ownerTakes = nil
 		l.endRebuilds()
 	})
 	if err == nil {
 		resolveInFlightRuns(l.inFlight, true)
 		l.inFlight = nil
 	}
-	if err == nil && l.service.afterLiveCommit != nil {
-		for _, artifactID := range l.order {
-			l.service.afterLiveCommit(artifactID)
-		}
-	}
+	l.service.serviceSeams.runAfterLiveCommit(l.order, err)
 	l.versions = nil
 	if err != nil {
-		if store.CommitStoredNothing(err) {
+		switch {
+		case IsTransactionSchemaChanged(err):
+			_ = l.tx.Rollback(ctx)
 			l.release()
-		} else {
+		case store.CommitStoredNothing(err):
+			l.release()
+		default:
 			l.fail(err)
 		}
 		l.flushes = nil
@@ -707,6 +735,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.publishSignals()
 	l.flushes = nil
 	l.creditRooms()
+	l.logUploads()
 	for _, prepared := range l.closing {
 		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
 	}
@@ -817,6 +846,7 @@ func (l *Ledger) release() {
 	l.flushes = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
+	l.uploads = nil
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -832,7 +862,9 @@ func (l *Ledger) release() {
 	l.owners = nil
 	l.lockedOwners = nil
 	l.events = nil
+	l.committed = nil
 	l.signals = nil
+	l.forgetOwnerTakes()
 	l.endRebuilds()
 }
 
@@ -845,6 +877,20 @@ func (l *Ledger) endRebuilds() {
 		l.service.rebuilding.Delete(artifactID)
 	}
 	l.rebuilds = nil
+}
+
+func (l *Ledger) tookOwnership(tx pgx.Tx, held roomowner.Held) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.ownerTakes = append(l.ownerTakes, held)
+}
+
+func (l *Ledger) forgetOwnerTakes() {
+	for _, held := range l.ownerTakes {
+		l.service.roomOwners.ForgetTake(held)
+	}
+	l.ownerTakes = nil
 }
 
 func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {
@@ -907,9 +953,6 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
 			return err
 		}
-		if seed.owesNothing {
-			continue
-		}
 		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
 			continue
 		}
@@ -971,9 +1014,6 @@ func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 
 func (l *Ledger) creditRooms() {
 	for artifactID, seed := range l.seeds {
-		if seed.owesNothing {
-			continue
-		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
 		state.registerAskAuthors(seed.askBlocks, seed.actor)
@@ -994,23 +1034,19 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, askBlocks map[string]struct{}, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, askBlocks map[string]struct{}, actor model.Actor) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, askBlocks: askBlocks, owesNothing: !owes}
-}
-
-func (l *Ledger) seedOwes(artifactID string) bool {
-	return !l.seeds[artifactID].owesNothing
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, askBlocks: askBlocks}
 }
 
 func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 	if l == nil {
 		return renderedTree{}
 	}
-	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+	if write := l.liveWriteFor(artifactID); write != nil && write.renderingStored {
+		return write.storedRendering()
 	}
 	return l.seeds[artifactID].rendered
 }
@@ -1070,6 +1106,27 @@ func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
 		return 0
 	}
 	return written.schemaVersion
+}
+
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
+	}
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {
