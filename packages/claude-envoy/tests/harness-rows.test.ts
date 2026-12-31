@@ -678,6 +678,44 @@ describe("a follow made while a session is still opening", () => {
   })
 })
 
+describe("a topic that is asked for again after a person asked to remove it", () => {
+  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+    const sessionID = "ses_rows_asked_again"
+    const label = "rows-asked-again-removal"
+    const topic = "notifications.dispatch.issue.INFRA-99"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 96, product })
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID)
+    await acted(scheduler, first, "follow", () => session.follow([topic]))
+    await scheduler.advance(120_000)
+    const removalAt = first.process.now()
+    await scheduler.advance(60_000)
+    await acted(scheduler, first, "follow-again", () => session.follow([topic]))
+    kill(first)
+    const second = start("p2", { offset: 1_000 })
+    const notifier = new FakeNotifier()
+    const restarted = await started(scheduler, second, stateDirectory, sessionID, { notifier })
+    try {
+      const restored = restarted.topics().includes(topic)
+      dispatchRemoval(second, sessionID, label, removalAt, [topic], 9)
+      await takeFrame(scheduler, second)
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p2")
+
+      expect({
+        restored,
+        followed: restarted.topics().includes(topic),
+        row: listener.row(sessionID)?.topics.includes(topic),
+        shown: notifier.notifications.filter(({ eventId }) => eventId === label).length,
+      }).toEqual({ restored: true, followed: false, row: false, shown: 1 })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
+})
+
 describe("a follow after a move to another session and back", () => {
   test.each([
     ["the other session never followed it", false],

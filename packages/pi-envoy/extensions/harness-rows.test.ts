@@ -1896,6 +1896,56 @@ describe("the saved time of a follow", () => {
   });
 });
 
+describe("a topic that is asked for again after a person asked to remove it", () => {
+  const topic = "notifications.dispatch.issue.INFRA-99";
+
+  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+    const sessionID = "ses_rows_asked_again";
+    const label = "rows-asked-again-removal";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 96 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const follow = (what: string) =>
+      acted(scheduler, first, what, () => first.tool("envoy_subscribe", { topics: [topic] }));
+    await follow("follow");
+    await scheduler.advance(120_000);
+    const removalAt = first.process.now();
+    await scheduler.advance(60_000);
+    await follow("follow-again");
+    processes.kill(first.process);
+    const second = await opened(processes, processes.start("p2", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      const restored = (await scheduler.settled("p2's topics", second.followed())).includes(topic);
+      await scheduler.inject("p2:removal", () =>
+        dispatchRemoval(second, label, 9, removalAt, [topic])
+      );
+      await takeEveryFrame(scheduler, second);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      const followed = await scheduler.settled("p2's followed topics", second.followed());
+
+      expect({
+        restored,
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+        shown: second.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(label)
+        ).length,
+      }).toEqual({ restored: true, followed: false, row: false, shown: 1 });
+    } finally {
+      await scheduler.settled("p2's shutdown", second.shutdown());
+    }
+  });
+});
+
 describe("a follow after a move to another session and back", () => {
   test.each([
     ["the other session never followed it", false],
