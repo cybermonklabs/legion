@@ -59,6 +59,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1432,21 +1433,16 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const rows: ProjectDefaultAssignee[] = [];
-    let read = 0;
-    for (;;) {
-      const page = await this.read(
+    const projects = await everyRow((offset) =>
+      this.read(
         "/api/v2/projects",
         {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset: read }
-      );
-      const projects = page.items ?? [];
-      for (const { default_assignee: assignee, key } of projects) {
-        if (assignee !== undefined) rows.push({ assignee, project: key });
-      }
-      read += projects.length;
-      if (projects.length === 0 || read >= page.total) return rows;
-    }
+        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
+      )
+    );
+    return projects.flatMap(({ default_assignee: assignee, key }) =>
+      assignee === undefined ? [] : [{ assignee, project: key }]
+    );
   }
 
   patchProject(

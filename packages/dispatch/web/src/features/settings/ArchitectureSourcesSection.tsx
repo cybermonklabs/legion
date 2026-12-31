@@ -160,9 +160,10 @@ export function ArchitectureSourcesSection(): ReactNode {
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
         A project can import its architecture documents from several repositories, each on one
         branch. Its component model is every source's components together, so a component id must
-        not repeat across a project's sources. Saving verifies the Dispatch GitHub App can read the
-        repository and that the branch exists in it (a branch name, not a commit or tag); saving a
-        repository the project already has changes its branch.
+        not repeat across a project's sources. Saving a new source, or another branch for one the
+        project has, verifies that the Dispatch GitHub App can read the repository and that the
+        branch exists in it (a branch name, not a commit or tag). Refresh verifies a saved source
+        again.
       </p>
 
       {sources.isPending || projects.isPending ? (
@@ -177,110 +178,120 @@ export function ArchitectureSourcesSection(): ReactNode {
           />
         </div>
       ) : null}
-      {projects.isSuccess && !sources.isPending && !sources.isError ? (
+      {projects.isSuccess ? (
         <>
-          <TableShell
-            className="mt-6"
-            holdsControls={sources.rows.length > 0}
-            label="Architecture sources"
-          >
-            <TableHead>
-              <TableHeadCell>Project</TableHeadCell>
-              <TableHeadCell>Repository</TableHeadCell>
-              <TableHeadCell>Branch</TableHeadCell>
-              <TableHeadCell>Status</TableHeadCell>
-              <TableHeadCell>
-                <span className="sr-only">Actions</span>
-              </TableHeadCell>
-            </TableHead>
-            <TableBody>
-              {sources.rows.length === 0 ? (
-                <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
-              ) : (
-                sources.rows.map((source) => {
-                  const busy = formHeld || refreshing(source);
-                  return (
-                    <TableRow key={`${source.project} ${source.repo}`}>
-                      <TableCell tone="primary">
-                        <code className="font-mono">{source.project}</code>
-                      </TableCell>
-                      <TableCell tone="primary">
-                        <code className="font-mono">{source.repo}</code>
-                      </TableCell>
-                      <TableCell tone="secondary">
-                        <code className="font-mono">{source.branch}</code>
-                      </TableCell>
-                      <TableCell tone="secondary">
-                        {source.last_error !== null ? (
-                          <>
-                            <span className={dangerText}>{source.last_error}</span>
-                            {source.last_commit !== null ? (
-                              <div className={textMutedOnSurface}>
-                                Previous model stays up at{" "}
-                                <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
-                                {` · ${componentCount(source.components)}`}
-                              </div>
-                            ) : null}
-                          </>
-                        ) : source.last_commit !== null ? (
-                          <>
-                            Synced{" "}
-                            <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
-                            {` · ${componentCount(source.components)}`}
-                            {source.last_sync_at !== null ? (
-                              <>
-                                {" "}
-                                <Timestamp
-                                  at={source.last_sync_at}
-                                  className={textMutedOnSurface}
-                                />
-                              </>
-                            ) : null}
-                          </>
-                        ) : (
-                          "Access verified"
-                        )}
-                      </TableCell>
-                      {}
-                      <TableCell align="right">
-                        <div className="flex items-center justify-end gap-4">
-                          <Button
-                            aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
-                            onClick={
-                              heldPress(formHeld || refreshSource.isPending, () =>
-                                refreshSource.mutate({ project: source.project, repo: source.repo })
-                              ).onClick
-                            }
-                            pending={busy}
-                            refused={
-                              busy || !refreshSource.isPending
-                                ? undefined
-                                : "Another source is refreshing."
-                            }
-                            variant="link"
-                          >
-                            {refreshing(source) ? "Refreshing…" : "Refresh"}
-                          </Button>
-                          <Button
-                            aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
-                            onClick={
-                              heldPress(formHeld, () =>
-                                deleteSource.mutate({ project: source.project, repo: source.repo })
-                              ).onClick
-                            }
-                            pending={formHeld}
-                            variant="link-danger"
-                          >
-                            Delete
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </TableShell>
+          {sources.rows.length > 0 || !(sources.isPending || sources.isError) ? (
+            <TableShell
+              className="mt-6"
+              holdsControls={sources.rows.length > 0}
+              label="Architecture sources"
+            >
+              <TableHead>
+                <TableHeadCell>Project</TableHeadCell>
+                <TableHeadCell>Repository</TableHeadCell>
+                <TableHeadCell>Branch</TableHeadCell>
+                <TableHeadCell>Status</TableHeadCell>
+                <TableHeadCell>
+                  <span className="sr-only">Actions</span>
+                </TableHeadCell>
+              </TableHead>
+              <TableBody>
+                {sources.rows.length === 0 ? (
+                  <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
+                ) : (
+                  sources.rows.map((source) => {
+                    const busy = formHeld || refreshing(source);
+                    return (
+                      <TableRow key={`${source.project} ${source.repo}`}>
+                        <TableCell tone="primary">
+                          <code className="font-mono">{source.project}</code>
+                        </TableCell>
+                        <TableCell tone="primary">
+                          <code className="font-mono">{source.repo}</code>
+                        </TableCell>
+                        <TableCell tone="secondary">
+                          <code className="font-mono">{source.branch}</code>
+                        </TableCell>
+                        <TableCell tone="secondary">
+                          {source.last_error !== null ? (
+                            <>
+                              <span className={dangerText}>{source.last_error}</span>
+                              {source.last_commit !== null ? (
+                                <div className={textMutedOnSurface}>
+                                  Previous model stays up at{" "}
+                                  <code className="font-mono">
+                                    {source.last_commit.slice(0, 12)}
+                                  </code>
+                                  {` · ${componentCount(source.components)}`}
+                                </div>
+                              ) : null}
+                            </>
+                          ) : source.last_commit !== null ? (
+                            <>
+                              Synced{" "}
+                              <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
+                              {` · ${componentCount(source.components)}`}
+                              {source.last_sync_at !== null ? (
+                                <>
+                                  {" "}
+                                  <Timestamp
+                                    at={source.last_sync_at}
+                                    className={textMutedOnSurface}
+                                  />
+                                </>
+                              ) : null}
+                            </>
+                          ) : (
+                            "Access verified"
+                          )}
+                        </TableCell>
+                        {}
+                        <TableCell align="right">
+                          <div className="flex items-center justify-end gap-4">
+                            <Button
+                              aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
+                              onClick={
+                                heldPress(formHeld || refreshSource.isPending, () =>
+                                  refreshSource.mutate({
+                                    project: source.project,
+                                    repo: source.repo,
+                                  })
+                                ).onClick
+                              }
+                              pending={busy}
+                              refused={
+                                busy || !refreshSource.isPending
+                                  ? undefined
+                                  : "Another source is refreshing."
+                              }
+                              variant="link"
+                            >
+                              {refreshing(source) ? "Refreshing…" : "Refresh"}
+                            </Button>
+                            <Button
+                              aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
+                              onClick={
+                                heldPress(formHeld, () =>
+                                  deleteSource.mutate({
+                                    project: source.project,
+                                    repo: source.repo,
+                                  })
+                                ).onClick
+                              }
+                              pending={formHeld}
+                              variant="link-danger"
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </TableShell>
+          ) : null}
 
           <form
             className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}

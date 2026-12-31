@@ -94,7 +94,26 @@ test("config writes are rows in the shared route table", () => {
   const rows = [
     ["PUT", "/api/v2/projects/CORE/legion/daemon", "/api/v2/projects/{key}/legion/daemon"],
     ["DELETE", "/api/v2/projects/CORE/legion/daemon", "/api/v2/projects/{key}/legion/daemon"],
-    ["PATCH", "/api/v2/projects/CORE", "/api/v2/projects/{key}"],
+    ["PUT", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
+    ["DELETE", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
+    [
+      "PUT",
+      "/api/v1/projects/CORE/default-repository",
+      "/api/v1/projects/{key}/default-repository",
+    ],
+    ["PUT", "/api/v1/projects/CORE/default-assignee", "/api/v1/projects/{key}/default-assignee"],
+    ["PUT", "/api/v1/projects/CORE/proven-sessions", "/api/v1/projects/{key}/proven-sessions"],
+    ["DELETE", "/api/v1/projects/CORE/proven-sessions", "/api/v1/projects/{key}/proven-sessions"],
+    [
+      "PUT",
+      "/api/v1/projects/CORE/architecture-sources/acme/repo",
+      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v1/projects/CORE/architecture-sources/acme/repo",
+      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
     [
       "PUT",
       "/api/v2/projects/CORE/architecture-sources/acme/repo",
@@ -118,12 +137,22 @@ test("config writes are rows in the shared route table", () => {
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["PUT", "/api/v2/settings/delivery", "/api/v2/settings/delivery"],
+    ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
+    ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
+    ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
   ] as const;
   for (const [method, path, pattern] of rows) {
     const row = { method, pattern, commands: ["config"] };
     expect(WRITE_ROUTES).toContainEqual(row);
     expect(writeRoute(method, path)).toEqual(row);
   }
+  expect(writeRoute("PATCH", "/api/v2/projects/CORE")).toEqual({
+    method: "PATCH",
+    pattern: "/api/v2/projects/{key}",
+    commands: ["config"],
+    fieldsNoCommandWrites: ["gated_steps"],
+  });
+  expect(writeRoute("PUT", "/api/v1/projects/CORE/gated-steps")).toBeUndefined();
   expect(writeRoute("PUT", "/api/v2/projects/CORE/gated-steps")).toBeUndefined();
   expect(writeRoute("PUT", "/api/v2/projects/CORE/delivery-rank-order")).toBeUndefined();
 });

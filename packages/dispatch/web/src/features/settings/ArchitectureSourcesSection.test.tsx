@@ -12,6 +12,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { projectsQuery } from "../../api/queries";
 import type { ArchitectureSource, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -494,9 +495,10 @@ async function sourcesOf(
   remove: typeof api.deleteArchitectureSource,
   projects: Project[] = [core]
 ) {
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const mocks = [
+    listProjects,
     spyOn(api, "listProjectArchitectureSources").mockImplementation(list),
-    spyOn(api, "listProjects").mockResolvedValue(projects),
     spyOn(api, "putArchitectureSource").mockImplementation(put),
     spyOn(api, "deleteArchitectureSource").mockImplementation(remove),
   ];
@@ -511,6 +513,7 @@ async function sourcesOf(
   );
   const section = within(await screen.findByRole("region", { name: "Architecture sources" }));
   return {
+    listProjects,
     queryClient,
     restore: () => {
       cleanup();
@@ -782,7 +785,7 @@ test("the sources of every project are in one table, in the order of the project
   }
 });
 
-test("one project's failed read hides the table, and Retry reads that project alone", async () => {
+test("one project's failed read keeps the other sources and the form, and Retry reads that project alone", async () => {
   const user = userEvent.setup();
   const server = sourceServer([architectureSource, opsSource]);
   const asked: string[] = [];
@@ -802,7 +805,8 @@ test("one project's failed read hides the table, and Retry reads that project al
     expect(await page.section.findByRole("alert")).toHaveTextContent(
       "Couldn't load architecture sources."
     );
-    expect(page.section.queryByRole("table")).not.toBeInTheDocument();
+    expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
+    expect(page.section.getByRole("textbox", { name: "Source repository" })).toBeInTheDocument();
     expect(asked).toEqual(["CORE", "OPS"]);
 
     failing = false;
@@ -814,6 +818,51 @@ test("one project's failed read hides the table, and Retry reads that project al
     page.restore();
   }
 });
+
+test.each([
+  ["is read", undefined],
+  ["cannot be read", new ApiError(500, { code: "INTERNAL", error: "boom" })],
+])(
+  "a new project whose sources are out, then %s, leaves the table and the box in use on the page",
+  async (_end, failure) => {
+    const server = sourceServer([architectureSource, opsSource]);
+    const opsRead = Promise.withResolvers<void>();
+    const page = await sourcesOf(
+      async (project) => {
+        if (project === "OPS") await opsRead.promise;
+        return server.list(project);
+      },
+      server.put,
+      server.remove
+    );
+    try {
+      const box = await page.section.findByRole("textbox", { name: "Source repository" });
+      await userEvent.setup().type(box, "acme/wid");
+      page.listProjects.mockResolvedValue([core, ops]);
+      await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+      expect(await page.section.findByText("Loading architecture sources…")).toBeInTheDocument();
+      expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
+      expect(box).toHaveFocus();
+
+      if (failure === undefined) {
+        opsRead.resolve();
+        expect(
+          await page.section.findByRole("cell", { name: "acme/runbooks" })
+        ).toBeInTheDocument();
+      } else {
+        opsRead.reject(failure);
+        expect(await page.section.findByRole("alert")).toHaveTextContent(
+          "Couldn't load architecture sources."
+        );
+      }
+      expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
+      expect(box).toHaveFocus();
+      expect(box).toHaveValue("acme/wid");
+    } finally {
+      page.restore();
+    }
+  }
+);
 
 test("a refresh that Dispatch could not make shows the reason on the source's row", async () => {
   const server = sourceServer([architectureSource]);

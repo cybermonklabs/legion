@@ -95,10 +95,7 @@ function settingOperations(paths: OpenApiPaths): string[] {
 
 function undeclaredOperations(paths: OpenApiPaths, declared = declaredOperations()): string[] {
   return settingOperations(paths).filter(
-    (operation) =>
-      !OMITTED[operation] &&
-      !declared.has(operation) &&
-      !declared.has(operation.replace("/api/v2/", "/api/v1/"))
+    (operation) => !OMITTED[operation] && !declared.has(operation)
   );
 }
 

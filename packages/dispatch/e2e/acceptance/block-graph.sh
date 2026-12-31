@@ -427,7 +427,7 @@ expect R7 "the mention in the second item starts at the item's paragraph" \
 readonly defs='
   def facts: {made_by: [.made_by[] | {kind, id}], made_at: (.made_at != null),
     changed_by: [.changed_by[] | {kind, id}], changed_at: (.changed_at != null),
-    parent, parent_version};
+    parent: (.parent | del(.question_document)), parent_version};
   def same: {kind, id, made_by, made_at, changed_by, changed_at, parent, parent_version};
   def instant: capture("^(?<s>[^.Z+]+)(?<f>\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
     | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber)
@@ -609,7 +609,8 @@ component_node() {
     expect R12 "component $component carries its facts" \
       "$(jq -cnS --argjson parent "$of_parent" '{made_by: [], changed_by: [], parent: $parent,
         parent_version: null, times: [true, true]}')" \
-      '.node | {made_by, changed_by, parent, parent_version,
+      '.node | {made_by, changed_by, parent: (.parent | del(.question_document)),
+        parent_version,
         times: [has("made_at"), has("changed_at")]}'
   fi
   get "/api/v1/references?from=$(q "$component_ref")&kind=part_of"

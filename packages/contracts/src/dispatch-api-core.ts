@@ -8,9 +8,10 @@ import { GATED_STEPS } from "./legion-roles";
 type SettingBase = {
   readonly scope: "project" | "deployment";
   readonly read: string;
-  readonly paged?: true;
-  readonly projectField?: string;
-};
+} & (
+  | { readonly paged: true; readonly projectField?: string }
+  | { readonly paged?: never; readonly projectField?: never }
+);
 type WritableSetting = SettingBase & {
   readonly write: string;
   readonly sessionQuery?: "always" | "unset";

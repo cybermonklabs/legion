@@ -886,7 +886,9 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
     if (!answer.complete || answer.status !== 200) continue;
     try {
       bodies.set(answer.exchange, readFileSync(join(cellDir, answer.body_file), "utf8"));
-    } catch {}
+    } catch {
+      continue;
+    }
   }
   const stdout = readFileSync(join(cellDir, record.stdout_file), "utf8");
   return {
@@ -1052,7 +1054,8 @@ async function runReads(
     access: access.filter(
       (line) =>
         !answers.some(
-          (answer) => answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+          (answer) =>
+            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
         )
     ),
     answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),

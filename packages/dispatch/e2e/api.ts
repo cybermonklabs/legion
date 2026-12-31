@@ -9,6 +9,7 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
+import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -1392,12 +1393,14 @@ export function putProjectDefaultAssignee(
 }
 
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const page = await get(
-    "/api/v2/projects",
-    { query: { include: ["default_assignee"], limit: 200 } },
-    options
+  const rows = await everyRow((offset) =>
+    get(
+      "/api/v2/projects",
+      { query: { include: ["default_assignee"], limit: 200, offset } },
+      options
+    )
   );
-  return (page.items ?? []).map((row) => ({ assignee: row.default_assignee, project: row.key }));
+  return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }
 
 export async function syncArchitectureSource(
