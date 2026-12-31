@@ -43,7 +43,7 @@ beforeAll(async () => {
 });
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "the text is empty" });
 
 interface AnswerWriteSettled {
   readonly onError?: () => void;

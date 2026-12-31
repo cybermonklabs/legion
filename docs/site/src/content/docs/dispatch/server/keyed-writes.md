@@ -38,7 +38,7 @@ They answer `201` with `Idempotency-Replayed` and the resource read afresh in th
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
 A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
 
-A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
+A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
 A status change with `include_children` or `unlink_children` keeps a recovery point too, on `PATCH /api/v2/issues/{key}` and on `POST /api/v1/issues/{key}/status-change`.

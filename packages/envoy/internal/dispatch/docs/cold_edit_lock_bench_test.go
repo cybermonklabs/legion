@@ -158,11 +158,10 @@ func (fixture *lockHoldFixture) edit(b *testing.B) {
 	if fixture.word == next {
 		next = "Kestrel"
 	}
-	ctx, release, err := fixture.service.LoadBeforeLock(context.Background(), fixture.artifactID, false)
+	ctx, err := loadEdit(context.Background(), fixture.service, fixture.artifactID)
 	if err != nil {
 		b.Fatalf("the load before the lock: %v", err)
 	}
-	defer release()
 	ctx = context.WithValue(ctx, lockHoldEdit{}, true)
 	if err := fixture.write(ctx, []model.EditOp{{Op: "replace", Find: fixture.word, With: next}}); err != nil {
 		b.Fatalf("replace %s with %s: %v", fixture.word, next, err)

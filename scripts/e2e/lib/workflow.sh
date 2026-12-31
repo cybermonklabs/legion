@@ -7,6 +7,9 @@ dispatch_get() {
   [[ $path == /* ]] || path=/api/v1/$path
   curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)$path"
 }
+dispatch_get_v2() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+}
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
   if [ -n "$dispatch_actor" ]; then
