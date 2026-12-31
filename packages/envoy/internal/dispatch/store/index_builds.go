@@ -394,7 +394,10 @@ func recordMarkedVersion(ctx context.Context, conn *pgx.Conn, build markedBuild)
 }
 
 func versionRecordedFirst(err error) bool {
-	pgErr := ReadSQLState(err).PgError()
-	return pgErr != nil && pgErr.Code == pgerrcode.UniqueViolation && pgErr.SchemaName == migrationSchema &&
-		pgErr.TableName == versionTable && pgErr.ConstraintName == versionTable+"_pkey"
+	state := ReadSQLState(err)
+	if !state.Is(pgerrcode.UniqueViolation) {
+		return false
+	}
+	refused := state.PgError()
+	return refused.SchemaName == migrationSchema && refused.TableName == versionTable && refused.ConstraintName == versionTable+"_pkey"
 }

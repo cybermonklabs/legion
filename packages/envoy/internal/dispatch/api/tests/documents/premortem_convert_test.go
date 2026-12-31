@@ -89,11 +89,75 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 		}
 	})
 	t.Run("a heading inside a fenced code block is no heading", func(t *testing.T) {
-		fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
-			"```\n## Risk 11, a heading in code\n```\n\n## The ten ways it goes wrong", 1)
-		read, err := documents.ParsePremortemForTest(fenced)
-		if err != nil || len(core.PremortemRisksForTest(&read)) != 11 {
-			t.Fatalf("the document with a fenced heading reads %d risks (%v), want eleven", len(core.PremortemRisksForTest(&read)), err)
+		for _, code := range []string{
+			"```\n## Risk 11, a heading in code\n```",
+			"```\n``` an info string closes no fence\n## Risk 11, a heading in code\n```",
+		} {
+			fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
+				code+"\n\n## The ten ways it goes wrong", 1)
+			read, err := documents.ParsePremortemForTest(fenced)
+			if err != nil || len(core.PremortemRisksForTest(&read)) != 11 {
+				t.Fatalf("the document with the fenced heading %q reads %d risks (%v), want eleven", code, len(core.PremortemRisksForTest(&read)), err)
+			}
+		}
+	})
+	t.Run("a list item inside a code block is no item", func(t *testing.T) {
+		for _, code := range []string{
+			"- ~~~markdown\n  - **Early warning:** Example only\n  - Another example\n  ~~~\n",
+			"- ```markdown\n  - **Early warning:** Example only\n  - Another example\n  ```\n",
+			"~~~markdown\n- **Early warning:** Example only\n- Another example\n~~~\n\n",
+			"-     **Early warning:** Example only\n",
+		} {
+			read, err := documents.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", code+"- **Early warning:**", 1))
+			if err != nil || !slices.Equal(read.Risks, document.Risks) {
+				t.Errorf("the document with the example %q reads the risks %+v (%v), want those of the document without it", code, read.Risks, err)
+			}
+		}
+	})
+	t.Run("an item that holds only code ends the item before it", func(t *testing.T) {
+		for _, code := range []string{
+			"-     sample\n",
+			"- ~~~\n  Example only\n  ~~~\n",
+			"1. ~~~\n   Example only\n   ~~~\n",
+			"  - ~~~\n    Example only\n    ~~~\n",
+		} {
+			item := "- **Early warning:** Watch latency.\n" + code
+			read, err := documents.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+			if err != nil {
+				t.Errorf("the document with the item before %q is refused: %v", code, err)
+				continue
+			}
+			if got := read.Risks[0].EarlyWarning; got != "Watch latency." {
+				t.Errorf("the item before %q reads %q, want %q", code, got, "Watch latency.")
+			}
+		}
+	})
+	t.Run("a line outside an item ends it beside a code block", func(t *testing.T) {
+		for _, c := range []struct{ after, want string }{
+			{"~~~\n- Example only\n~~~\n", "Watch latency."},
+			{"  ~~~\n  a line of the log\n  ~~~\nOutside the item.\n", "Watch latency.\n~~~\na line of the log\n~~~"},
+			{"\t~~~\n\ta line of the log\n> Outside the item.\n", "Watch latency.\n~~~\na line of the log"},
+			{"  ~~~\n  a line of the log\n\n", "Watch latency.\n~~~\na line of the log"},
+		} {
+			item := "- **Early warning:** Watch latency.\n" + c.after
+			read, err := documents.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+			if err != nil {
+				t.Errorf("the document with %q after an item is refused: %v", c.after, err)
+				continue
+			}
+			if got := read.Risks[0].EarlyWarning; got != c.want {
+				t.Errorf("the item before %q reads %q, want %q", c.after, got, c.want)
+			}
+		}
+	})
+	t.Run("a code line inside an item does not end it", func(t *testing.T) {
+		item := "- **Early warning:** Watch the log:\n  ~~~\n  - a line of the log\n\n  # another\n  ~~~\n  then act.\n"
+		read, err := documents.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+		if err != nil {
+			t.Fatalf("the document with an item that holds a code block is refused: %v", err)
+		}
+		if got, want := read.Risks[0].EarlyWarning, "Watch the log:\n~~~\n- a line of the log\n\n# another\n~~~\nthen act."; got != want {
+			t.Errorf("the item with a code block reads %q, want %q", got, want)
 		}
 	})
 }
@@ -121,6 +185,11 @@ func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 			t.Errorf("the document opening with %.40q behind a byte order mark reads %d risks (%v), want it read as without the mark",
 				markdown, len(core.PremortemRisksForTest(&got)), err)
 		}
+	}
+	unclosed := "\ufeff\ufeff~~~\n\n" + opensWithVerdict
+	if read, err := documents.ParsePremortemForTest(unclosed); err != nil || len(read.Risks) != 11 {
+		t.Errorf("the document whose fence stands behind two byte order marks reads %d risks (%v), want eleven: the second mark is text, so no fence opens",
+			len(read.Risks), err)
 	}
 	if _, err := documents.ParsePremortemForTest("\ufeff\ufeff" + opensWithVerdict); err == nil || !graphstoretest.NamesAsAWord(err.Error(), "## Verdict") {
 		t.Errorf("the document behind two byte order marks is refused %v, want it naming %q", err, "## Verdict")
