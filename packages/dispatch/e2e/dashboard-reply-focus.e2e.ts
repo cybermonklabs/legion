@@ -28,7 +28,7 @@ import { withIssuePage } from "./issue-page-option";
 import { headerLabels, issueHeader, priorityTrigger } from "./issue-page-p";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
-import { expect, test } from "./test";
+import { type APIResponse, expect, type Request, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
@@ -278,6 +278,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
 
       if (outcome === "revoke") {
         const readPath = `/api/v1/issues/${issue.key}`;
+        const upstreamResponses = new WeakMap<Request, APIResponse>();
         const refused = dashboard.waitForResponse(
           (response) =>
             new URL(response.url()).pathname === readPath &&
@@ -295,10 +296,23 @@ for (const { after, before, crossTab, outcome, state } of cases) {
           );
           expect(removed.status).toBe(200);
           expect((await alice.request.get(new URL(readPath, baseUrl).href)).status()).toBe(404);
+          await dashboard.route(
+            (url) => url.pathname === readPath,
+            async (route) => {
+              const request = route.request();
+              if (request.method() !== "GET") return route.fallback();
+              const response = await route.fetch({ maxRedirects: 0 });
+              upstreamResponses.set(request, response);
+              await route.fulfill({ response });
+            }
+          );
         } finally {
           reconnect.resolve();
         }
-        expect(await (await refused).json()).toMatchObject({ code: "ISSUE_NOT_FOUND" });
+        const read = await refused;
+        expect(await upstreamResponses.get(read.request())?.json()).toMatchObject({
+          code: "ISSUE_NOT_FOUND",
+        });
         await expect(row).toHaveCount(0);
         await expect(dashboard.getByText(answer, { exact: true })).toHaveCount(0);
         expect(await focused?.evaluate((node) => node.isConnected)).toBe(false);
