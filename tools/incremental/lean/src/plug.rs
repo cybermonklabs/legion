@@ -967,7 +967,8 @@ mod tests {
             assert_eq!(was, refused.min(1), "after the first that is refused it asks for no other one");
             let mut lake = lake.unwrap();
             let why = incremental::message::Why::NoRecord;
-            lake.start(1, vec![Do { unit: "A".to_owned(), why, outputs: BTreeMap::new() }]).unwrap();
+            let one = Do { unit: "A".to_owned(), why, outputs: BTreeMap::new(), take_over: None, found: None };
+            lake.start(1, vec![one]).unwrap();
             let by = Instant::now() + std::time::Duration::from_secs(20);
             let why = lake.event(Some(by)).expect_err("it says that a thread is gone").to_string();
             assert_eq!(why, "a thread that compiled is gone");

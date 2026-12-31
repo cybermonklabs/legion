@@ -2,6 +2,7 @@
 
 use crate::decide::holds;
 use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set, step};
+use crate::left::Marks;
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
@@ -9,7 +10,7 @@ use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, Ways, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -107,6 +108,8 @@ pub struct Settled {
     pub at: Option<Moment>,
     /// The outputs.
     pub outputs: BTreeMap<String, Kept>,
+    /// What those can be, once somebody asks where a file of another result is ([`Marks`]).
+    pub marks: OnceCell<Marks>,
 }
 
 /// What a plug-in wants back with an answer.

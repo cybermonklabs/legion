@@ -5,7 +5,7 @@ use crate::back;
 use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
-use crate::left::{self, Left, Leftover, Leftovers, Real};
+use crate::left::{self, Left, Leftover, Leftovers, Marks, Real};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
@@ -28,7 +28,7 @@ use crate::world::{self, At, Kind, Moment, REFUSED, Since, Stamps, WRITTEN_TO, W
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::borrow::Borrow;
-use std::cell::{Cell, LazyCell, RefCell};
+use std::cell::{Cell, LazyCell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -3762,7 +3762,7 @@ impl<'a> Engine<'a> {
         self.note_made(unit, ats);
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
         self.settled_since.push(unit.to_owned());
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs })
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs, marks: OnceCell::new() })
     }
 
     /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
@@ -3957,6 +3957,11 @@ impl<'a> Engine<'a> {
             self.refused.insert(unit.to_owned());
             return Ok(Placing::Unplaced(refused));
         }
+        // What is put below such a link would go to where that leads, over what somebody has there. A link that somebody made leads on,
+        // as for a run.
+        let links = self.left_links(unit, outputs);
+        let above =
+            |link: &Path, at: &Path| at.ancestors().skip(1).find(|above| left::is_one(above, link)).map(Path::to_owned);
         let mut puts = Vec::with_capacity(found.len());
         for ((name, path, content, at), answer) in found.into_iter().zip(answers) {
             if let PutAnswer::Leave(note) = answer {
@@ -3965,6 +3970,12 @@ impl<'a> Engine<'a> {
                 }
                 self.left.entry(unit.to_owned()).or_default().insert(name.clone(), path.clone());
                 continue;
+            }
+            if let Some(link) = links.iter().find_map(|link| above(link, &at)) {
+                let why = std::io::Error::other("what is put back would go to where this link leads");
+                let mut unplaced = Unplaced::put(name, &link, &why);
+                unplaced.error += &self.who_left(&link);
+                return Ok(Placing::Unplaced(unplaced));
             }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
             let dir_goes = is_tree || self.dir_is_its_own(unit, path, &at);
@@ -4744,6 +4755,20 @@ impl<'a> Engine<'a> {
         )
     }
 
+    /// Where the links are that other results of this unit left, and that one with these outputs does not have.
+    fn left_links(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Vec<PathBuf> {
+        let waiting = self.store.waiting(unit);
+        let had = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
+        let links = had.filter_map(|kept| match kept {
+            Kept::Path(path, content) if world::link_target(content).is_some() => {
+                let is_left = !outputs.values().any(|now| now == kept) && self.is_as_left(path, content);
+                self.world.places().at(path).filter(|_| is_left)
+            }
+            _ => None,
+        });
+        links.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
     /// Whose result left what is in the way of an output, as words for that ([`Unplaced::error`]). Of a directory it says that it can
     /// be deleted only where nothing else is in it.
     fn who_left(&self, at: &Path) -> String {
@@ -4906,11 +4931,17 @@ impl<'a> Engine<'a> {
         }
         let places = self.world.places();
         now.iter().for_each(|(unit, outputs)| left.has(unit, outputs.iter().flat_map(|all| all.values()), true));
-        for (unit, settled) in self.settled.iter().filter(|(unit, _)| !now.contains_key(unit.as_str())) {
-            left.has(unit, settled.outputs.values(), true);
-            // Those are not among its outputs of now.
-            let as_they_are = self.left.get(unit).into_iter().flat_map(|left| left.values());
-            as_they_are.filter_map(|path| places.at(path)).for_each(|at| left.has_left(unit, &at));
+        let is_settled = |unit: &str| !now.contains_key(unit) && self.settled.contains_key(unit);
+        // Each round in which a file was left comes through here, and few units have anything to do with it.
+        for (unit, settled) in &self.settled {
+            let marks = settled.marks.get_or_init(|| Marks::of(settled.outputs.values()));
+            if left.can_be_among(marks) && is_settled(unit) {
+                left.has(unit, settled.outputs.values(), true);
+            }
+        }
+        // Those are not among the outputs of now of their units.
+        for (unit, as_they_are) in self.left.iter().filter(|(unit, _)| is_settled(unit)) {
+            as_they_are.values().filter_map(|path| places.at(path)).for_each(|at| left.has_left(unit, &at));
         }
         for unit in self.refused.iter().filter(|unit| !now.contains_key(unit.as_str())) {
             let outputs =

@@ -2119,6 +2119,47 @@ fn a_unit_that_can_not_be_put_back_loses_no_file() {
     }
 }
 
+/// One result of a unit has a link, and another one a file below the path of that. It is not put back through the link, over what
+/// somebody has where that leads: the unit fails, and the words name the link and whose result left it. A status says so too, and so
+/// it is where the link is of another version. A link that somebody made himself leads on, also where a result had another one.
+#[test]
+fn nothing_is_put_back_through_a_link_that_another_result_left() {
+    for (link, file) in [("out/d", "out/d/x"), ("out/d", "out/d/in/x"), ("way/d", "out/d/x")] {
+        // The version of which the result with the link is, if there is one, and whether that link is still there.
+        for (version, is_left) in [(Some("1"), true), (Some("2"), true), (Some("1"), false), (None, false)] {
+            let scratch = Scratch::new();
+            ["out", "other"].iter().for_each(|dir| fs::create_dir_all(scratch.path(dir)).unwrap());
+            symlink("out", scratch.path("way")).unwrap();
+            let mut says = Says::new(&scratch);
+            says.drive(&[("one", file)], &[]);
+            fs::remove_dir_all(scratch.path("out/d")).unwrap();
+            let to = file.replace("out/d", "src");
+            scratch.write(&to, "somebody's");
+            if let Some(version) = version {
+                says.version = version;
+                let to = if is_left { "../src" } else { "../other" };
+                assert_eq!(words(&says.drive(&[("one", &format!("{link} -> {to}"))], &[])), "one ran");
+                says.version = "1";
+            }
+            if !is_left {
+                let _ = fs::remove_file(scratch.path(link));
+                symlink("../src", scratch.path(link)).unwrap();
+            }
+            let case = format!("{link} of version {version:?}, then {file}, still there: {is_left}");
+            let foreseen = says.status(&[("one", file)]);
+            let ends = says.drive(&[("one", file)], &[]);
+            if is_left {
+                assert_eq!((words(&ends).as_str(), scratch.read(&to).as_str()), ("one failed", "somebody's"), "{case}");
+                let said = format!("{:?}", ends["one"]);
+                assert!(said.contains(&format!("a result of one left it as {link}")), "{case}: {said}");
+                assert!(matches!(foreseen["one"], Now::Unplaced(_)), "{case}: {foreseen:?}");
+            } else {
+                assert_eq!((words(&ends).as_str(), scratch.read(&to).as_str()), ("one restored", "the same"), "{case}");
+            }
+        }
+    }
+}
+
 /// A file that stays is where another unit has a directory. That unit can't be put back, and the words for that name the file and
 /// whose result left it, in each run until somebody takes the file away.
 #[test]
