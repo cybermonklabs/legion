@@ -144,33 +144,77 @@ func subcommand(cmd *cobra.Command, name string) *cobra.Command {
 	return nil
 }
 
+func cobraFlag(cmd *cobra.Command, name string, short bool) (found, valued bool) {
+	if short && len(name) != 1 {
+		return false, false
+	}
+	local, persistent, inherited := cmd.Flags(), cmd.PersistentFlags(), cmd.InheritedFlags()
+	f := local.Lookup(name)
+	if short {
+		f = local.ShorthandLookup(name)
+	}
+	if f == nil && short {
+		f = persistent.ShorthandLookup(name)
+	} else if f == nil {
+		f = persistent.Lookup(name)
+	}
+	if f == nil && short {
+		f = inherited.ShorthandLookup(name)
+	} else if f == nil {
+		f = inherited.Lookup(name)
+	}
+	if f == nil || f.Hidden {
+		return false, false
+	}
+	return true, f.NoOptDefVal == "" && f.Value.Type() != "bool"
+}
+
 func hasFlag(cmd *cobra.Command, token string) bool {
 	flagName, _, _ := strings.Cut(strings.TrimLeft(token, "-"), "=")
 	flagName = trimmed(flagName)
 	if strings.HasPrefix(token, "--") {
-		if flagName == "help" {
-			return true
-		}
-		flag := cmd.Flags().Lookup(flagName)
-		if flag == nil {
-			flag = cmd.InheritedFlags().Lookup(flagName)
-		}
-		return flag != nil && !flag.Hidden
+		found, _ := cobraFlag(cmd, flagName, false)
+		return flagName == "help" || found
 	}
 	for _, short := range flagName {
-		letter := string(short)
-		if letter == "h" {
+		if short == 'h' {
 			continue
 		}
-		flag := cmd.Flags().ShorthandLookup(letter)
-		if flag == nil {
-			flag = cmd.InheritedFlags().ShorthandLookup(letter)
-		}
-		if flag == nil || flag.Hidden {
+		found, valued := cobraFlag(cmd, string(short), true)
+		if !found {
 			return false
+		}
+		if valued {
+			return true
 		}
 	}
 	return true
+}
+
+func takesValue(cmd *cobra.Command, w word) bool {
+	if strings.Contains(w.text, "=") {
+		return false
+	}
+	if strings.HasPrefix(w.text, "--") {
+		_, valued := cobraFlag(cmd, trimmed(w.text[2:]), false)
+		return valued
+	}
+	cluster := w.text[1:]
+	for k, short := range cluster {
+		if short == 'h' {
+			continue
+		}
+		if found, valued := cobraFlag(cmd, string(short), true); !found || valued {
+			return valued && k+1 == len(cluster)
+		}
+	}
+	return false
+}
+
+var metavariable = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+func placeholderWord(w word, p place) bool {
+	return w.opaque || (p != shellCommand && !w.quoted && (w.text == "..." || w.text == "…" || metavariable.MatchString(trimmed(w.text))))
 }
 
 func isFlag(w word) bool {
@@ -181,6 +225,13 @@ func isFlag(w word) bool {
 	return len(t) > 1 && t[0] == '-' && t != "--" && !strings.ContainsAny(t[1:2], "0123456789")
 }
 
+func showsCommand(words []word, p place) bool {
+	if p != literalString && p != argumentList {
+		return true
+	}
+	return slices.ContainsFunc(words, isFlag) || (len(words) > 0 && strings.HasPrefix(words[0].text, "--") && !words[0].quoted)
+}
+
 type verdict struct {
 	problem      string
 	replacements []string
@@ -188,8 +239,8 @@ type verdict struct {
 }
 
 func (c formCheck) problem(words []word, p place) verdict {
-	code := p.checksFirstWord()
-	if code && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
+	first := showsCommand(words, p)
+	if first && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
 		return verdict{problem: "envoy runs no command after --"}
 	}
 	cmd, i := c.root, 0
@@ -201,9 +252,12 @@ func (c formCheck) problem(words []word, p place) verdict {
 		}
 		if isFlag(w) {
 			flags = append(flags, w)
+			if takesValue(cmd, w) {
+				i++
+			}
 			continue
 		}
-		if w.opaque {
+		if placeholderWord(w, p) {
 			if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root {
 				return oldForm(row)
 			}
@@ -216,7 +270,7 @@ func (c formCheck) problem(words []word, p place) verdict {
 				if row, ok := c.row(next); ok {
 					return oldForm(row)
 				}
-				if code && commandWord.MatchString(next) {
+				if first && commandWord.MatchString(next) {
 					return verdict{problem: "envoy has no command " + next}
 				}
 				break
@@ -242,12 +296,16 @@ func (c formCheck) problem(words []word, p place) verdict {
 		}
 		return verdict{problem: fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), flagName(flags[lacking]))}
 	}
-	for _, w := range words[i:] {
+	for k := i; k < len(words); k++ {
+		w := words[k]
 		if w.text == "--" && !w.quoted {
 			break
 		}
 		if isFlag(w) {
 			flags = append(flags, w)
+			if takesValue(cmd, w) {
+				k++
+			}
 		}
 	}
 	for _, flag := range flags {
@@ -264,8 +322,9 @@ func flagName(w word) string {
 }
 
 type textScan struct {
-	forms []textForm
-	texts int
+	forms  []textForm
+	texts  int
+	values int
 }
 
 type reading struct {
@@ -297,9 +356,9 @@ func commandText(head string, words []word) string {
 	return strings.Join(parts, " ")
 }
 
-func readText(path string, content []byte) []reading {
+func readText(path string, content []byte) ([]reading, bool) {
 	if !bytes.Contains(content, []byte("envoy")) {
-		return nil
+		return nil, true
 	}
 	src := string(content)
 	starts := lineStarts(src)
@@ -316,7 +375,8 @@ func readText(path string, content []byte) []reading {
 	}
 	var out []reading
 	retired := map[int][]word{}
-	for _, c := range readCalls(path, src) {
+	calls, parsed := readCalls(path, src)
+	for _, c := range calls {
 		if c.retired {
 			retired[c.end] = bare(c.words)
 			continue
@@ -343,13 +403,16 @@ func readText(path string, content []byte) []reading {
 			out = append(out, reading{line: line, column: column, words: retired[e], retired: name})
 		}
 	}
-	return out
+	return out, parsed
 }
 
 func (c formCheck) judge(path string, readings []reading) textScan {
 	var scan textScan
 	for _, r := range readings {
 		scan.texts++
+		if r.place == literalString || r.place == argumentList || r.place == commandObject {
+			scan.values++
+		}
 		form := textForm{path: path, line: r.line, column: r.column, text: r.retired}
 		switch r.retired {
 		case "":
@@ -379,7 +442,8 @@ func (c formCheck) judge(path string, readings []reading) textScan {
 }
 
 func (c formCheck) text(path string, content []byte) textScan {
-	return c.judge(path, readText(path, content))
+	readings, _ := readText(path, content)
+	return c.judge(path, readings)
 }
 
 func boundaryByte(b byte, extra string) bool {
@@ -390,13 +454,14 @@ type treeScan struct {
 	files        int
 	skipped      int
 	texts        int
+	values       int
 	forms        []textForm
 	unreadCounts []int
 }
 
 type fileRead struct {
-	skipped, found, unread bool
-	readings               []reading
+	skipped, found, unread, refused bool
+	readings                        []reading
 }
 
 func readTree(root string, tracked []string) []fileRead {
@@ -433,7 +498,8 @@ func readTree(root string, tracked []string) []fileRead {
 					continue
 				}
 				if bytes.IndexByte(content[:min(len(content), 8000)], 0) < 0 {
-					f.readings = readText(path, content)
+					readings, parsed := readText(path, content)
+					f.readings, f.refused = readings, !parsed
 				}
 			}
 		}()
@@ -447,7 +513,7 @@ func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
 	if len(tracked) == 0 {
 		return scan, errors.New("UNKNOWN: the list of tracked files is empty, so the check read no file")
 	}
-	var unread []string
+	var unread, refused []string
 	for i, f := range readTree(root, tracked) {
 		path := tracked[i]
 		switch {
@@ -464,13 +530,19 @@ func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
 				unread = append(unread, path)
 			}
 		}
+		if f.refused {
+			refused = append(refused, path)
+		}
 		found := c.judge(path, f.readings)
 		scan.texts += found.texts
+		scan.values += found.values
 		scan.forms = append(scan.forms, found.forms...)
 	}
 	switch {
 	case len(unread) > 0:
 		return scan, fmt.Errorf("UNKNOWN: the check could not read %d tracked files under %s, among them %s", len(unread), root, strings.Join(unread[:min(len(unread), 10)], ", "))
+	case len(refused) > 0:
+		return scan, fmt.Errorf("UNKNOWN: the YAML parser refused %d tracked files that hold envoy: %s", len(refused), strings.Join(refused[:min(len(refused), 10)], ", "))
 	case scan.files == 0:
 		return scan, errors.New("UNKNOWN: the check read no file")
 	case scan.texts == 0:
@@ -539,8 +611,10 @@ func trackedFiles(t *testing.T, root string) []string {
 // text that runs envoy with a form the migration table retires or splits, with a path or flag the
 // envoy command lacks, or that names the retired envoy-send or scripts/envoy. It reads envoy in four
 // places: Markdown code spans and fences, shell commands, string literals, and argument lists. In
-// the first two an unknown first word fails too. The check's own files and the changelogs, which
-// record the forms that a release changed, are not read.
+// the first two an unknown first word fails too; in the last two it fails when the text shows a
+// command (a flag word, -- after envoy, or the args of a command object), and other such texts are
+// data. The check's own files and the changelogs, which record the forms that a release changed,
+// are not read.
 func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	root := testcheckout.RepositoryRoot(t)
 	tracked := trackedFiles(t, root)
@@ -556,7 +630,7 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 		}
 		revision = " at " + strings.TrimSpace(string(head))
 	}
-	t.Logf("read %d of %d tracked files under %s%s and skipped %d; %d envoy texts", scan.files, len(tracked), root, revision, scan.skipped, scan.texts)
+	t.Logf("read %d of %d tracked files under %s%s and skipped %d; %d envoy texts, %d of them in string literals and argument lists", scan.files, len(tracked), root, revision, scan.skipped, scan.texts, scan.values)
 	left, unused := excused(scan.forms, func(path string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
 	}, notCommands)

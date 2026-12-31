@@ -419,6 +419,15 @@ func (x *tokenReader) single(e [2]int) *lexToken {
 	return nil
 }
 
+func (x *tokenReader) uncast(e [2]int) [2]int {
+	for k := e[0] + 1; k < e[1]; k++ {
+		if tk := x.toks[k]; tk.kind == 'w' && (tk.text == "as" || tk.text == "satisfies") && strings.IndexByte("s]}", x.toks[k-1].kind) >= 0 {
+			return [2]int{e[0], k}
+		}
+	}
+	return e
+}
+
 func (x *tokenReader) list(e [2]int) *frame {
 	last := x.toks[e[1]-1]
 	if last.kind != ']' && last.kind != '}' {
@@ -456,11 +465,20 @@ func (x *tokenReader) words(f *frame, splice bool) ([]word, []*lexToken, bool) {
 		if e[0] == e[1] {
 			continue
 		}
+		e = x.uncast(e)
 		first, last := x.toks[e[0]], x.toks[e[1]-1]
 		if tk := x.single(e); tk != nil {
 			ws = append(ws, literalWord(tk))
 			refs = append(refs, tk)
 			continue
+		}
+		if last.kind == 'w' && last.text == "..." && e[1]-1 > e[0] {
+			if l := x.list([2]int{e[0], e[1] - 1}); l != nil {
+				inner, innerRefs, _ := x.words(l, false)
+				ws = append(ws, inner...)
+				refs = append(refs, innerRefs...)
+			}
+			return ws, refs, true
 		}
 		if (first.kind == 'w' && first.text == "...") || (first.kind == 'o' && first.text == "*") || (last.kind == 'w' && last.text == "...") {
 			return ws, refs, true
@@ -507,30 +525,37 @@ func (x *tokenReader) evaluate(f *frame) {
 	if refs[start] == nil {
 		return
 	}
-	x.r.argv(ws[start:], func(script int) {
-		switch tk := refs[start+script]; {
+	x.r.argv(ws[start:], argumentList, x.script(refs[start:]))
+}
+
+func (x *tokenReader) script(refs []*lexToken) func(int) bool {
+	return func(script int) bool {
+		switch tk := refs[script]; {
 		case tk == nil:
+			return false
 		case x.literals:
 			tk.shell = true
 		case tk.envoy:
 			x.r.shell(tk.lit, shellCommand, 1)
 		}
-	})
+		return true
+	}
 }
 
-func (x *tokenReader) value(e [2]int) ([]word, bool) {
+func (x *tokenReader) value(e [2]int) ([]word, []*lexToken, bool) {
+	e = x.uncast(e)
 	if tk := x.single(e); tk != nil {
 		t := tk.lit
 		if !tk.envoy {
 			t = plainSpan(tk.text, tk.at+1)
 		}
-		return splitWords(t), true
+		ws := splitWords(t)
+		return ws, make([]*lexToken, len(ws)), true
 	}
 	if l := x.list(e); l != nil {
-		ws, _, ok := x.words(l, false)
-		return ws, ok
+		return x.words(l, false)
 	}
-	return nil, false
+	return nil, nil, false
 }
 
 func (x *tokenReader) keyed(f *frame) {
@@ -550,17 +575,17 @@ func (x *tokenReader) keyed(f *frame) {
 		if !ok1 || !ok2 {
 			return
 		}
-		ws, ok := x.value(first)
-		rest, ok2 := x.value(second)
+		ws, refs, ok := x.value(first)
+		rest, restRefs, ok2 := x.value(second)
 		if ok && ok2 && len(ws) > 0 {
-			x.r.argv(append(ws, rest...), func(int) {})
+			x.r.argv(append(ws, rest...), commandObject, x.script(append(refs, restRefs...)))
 		}
 	}
 	pair("command", "args")
 	pair("entrypoint", "command")
 	if e, ok := values["command"]; ok && len(values) == 1 {
 		if tk := x.single(e); tk != nil && tk.envoy {
-			x.r.argv(splitWords(tk.lit), func(int) {})
+			x.r.argv(splitWords(tk.lit), argumentList, nil)
 		}
 	}
 }

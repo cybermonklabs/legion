@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"path"
 	"regexp"
 	"slices"
@@ -11,8 +13,10 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
 	gmtext "github.com/yuin/goldmark/text"
 	"gopkg.in/yaml.v3"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 type place int
@@ -22,9 +26,8 @@ const (
 	shellCommand
 	literalString
 	argumentList
+	commandObject
 )
-
-func (p place) checksFirstWord() bool { return p == codeSpan || p == shellCommand }
 
 type span struct {
 	s    string
@@ -126,7 +129,7 @@ var wrappers = map[string][]string{
 	"nohup":   nil,
 	"time":    {"-f", "-o", "--format", "--output"},
 	"timeout": {"-s", "-k", "--signal", "--kill-after"},
-	"xargs":   {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"},
+	"xargs":   {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"},
 	"setsid":  nil,
 	"nice":    {"-n", "--adjustment"},
 	"stdbuf":  {"-i", "-o", "-e", "--input", "--output", "--error"},
@@ -138,17 +141,32 @@ var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true
 
 var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
 
-func skipOptions(ws []word, i int, values []string) int {
+func takesNext(t string, values []string, clusters bool) bool {
+	if strings.Contains(t, "=") || slices.Contains(values, t) {
+		return !strings.Contains(t, "=")
+	}
+	if !clusters || strings.HasPrefix(t, "--") {
+		return false
+	}
+	for k := 1; k < len(t); k++ {
+		if slices.Contains(values, "-"+t[k:k+1]) {
+			return k == len(t)-1
+		}
+	}
+	return false
+}
+
+func skipOptions(ws []word, i int, values []string, clusters bool) int {
 	for i < len(ws) {
 		t := ws[i].text
 		if t == "--" && !ws[i].quoted {
 			return i + 1
 		}
-		if len(t) < 2 || t[0] != '-' || ws[i].opaque {
+		if len(t) < 2 || t[0] != '-' {
 			return i
 		}
 		i++
-		if !strings.Contains(t, "=") && slices.Contains(values, t) {
+		if takesNext(t, values, clusters) {
 			i++
 		}
 	}
@@ -184,7 +202,7 @@ func commandStart(ws []word) (head, rest, script int) {
 			if name == "command" && i+1 < len(ws) && (next == "-v" || next == "-V") {
 				return none()
 			}
-			i = skipOptions(ws, i+1, values)
+			i = skipOptions(ws, i+1, values, true)
 			if name == "env" || name == "sudo" {
 				i = skipAssignments(ws, i)
 			}
@@ -198,7 +216,7 @@ func commandStart(ws []word) (head, rest, script int) {
 			}
 			i += dash + 2
 		case name == "go" && next == "run":
-			j := skipOptions(ws, i+2, goRunValues)
+			j := skipOptions(ws, i+2, goRunValues, false)
 			if j < len(ws) && envoyPackage(ws[j].text) {
 				return j, j + 1, -1
 			}
@@ -252,23 +270,9 @@ func envoyTarget(t string) bool {
 	return name == "envoy"
 }
 
-type shellParse struct {
-	r            *reader
-	t            span
-	s            string
-	i            int
-	p            place
-	placeholders bool
-	heredocs     []heredoc
-	depth        int
-}
+var placeholder = regexp.MustCompile(`<[A-Za-z][\w .-]{0,60}>`)
 
-type heredoc struct {
-	delim string
-	strip bool
-}
-
-var placeholder = regexp.MustCompile(`^<[A-Za-z][\w .-]{0,60}>`)
+var actionsExpression = regexp.MustCompile(`\$\{\{[^\n]*?\}\}`)
 
 var printfVerb = regexp.MustCompile(`%(?:\[\d+\])?[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[a-zA-Z]`)
 
@@ -276,378 +280,256 @@ func opaqueText(text string) bool {
 	return (strings.ContainsAny(text, "${}(") && !strings.HasPrefix(text, "-")) || printfVerb.MatchString(text)
 }
 
+func blank(c byte) bool { return c == ' ' || c == '\t' || c == '\r' }
+
+func shellText(t span, p place) span {
+	text := []byte(t.s)
+	if p != shellCommand {
+		for _, m := range placeholder.FindAllIndex(text, -1) {
+			text[m[0]], text[m[1]-1] = '{', '}'
+			for k := m[0] + 1; k < m[1]-1; k++ {
+				if text[k] == ' ' {
+					text[k] = '_'
+				}
+			}
+		}
+	}
+	for _, m := range actionsExpression.FindAllIndex(text, -1) {
+		for k := m[0] + 2; k < m[1]-1; k++ {
+			text[k] = '_'
+		}
+	}
+	return t.with(string(text))
+}
+
+func parseShell(s string) (*syntax.File, error) {
+	return syntax.NewParser(syntax.RecoverErrors(16)).Parse(strings.NewReader(s), "")
+}
+
+func refusedAt(err error) (int, bool) {
+	var parse syntax.ParseError
+	var lang syntax.LangError
+	switch {
+	case errors.As(err, &parse):
+		return int(parse.Pos.Offset()), !parse.Pos.IsRecovered()
+	case errors.As(err, &lang):
+		return int(lang.Pos.Offset()), !lang.Pos.IsRecovered()
+	}
+	return 0, false
+}
+
+type shellWalk struct {
+	r     *reader
+	t     span
+	p     place
+	depth int
+}
+
 func (r *reader) shell(t span, p place, depth int) {
 	if depth > 8 || !strings.Contains(t.s, "envoy") {
 		return
 	}
-	sp := &shellParse{r: r, t: t, s: t.s, p: p, placeholders: p != shellCommand, depth: depth}
-	sp.list(0)
+	sw := &shellWalk{r: r, t: shellText(t, p), p: p, depth: depth}
+	sw.read(0, len(sw.t.s))
 }
 
-func blank(c byte) bool { return c == ' ' || c == '\t' || c == '\r' }
-
-func (sp *shellParse) list(closer byte) {
-	var ws []word
-	flush := func() {
-		sp.command(ws)
-		ws = nil
-	}
-	for sp.i < len(sp.s) {
-		c := sp.s[sp.i]
-		switch {
-		case blank(c):
-			sp.i++
-		case c == '\\' && strings.HasPrefix(sp.s[sp.i+1:], "\n"):
-			sp.i += 2
-		case c == '\\' && strings.HasPrefix(sp.s[sp.i+1:], "\r\n"):
-			sp.i += 3
-		case c == '#':
-			sp.lineEnd()
-		case c == '\n':
-			flush()
-			sp.i++
-			sp.skipHeredocs()
-		case c == ';' || c == '&' || c == '|':
-			flush()
-			sp.i++
-		case c == '(':
-			flush()
-			sp.i++
-			sp.list(')')
-		case c == ')':
-			flush()
-			sp.i++
-			if closer == ')' {
+func (sw *shellWalk) read(from, to int) {
+	for from < to {
+		f, err := parseShell(sw.t.s[from:to])
+		if err == nil {
+			sw.file(f, from)
+			return
+		}
+		at, ok := refusedAt(err)
+		if !ok {
+			return
+		}
+		cut := from + at
+		if cut >= to {
+			nl := strings.LastIndexByte(sw.t.s[from:to-1], '\n')
+			if nl < 0 {
 				return
 			}
-		case c == '<' && sp.placeholders && placeholder.MatchString(sp.s[sp.i:min(len(sp.s), sp.i+64)]):
-			m := placeholder.FindString(sp.s[sp.i:min(len(sp.s), sp.i+64)])
-			ws = append(ws, word{text: m, opaque: true, at: sp.t.at(sp.i), end: sp.t.at(sp.i+len(m)-1) + 1})
-			sp.i += len(m)
-		case c == '<' || c == '>':
-			if w, ok := sp.redirect(); ok {
-				ws = append(ws, w)
-			}
-		case c >= '0' && c <= '9' && sp.fdRedirect():
-			for sp.s[sp.i] >= '0' && sp.s[sp.i] <= '9' {
-				sp.i++
-			}
-			if w, ok := sp.redirect(); ok {
-				ws = append(ws, w)
-			}
-		default:
-			ws = append(ws, sp.word())
+			cut = from + nl
 		}
-	}
-	flush()
-}
-
-func (sp *shellParse) lineEnd() {
-	if j := strings.IndexByte(sp.s[sp.i:], '\n'); j >= 0 {
-		sp.i += j
-	} else {
-		sp.i = len(sp.s)
-	}
-}
-
-func (sp *shellParse) fdRedirect() bool {
-	j := sp.i
-	for j < len(sp.s) && sp.s[j] >= '0' && sp.s[j] <= '9' {
-		j++
-	}
-	return j < len(sp.s) && (sp.s[j] == '<' || sp.s[j] == '>') && (sp.i == 0 || blank(sp.s[sp.i-1]) || sp.s[sp.i-1] == '\n')
-}
-
-func (sp *shellParse) redirect() (word, bool) {
-	s := sp.s
-	start := sp.i
-	if strings.HasPrefix(s[sp.i:], "<(") || strings.HasPrefix(s[sp.i:], ">(") {
-		sp.i += 2
-		sp.list(')')
-		return word{text: s[start:sp.i], opaque: true, at: sp.t.at(start), end: sp.t.at(sp.i-1) + 1}, true
-	}
-	here := strings.HasPrefix(s[sp.i:], "<<") && !strings.HasPrefix(s[sp.i:], "<<<")
-	strip := strings.HasPrefix(s[sp.i:], "<<-")
-	for sp.i < len(s) && strings.IndexByte("<>&|-", s[sp.i]) >= 0 {
-		sp.i++
-	}
-	for sp.i < len(s) && blank(s[sp.i]) {
-		sp.i++
-	}
-	if sp.i >= len(s) || strings.IndexByte("\n;&|()<>", s[sp.i]) >= 0 {
-		return word{}, false
-	}
-	target := sp.word()
-	if here {
-		sp.heredocs = append(sp.heredocs, heredoc{target.text, strip})
-	}
-	return word{}, false
-}
-
-func (sp *shellParse) skipHeredocs() {
-	for _, h := range sp.heredocs {
-		for sp.i < len(sp.s) {
-			end := strings.IndexByte(sp.s[sp.i:], '\n')
-			if end < 0 {
-				end = len(sp.s) - sp.i
-			}
-			line := strings.TrimRight(sp.s[sp.i:sp.i+end], "\r")
-			sp.i = min(len(sp.s), sp.i+end+1)
-			if h.strip {
-				line = strings.TrimLeft(line, "\t")
-			}
-			if line == h.delim {
-				break
-			}
+		if cut > from {
+			sw.read(from, cut)
 		}
+		from = cut + 1
 	}
-	sp.heredocs = nil
 }
 
-func (sp *shellParse) word() word {
-	var b strings.Builder
-	var pos []int
-	s := sp.s
-	w := word{at: sp.t.at(sp.i)}
-	name := true
-	put := func(text string, at int) {
-		b.WriteString(text)
-		for range len(text) {
-			pos = append(pos, sp.t.at(at))
-		}
-	}
-	last := sp.i
-loop:
-	for sp.i < len(s) {
-		c := s[sp.i]
-		switch {
-		case blank(c) || c == '\n' || strings.IndexByte(";&|<>)", c) >= 0:
-			break loop
-		case c == '(':
-			if w.assign && name && strings.HasSuffix(b.String(), "=") {
-				last = sp.i
-				sp.array(strings.HasSuffix(b.String(), "+="))
-				put(s[last:sp.i], last)
-				name = false
-				continue
-			}
-			break loop
-		case c == '\'':
-			w.quoted, name = true, false
-			j := strings.IndexByte(s[sp.i+1:], '\'')
-			if j < 0 {
-				j = len(s) - sp.i - 1
-			}
-			for k := sp.i + 1; k < sp.i+1+j; k++ {
-				put(s[k:k+1], k)
-			}
-			last = sp.i + j + 1
-			sp.i = min(len(s), sp.i+j+2)
-		case c == '"':
-			w.quoted, name = true, false
-			sp.i++
-			for sp.i < len(s) && s[sp.i] != '"' {
-				d := s[sp.i]
-				switch {
-				case d == '\\' && sp.i+1 < len(s) && strings.IndexByte("$`\"\\\n", s[sp.i+1]) >= 0:
-					if s[sp.i+1] != '\n' {
-						put(s[sp.i+1:sp.i+2], sp.i+1)
+func (sw *shellWalk) file(f *syntax.File, base int) {
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.CallExpr:
+			sw.call(n, base)
+		case *syntax.Assign:
+			if n.Array != nil && !n.Append {
+				var ws []word
+				for _, e := range n.Array.Elems {
+					if e.Value != nil {
+						w := sw.word(e.Value, base)
+						w.assign = false
+						ws = append(ws, w)
 					}
-					sp.i += 2
-				case d == '$' || d == '`':
-					from := sp.i
-					if sp.expansion() {
-						w.opaque = true
-					}
-					put(s[from:sp.i], from)
-				default:
-					put(s[sp.i:sp.i+1], sp.i)
-					sp.i++
 				}
+				sw.r.argv(ws, argumentList, nil)
 			}
-			last = sp.i
-			sp.i = min(len(s), sp.i+1)
-		case c == '\\':
-			if strings.HasPrefix(s[sp.i+1:], "\n") || strings.HasPrefix(s[sp.i+1:], "\r\n") {
-				sp.i += 2 + strings.Count(s[sp.i+1:min(len(s), sp.i+2)], "\r")
-				continue
-			}
-			w.quoted, name = true, false
-			if sp.i+1 < len(s) {
-				put(s[sp.i+1:sp.i+2], sp.i+1)
-			}
-			last = sp.i + 1
-			sp.i = min(len(s), sp.i+2)
-		case c == '$' && strings.HasPrefix(s[sp.i:], "$'"):
-			w.quoted, name = true, false
-			j := sp.i + 2
-			for j < len(s) && s[j] != '\'' {
-				if s[j] == '\\' && j+1 < len(s) {
-					n, text := escape(s, j+1, len(s))
-					put(text, j)
-					j = n
-					continue
-				}
-				put(s[j:j+1], j)
-				j++
-			}
-			last = j
-			sp.i = min(len(s), j+1)
-		case c == '$' || c == '`':
-			from := sp.i
-			if sp.expansion() {
-				w.opaque = true
-			}
-			put(s[from:sp.i], from)
-			last = sp.i - 1
-			name = false
-		default:
-			if c == '=' && name && !w.assign && assignment.MatchString(b.String()+"=") {
-				w.assign = true
-			} else if !(c == '_' || c == '+' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')) {
-				name = false
-			}
-			put(s[sp.i:sp.i+1], sp.i)
-			last = sp.i
-			sp.i++
 		}
-	}
-	w.text = b.String()
-	w.end = sp.t.at(last) + 1
-	if len(pos) > 0 {
-		w.end = pos[len(pos)-1] + 1
-	}
-	if printfVerb.MatchString(w.text) || (strings.ContainsAny(w.text, "{}") && w.text != "{" && w.text != "}") {
-		w.opaque = true
-	}
-	if strings.Contains(w.text, "envoy") {
-		w.source = span{s: w.text, pos: pos}
-	}
-	return w
+		return true
+	})
 }
 
-func (sp *shellParse) expansion() bool {
-	s := sp.s
-	start := sp.i
-	switch {
-	case s[sp.i] == '`':
-		j := sp.i + 1
-		for j < len(s) && s[j] != '`' {
-			if s[j] == '\\' {
-				j++
-			}
-			j++
-		}
-		j = min(j, len(s))
-		sp.r.shell(sp.t.sub(sp.i+1, j), sp.p, sp.depth+1)
-		sp.i = min(len(s), j+1)
-	case strings.HasPrefix(s[sp.i:], "$(("):
-		depth := 0
-		for sp.i++; sp.i < len(s); {
-			switch s[sp.i] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-			sp.i++
-			if depth == 0 {
-				break
-			}
-		}
-	case strings.HasPrefix(s[sp.i:], "$("):
-		sp.i += 2
-		sp.list(')')
-	case strings.HasPrefix(s[sp.i:], "${"):
-		sp.i = closeBrace(s, sp.i+2, len(s))
-	case sp.i+1 < len(s) && (s[sp.i+1] == '_' || ('a' <= s[sp.i+1] && s[sp.i+1] <= 'z') || ('A' <= s[sp.i+1] && s[sp.i+1] <= 'Z')):
-		sp.i++
-		for sp.i < len(s) && (s[sp.i] == '_' || ('a' <= s[sp.i] && s[sp.i] <= 'z') || ('A' <= s[sp.i] && s[sp.i] <= 'Z') || ('0' <= s[sp.i] && s[sp.i] <= '9')) {
-			sp.i++
-		}
-	case sp.i+1 < len(s) && strings.IndexByte("0123456789@*#?$!-", s[sp.i+1]) >= 0:
-		sp.i += 2
-	default:
-		sp.i++
-		return false
-	}
-	return sp.i > start
-}
-
-func (sp *shellParse) array(appended bool) {
-	sp.i++
-	var ws []word
-	for sp.i < len(sp.s) && sp.s[sp.i] != ')' {
-		c := sp.s[sp.i]
-		switch {
-		case blank(c) || c == '\n':
-			sp.i++
-		case c == '#':
-			sp.lineEnd()
-		case strings.IndexByte(";&|<>(", c) >= 0:
-			sp.i++
-		default:
-			w := sp.word()
-			w.assign = false
-			ws = append(ws, w)
-		}
-	}
-	sp.i = min(len(sp.s), sp.i+1)
-	if !appended {
-		sp.r.argv(ws, nil)
-	}
-}
-
-var reservedWords = map[string]bool{"{": true, "}": true, "!": true, "if": true, "then": true, "elif": true, "else": true, "fi": true, "while": true, "until": true, "do": true, "done": true}
-
-var notCommandWords = map[string]bool{"for": true, "case": true, "select": true, "esac": true}
-
-func (sp *shellParse) command(ws []word) {
-	for len(ws) > 0 && !ws[0].quoted {
-		if reservedWords[ws[0].text] {
-			ws = ws[1:]
-		} else if ws[0].text == "function" && len(ws) > 1 {
-			ws = ws[2:]
-		} else {
-			break
-		}
-	}
-	if len(ws) == 0 || (!ws[0].quoted && notCommandWords[ws[0].text]) {
+func (sw *shellWalk) call(c *syntax.CallExpr, base int) {
+	if len(c.Args) == 0 {
 		return
+	}
+	ws := make([]word, len(c.Args))
+	for k, a := range c.Args {
+		ws[k] = sw.word(a, base)
 	}
 	head, rest, script := commandStart(ws)
 	switch {
 	case head >= 0:
-		sp.r.add(ws[head], ws[rest:], sp.p)
+		sw.r.add(ws[head], ws[rest:], sw.p)
 	case script >= 0 && ws[script].source.s != "":
-		sp.r.shell(ws[script].source, shellCommand, sp.depth+1)
+		sw.r.shell(ws[script].source, shellCommand, sw.depth+1)
 	}
 }
 
-func (r *reader) argv(ws []word, scripts func(int)) {
+func (sw *shellWalk) offset(base int, p syntax.Pos) int {
+	if p.IsRecovered() {
+		return len(sw.t.s)
+	}
+	return min(len(sw.t.s), base+int(p.Offset()))
+}
+
+func align(src, value string, from int) []int {
+	pos := make([]int, len(value))
+	j := from
+	for i := range len(value) {
+		for j < len(src) && src[j] != value[i] {
+			j++
+		}
+		pos[i] = min(j, len(src))
+		j++
+	}
+	return pos
+}
+
+func (sw *shellWalk) lit(sb *spanBuilder, l *syntax.Lit, base int, escapable string) bool {
+	v := l.Value
+	pos := align(sw.t.s, v, sw.offset(base, l.ValuePos))
+	quoted := false
+	for k := 0; k < len(v); k++ {
+		if v[k] == '\\' && k+1 < len(v) && (escapable == "" || strings.IndexByte(escapable, v[k+1]) >= 0) {
+			quoted = true
+			k++
+		}
+		sb.add(v[k:k+1], sw.t.at(pos[k]))
+	}
+	return quoted
+}
+
+func (sw *shellWalk) quoted(sb *spanBuilder, q *syntax.SglQuoted, base int) {
+	from := sw.offset(base, q.Left) + 1
+	if q.Dollar {
+		from++
+	}
+	v := q.Value
+	pos := align(sw.t.s, v, from)
+	for k := 0; k < len(v); {
+		if q.Dollar && v[k] == '\\' && k+1 < len(v) {
+			n, text := escape(v, k+1, len(v))
+			sb.add(text, sw.t.at(pos[k]))
+			k = n
+			continue
+		}
+		sb.add(v[k:k+1], sw.t.at(pos[k]))
+		k++
+	}
+}
+
+func (sw *shellWalk) raw(sb *spanBuilder, n syntax.Node, base int) {
+	from, to := sw.offset(base, n.Pos()), sw.offset(base, n.End())
+	if _, ok := n.(*syntax.CmdSubst); ok {
+		sb.add("$(…)", sw.t.at(from))
+		return
+	}
+	if to <= from {
+		to = len(sw.t.s)
+	}
+	for k := from; k < to; k++ {
+		sb.add(sw.t.s[k:k+1], sw.t.at(k))
+	}
+}
+
+func (sw *shellWalk) word(w *syntax.Word, base int) word {
+	var sb spanBuilder
+	out := word{at: sw.t.at(sw.offset(base, w.Pos()))}
+	for _, part := range w.Parts {
+		switch x := part.(type) {
+		case *syntax.Lit:
+			out.quoted = sw.lit(&sb, x, base, "") || out.quoted
+		case *syntax.SglQuoted:
+			out.quoted = true
+			sw.quoted(&sb, x, base)
+		case *syntax.DblQuoted:
+			out.quoted = true
+			for _, inner := range x.Parts {
+				if l, ok := inner.(*syntax.Lit); ok {
+					sw.lit(&sb, l, base, "$`\"\\")
+					continue
+				}
+				sw.raw(&sb, inner, base)
+				out.opaque = true
+			}
+		default:
+			sw.raw(&sb, part, base)
+			out.opaque = true
+		}
+	}
+	text := sb.span()
+	out.text = text.s
+	out.end = sw.t.at(sw.offset(base, w.End()))
+	if len(text.pos) > 0 {
+		out.end = text.pos[len(text.pos)-1] + 1
+	}
+	if l, ok := w.Parts[0].(*syntax.Lit); ok && assignment.MatchString(l.Value) {
+		out.assign = true
+	}
+	if printfVerb.MatchString(out.text) || (strings.ContainsAny(out.text, "{}") && out.text != "{" && out.text != "}") {
+		out.opaque = true
+	}
+	if strings.Contains(out.text, "envoy") {
+		out.source = text
+	}
+	return out
+}
+
+func (r *reader) argv(ws []word, p place, scripts func(int) bool) {
 	if len(ws) == 0 {
 		return
 	}
 	head, rest, script := commandStart(ws)
 	switch {
 	case head >= 0:
-		r.add(ws[head], ws[rest:], argumentList)
-	case script >= 0 && scripts != nil:
-		scripts(script)
+		r.add(ws[head], ws[rest:], p)
+	case script >= 0 && scripts != nil && scripts(script):
 	case script >= 0 && ws[script].source.s != "":
 		r.shell(ws[script].source, shellCommand, 1)
 	}
 }
 
 func splitWords(t span) []word {
-	sp := &shellParse{r: &reader{}, t: t, s: t.s, p: argumentList}
+	sw := &shellWalk{r: &reader{}, t: shellText(t, argumentList), p: argumentList}
 	var ws []word
-	for sp.i < len(sp.s) {
-		if c := sp.s[sp.i]; blank(c) || c == '\n' || strings.IndexByte(";&|<>()", c) >= 0 {
-			sp.i++
-			continue
+	for w, err := range syntax.NewParser().WordsSeq(strings.NewReader(sw.t.s)) {
+		if err != nil {
+			break
 		}
-		ws = append(ws, sp.word())
+		ws = append(ws, sw.word(w, 0))
 	}
 	return ws
 }
@@ -782,16 +664,17 @@ func lineStarts(s string) []int {
 	return starts
 }
 
-func (r *reader) yaml(t span) bool {
+func (r *reader) yaml(t span) error {
 	lines := lineStarts(t.s)
 	dec := yaml.NewDecoder(strings.NewReader(t.s))
-	read := false
 	for {
 		var doc yaml.Node
 		if err := dec.Decode(&doc); err != nil {
-			return read
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
-		read = true
 		r.yamlNode(t, lines, &doc)
 	}
 }
@@ -813,7 +696,10 @@ func (r *reader) yamlNode(t span, lines []int, n *yaml.Node) {
 			for k, c := range nodes {
 				ws[k] = yamlWord(t, lines, c)
 			}
-			r.argv(ws, func(script int) { r.shell(yamlSpan(t, lines, nodes[script]), shellCommand, 1) })
+			r.argv(ws, argumentList, func(script int) bool {
+				r.shell(yamlSpan(t, lines, nodes[script]), shellCommand, 1)
+				return true
+			})
 		}
 	case yaml.MappingNode:
 		r.yamlKeyed(t, lines, n.Content)
@@ -868,13 +754,13 @@ func (r *reader) yamlKeyed(t span, lines []int, content []*yaml.Node) {
 		ws, ok := read(values[a])
 		rest, ok2 := read(values[b])
 		if ok && ok2 && len(ws) > 0 {
-			r.argv(append(ws, rest...), func(int) {})
+			r.argv(append(ws, rest...), commandObject, nil)
 		}
 	}
 	pair("command", "args")
 	pair("entrypoint", "command")
 	if c := values["command"]; c != nil && len(values) == 1 && c.Kind == yaml.ScalarNode && strings.Contains(c.Value, "envoy") {
-		r.argv(splitWords(yamlSpan(t, lines, c)), func(int) {})
+		r.argv(splitWords(yamlSpan(t, lines, c)), argumentList, nil)
 	}
 }
 
@@ -948,7 +834,7 @@ func (sb *spanBuilder) lastAt() int {
 
 func (r *reader) markdown(t span) {
 	src := []byte(t.s)
-	doc := goldmark.DefaultParser().Parse(gmtext.NewReader(src))
+	doc := goldmark.New(goldmark.WithExtensions(extension.Table)).Parser().Parse(gmtext.NewReader(src))
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -967,7 +853,7 @@ func (r *reader) markdown(t span) {
 					}
 				}
 			}
-			r.shell(sb.span(), codeSpan, 0)
+			r.shell(unprompt(sb.span()), codeSpan, 0)
 			return ast.WalkSkipChildren, nil
 		case *ast.FencedCodeBlock:
 			var sb spanBuilder
@@ -997,6 +883,14 @@ var fenceReaders = map[string]string{
 
 var prompt = regexp.MustCompile(`(?m)^[ \t]*\$[ \t]`)
 
+func unprompt(t span) span {
+	text := []byte(t.s)
+	for _, m := range prompt.FindAllIndex(text, -1) {
+		text[m[1]-2] = ' '
+	}
+	return t.with(string(text))
+}
+
 func (r *reader) fence(lang string, t span) {
 	if !strings.Contains(t.s, "envoy") {
 		return
@@ -1005,12 +899,10 @@ func (r *reader) fence(lang string, t span) {
 		r.file(kind, t)
 		return
 	}
-	text := []byte(t.s)
-	for _, m := range prompt.FindAllIndex(text, -1) {
-		text[m[1]-2] = ' '
-	}
-	r.shell(t.with(string(text)), codeSpan, 0)
+	r.shell(unprompt(t), codeSpan, 0)
 }
+
+var makeRule = regexp.MustCompile(`^[^\s#=:][^#=:;]*::?[^=;]*;`)
 
 func recipes(t span, just bool) span {
 	text := []byte(t.s)
@@ -1029,6 +921,10 @@ func recipes(t span, just bool) span {
 			prefix = len(line) - len(strings.TrimLeft(line, " \t"))
 		case !just && strings.HasPrefix(line, "\t"):
 			prefix = 1
+		case !just:
+			if m := makeRule.FindStringIndex(line); m != nil {
+				prefix = m[1]
+			}
 		}
 		if prefix < 0 {
 			for k := start; k < end; k++ {
@@ -1036,7 +932,7 @@ func recipes(t span, just bool) span {
 			}
 		} else if !continued {
 			k := start + prefix
-			for k < end && strings.IndexByte("@+-", text[k]) >= 0 {
+			for k < end && (blank(text[k]) || strings.IndexByte("@+-", text[k]) >= 0) {
 				k++
 			}
 			for j := start; j < k; j++ {
@@ -1049,10 +945,114 @@ func recipes(t span, just bool) span {
 	return t.with(string(text))
 }
 
-var dockerInstruction = regexp.MustCompile(`(?i)^[ \t]*(RUN|CMD|ENTRYPOINT)[ \t]+`)
+func closeMake(s string, open int) int {
+	closer := byte(')')
+	if s[open] == '{' {
+		closer = '}'
+	}
+	depth := 0
+	for k := open; k < len(s); k++ {
+		switch s[k] {
+		case s[open]:
+			depth++
+		case closer:
+			depth--
+			if depth == 0 {
+				return k + 1
+			}
+		case '\n':
+			if s[k-1] != '\\' {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+func makeVars(t span) span {
+	var sb spanBuilder
+	s := t.s
+	for k := 0; k < len(s); {
+		if s[k] != '$' || k+1 >= len(s) {
+			sb.add(s[k:k+1], t.at(k))
+			k++
+			continue
+		}
+		switch c := s[k+1]; {
+		case c == '$':
+			sb.add("$", t.at(k))
+			k += 2
+		case c == '(' || c == '{':
+			if end := closeMake(s, k+1); end > 0 {
+				sb.add("${_}", t.at(k))
+				k = end
+				continue
+			}
+			sb.add("$", t.at(k))
+			k++
+		case c == '\n' || blank(c):
+			sb.add("$", t.at(k))
+			k++
+		default:
+			sb.add("${_}", t.at(k))
+			k += 2
+		}
+	}
+	return sb.span()
+}
+
+func (r *reader) makefile(t span) {
+	s := t.s
+	for k := 0; ; {
+		j := strings.Index(s[k:], "$(shell")
+		if j < 0 {
+			break
+		}
+		open := k + j + 1
+		k = open
+		end := closeMake(s, open)
+		line := s[strings.LastIndexByte(s[:open], '\n')+1 : open]
+		if end < 0 || open+6 >= end || !blank(s[open+6]) || strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			continue
+		}
+		r.shell(makeVars(t.sub(open+6, end-1)), shellCommand, 0)
+	}
+	r.shell(makeVars(recipes(t, false)), shellCommand, 0)
+}
+
+var dockerInstruction = regexp.MustCompile(`(?i)^\s*(ONBUILD\s+)?(HEALTHCHECK(?:\s+--\S+)*\s+)?(RUN|CMD|ENTRYPOINT)\s+`)
+
+var dockerFrom = regexp.MustCompile(`(?i)^[ \t]*FROM[ \t]`)
+
+var dockerHeredoc = regexp.MustCompile(`^<<(-?)(["']?)([A-Za-z_][A-Za-z0-9_]*)(["']?)`)
+
+func execForm(t span) ([]word, bool) {
+	toks := lexJS(t, true)
+	if len(toks) < 2 || toks[0].kind != '[' || toks[len(toks)-1].kind != ']' {
+		return nil, false
+	}
+	var ws []word
+	for k := 1; k < len(toks)-1; k++ {
+		switch toks[k].kind {
+		case 's':
+			ws = append(ws, literalWord(&toks[k]))
+		case ',':
+		default:
+			return nil, false
+		}
+	}
+	return ws, true
+}
 
 func (r *reader) dockerfile(t span) {
 	s := t.s
+	var entrypoint, cmd []word
+	stage := func() {
+		if len(entrypoint) > 0 && len(cmd) > 0 {
+			r.argv(append(slices.Clone(entrypoint), cmd...), commandObject, nil)
+		}
+		entrypoint, cmd = nil, nil
+	}
 	for start := 0; start < len(s); {
 		end := start
 		for {
@@ -1067,24 +1067,76 @@ func (r *reader) dockerfile(t span) {
 			}
 			end += j + 1
 		}
-		if m := dockerInstruction.FindStringIndex(s[start:end]); m != nil {
-			k := start + m[1]
-			for strings.HasPrefix(s[k:end], "--") {
-				for k < end && !blank(s[k]) {
-					k++
-				}
-				for k < end && blank(s[k]) {
-					k++
-				}
+		next := end + 1
+		flat := []byte(s[start:end])
+		for k := range flat {
+			if flat[k] == '\\' && k+1 < len(flat) && (flat[k+1] == '\n' || flat[k+1] == '\r') {
+				flat[k] = ' '
 			}
-			if strings.HasPrefix(s[k:end], "[") {
-				r.tokens(lexJS(t.sub(k, end), true), false)
-			} else {
-				r.shell(t.sub(k, end), shellCommand, 0)
+			if flat[k] == '\n' || flat[k] == '\r' {
+				flat[k] = ' '
 			}
 		}
-		start = end + 1
+		if dockerFrom.Match(flat) {
+			stage()
+		}
+		if m := dockerInstruction.FindSubmatchIndex(flat); m != nil {
+			k := m[1]
+			for strings.HasPrefix(string(flat[k:]), "--") {
+				for k < len(flat) && !blank(flat[k]) && flat[k] != '\n' {
+					k++
+				}
+				for k < len(flat) && (blank(flat[k]) || flat[k] == '\n') {
+					k++
+				}
+			}
+			text := t.sub(start+k, end)
+			own := m[2] < 0 && m[4] < 0
+			instruction := strings.ToUpper(string(flat[m[6]:m[7]]))
+			switch h := dockerHeredoc.FindStringSubmatch(text.s); {
+			case h != nil && instruction == "RUN":
+				after := strings.Fields(text.s[len(h[0]):])
+				script := len(after) == 0 || shells[path.Base(after[0])]
+				if !script {
+					r.shell(text, shellCommand, 0)
+				}
+				body := min(next, len(s))
+				for next < len(s) {
+					lineEnd := strings.IndexByte(s[next:], '\n')
+					if lineEnd < 0 {
+						lineEnd = len(s) - next
+					}
+					line := strings.TrimRight(s[next:next+lineEnd], "\r")
+					if h[1] == "-" {
+						line = strings.TrimLeft(line, "\t")
+					}
+					if line == h[3] {
+						break
+					}
+					next += lineEnd + 1
+				}
+				if script && body < next {
+					r.shell(t.sub(body, min(next, len(s))), shellCommand, 0)
+				}
+				if j := strings.IndexByte(s[min(next, len(s)):], '\n'); j >= 0 {
+					next += j + 1
+				} else {
+					next = len(s)
+				}
+			case strings.HasPrefix(text.s, "["):
+				r.tokens(lexJS(text, true), false)
+				if ws, ok := execForm(text); ok && own && instruction == "ENTRYPOINT" {
+					entrypoint = ws
+				} else if ok && own && instruction == "CMD" {
+					cmd = ws
+				}
+			default:
+				r.shell(text, shellCommand, 0)
+			}
+		}
+		start = next
 	}
+	stage()
 }
 
 var shebang = regexp.MustCompile(`^#![^\n]*?\b((?:ba|z|da|k|a)?sh|python[0-9.]*|node|bun|deno)\b`)
@@ -1148,11 +1200,11 @@ func (r *reader) file(kind string, t span) {
 	case "py":
 		r.tokens(lexPython(t), true)
 	case "yaml":
-		r.yaml(t)
+		_ = r.yaml(t)
 	case "sh":
 		r.shell(t, shellCommand, 0)
 	case "make":
-		r.shell(recipes(t, false), shellCommand, 0)
+		r.makefile(t)
 	case "just":
 		r.shell(recipes(t, true), shellCommand, 0)
 	case "docker":
@@ -1160,8 +1212,12 @@ func (r *reader) file(kind string, t span) {
 	}
 }
 
-func readCalls(p, src string) []envoyCall {
+func readCalls(p, src string) ([]envoyCall, bool) {
 	r := &reader{}
-	r.file(readerKind(p, src), plainSpan(src, 0))
-	return r.result()
+	if kind := readerKind(p, src); kind != "yaml" {
+		r.file(kind, plainSpan(src, 0))
+	} else if err := r.yaml(plainSpan(src, 0)); err != nil {
+		return r.result(), false
+	}
+	return r.result(), true
 }
