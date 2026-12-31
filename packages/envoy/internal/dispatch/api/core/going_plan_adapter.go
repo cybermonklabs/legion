@@ -56,7 +56,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 			return 0, refused
 		}
 		login := model.CanonicalLogin(caller.Actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
+		run, err := goingrun.ReadLeased(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
 		}

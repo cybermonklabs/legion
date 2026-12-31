@@ -17,11 +17,14 @@ test("snippet authority expires from request start rather than response arrival"
     [GITHUB_SNIPPET_VALIDITY_MS_HEADER]: "1000",
   });
   const snippet = { commit: "a".repeat(40), path: "main.go", lines: ["package main"] };
-  const api = createApiClient(async () => {
+  const asked: string[] = [];
+  const api = createApiClient(async (input) => {
+    asked.push(input.toString());
     setSystemTime(startedAt + 900);
     return Response.json({ snippet }, { headers });
   });
   const answer = await api.getGitHubSnippet("acme", "widgets", { blob: "main/main.go", from: 1 });
+  expect(asked).toEqual(["/api/v2/repositories/acme/widgets/snippet?blob=main%2Fmain.go&from=1"]);
   expect(answer).toEqual({
     snippet,
     metadata: { repositoryId: "3130", deadline: startedAt + 1000 },
