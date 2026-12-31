@@ -653,8 +653,8 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixProvenIssue(number))
 		}
 	}
-	apitest.RequireTaken(t, "require proven sessions in "+matrixIssuesProven, fill.AsPerson(t, http.MethodPut,
-		"/api/v1/projects/"+matrixIssuesProven+"/proven-sessions", map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "require proven sessions in "+matrixIssuesProven, fill.AsPerson(t, http.MethodPatch,
+		"/api/v2/projects/"+matrixIssuesProven, map[string]any{"proven_sessions": true}), http.StatusOK)
 	for _, key := range []string{matrixIssue(matrixDoneParent), matrixIssue(matrixClosed), matrixIssue(matrixClosedChild), matrixUnruledIssue(matrixUnruledDone)} {
 		apitest.RequireTaken(t, "close "+key, fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
 	}

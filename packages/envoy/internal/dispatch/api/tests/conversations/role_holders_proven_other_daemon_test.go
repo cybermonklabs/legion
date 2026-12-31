@@ -20,7 +20,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *te
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
-	apitest.RequireTaken(t, "turn proven sessions on for OTH", rig.AsPerson(t, http.MethodPut, "/api/v1/projects/OTH/proven-sessions", map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "turn proven sessions on for OTH", rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/OTH", map[string]any{"proven_sessions": true}), http.StatusOK)
 	issue := apitest.CreatedIssue(t, "file an issue of the proven-sessions project", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "OTH", "title": "An issue of a proven-sessions project", "force": true,
 	})).Key
