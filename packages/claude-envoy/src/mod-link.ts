@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { rmSync } from "node:fs"
 import { chmod, lstat, mkdir, stat, unlink } from "node:fs/promises"
 import {
   createServer,
@@ -38,6 +39,8 @@ import {
 } from "../hooks/mod-protocol"
 import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
+
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
 
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
@@ -116,7 +119,7 @@ interface ModEventStream {
 function isInUse(socketPath: string): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>()
   const probe = connect(socketPath)
-  probe.on("connect", () => resolve(true))
+  probe.on("connect", () => resolve(!takesOut("held-is-free")))
   probe.on("error", (error) =>
     resolve(!hasErrnoCode(error, "ECONNREFUSED") && !hasErrnoCode(error, "ENOENT")),
   )
@@ -302,8 +305,12 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   }
 
   const compare = (): void => {
+    const isRead = session !== undefined || takesOut("unread-apart")
     const isApart =
-      session !== undefined && reportedSessionId !== undefined && reportedSessionId !== session
+      isRead &&
+      reportedSessionId !== undefined &&
+      reportedSessionId !== session &&
+      !takesOut("compares-nothing")
     apartSince = isApart ? (apartSince ?? Date.now()) : undefined
   }
 
@@ -348,7 +355,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       : await readSessionHandoff(options.handoffFile).catch(() => undefined)
 
   const say = (text: string): void => {
-    if (text === said) return
+    if (text === said && !takesOut("said-each-try")) return
     said = text
     warn(text)
   }
@@ -364,9 +371,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
 
   const leaveOthers = (): void => {
     for (const [path, server] of places) {
-      if (path === present) continue
+      if (path === present || takesOut("older-kept")) continue
       places.delete(path)
-      void end(server)
+      const ended = end(server)
+      if (takesOut("cuts-running")) server.closeAllConnections()
+      if (takesOut("deletes-late")) void ended.then(() => rmSync(path, { force: true }))
     }
   }
 
@@ -388,6 +397,12 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         await bind(server, path)
       } catch (error) {
         say(`${without}, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`)
+        if (takesOut("given-up-unfound")) {
+          for (const [each, left] of places) {
+            places.delete(each)
+            void end(left)
+          }
+        }
         return
       }
       open.add(server)
@@ -402,6 +417,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     said = undefined
     present = path
     movedAt = Date.now()
+    if (takesOut("left-at-once")) leaveOthers()
     bound.resolve()
     answerHeld()
   }
@@ -410,7 +426,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     session = await namedSession()
     compare()
     if (closed) return
-    if (Date.now() - movedAt >= MOD_AWAY_MS) leaveOthers()
+    if (Date.now() - movedAt >= MOD_AWAY_MS && !takesOut("gone-kept")) leaveOthers()
     if (session !== undefined || present === undefined) await take(session ?? options.sessionId)
     wake()
   }
@@ -422,10 +438,13 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
 
   const admits = (mod: string, route: string): boolean => {
     const isHolder = mod === instance
-    const isApart = apartSince !== undefined && Date.now() - apartSince >= MOD_AWAY_MS
+    const isApart =
+      apartSince !== undefined &&
+      Date.now() - apartSince >= MOD_AWAY_MS &&
+      !takesOut("never-dismissed")
     const isOver = isHolder
       ? isApart && route === MOD_ROUTE_REQUESTS
-      : instance !== undefined && (isApart || isGone())
+      : instance !== undefined && (isApart || (isGone() && !takesOut("holder-kept")))
     if (isOver) {
       instance = undefined
       reportedSessionId = undefined
@@ -466,12 +485,13 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response: ServerResponse,
   ): Promise<void> => {
     const route = (incoming.url ?? "").split("?")[0]
-    if (closed) {
+    if (closed && !takesOut("served-closed")) {
       answerJson(response, 503, CLOSED)
       return
     }
     if (route === MOD_ROUTE_HEALTH && incoming.method === "GET") {
       const sessionId = await namedSession()
+      if (takesOut("health-moves")) await look()
       answerJson(response, 200, { link: MOD_HEALTH_MARKER, sessionId } satisfies ModHealthBody)
       return
     }
@@ -502,7 +522,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       readBody(incoming),
       route === MOD_ROUTE_REQUESTS ? look() : undefined,
     ])
-    if (closed) {
+    if (closed && !takesOut("served-closed")) {
       answerJson(response, 503, CLOSED)
       return
     }
@@ -564,7 +584,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         ...(path === present || present === undefined ? {} : { socketPath: present }),
       } satisfies ModRequestsBody)
     if (path !== present) {
-      answer([])
+      answer(takesOut("compares-nothing") ? takeQueued() : [])
       return
     }
     leaveOthers()
@@ -601,7 +621,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       })
     })
   const timer = setInterval(() => {
-    void look()
+    if (!takesOut("tries-once")) void look()
   }, holdMs)
   timer.unref()
 
