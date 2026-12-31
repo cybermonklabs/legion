@@ -7,8 +7,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -246,6 +255,9 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		t.Fatalf("read the database's time: %v", err)
 	}
 	cut := asof.CutAt(now)
+	target := testserver.WithAsOf(t, "/api/v1/issues/"+issues[0].key, cut)
+	want := read(viewers[2], target, true, nil)
+	profilePastIssueClient(t, database, cut, target, viewers[2].login, want)
 	before := refstest.Main1c54deaeStatement(t)
 	twice := doubleCounts(before)
 	for _, issue := range issues {
@@ -280,4 +292,248 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 	}
+}
+
+func profilePastIssueClient(t *testing.T, database *store.Store, cut asof.Cut, target, login, want string) {
+	t.Helper()
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, apitest.RequestTracer{}, issueClientTracer{})
+	})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store: traced, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	})
+	where := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if where == "" {
+		t.Fatal("client profile output directory is missing")
+	}
+	controlIssueClientTiming(t, traced, cut, where)
+
+	for _, name := range []string{"first", "second", "third"} {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
+		request.Header.Set(texttrees.Header, "1")
+		answer := httptest.NewRecorder()
+		trace := &issueClientTimeline{zero: time.Now()}
+		ctx, statements := trace.requestContext(request.Context())
+		handler.ServeHTTP(answer, request.WithContext(ctx))
+		elapsed := time.Since(trace.zero)
+		spans := trace.read()
+		saveIssueClientCapture(t, where, name, elapsed, answer.Body.Len(), spans)
+		if answer.Code != http.StatusOK || answer.Body.String() != want {
+			t.Fatalf("client profile %s: status %d or body differs from the ordinary read:\n%s\nwant\n%s", name, answer.Code, answer.Body.String(), want)
+		}
+		queries := checkedIssueClientTimeline(t, spans, statements)
+		t.Logf("client profile %s: %d SQL positions, %d total spans, %d matching body bytes, %s wall", name, len(queries), len(spans), len(want), elapsed)
+	}
+}
+
+func controlIssueClientTiming(t *testing.T, database *store.Store, cut asof.Cut, where string) {
+	t.Helper()
+	for _, control := range []struct {
+		name, sql string
+	}{
+		{"control-ordinary", "select 7 as issue_client_timing_control from pg_sleep(0)"},
+		{"control-delay", "select 7 as issue_client_timing_control from pg_sleep(0.050)"},
+	} {
+		trace := &issueClientTimeline{zero: time.Now()}
+		ctx, statements := trace.requestContext(asof.WithCut(t.Context(), cut))
+		var batch pgx.Batch
+		batch.Queue(control.sql)
+		results := database.Pool.SendBatchInOneTrip(ctx, &batch)
+		var seven int
+		readErr := results.QueryRow().Scan(&seven)
+		closeErr := results.Close()
+		elapsed := time.Since(trace.zero)
+		spans := trace.read()
+		saveIssueClientCapture(t, where, control.name, elapsed, 0, spans)
+		if seven != 7 || readErr != nil || closeErr != nil {
+			t.Fatalf("client profile %s: read %d, scan %v, close %v", control.name, seven, readErr, closeErr)
+		}
+		queries := checkedIssueClientTimeline(t, spans, statements)
+		var controlRow *issueClientSpan
+		for i := range queries {
+			if queries[i].Kind == "batch-result" && queries[i].SQL == control.sql {
+				if controlRow != nil {
+					t.Fatalf("client profile %s: the control statement appeared twice", control.name)
+				}
+				controlRow = &queries[i]
+			}
+		}
+		if controlRow == nil {
+			t.Fatalf("client profile %s: one-statement batch duration was missing", control.name)
+		}
+		observed := time.Duration(controlRow.EndNS - controlRow.StartNS)
+		if control.name == "control-delay" {
+			if observed < 49*time.Millisecond {
+				t.Fatalf("client profile %s: 50 ms delay appeared as %s in its SQL row", control.name, observed)
+			}
+		}
+		t.Logf("client profile %s: %q took %s in its own batch-result span, %s wall", control.name, control.sql, observed, elapsed)
+	}
+}
+
+func checkedIssueClientTimeline(t *testing.T, spans []issueClientSpan, statements *apitest.RequestTrace) []issueClientSpan {
+	t.Helper()
+	var queries []issueClientSpan
+	acquires := 0
+	batches := map[int]int{}
+	for _, span := range spans {
+		if span.StartNS < 0 || span.EndNS < span.StartNS || span.Backend == 0 || span.Error != "" {
+			t.Fatalf("invalid client trace span: %+v", span)
+		}
+		switch span.Kind {
+		case "acquire":
+			acquires++
+		case "query", "batch-result":
+			queries = append(queries, span)
+			if span.Kind == "batch-result" {
+				batches[span.Group]++
+			}
+		}
+	}
+	for _, span := range spans {
+		if span.Kind == "batch" && batches[span.Group] != span.Queued {
+			t.Fatalf("batch %d recorded %d of %d result spans", span.Group, batches[span.Group], span.Queued)
+		}
+	}
+	traced := statements.Read()
+	if len(queries) == 0 || len(queries) != len(traced) || acquires == 0 || len(batches) == 0 {
+		t.Fatalf("incomplete client trace: %d timed queries, %d traced statements, %d acquisitions, %d nonempty batches", len(queries), len(traced), acquires, len(batches))
+	}
+	for i, span := range queries {
+		if span.SQL != traced[i].Sql || span.Backend != traced[i].Conn.PgConn().PID() {
+			t.Fatalf("client trace position %d: %q on backend %d, want %q on %d", i+1, span.SQL, span.Backend, traced[i].Sql, traced[i].Conn.PgConn().PID())
+		}
+	}
+	return queries
+}
+
+func saveIssueClientCapture(t *testing.T, directory, name string, elapsed time.Duration, bodySize int, spans []issueClientSpan) {
+	t.Helper()
+	capture := struct {
+		Name      string
+		ElapsedNS int64
+		BodySize  int
+		Spans     []issueClientSpan
+	}{name, elapsed.Nanoseconds(), bodySize, spans}
+	payload, err := json.Marshal(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "past-issue-client-"+name+".json"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type issueClientTracer struct{}
+
+type issueClientTimeline struct {
+	zero   time.Time
+	mu     sync.Mutex
+	spans  []issueClientSpan
+	groups int
+}
+
+type issueClientSpan struct {
+	Kind          string
+	SQL           string `json:",omitempty"`
+	Backend       uint32
+	Group, Queued int
+	StartNS       int64
+	EndNS         int64
+	Error         string `json:",omitempty"`
+}
+
+type issueClientTraceKey struct{}
+type issueClientSpanKey string
+
+func (r *issueClientTimeline) requestContext(ctx context.Context) (context.Context, *apitest.RequestTrace) {
+	trace := &apitest.RequestTrace{}
+	ctx = context.WithValue(ctx, apitest.RequestTraceKey{}, trace)
+	return context.WithValue(ctx, issueClientTraceKey{}, r), trace
+}
+
+func (r *issueClientTimeline) read() []issueClientSpan {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]issueClientSpan(nil), r.spans...)
+}
+
+func (r *issueClientTimeline) elapsed(at time.Time) int64 {
+	if at.IsZero() {
+		return -1
+	}
+	return at.Sub(r.zero).Nanoseconds()
+}
+
+func (r *issueClientTimeline) end(span issueClientSpan, conn *pgx.Conn, err error) {
+	span.EndNS = r.elapsed(time.Now())
+	if conn != nil {
+		span.Backend = conn.PgConn().PID()
+	}
+	if err != nil {
+		span.Error = err.Error()
+	}
+	r.mu.Lock()
+	r.spans = append(r.spans, span)
+	r.mu.Unlock()
+}
+
+func startIssueClientSpan(ctx context.Context, span issueClientSpan) context.Context {
+	r, _ := ctx.Value(issueClientTraceKey{}).(*issueClientTimeline)
+	if r == nil {
+		return ctx
+	}
+	span.StartNS = r.elapsed(time.Now())
+	if span.Kind == "batch" {
+		r.mu.Lock()
+		r.groups++
+		span.Group = r.groups
+		r.mu.Unlock()
+	}
+	return context.WithValue(ctx, issueClientSpanKey(span.Kind), span)
+}
+
+func endIssueClientSpan(ctx context.Context, kind string, conn *pgx.Conn, err error) {
+	if span, ok := ctx.Value(issueClientSpanKey(kind)).(issueClientSpan); ok {
+		ctx.Value(issueClientTraceKey{}).(*issueClientTimeline).end(span, conn, err)
+	}
+}
+
+func (issueClientTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return startIssueClientSpan(ctx, issueClientSpan{Kind: "query", SQL: data.SQL})
+}
+
+func (issueClientTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	endIssueClientSpan(ctx, "query", conn, data.Err)
+}
+
+func (issueClientTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return startIssueClientSpan(ctx, issueClientSpan{Kind: "batch", Queued: data.Batch.Len()})
+}
+
+func (issueClientTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if batch, ok := ctx.Value(issueClientSpanKey("batch")).(issueClientSpan); ok {
+		r := ctx.Value(issueClientTraceKey{}).(*issueClientTimeline)
+		r.end(issueClientSpan{Kind: "batch-result", SQL: data.SQL, Group: batch.Group, StartNS: r.elapsed(data.ReadStartTime)}, conn, data.Err)
+	}
+}
+
+func (issueClientTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	endIssueClientSpan(ctx, "batch", conn, data.Err)
+}
+
+func (issueClientTracer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return startIssueClientSpan(ctx, issueClientSpan{Kind: "prepare", SQL: data.SQL})
+}
+
+func (issueClientTracer) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	endIssueClientSpan(ctx, "prepare", conn, data.Err)
+}
+
+func (issueClientTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return startIssueClientSpan(ctx, issueClientSpan{Kind: "acquire"})
+}
+
+func (issueClientTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	endIssueClientSpan(ctx, "acquire", data.Conn, data.Err)
 }
