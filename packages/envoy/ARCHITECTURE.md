@@ -749,7 +749,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A write of the caller's own things or of the deployment needs no entry there.
   Where its answer can name an item all the same, as the plan of a command run does, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
-  While any project is private, two kept refusals go back to nobody: that of a broadcast that reaches nobody, which lists sessions by title, and that of a result, which can name the issue's parent.
+  While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
+  Any other kept refusal of a write whose path names a row keeps its status and its code, but not its reason, for a caller who does not see every project (`ProjectKeptIssueKeys`), because nobody can tell whether the words name something hidden.
+  A `404` keeps its words: they name only what the request named, and a row that the caller has lost has to read like one that does not exist.
+  `CHECK_AMBIGUOUS` answers `ANSWER_NOT_KEPT` there, because the code alone tells that the issue's parent has the check too.
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.

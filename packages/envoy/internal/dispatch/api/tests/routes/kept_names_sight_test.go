@@ -73,8 +73,10 @@ func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 		{"/api/v2/issues/" + child + "/result-carries", carry, uuid.NewString()},
 		{"/api/v2/issues/" + child + "/result-carries/dry-run", carry, uuid.NewString()},
 	}
+	var kept []string
 	for _, write := range writes {
 		refused := person.send(t, write.path, write.body, write.key)
+		kept = append(kept, refused.Body.String())
 		requireWritten(t, "a result of a check that both issues have", refused, http.StatusConflict)
 		if body := refused.Body.String(); !strings.Contains(body, "CHECK_AMBIGUOUS") || !strings.Contains(body, parent) {
 			t.Fatalf("%s: %s, want CHECK_AMBIGUOUS with the parent", write.path, body)
@@ -84,8 +86,30 @@ func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 		}
 	}
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
-	for _, write := range writes {
+	for at, write := range writes {
+		if again := person.send(t, write.path, write.body, write.key); !isKeptAnswer(again, http.StatusConflict) || again.Body.String() != kept[at] {
+			t.Errorf("%s: the person, who sees every project, repeats: %d %s, want the kept refusal %s", write.path, again.Code, again.Body.String(), kept[at])
+		}
 		requireWithheld(t, other, write.path, write.body, write.key)
-		requireWithheld(t, person, write.path, write.body, write.key)
+	}
+}
+
+func TestAKeptRefusalOfAResultKeepsItsCodeAlone(t *testing.T) {
+	t.Parallel()
+	rig, _, child := openChildOfAHiddenParent(t)
+	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	result := apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil)
+	for _, path := range []string{"/api/v1/issues/" + child + "/results", "/api/v2/issues/" + child + "/results", "/api/v2/issues/" + child + "/results/dry-run"} {
+		key := uuid.NewString()
+		refused := person.send(t, path, result, key)
+		requireWritten(t, "a result of a check that nobody has", refused, http.StatusBadRequest)
+		if !strings.Contains(refused.Body.String(), "k9") {
+			t.Fatalf("%s: %s, want a reason that names the check", path, refused.Body.String())
+		}
+		again := other.send(t, path, result, key)
+		if code, _ := testserver.RefusalOf(t, again); !isKeptAnswer(again, http.StatusBadRequest) || code != "UNKNOWN_CHECK" || strings.Contains(again.Body.String(), "k9") {
+			t.Errorf("%s: %s repeats: %d %s, want the kept 400 UNKNOWN_CHECK without its reason", path, other.name, again.Code, again.Body.String())
+		}
 	}
 }

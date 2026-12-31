@@ -109,10 +109,16 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+	if !mounted || !ViewerHidesRows(ctx) {
 		return body, nil
 	}
 	refused := status >= http.StatusBadRequest
+	if !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+		if refused && status != http.StatusNotFound && (route.Sight == SightPath || route.Sight == SightProjectSettings) {
+			return withCodeAlone(ctx, q, body)
+		}
+		return body, nil
+	}
 	if refused {
 		var err error
 		if body, err = withoutWaitedIssueNotFound(ctx, q, body, kept); err != nil {
@@ -145,6 +151,28 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	return keptIssueSight{hides: hides, leavesOut: func(key string) bool {
 		return key != named && (hides(key) || below[key])
 	}, kept: kept}.project(body, refused)
+}
+
+// Nobody can tell from the words of a kept refusal whether they name something that this caller doesn't see. A 404 keeps
+// its words: they name only what the request itself named, and a repeat for a row that the caller has lost has to read
+// like one for a row that doesn't exist.
+func withCodeAlone(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
+	viewer, _ := ViewerFrom(ctx)
+	misses, err := MissesProject(ctx, q, viewer)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
+	} else if !misses {
+		return body, nil
+	}
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &refusal); err != nil {
+		return nil, fmt.Errorf("decode a kept refusal: %w", err)
+	}
+	refusal.Error = keptRefusalText
+	return json.Marshal(refusal)
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +

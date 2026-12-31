@@ -25,8 +25,11 @@ Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first ans
 Dispatch knows the first sender by its session or by its personal token.
 The repeat of a stopped command run reads the run anew.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
-The kept refusal of a result, or of its dry run, can name the issue's parent, so it isn't given back then either.
-Both answer `ANSWER_NOT_KEPT`, and the request can be sent again under a new key.
+It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
+Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
+Everyone else gets its status and its code, and in place of the reason the advice to send the request under a new key, because the reason could name something that they don't see.
+A `404` keeps its reason, because it names only what the request itself named.
+`CHECK_AMBIGUOUS` answers `ANSWER_NOT_KEPT` instead, because the code alone tells that the issue's parent has the check too.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
