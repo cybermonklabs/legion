@@ -13,10 +13,6 @@ func setBeforeCommit(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
 	tuning.beforeCommit.Store(hook)
 }
 
-func setBeforeCreate(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
-	tuning.beforeCreate.Store(hook)
-}
-
 func setBeforePublish(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
 	tuning.beforePublish.Store(hook)
 }

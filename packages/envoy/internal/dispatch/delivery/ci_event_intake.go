@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +24,6 @@ import (
 )
 
 const ciIntakeConnectionName = "dispatch-ci-intake"
-
-const ciIntakeDurable = bus.DispatchCIDurable
 
 // ReserveCIIntakeLeases reserves two connections for each durable: one for the intake goroutine
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
@@ -296,14 +293,12 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return requireCIFilter(state.Config, want)
 	}
 	want := bus.DispatchCIDurableConfig()
-	if c.durable == bus.DispatchCINotificationsDurable {
-		want.Durable = c.durable
-		want.FilterSubjects = nil
-		want.DeliverPolicy = nats.DeliverAllPolicy
-		want.FilterSubject = contracts.GithubCIRepairFilter()
-	}
+	want.Durable = c.durable
+	want.FilterSubjects = nil
+	want.DeliverPolicy = nats.DeliverAllPolicy
+	want.FilterSubject = contracts.GithubCIRepairFilter()
 	if state.Exists {
-		return c.bindCIDurableConfig(ctx, state, want)
+		return c.bindCIDurableConfig(state, want)
 	}
 	stream, err := c.nats.NotificationStreamInfo(ctx)
 	if err != nil {
@@ -341,7 +336,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		if !state.Exists {
 			return errors.New("durable disappeared after concurrent create")
 		}
-		return c.bindCIDurableConfig(ctx, state, want)
+		return c.bindCIDurableConfig(state, want)
 	}
 	return nil
 }
@@ -354,36 +349,11 @@ func requireCIFilter(got nats.ConsumerConfig, want string) error {
 	return fmt.Errorf("the CI durable has filters %q and %v, want only %q", got.FilterSubject, got.FilterSubjects, want)
 }
 
-func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumerState, want nats.ConsumerConfig) error {
-	got := state.Config
-	if c.durable == bus.DispatchCINotificationsDurable {
-		if err := requireCIFilter(got, want.FilterSubject); err != nil {
-			return err
-		}
+func (c *CIIntake) bindCIDurableConfig(state bus.CIConsumerState, want nats.ConsumerConfig) error {
+	if err := requireCIFilter(state.Config, want.FilterSubject); err != nil {
+		return err
 	}
-	if slices.Contains(want.FilterSubjects, contracts.GitHubCIReceiptFilter) && !slices.Contains(got.FilterSubjects, contracts.GitHubCIReceiptFilter) {
-		old := slices.DeleteFunc(slices.Clone(want.FilterSubjects), func(s string) bool { return s == contracts.GitHubCIReceiptFilter })
-		filters := slices.Clone(got.FilterSubjects)
-		if got.FilterSubject != "" {
-			filters = append(filters, got.FilterSubject)
-		}
-		slices.Sort(old)
-		slices.Sort(filters)
-		if !slices.Equal(old, filters) {
-			return fmt.Errorf("the CI durable has unexpected filters and cannot safely add the receipt filter")
-		}
-		got.FilterSubject, got.FilterSubjects = "", want.FilterSubjects
-		info, err := c.nats.UpdateCIDurable(ctx, got)
-		if err != nil {
-			return fmt.Errorf("add the receipt filter without replacing the CI durable: %w", err)
-		}
-		if info.Created.UnixMicro() != state.Created || info.AckFloor.Stream < state.AckFloorStreamSeq ||
-			!slices.Contains(info.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
-			return fmt.Errorf("the receipt filter update did not preserve the CI durable and its position")
-		}
-		got = info.Config
-	}
-	if differences := bus.CIDurableDifferences(got, want); len(differences) != 0 {
+	if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
 		c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
 	}
 	return nil

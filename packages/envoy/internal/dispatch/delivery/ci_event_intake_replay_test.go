@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -247,7 +248,11 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	failPublish := func() error { return errors.New("the injected publish failure") }
 	setBeforePublish(t, r.tuning, &failPublish)
 	r.parkedAt(epoch, 7)
-	r.start()
+	copies, _ := r.start()
+	repairs, client := r.openLane(cievidence.NotificationsDurable)
+	repairs.metrics = copies.metrics
+	r.run(repairs, client)
+	r.awaitRepairDurable()
 	failed := testwait.Until(t, "the failed publish to leave the row parked", func() (ciParked, bool) {
 		row, _ := r.parked(epoch, 7)
 		return row, row.attempts == 1
@@ -272,14 +277,14 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 		t.Fatal(err)
 	}
 	parked, err := cievents.Decode(cievents.Raw{
-		Stream: testnatsstream.NotificationsStream, Subject: ciCopySubject(ciTestKind), Data: original,
+		Stream: ciRigStream, Subject: ciCopySubject(ciTestKind), Data: original,
 		StreamEpoch: epoch, StreamSeq: 7, PublishedAt: parkedPublished(7),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	last := r.republish(cievents.ReplayEnvelope(parked))
-	r.awaitAckFloor(last)
+	r.awaitRepairFloor(last)
 	var replays []rigRow
 	for _, row := range r.rows() {
 		if row.delivery == "parked-7" {
@@ -326,6 +331,10 @@ func TestAKeyedReplayIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	parked := r.parkedAt(epoch, 7)
 	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), registry, r.metrics)
 	r.run(intake, client)
+	repairs, repairClient := r.openLane(cievidence.NotificationsDurable)
+	repairs.metrics = intake.metrics
+	r.run(repairs, repairClient)
+	r.awaitRepairDurable()
 	testwait.Until(t, "the parked row to be published again and deleted", func() (ciParked, bool) {
 		row, held := r.parked(epoch, 7)
 		return row, !held
@@ -355,7 +364,7 @@ func TestAKeyedReplayIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 		t.Fatal(err)
 	}
 	delivery, err := cievents.Decode(cievents.Raw{
-		Stream: testnatsstream.NotificationsStream, Subject: ciCopySubject(ciTestKind), Data: original,
+		Stream: ciRigStream, Subject: ciCopySubject(ciTestKind), Data: original,
 		StreamEpoch: epoch, StreamSeq: 7, PublishedAt: parkedPublished(7),
 	})
 	if err != nil {
@@ -367,7 +376,7 @@ func TestAKeyedReplayIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	if last := lastReplay(); last.Sequence != first.Sequence {
 		t.Errorf("the same replay again is stored at %d, want only the first at %d", last.Sequence, first.Sequence)
 	}
-	r.awaitAckFloor(first.Sequence)
+	r.awaitRepairFloor(first.Sequence)
 	if rows := r.rows(); len(rows) != 1 || rows[0].delivery != "parked-7" || rows[0].epoch != epoch || rows[0].seq != 7 {
 		t.Errorf("the replay wrote %+v, want parked-7 once at its own (%d, 7)", rows, epoch)
 	}
