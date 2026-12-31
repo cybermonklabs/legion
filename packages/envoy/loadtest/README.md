@@ -353,6 +353,14 @@ The fake (`-pg-file`) reads open, closed and merged heads from the copy's databa
 `results-load.sh` runs the results check on one machine, with its own NATS, listener, token issuer, fake, a small project of heads and checks, and the judge.
 At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fake-image` and `loadgen run`'s `-mix-change`.
 `results-load.sh --help` gives both.
+With `--rows DIR`, `results_rows.sql` makes the issues, results, checks, pull requests and CI record of the project from saved numbers of a production, one line for each issue and check, several made issues for each line.
+The median and the largest made issue are then the source's, and the sums are its sums times `--multiple`.
+Only documents come from Dispatch: the routes read a document's stored edits, which SQL cannot write. A copied version keeps its render stamp valid by naming its own transaction in `doc_update_row`.
+Results are inserted in the order of their times over all issues, because rows of one issue that lie side by side read faster; their texts are random words, so that they do not compress to nothing.
+`attribution_rule` is the largest integer, so that no build's reconcile reads the made heads again, and every CI row is made after the lane's activation, since an older one leaves its head not whole.
+The numbers are not in the repository: *issues.csv* and *checks.csv* hold the columns that `results_rows.sql` names.
+The reads carry the shared token, because the replay sends a person's repeated read with the ETag it holds, and the server answers that with an empty 304.
+`--pg-rtt` shows how much of a read is its number of database calls, which a database on the same machine hides.
 `-mix-change 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'` redraws lists' projects over N issues (`loadgen run -h`).
 
 The merges driver uses `-merges-per-day N` (open-loop Poisson arrivals), `-merge-heads seeded-heads.json`, `-merge-settings delivery-settings.json` and `-merge-views N` (`/ws/live` views), beside `-github-fake`.
