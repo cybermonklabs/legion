@@ -862,7 +862,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		}
 	}
 	memo.answers = answers
-	if cached != len(answers) {
+	if false && cached != len(answers) {
 		memo.answers = make(Answers, cached)
 		for key, a := range answers {
 			if answered(a) || staleStack(a) {
