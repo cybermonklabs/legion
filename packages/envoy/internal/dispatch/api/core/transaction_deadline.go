@@ -41,10 +41,12 @@ type TransactionBound struct {
 	passed bool
 }
 
+type turnBoundKey struct{}
+
 // WithTransactionBound marks ctx as a write's whose transactions have a bound, which BeginInTurn sets.
 func WithTransactionBound(ctx context.Context) (context.Context, *TransactionBound) {
 	bound := &TransactionBound{}
-	return context.WithValue(ctx, TransactionBoundKey{}, bound), bound
+	return context.WithValue(ctx, turnBoundKey{}, bound), bound
 }
 
 // Within gives ctx the end of the write's last transaction as its deadline.
@@ -67,7 +69,7 @@ func (b *TransactionBound) start(ctx context.Context, tx pgx.Tx) (context.Contex
 }
 
 func underTransactionBound(ctx context.Context) bool {
-	return ctx.Value(TransactionBoundKey{}) != nil
+	return ctx.Value(TransactionBoundKey{}) != nil || ctx.Value(turnBoundKey{}) != nil
 }
 
 func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {

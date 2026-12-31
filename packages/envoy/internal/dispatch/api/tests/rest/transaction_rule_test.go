@@ -820,6 +820,28 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	}
 }
 
+func TestATransactionBegunUnderABoundHasPostgresLimits(t *testing.T) {
+	t.Parallel()
+	server := &core.Server{Deps: core.Deps{Store: storetest.Open(t)}}
+	bounded, cancel := core.BoundedTransaction(testwait.Context(t))
+	defer cancel()
+	tx, err := server.Begin(bounded)
+	if err != nil {
+		t.Fatalf("begin under the bound: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, setting := range []string{"transaction_timeout", "statement_timeout", "lock_timeout"} {
+		var limited bool
+		if err := tx.QueryRow(bounded, `select current_setting($1)::interval between interval '1 ms' and $2::bigint * interval '1 ms'`,
+			setting, core.ServerTransactionBoundForTest.Milliseconds()).Scan(&limited); err != nil {
+			t.Fatalf("read %s: %v", setting, err)
+		}
+		if !limited {
+			t.Errorf("the transaction has no %s within its bound of %s", setting, core.ServerTransactionBoundForTest)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheBoundOfAWriteCountsItsTransactionAndNotItsWait(t *testing.T) {
 	t.Parallel()

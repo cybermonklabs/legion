@@ -1745,7 +1745,7 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
-	bound, bounded := ctx.Value(TransactionBoundKey{}).(*TransactionBound)
+	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
 	if !bounded {
 		return pool.BeginInTurn(ctx, opening)
 	}

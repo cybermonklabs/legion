@@ -705,8 +705,8 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
 		return errors.Join(
 			LockAdvisory(ctx, tx, links),
-			LockAdvisoryShared(ctx, tx, settings),
-			LockOwner(ctx, tx, issues[1]),
+			LockAdvisory(ctx, tx, settings),
+			LockOwnersShared(ctx, tx, issues[1]),
 			LockAdvisory(ctx, tx, rank),
 			LockOwner(ctx, tx, issues[0]),
 			LockOwner(ctx, tx, project),
@@ -720,8 +720,8 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 		stood = append(stood, fmt.Sprint(want.lock.name(), " ", want.mode == turnShared))
 	}
 	want := []string{
-		turnLock{advisory: links}.name() + " false", turnLock{advisory: settings}.name() + " true",
-		issues[0].LockKey() + " false", issues[1].LockKey() + " false",
+		turnLock{advisory: links}.name() + " false", turnLock{advisory: settings}.name() + " false",
+		issues[0].LockKey() + " false", issues[1].LockKey() + " true",
 		turnLock{advisory: rank}.name() + " false", project.LockKey() + " false",
 	}
 	if !slices.Equal(stood, want) {
@@ -840,10 +840,7 @@ func TestSharedWritersOfAnOwnerWorkBesideEachOther(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "turn-shared", defaultTurnLimits)
-	settings := AdvisoryLock{Key: "hashtext('turn-test-settings'), 0"}
-	share := func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(LockAdvisoryShared(ctx, tx, settings), LockOwnersShared(ctx, tx, issues[0]))
-	}
+	share := func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, issues[0]) }
 	release := holdOutside(t, database, issues[0])
 	first := process.start(turnRequestContext(t), "the first shared writer", share)
 	process.awaitCounts("the first shared writer in line", turnCounts{inLine: 1})
