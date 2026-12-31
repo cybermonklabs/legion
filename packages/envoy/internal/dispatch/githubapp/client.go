@@ -1262,9 +1262,26 @@ func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variable
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit, lane)
 }
 
-type graphQLRequest struct {
-	Query     string `json:"query"`
-	Variables any    `json:"variables"`
+type wireQuestion struct {
+	Asked string `json:"query"`
+	With  any    `json:"variables"`
+}
+
+func (c *Client) StructFormForTheControl(ctx context.Context, as Credential) ([]byte, error) {
+	body, _, _, _, err := c.graphQLAs(ctx, as, "query StructFormForTheControl { viewer { login } }", nil, responseLimit, GraphQLTargeted)
+	return body, err
+}
+
+func MapFormForTheControl() ([]byte, error) {
+	return json.Marshal(map[string]any{"query": "query MapFormForTheControl { viewer { login } }"})
+}
+
+type otherPayload struct {
+	Query string `json:"search"`
+}
+
+func OtherTagForTheControl() ([]byte, error) {
+	return json.Marshal(otherPayload{Query: "query OtherTagForTheControl { viewer { login } }"})
 }
 
 func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables any, limit int64, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
@@ -1272,7 +1289,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if c == nil {
 		return nil, 0, nil, times, ErrNoAppKey
 	}
-	payload, err := json.Marshal(graphQLRequest{Query: query, Variables: variables})
+	payload, err := json.Marshal(wireQuestion{Asked: query, With: variables})
 	if err != nil {
 		return nil, 0, nil, times, fmt.Errorf("encode GraphQL request: %w", err)
 	}
