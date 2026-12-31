@@ -33,7 +33,7 @@ type Editor struct {
 	AsPerson    *model.Actor
 }
 
-// Reworded is an ask with new words, those from before, and the events to publish.
+// Reworded is an ask with new words and those from before. Its event is published already.
 type Reworded struct {
 	Written
 	Previous model.AskEditPrevious
@@ -60,11 +60,11 @@ func (a *Asks) Reword(
 		}
 		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
 		reworded.Previous = current.Ask.Previous()
+		ledger.AfterPublish(func() { a.Server.Publish(ctx, *event) })
 		return err
 	}); err != nil {
 		return Reworded{}, err
 	}
-	reworded.Events = stored([]*model.Event{event})
 	return reworded, nil
 }
 

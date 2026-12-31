@@ -68,6 +68,7 @@ func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 		if reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
 			return &EditRefused{err}
 		}
+		ledger.AfterPublish(func() { a.Server.Publish(ctx, *event) })
 		if at, err = ledger.Now(joined); err != nil {
 			return err
 		}
@@ -78,6 +79,5 @@ func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 	}); err != nil {
 		return Reworded{}, time.Time{}, err
 	}
-	reworded.Events = stored([]*model.Event{event})
 	return reworded, at, nil
 }
