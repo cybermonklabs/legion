@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A notification of one of the project's issues whose event Dispatch does not store is dropped once
+  and applies nothing. The daemon writes the warning
+  `intake: a Dispatch event that Dispatch does not store was dropped` and acknowledges it. Before,
+  the issue's worker gave such a notification back without end, about every 30 seconds, so a forged
+  approval, answer or status event was read again and again. Where the worker already read the event
+  by its id, Dispatch's answer decides at once. Where Dispatch's workflow read is behind the
+  notification, the notification is given back as before, and once it is 10 seconds old the daemon
+  reads its event by id. A read of the event that fails still gives the notification back to be read
+  again.
+time: 2026-12-31T16:12:19Z
+custom:
+  Issue: INFRA-3570
