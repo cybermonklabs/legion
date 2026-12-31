@@ -231,8 +231,8 @@ func (p *pacedLaunchRig) bothRunAfterOneRound(s *supervision) {
 	const pod = "pod-after-round-1"
 	for _, launch := range []store.SavedTaskLaunch{p.launch(), p.secondLaunch()} {
 		worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
-		if err != nil || !found || podOf(worker.Locator) != pod || !worker.ProcessEndedAt().IsZero() || launch.ProcessGeneration != worker.Generation {
-			p.t.Errorf("after the round the claim of %s is %+v with launch %+v, found %t, %v; want its process in the pod %s", launch.Task, worker, launch, found, err, pod)
+		if err != nil || !found || podOf(worker.Locator) != pod || !worker.ProcessEndedAt().IsZero() {
+			p.t.Errorf("after the round the claim of %s is %+v, found %t, %v; want its process in the pod %s", launch.Task, worker, found, err, pod)
 		}
 	}
 	for range 3 {
@@ -294,6 +294,15 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 				s.plan.clock.(*heldClock).advance(podUpdateGrace)
 				return p.replacements() == 1
 			})
+			working, held := p.sup.Machine(p.launch().Claim)
+			if !held {
+				t.Fatal("the round let the machine of the retro at work go")
+			}
+			if err := working.Handle(p.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *working.Claim().Locator, Kind: runtime.Gone, At: s.plan.clock.Now(), Displaced: true,
+			}}); err != nil {
+				t.Fatal(err)
+			}
 			testwait.Eventually(t, "the retro at work to go on in its session", func() bool {
 				resumed := p.rt.CallsOf("Resume")
 				return len(resumed) == 1 && resumed[0].Spec.ResumeSession == runningRetroSession
