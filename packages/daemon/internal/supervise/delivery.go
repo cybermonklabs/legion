@@ -824,7 +824,7 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 const retiredControllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
-	if m.claim.Role == claim.RoleController && p.Reason == "" && p.Task == retiredControllerStart {
+	if false && m.claim.Role == claim.RoleController && p.Reason == "" && p.Task == retiredControllerStart {
 		return dropControllerStartup, nil
 	}
 	holds, err := m.stepStands(ctx, p)
