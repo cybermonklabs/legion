@@ -150,6 +150,10 @@ func listedNativeStepRecords(attempts []TaskAttempt, twins []listedNativeTwin) [
 }
 
 func readListedNativeStepReportTimes(ctx context.Context, q store.Queryer, receipts map[string]nativeStepReceipt) (map[string]time.Time, error) {
+	var attempts int
+	if err := q.QueryRow(ctx, `select count(*) from workflow_task_attempts where issue_key = $1`, "BRK-1").Scan(&attempts); err != nil {
+		return nil, err
+	}
 	if len(receipts) == 0 {
 		return nil, nil
 	}
