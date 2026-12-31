@@ -183,7 +183,7 @@ describe("a Stop meets a person's message that waits as a card", () => {
       const held = Promise.withResolvers<void>();
       let sent = 0;
       dispatch.answer = (url, init) => {
-        if (!url.pathname.endsWith("/reply")) return answer(url, init);
+        if (!url.pathname.endsWith("/replies")) return answer(url, init);
         sent += 1;
         return held.promise.then(() => answer(url, init) ?? Response.error());
       };
@@ -1425,7 +1425,7 @@ describe("a Stop says only what it knows", () => {
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(withdrawn()).toEqual([]);
       expect(host.dispatch.replies.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+        `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
       ]);
 
       const again = host.relay(1, raw, { delivered: 2 });

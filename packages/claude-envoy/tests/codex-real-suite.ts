@@ -1013,7 +1013,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await until("Codex's real final command refusal", () =>
           setup.routes.requests.find(
             (request) =>
-              request.path.endsWith(`/messages/${command.id}/reply`) &&
+              request.path.endsWith(`/messages/${command.id}/replies`) &&
               request.body["command_outcome"] === "refused",
           ),
         )
@@ -1021,7 +1021,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await until("Codex's actual BTW answer posted", () =>
           setup.routes.requests.find(
             (request) =>
-              request.path.endsWith(`/messages/${btw.id}/reply`) &&
+              request.path.endsWith(`/messages/${btw.id}/replies`) &&
               typeof request.body["body"] === "string",
           ),
         )
@@ -1426,7 +1426,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await until("the MCP writer's actual final command refusal", () =>
           setup.routes.requests.find(
             (request) =>
-              request.path.endsWith(`/messages/${serverMessage.id}/reply`) &&
+              request.path.endsWith(`/messages/${serverMessage.id}/replies`) &&
               request.body["command_outcome"] === "refused",
           ),
         )

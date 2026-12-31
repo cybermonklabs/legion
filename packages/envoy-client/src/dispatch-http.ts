@@ -564,6 +564,15 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
+function refusesQueryKey(error: unknown, key: string): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.status === 400 &&
+    error.code === "QUERY_KEY_UNKNOWN" &&
+    error.queryKey === key
+  );
+}
+
 export class DispatchNoRouteError extends DispatchServiceError {
   constructor() {
     super("NOT_FOUND", 404, NO_ROUTE_ROLLING_RELEASE_MESSAGE);
@@ -1855,14 +1864,7 @@ export class DispatchClient {
       try {
         return await this.#projectDocuments(project, includeDeleted, reference);
       } catch (error) {
-        if (
-          !(error instanceof DispatchServiceError) ||
-          error.status !== 400 ||
-          error.code !== "QUERY_KEY_UNKNOWN" ||
-          error.queryKey !== "reference"
-        ) {
-          throw error;
-        }
+        if (!refusesQueryKey(error, "reference")) throw error;
         this.#referenceRefused = true;
       }
     }
@@ -2557,7 +2559,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<DirectReplyRead>> {
     return this.#write(
       "POST",
-      ["api", "v1", "comments", id, "direct-replies"],
+      ["api", "v2", "comments", id, "direct-replies"],
       WRITE_ROWS.directReply,
       input,
       { query: options.followUp === true ? { follow_up: "true" } : undefined }
@@ -2584,16 +2586,31 @@ export class DispatchClient {
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
-    const route =
-      resource === "message"
-        ? ["messages", id, "reply"]
-        : options.direct === true
-          ? ["comments", id, "direct-replies"]
-          : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
-      key: options.key,
-      query: options.followUp === true ? { follow_up: "true" } : undefined,
-    });
+    const { body } = input;
+    const makesFollowUp = options.followUp === true && body !== undefined;
+    const route = options.direct === true ? "direct-replies" : "replies";
+    const key = options.key === undefined ? undefined : `${options.key}:v2`;
+    const send = (request: Pick<WriteOptions, "key" | "query">) =>
+      this.#write<{ readonly duplicate?: boolean }>(
+        "POST",
+        ["api", "v2", `${resource}s`, id, route],
+        WRITE_ROWS.deliveryReply,
+        input,
+        request
+      );
+    if (!makesFollowUp) {
+      await send({ key });
+      return;
+    }
+    const followUp = { key, query: { follow_up: "true" } };
+    try {
+      await send(followUp);
+    } catch (error) {
+      if (!refusesQueryKey(error, "follow_up")) throw error;
+      const plain = await send({ key: key === undefined ? undefined : `${key}:plain` });
+      const newerBuildAnsweredBetween = plain.duplicate === true;
+      if (newerBuildAnsweredBetween) await send(followUp);
+    }
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {

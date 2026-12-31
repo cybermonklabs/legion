@@ -137,7 +137,7 @@ describe("a person's shell command runs at most once", () => {
 
   const expectToldNotKnown = (dispatch: RecordedDispatch): void => {
     expect(dispatch.replies.map(({ path }) => path)).toEqual([
-      `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
     ]);
     expect(["ran", "refused", "not_sent"]).not.toContain(dispatch.replies[0]?.body.command_outcome);
   };
