@@ -35,8 +35,10 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session and its role sends,
 // and without Label a connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
-// (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
+// NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
+// authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
+// without either, without an authority that can be read, and where the hub's layout step places sessions
+// in natslayout.ClientsAccount. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
 // without it no service is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
@@ -46,7 +48,7 @@ type Deps struct {
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects func(account, issuer string) ([]string, bool)
 	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
-	NativeGrant    func(session string) (natsgrant.Permissions, error)
+	NativeGrant    func(session, contextID string) (natsgrant.Permissions, error)
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
@@ -550,16 +552,25 @@ func parseSessionLife(value string) time.Duration {
 	return life
 }
 
-func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+var errNoAuthority = errors.New("the broker's answer names no authority of the token")
+
+func authorityContext(session string, authority json.RawMessage) (string, error) {
 	if len(authority) == 0 {
-		return grant, nil
+		return "", errNoAuthority
 	}
 	var stated native.TokenAnswer
 	if err := json.Unmarshal(authority, &stated); err != nil {
-		return grant, err
+		return "", err
 	}
-	contextID, err := stated.ContextID(session)
-	if err != nil {
+	return stated.ContextID(session)
+}
+
+func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+	contextID, err := authorityContext(session, authority)
+	switch {
+	case errors.Is(err, errNoAuthority):
+		return grant, nil
+	case err != nil:
 		return grant, err
 	}
 	sends, err := natsgrant.RoleSession(session, contextID)

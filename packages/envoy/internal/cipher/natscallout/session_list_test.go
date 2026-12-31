@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type listsFunc = func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error)

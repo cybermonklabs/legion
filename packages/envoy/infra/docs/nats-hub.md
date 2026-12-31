@@ -968,10 +968,10 @@ and for secrets.
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
-3. The address of the login's own database is set, where the stack has one, and then every session that
-   the listener knows has a path: send the `"from": "none"` request for each, at
-   the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
-   does not wait for this. The offer to every session does.
+3. The address of the login's own database is set, where the stack has one, and then every session
+   that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
+   10 minutes after the last older auth pod has ended. An offer that names its sessions does not
+   wait for this. The offer to every session does.
 4. The release on every auth pod has the rights for `native`, and no hub of the stack has a layout step.
 5. The broker is never rolled back below that release. One that stores the paths and has no rights for
    `native` refuses each session on it, and does not start with the offer. An older one ignores a

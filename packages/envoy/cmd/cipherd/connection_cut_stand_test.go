@@ -447,7 +447,7 @@ func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int
 	if status != http.StatusOK || answer["from_path_ended"] != false {
 		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
 	}
-	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1`, session)
+	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }
 
 // Sent counts also the messages that the sender had no connection for any more.
