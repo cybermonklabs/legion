@@ -51,9 +51,6 @@ end $$;
 create or replace function public.embeddings_enqueue_issue() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return new;
-  end if;
   perform public.embeddings_enqueue('issue', new.key, public.issue_embedding_text(new.title, public.issue_embedding_spec(new.key)));
   return new;
 end;
@@ -65,9 +62,6 @@ declare
   v_key text;
   v_title text;
 begin
-  if public.search_upkeep_has_switched() then
-    return new;
-  end if;
   select i.key, i.title into v_key, v_title
   from public.artifacts a join public.issues i on i.key = a.issue_key
   where a.id = new.artifact_id and a.is_primary
@@ -85,9 +79,6 @@ $$;
 create or replace function public.search_coverage_issues_refresh() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_op = 'DELETE' then
     perform public.search_coverage_issue_refresh(old.key);
     return null;
@@ -107,9 +98,6 @@ declare
   v_old text;
   v_new text;
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_op <> 'INSERT' then
     if old.is_primary then
       v_old := old.issue_key;
@@ -135,9 +123,6 @@ declare
   v_old text;
   v_new text;
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_op = 'UPDATE' and old.markdown is not null and new.markdown is null
     and new.artifact_id = old.artifact_id and new.number = old.number then
     return null;
@@ -160,9 +145,6 @@ end $$;
 create or replace function public.search_coverage_issue_classes() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_op = 'UPDATE' then
     if (old.has_text, old.model, old.matched, old.dead) is not distinct from (new.has_text, new.model, new.matched, new.dead) then
       return null;
@@ -186,9 +168,6 @@ end $$;
 create or replace function public.search_coverage_count_embeddings() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_op = 'INSERT' then
     insert into public.search_coverage_deltas (kind, model, matched, dead, items)
     select w.kind, case when w.matched then coalesce(w.model, '') else '' end, w.matched, w.dead, pg_catalog.count(*)
@@ -237,9 +216,6 @@ end $$;
 create or replace function public.search_coverage_count_rows() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_op = 'INSERT' then
     insert into public.search_coverage_deltas (kind, model, matched, dead, items)
     select tg_argv[0], '', false, false, pg_catalog.count(*) from new_rows having pg_catalog.count(*) > 0;
@@ -253,9 +229,6 @@ end $$;
 create or replace function public.search_coverage_truncated() returns trigger
 language plpgsql as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return null;
-  end if;
   if tg_nargs > 0 then
     update public.search_coverage_counts set items = 0 where kind = any (tg_argv) and items <> 0;
     delete from public.search_coverage_deltas where kind = any (tg_argv);
