@@ -277,6 +277,7 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	}
 	reads, work := 0, eventWork{passes: float64(passes)}
 	var plans []string
+	var replayWall time.Duration
 	for _, statement := range sent[:len(sent)-1] {
 		words := strings.Fields(statement.SQL)
 		sql := strings.Join(words, " ")
@@ -287,13 +288,16 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
+		started := time.Now()
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
+		replayWall += time.Since(started)
 	}
+	t.Logf("packed verdict replay ns: case=%s event=%q wall=%d", t.Name(), what, replayWall.Nanoseconds())
 	t.Logf("%s: the deciding pass, judged pass %.0f since it, sent %d statements up to its decision; their %d reads touch %.0f blocks and handle %.0f rows",
 		what, work.passes, len(sent), reads, work.blocks, work.rows)
 	if work.passes > most.passes {
@@ -331,6 +335,20 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 
 func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, most eventWork) {
 	const wantHolders = "50,100,150,200,250,300"
+
+	wallStart := time.Now()
+	lastPhase := wallStart
+	var wallPhases []string
+	mark := func(name string) {
+		now := time.Now()
+		wallPhases = append(wallPhases, fmt.Sprintf("%s=%d", name, now.Sub(lastPhase).Nanoseconds()))
+		lastPhase = now
+	}
+	t.Cleanup(func() {
+		mark("teardown")
+		t.Logf("packed verdict phases ns: case=%s total=%d %s", t.Name(), lastPhase.Sub(wallStart).Nanoseconds(), strings.Join(wallPhases, " "))
+	})
+	defer mark("final_assertions")
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
@@ -354,6 +372,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		from unnest($1::int[]) n`, numbers)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+	mark("fixture_init")
 	began := time.Now()
 	heads := make([]string, open)
 	for i, n := range numbers {
@@ -379,13 +398,16 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	openVerdictTimePullRequests(t, r, numbers, heads, openers)
 	opened := time.Now()
+	mark("fixture_open_and_settle")
 	r.h.Reconcile()
+	mark("production_reconcile")
 	read := time.Now()
 	building.Wait()
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
 	}
+	mark("warm_statistics_and_seed")
 	t.Logf("opened, settled and read %d pull requests in %s (opened in %s, read in %s, then %s)",
 		open, time.Since(began), opened.Sub(began), read.Sub(opened), time.Since(read))
 
@@ -422,6 +444,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	go func() { defer close(hubDone); hub.Run(ctx) }()
 	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
+	mark("listener_setup")
 	began = time.Now()
 	go func() {
 		defer close(runDone)
@@ -429,6 +452,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}()
 	testcleanup.Add(t, func() { cancel(); <-runDone })
 	testwait.Receive(t, "the window's first evaluation", evaluated)
+	mark("first_verdict")
 	var decided int
 	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {
 		t.Fatal(err)
@@ -448,6 +472,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
 	requireVerdictTimeStats(t, r, !cold)
+	mark("first_assertions")
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
@@ -462,11 +487,14 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}, nil, ""); err != nil {
 		t.Fatalf("journal the push of #350: %v", err)
 	}
+	mark("push_intake")
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
+	mark("push_decision")
 	mostForPush := most
 	mostForPush.passes = max(most.passes, inputsOfAPush)
 	requireDecidingWork(t, r, statements, "the push of #350", event, mostForPush)
+	mark("push_work_check")
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
@@ -479,6 +507,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
 	}
+	mark("push_assertions")
 	since = journalLastID(t, r)
 	statements.startEvent()
 	r.results.fail("ACME-1")
@@ -488,9 +517,12 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if err := r.h.Store.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, resultEvent).Scan(&resultRecorded); err != nil {
 		t.Fatalf("read when #1's failed result was recorded: %v", err)
 	}
+	mark("failed_result_intake")
 	event, eventAt = requireDecidedWithin(t, r, worker, windowClock, resultAt, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
 	requireEventAt(t, "the failed result of #1's issue", eventAt, resultRecorded)
+	mark("failed_result_decision")
 	requireDecidingWork(t, r, statements, "the failed result of #1's issue", event, most)
+	mark("failed_result_work_check")
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
