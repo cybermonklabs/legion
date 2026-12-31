@@ -23,16 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// sendBoth sends one message to the session and one to the role.
-func (p *pod) sendBoth(t *testing.T, role string) {
-	t.Helper()
-	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
-		TargetSession: hubSession, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the session"},
-	})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
-	p.tellRole(t, role)
-}
-
 func (p *pod) admits(messages bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -51,11 +41,14 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, role, legions string
-		hour                bool
+		hour, next          bool
 	}{
-		{"the agent's own role", "lead", "", false},
-		{"Legion's role", legionsRole, legionsRole, false},
-		{"Legion's role after more than an hour", legionsRole, legionsRole, true},
+		{"the agent's own role", "lead", "", false, false},
+		{"Legion's role", legionsRole, legionsRole, false, false},
+		{"Legion's role after more than an hour", legionsRole, legionsRole, true, false},
+		{"the agent's own role, and a new conversation", "lead", "", false, true},
+		{"Legion's role, and a new conversation", legionsRole, legionsRole, false, true},
+		{"Legion's role after more than an hour, and a new conversation", legionsRole, legionsRole, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,7 +93,12 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 				// Until then the claim stands, and counts again as soon as the session is registered.
 				require.NoError(t, server.ReleaseRole(role))
 			}
-			p.resumed = true
+			p.resumed = !row.next
+			if row.next {
+				p.stop()
+				p.startAs("conversation-2")
+				p.begin()
+			}
 			began := time.Now()
 			p.startProgram(t)
 			p.awaitRole(t, role)
