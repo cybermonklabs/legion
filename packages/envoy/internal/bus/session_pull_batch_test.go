@@ -241,6 +241,16 @@ func TestAPullHoldsItsRequestWhileAFrameWaitsForItsAnswer(t *testing.T) {
 			if msg := next(t, pull); msg.StreamSeq != first {
 				t.Fatalf("the pull handed on sequence %d, want %d", msg.StreamSeq, first)
 			}
+			testwait.Until(t, "the server's 409 Batch Completed after the first message", func() (string, bool) {
+				pull.mu.Lock()
+				defer pull.mu.Unlock()
+				for _, msg := range pull.queue {
+					if status, description := pullStatus(msg); status == pullStatusConflict && description == pullBatchCompleted {
+						return "the pull holds it", true
+					}
+				}
+				return fmt.Sprintf("the pull holds %d answers, none of them the 409", len(pull.queue)), false
+			})
 			pull.FrameSent()
 			beats.Advance(10 * consumers.pullHeartbeat)
 			holds := make(chan struct{}, 1)
