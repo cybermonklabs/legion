@@ -44,6 +44,10 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if caller.Credential.Holds(model.ScopePerson) {
 		return false, nil
 	}
+	refusal := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+	if refusal == nil {
+		return false, nil
+	}
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
@@ -51,7 +55,7 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
-	return false, s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+	return false, refusal
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {

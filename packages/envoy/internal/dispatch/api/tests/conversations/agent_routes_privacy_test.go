@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,12 +16,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -350,7 +353,7 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		const othersAgent = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8a05"
 		apitest.SeedExec(t, f.Rig.Database, "tie a visible agent to another person", `insert into session_owners (session_id, login) values ($1, $2)`,
 			othersAgent, apitest.SightControl)
-		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-of-another", nil).Token
+		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-of-another", []string{model.ScopeIssueCreate}).Token
 		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
 			get := func(agent string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -377,6 +380,9 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *testing.T) {
 	t.Parallel()
 	f := newAgentRoutesFixture(t)
+	api.ServerDepsForTest(f.Rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Rig.Database}, ids)
+	}
 	const attempt = `does not advertise btw`
 	t.Run("a repeated reply that names a block", func(t *testing.T) {
 		for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
