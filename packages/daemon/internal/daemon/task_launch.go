@@ -794,7 +794,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
-		if err := m.Retree(ctx, tree); err != nil {
+		// The issue may have moved since the launch read its tree: the worker goes into that tree only while the
+		// issue is still placed there, and otherwise the next pass reads the issue again.
+		err := m.Retree(supervise.Standing(ctx, w.placedIn(issue, tree)), tree)
+		if errors.Is(err, supervise.ErrStepLeft) {
+			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue moved after the launch read the issue's tree",
+				fmt.Errorf("%s is no longer placed in tree %s that the launch read: %w", issue, tree, err))
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 	}
