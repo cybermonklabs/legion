@@ -718,6 +718,7 @@ export const ConversationTab = memo(function ConversationTab({
           {shown.length === 0 &&
           commentsFailure === null &&
           failures.length === 0 &&
+          !handoffs.isPending &&
           !hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
