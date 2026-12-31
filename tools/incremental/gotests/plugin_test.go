@@ -393,14 +393,25 @@ func project(t *testing.T) string {
 	return root
 }
 
+// fromBazel gives the whole path of a program that the environment names. Bazel names it from the directory that holds the
+// checkout's files, two or more above this one.
+func fromBazel(t *testing.T, program string) string {
+	t.Helper()
+	if filepath.IsAbs(program) {
+		return program
+	}
+	whole, err := filepath.Abs(filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), program))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return whole
+}
+
 func newHost(t *testing.T) *host {
 	t.Helper()
 	rewriter := os.Getenv("GOTESTS_REWRITE")
 	if rewriter != "" {
-		// Bazel names it from the directory that holds the checkout's files, two or more above this one.
-		if out, err := filepath.Abs(filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), rewriter)); err == nil {
-			rewriter = out
-		}
+		rewriter = fromBazel(t, rewriter)
 	} else if rewriter = filepath.Join(t.TempDir(), "rewrite"); true {
 		buildRewriter(t, rewriter)
 	}

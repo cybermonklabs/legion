@@ -78,11 +78,16 @@ go_test(
     ],
     data = [
         "README.md",
+        "//tools/incremental:engine",
         "//tools/incremental/gotests/reusego/rewrite",
     ] + glob(["testdata/**"]),  # keep
     embed = [":gotests_lib"],
-    env = {"GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)"},  # keep
+    env = {
+        "GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)",
+        "INCREMENTAL_ENGINE": "$(rootpath //tools/incremental:engine)",
+    },  # keep
     shards = 8,  # keep
+    tags = ["requires-ptrace"],  # keep
     tools = ["go_sdk"],  # keep
     deps = [
         "//packages/envoy/testwait",
