@@ -12,8 +12,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/events/log",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
-	Description: "Page the whole event log by id, whatever owns each event (an issue, a document, a project or none): the events with id > after (default 0), oldest first, at most limit (1 to 1000, default 1000). An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it." +
+	Sight:   core.SightOpenOnlyForAPI,
+	Description: "Page the whole event log by id, whatever owns each event (an issue, a document, a project or none): the events with id > after (default 0), oldest first, at most limit (1 to 1000, default 1000). Where a project is hidden from the caller, the page leaves out its events and each event that names an issue of it as its second issue (a child event, result.recorded and result.retracted), and the events it keeps name nothing of that project. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it." +
 		" Each event has the same shape as in the issue and document event lists. An invalid after or limit " +
 		"returns 400 INVALID_QUERY. " + directConversationEventsText,
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {

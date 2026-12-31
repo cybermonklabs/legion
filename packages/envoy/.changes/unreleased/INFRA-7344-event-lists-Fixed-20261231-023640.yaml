@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A full member who is not on a private project's list finds nothing of that project in Dispatch's event lists: `GET /events/log`, `/events` and `/events/pages`, and the events of one issue or one document, in v1 and v2 of the API.
+  The log leaves out each event of the project and of its agents, each event that names one of its issues beside a visible one (a child event, `result.recorded` and `result.retracted`), and three kinds that do not tell which project they are about: `role.undelivered`, `result.superseded` and an event that belongs to no project. `GET /api/v2/events/pages` answers for a hidden issue as for one that does not exist.
+  An event that stays names no hidden agent, issue, document or check result: a hidden agent that acted reads as `dispatch`, and the other names are gone from the payload.
+  An issue's event list has an ETag of its own bytes for such a reader, so it changes when an agent on it becomes hidden. While every project is public, no answer changes.
+time: 2026-12-31T02:36:40Z
+custom:
+  Issue: INFRA-7344

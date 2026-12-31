@@ -37,6 +37,9 @@ func workflowRecordVisibilitySQL(parameter string) string {
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
 	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
 
+var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
+	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL, directConversationSessionSQL) + `)`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
 	if !ok {
@@ -51,9 +54,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := core.RestrictedPersonViewer(r.Context())
+	hides := core.ViewerHidesRows(r.Context())
 	var kept core.ListAnswerKey
 	issueHeld := false
-	if !atCut && !limited {
+	if !atCut && !hides {
 		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -100,7 +104,21 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.WritePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
+	if hides {
+		s.writeCutEvents(w, r, eventFeedRoute, key, encoded, trees)
+		return
+	}
 	s.WriteListAnswer(w, kept, encoded, issueHeld)
+}
+
+func (s *server) writeCutEvents(w http.ResponseWriter, r *http.Request, route, issue string, encoded core.ListAnswerBytes, trees bool) {
+	hash := sha256.New()
+	_, _ = hash.Write(encoded)
+	kept := core.ListAnswerKeyFor(r, route, issue, s.ListETag(hash, trees))
+	if core.AnswerNotModified(w, r, kept.Etag) {
+		return
+	}
+	s.WriteListAnswer(w, kept, encoded, false)
 }
 
 func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options core.EventListOptions, sight string, trees bool) string {
@@ -213,6 +231,9 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		}
 		args = append(args, credential)
 		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
+		if core.ViewerHidesRows(ctx) {
+			condition += ` and ` + eventLogSightSQL
+		}
 	}
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person

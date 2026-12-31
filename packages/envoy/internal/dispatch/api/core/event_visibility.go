@@ -43,8 +43,10 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 			}
 		}
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
-	return err
+	if _, err := s.projectRecordedPlans(ctx, plans, planViewer); err != nil {
+		return err
+	}
+	return s.cutEventNames(ctx, events, viewer, planViewer)
 }
 
 func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {

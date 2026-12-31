@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -100,10 +103,15 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	visible, arguments := core.ChildEventVisibility(ctx, []any{query.Issue, before, query.EventsLimit})
+	seen := ""
+	if viewer, _ := core.ViewerFrom(ctx); core.ViewerHidesRows(ctx) {
+		arguments = append(arguments, access.VisibilityArgument(viewer))
+		seen = ` and ` + access.ProjectClause("i.project_key", "$"+strconv.Itoa(len(arguments)))
+	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
-		left join issues i on i.key = requested.issue_key
+		left join issues i on i.key = requested.issue_key`+seen+`
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e
@@ -148,13 +156,25 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read issue event page rows: %w", err)
 	}
-	actorIndex := 0
-	for page := range pages {
-		for event := range pages[page].Events {
-			if err := json.Unmarshal(actors[actorIndex], &pages[page].Events[event].Actor); err != nil {
+	named := make([]model.Event, 0, len(actors))
+	for _, page := range pages {
+		project, _ := contracts.IssueProject(page.IssueKey)
+		for _, event := range page.Events {
+			shown := model.Event{Type: event.Type, Project: project, Payload: json.RawMessage(`{}`)}
+			if err := json.Unmarshal(actors[len(named)], &shown.Actor); err != nil {
 				return nil, fmt.Errorf("decode event actor: %w", err)
 			}
-			actorIndex++
+			named = append(named, shown)
+		}
+	}
+	if err := s.CutEventNames(ctx, named); err != nil {
+		return nil, err
+	}
+	next := 0
+	for _, page := range pages {
+		for event := range page.Events {
+			page.Events[event].Actor = named[next].Actor
+			next++
 		}
 	}
 	return pages, nil

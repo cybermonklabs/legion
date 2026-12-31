@@ -132,7 +132,15 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assert(t, events, authorized)
+				if authorized {
+					assert(t, events, true)
+					continue
+				}
+				for _, raw := range events {
+					if strings.Contains(string(raw), `"child.status"`) || strings.Contains(string(raw), parent) {
+						t.Errorf("the reader who does not see the parent got an event of it: %s", raw)
+					}
+				}
 			}
 		})
 	}
