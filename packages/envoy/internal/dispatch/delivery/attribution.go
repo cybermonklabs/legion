@@ -410,15 +410,20 @@ func issueUnidentified(repoID string) string {
 }
 
 // storedIssueUnidentified is issueUnidentified for the issue a pull request is credited to, which
-// the pull request keeps while it holds (AttributionRuleVersion). Where the issue's project holds
-// the pull request's repository id (attributionProjectHeld), the id still unknown, that of the
+// the pull request keeps while it holds (AttributionRuleVersion). Where the issue's project records
+// the pull request's repository id (attributionProjectRecords), the id still unknown, that of the
 // issue's own repository, holds the issue only for a trailer, a mention or a citation: narrowKeys,
 // the keys of the title's and body's mentions, of both trailers and of the commits, and citedURLs,
-// the GitHub issues the body cites. An issue none of them names is judged by the verdict as it is.
+// the GitHub issues the body cites. An issue none of them names is judged by the verdict as it is,
+// and so is an issue a public merge window check would hide (attributionPublicCheckHides): the
+// verdict passes over its key there, and keeping it would show the check an issue the same check
+// shows nothing of for a key that names no issue. A branch, a title or a link that names another
+// held issue replaces the issue whatever this answers (declaresIssue).
 func storedIssueUnidentified(repo, repoID, narrowKeys, citedURLs string) string {
-	return `(` + issueUnidentified(repoID) + ` and (not ` + attributionProjectHeld(repo, repoID) + ` or i.key = any(` + narrowKeys + `)
-		or exists (select from issue_external_links l where l.issue_key = i.key
-			and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
+	return `(` + issueUnidentified(repoID) + ` and (not ` + attributionProjectRecords(repoID) + `
+		or not ` + attributionPublicCheckHides(repo) + ` and (i.key = any(` + narrowKeys + `)
+			or exists (select from issue_external_links l where l.issue_key = i.key
+				and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
 }
 
 var issueNamesRepository = `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null, false)`
@@ -461,12 +466,33 @@ func attributionNamed(repo string) string {
 // key names an issue. A merge window repository no read has recorded as private counts as public,
 // as the check counts it.
 func attributionProjectHeld(repo, repoID string) string {
+	return `(` + attributionProjectRecords(repoID) + ` and not ` + attributionPublicCheckHides(repo) + `)`
+}
+
+// attributionProjectRecords answers whether the issue's project recorded repoID, a pull request's
+// held id, for a repository it still names (attributionProjectHeld without its privacy gate).
+func attributionProjectRecords(repoID string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + repoID + ` > 0 and exists (
 		select from project_repository_ids b where b.project = i.project_key and b.repository_id = ` + repoID + `
 			and (exists (select from projects p where p.key = b.project and lower(p.default_repo) = b.repo)
-				or exists (select from issues j where j.project_key = b.project and lower(j.repo) = b.repo)))
-		and (exists (select from projects p where p.key = i.project_key and p.visibility <> 'private')
-			or not exists (select from merge_window_repositories w where lower(w.repo) = lower(` + repo + `) and w.private is not true)), false)`
+				or exists (select from issues j where j.project_key = b.project and lower(j.repo) = b.repo))), false)`
+}
+
+// attributionPublicCheckHides answers whether a public merge window check of repo would show the
+// issue as no issue: the issue's project is private and repo is a merge window repository that no
+// read found private (attributionProjectHeld).
+func attributionPublicCheckHides(repo string) string {
+	return `(not exists (select from projects p where p.key = i.project_key and p.visibility <> 'private')
+		and exists (select from merge_window_repositories w where lower(w.repo) = lower(` + repo + `) and w.private is not true))`
+}
+
+// declaresIssue answers whether picked, the held candidate a verdict credits, is an issue's exact
+// external link, the head branch's key or the title's one key. Such a verdict is reached with the
+// GitHub ids that hold its issue, so it replaces a stored issue that an unknown id would keep
+// (storedIssueUnidentified): a key the branch or the title names wins over one only the body or a
+// commit names (INFRA-6481).
+func declaresIssue(picked *attributionCandidate) bool {
+	return picked != nil && (picked.rank == rankExternalLink || picked.rank == rankBranch || picked.rank == rankSingleTitle)
 }
 
 // declaredRanks are the sources whose key attributionProjectHeld holds: an issue's exact external

@@ -379,27 +379,42 @@ func TestTheStoredBatchMovesAMergedRowToItsBranchKeyWithNoHeadRead(t *testing.T)
 // A pull request keeps the issue it is credited to while a GitHub id that would hold that issue is
 // unknown (AttributionRuleVersion). Where the issue's project records the pull request's repository
 // id, the only id still unknown is that of the issue's own repository, which holds the issue for a
-// trailer or a mention alone: once no trailer or mention names the issue, a branch or a title that
-// names another issue moves the pull request, and an issue a mention still names is kept.
-func TestAnIssueItsProjectHoldsIsKeptOnlyWhileAMentionNamesIt(t *testing.T) {
+// trailer or a mention alone. So a branch or a title that names another held issue moves the pull
+// request, whether or not a mention still names the stored issue; with no such branch or title, an
+// issue a mention names is kept and one no mention names is not. A private project's issue is not
+// kept on a repository whose public merge window check would hide it, where the verdict passes over
+// its key: the check would otherwise differ from the check of a key that names no issue.
+func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	public := false
+	type keepCase struct {
 		name        string
 		number      int
 		title, body string
+		publicCheck bool
 		want        func(issues declaredKeyIssues) string
 		rule        int
-	}{
+	}
+	toMentioned := func(i declaredKeyIssues) string { return i.mentioned }
+	for _, tc := range []keepCase{
 		{name: "the title moves to another issue", number: 630, title: "Do the work (WORK-302)",
-			want: func(i declaredKeyIssues) string { return i.mentioned }, rule: AttributionRuleVersion},
+			want: toMentioned, rule: AttributionRuleVersion},
+		{name: "the title moves to another issue while the body still mentions the issue", number: 633,
+			title: "Do the work (WORK-302)", body: "Follows WORK-9.", want: toMentioned, rule: AttributionRuleVersion},
 		{name: "control: the title names no issue and the body still mentions the issue", number: 631, title: "Do the work", body: "Follows WORK-9.",
 			want: func(i declaredKeyIssues) string { return i.unidentified }, rule: attributionRuleUnidentified},
+		{name: "a private project's issue once a public merge window check shows the pull request", number: 635,
+			title: "Do the work (WORK-9)", body: "Keeps the WORK-302 scope, as before.", publicCheck: true, want: toMentioned, rule: AttributionRuleVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedDeclaredKeyIssues(t, ctx, pool)
 			pull := firstSourcePull{title: "Do the work (" + issues.unidentified + ")", branch: "topic", commits: []string{"Do the work"}}
+			if tc.publicCheck {
+				setWorkVisibility(t, ctx, pool, "private")
+				pull.body = "Keeps the " + issues.mentioned + " scope."
+			}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
 			client := fake.newTestClient()
@@ -414,6 +429,9 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileAMentionNamesIt(t *testing.T) {
 				t.Fatalf("#%d whose title names %s is credited to %q under rule %d, want %s under rule %d: its project holds it",
 					tc.number, issues.unidentified, creditedTo(head.IssueKey), head.attributionRule, issues.unidentified, AttributionRuleVersion)
 			}
+			if tc.publicCheck {
+				seedWindowRepositoryRow(t, ctx, pool, gadgetsRepo, &public)
+			}
 			pull.title, pull.body = tc.title, tc.body
 			if head, want := refresh(), tc.want(issues); creditedTo(head.IssueKey) != want || head.attributionRule != tc.rule {
 				t.Errorf("after its edit #%d is credited to %q under rule %d, want %q under rule %d",
@@ -421,24 +439,87 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileAMentionNamesIt(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the stored rows' batch", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		issues := seedDeclaredKeyIssues(t, ctx, pool)
-		const number = 632
-		pull := firstSourcePull{title: "Do the work (" + issues.mentioned + ")", branch: "topic", commits: []string{"Do the work"}, merged: true}
-		storeMergedDeclaredHead(t, ctx, pool, number, pull, issues.unidentified)
-		storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.unidentified)
-		if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
-			t.Fatalf("attribute the stored rows: %v", err)
+	for _, tc := range []struct {
+		name        string
+		number      int
+		title, body string
+		publicCheck bool
+		want        func(issues declaredKeyIssues) string
+	}{
+		{name: "the stored rows' batch: the title names another issue", number: 632, title: "Do the work (WORK-302)", want: toMentioned},
+		{name: "the stored rows' batch: the title names another issue and the body the stored one", number: 634,
+			title: "Do the work (WORK-302)", body: "Follows WORK-9.", want: toMentioned},
+		{name: "the stored rows' batch: a private project's issue where a public check shows the pull request", number: 637,
+			title: "Do the work (WORK-9)", body: "Keeps the WORK-302 scope.", publicCheck: true, want: toMentioned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedDeclaredKeyIssues(t, ctx, pool)
+			if tc.publicCheck {
+				setWorkVisibility(t, ctx, pool, "private")
+				seedWindowRepositoryRow(t, ctx, pool, gadgetsRepo, &public)
+			}
+			pull := firstSourcePull{title: tc.title, body: tc.body, branch: "topic", commits: []string{"Do the work"}, merged: true}
+			storeMergedDeclaredHead(t, ctx, pool, tc.number, pull, issues.unidentified)
+			storeFirstSourceDelivery(t, ctx, pool, tc.number, pull, &issues.unidentified)
+			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+				t.Fatalf("attribute the stored rows: %v", err)
+			}
+			want := tc.want(issues)
+			if head := readHead(t, ctx, pool, gadgetsRepo, tc.number); creditedTo(head.IssueKey) != want {
+				t.Errorf("after the batch the head row of #%d is credited to %q, want %s", tc.number, creditedTo(head.IssueKey), want)
+			}
+			if got := storedDeliveryIssue(t, ctx, pool, tc.number); got != want {
+				t.Errorf("after the batch the stored pull request #%d is credited to %q, want %s", tc.number, got, want)
+			}
+		})
+	}
+}
+
+// INFRA-6481's no-move check: once the replay is credited to the issue its branch and title name,
+// a second read and a second pass over the stored rows with the same inputs record no move, though
+// the body names two other issues of the project and a commit names one of them.
+func TestTheReplayIsCreditedOnceAndASecondJudgementMovesNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedDeclaredKeyIssues(t, ctx, pool)
+	const number = 670
+	pull := declaredKeyReplay(issues)
+	pull.body += "\nIt also follows " + issues.unidentified + ".\n"
+	pull.commits = append(pull.commits, "Keep the "+issues.mentioned+" scope")
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	client, broker := fake.newTestClient(), events.NewBroker()
+	judge := func(round string) {
+		t.Helper()
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, gadgetsRepo, number, time.Now()); err != nil {
+			t.Fatalf("%s: refresh #%d: %v", round, number, err)
 		}
-		if head := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(head.IssueKey) != issues.mentioned {
-			t.Errorf("after the batch the head row of #%d is credited to %q, want %s, which its title names", number, creditedTo(head.IssueKey), issues.mentioned)
+		if _, err := NewAttributor().AttributePullRequests(ctx, pool, broker, AttributionResolveBatch); err != nil {
+			t.Fatalf("%s: attribute the stored rows: %v", round, err)
 		}
-		if got := storedDeliveryIssue(t, ctx, pool, number); got != issues.mentioned {
-			t.Errorf("after the batch the stored pull request #%d is credited to %q, want %s", number, got, issues.mentioned)
+		if head := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(head.IssueKey) != issues.declared {
+			t.Fatalf("%s: #%d is credited to %q, want %s", round, number, creditedTo(head.IssueKey), issues.declared)
 		}
-	})
+	}
+	moves := func() map[string]int {
+		counts := map[string]int{}
+		for _, issue := range []string{issues.declared, issues.mentioned, issues.unidentified, issues.foreign} {
+			counts[issue] = len(attributionEvents(t, ctx, pool, issue))
+		}
+		return counts
+	}
+	judge("the first judgement")
+	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.declared)
+	first := moves()
+	if first[issues.declared] != 1 || first[issues.mentioned]+first[issues.unidentified]+first[issues.foreign] != 0 {
+		t.Fatalf("after the first judgement the issues carry %v attribution events, want one on %s alone", first, issues.declared)
+	}
+	judge("the second judgement")
+	if again := moves(); !sameCounts(again, first) {
+		t.Errorf("a second judgement with the same inputs left %v attribution events, want %v: no move", again, first)
+	}
 }
 
 // GitHub shows a public merge window repository's check to anyone, and the check prints the same

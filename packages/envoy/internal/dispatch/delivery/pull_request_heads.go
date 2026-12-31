@@ -2323,7 +2323,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	attributed.reason = attributionReasonOf(facts.Repo, headRepo, picked, passed, func(candidate attributionCandidate) string {
 		return candidate.decidingInput(facts.URL, facts.HeadRef, inputs.CitedIssues, &facts)
 	})
-	if err == nil {
+	if err == nil && !declaresIssue(picked) {
 		attributed.keepUnidentified(kept)
 	}
 	if err == nil && attributed.ownHead && attributed.issueKey == nil {
