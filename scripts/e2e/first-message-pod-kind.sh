@@ -26,7 +26,7 @@ fi
 [ -d "$root/node_modules" ] ||
   fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the proof's live rig packs the panes' plugins from this checkout, after the cluster and the image load"
 kubectl_bin=$(readlink -f "$(command -v kubectl)") || fail "kubectl is not on PATH"
-docker run --rm --network none --cpus 1 --memory 256m -v "$kubectl_bin:/kubectl:ro" "$kind_busybox" /kubectl version --client=true >/dev/null ||
+kind_sandbox_deadline 60 docker run --rm --network none --cpus 1 --memory 256m -v "$kubectl_bin:/kubectl:ro" "$kind_busybox" /kubectl version --client=true >/dev/null ||
   fail "the host's kubectl, $kubectl_bin, does not run in a container: the proof mounts it into its driver's container, so put a static kubectl binary first in PATH, not a version manager's shim"
 image=${LEGION_E2E_IMAGE:-}
 [ -n "$image" ] || { kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)" >/dev/null && image=$kind_sandbox_image; }
