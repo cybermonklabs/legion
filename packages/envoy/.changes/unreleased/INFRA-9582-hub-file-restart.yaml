@@ -21,7 +21,8 @@ body: |-
 
   The component refuses, in the preview, a file that is larger than the 1 MiB that Kubernetes takes in
   one ConfigMap, and a file that declares the account `$G` with a `natsImage` that nothing vouches for:
-  neither a tag from `2.15.4-legion.5` on, nor a digest that `natsversion` lists.
+  neither a tag of our own from `2.15.4-legion.5` on, `2.15.4-legion.6.1` among them, nor a digest that
+  `natsversion` lists.
 time: 2026-12-30T14:00:00Z
 custom:
   Issue: INFRA-9582

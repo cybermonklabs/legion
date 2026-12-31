@@ -31,9 +31,10 @@ type HubBuildMark struct {
 // releases refuse such a file.
 const MemberGlobalAccount = "global-account-in-accounts"
 
-// FirstTagWithGlobalAccount is the first tag <version>-legion.<n> of our own images whose build carries
-// MemberGlobalAccount. Each later one carries it too, so a repaired image needs no entry in a list here
-// before a hub can run it.
+// FirstTagWithGlobalAccount is the first tag of our own images whose build carries MemberGlobalAccount.
+// Such a tag is <version>-legion.<n> or <version>-legion.<n>.<m>, and one without <m> counts as <m> 0.
+// Each later one carries the member too, so a repaired image needs no entry in a list here before a hub
+// can run it.
 const FirstTagWithGlobalAccount = "2.15.4-legion.5"
 
 // A HubRule is which hub builds carry the fix of nats-server's LoadLastSeq fault, which answers
@@ -85,7 +86,7 @@ var hubRule = HubRule{}
 
 var (
 	imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)$`)
+	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)(?:\.([0-9]+))?$`)
 )
 
 // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
@@ -206,10 +207,13 @@ func tagFrom(name, first string) bool {
 	return ok && sinceOK && slices.Compare(tag[:], since[:]) >= 0
 }
 
-func legionTagOf(name string) (tag [4]int, ok bool) {
+func legionTagOf(name string) (tag [5]int, ok bool) {
 	parts := legionTag.FindStringSubmatch(name)
 	if parts == nil {
 		return tag, false
+	}
+	if parts[len(tag)] == "" {
+		parts[len(tag)] = "0"
 	}
 	for i := range tag {
 		if tag[i], ok = component(parts[i+1]); !ok {
@@ -226,12 +230,19 @@ func (r HubRule) SetFor(service Service) bool {
 	return r.Minimum != "" || len(r.Patched) > 0 && (r.General || slices.Contains(r.Hold, service))
 }
 
-// Invalid is why no release may carry r, or nil: a mark of a build Patched does not list, a second
-// mark of one build, a mark with an empty or repeated member, or an image that is no digest or is
-// listed twice; a general value or a hold that rests on no patched build, which would refuse every hub
-// to the services it applies to; a hold of a service that is none of the hub's; or a hold that names
-// one of catch-up and fan-out without the other, since the two release together.
+// Invalid is why no release may carry r, or nil: a minimum that is no NATS release, which would
+// refuse every hub but a listed patched build (Passes); a mark of a build Patched does not list, a
+// second mark of one build, a mark with an empty or repeated member, or an image that is no digest or
+// is listed twice; a general value or a hold that rests on no patched build, which would refuse every
+// hub to the services it applies to; a hold of a service that is none of the hub's; or a hold that
+// names one of catch-up and fan-out without the other, since the two release together.
 func (r HubRule) Invalid() error {
+	if r.Minimum != "" {
+		major, minor, patch, _, ok := Parse(r.Minimum)
+		if !ok || strings.TrimPrefix(r.Minimum, "v") != fmt.Sprintf("%d.%d.%d", major, minor, patch) {
+			return fmt.Errorf("the minimum %q is no NATS release, a major, minor and patch version such as 2.15.5", r.Minimum)
+		}
+	}
 	for i, mark := range r.Marks {
 		if !slices.Contains(r.Patched, mark.Build) {
 			return fmt.Errorf("mark names an unlisted patched build %+v", mark.Build)

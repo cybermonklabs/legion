@@ -119,7 +119,15 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	if got := strings.TrimSpace(string(pinned)); got != tool.version {
 		return "", fmt.Errorf("%s/go.mod pins %s %s, and this test runs %s", tool.module, tool.path, got, tool.version)
 	}
-	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
+	args := []string{"-C", module, "build", "-o", path}
+	if tool.path == natsServerTool.path {
+		stamp, err := testgo.Output(exec.CommandContext(ctx, "bash", filepath.Join(module, "scripts", "nats-server-stamp.sh")))
+		if err != nil {
+			return "", fmt.Errorf("the flags of nats-server's stamp: %v", err)
+		}
+		args = append(args, strings.Split(strings.TrimSpace(string(stamp)), "\n")...)
+	}
+	build := exec.CommandContext(ctx, "go", append(args, tool.pkg)...)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	if _, err := testgo.Output(build); err != nil {
 		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)

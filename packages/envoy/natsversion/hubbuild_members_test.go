@@ -95,7 +95,8 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 }
 
 // A deploy knows its image and no build, so it asks by the image's reference. A tag of our own vouches
-// for the image from the first build with the member on, by version first and then by its number. A digest
+// for the image from the first build with the member on, by version first, then by its number, and then by a further
+// number, which counts as 0 where the tag has none. A digest
 // vouches where a mark lists it, whose build is a listed patched build and carries the member, whatever
 // the name before the digest is.
 func TestAnImageCarriesWhatTheBuildInItCarries(t *testing.T) {
@@ -140,6 +141,14 @@ func TestAnImageCarriesWhatTheBuildInItCarries(t *testing.T) {
 		{"our tag with a word for a number", rule, "example.com/nats:2.15.4-legion.x@" + unknown, false},
 		{"our tag with more behind the number", rule, "example.com/nats:2.15.4-legion.5-test@" + unknown, false},
 		{"our tag with a leading zero", rule, "example.com/nats:2.15.4-legion.05@" + unknown, false},
+		{"our tag with a further number", rule, "example.com/nats:2.15.4-legion.6.1@" + unknown, true},
+		{"the first tag with the member, with a further number", rule, "example.com/nats:2.15.4-legion.5.1@" + unknown, true},
+		{"our later build of an earlier version, with a further number", rule, "example.com/nats:2.15.3-legion.9.1@" + unknown, false},
+		{"our tag before the first with the member, with a further number", rule, "example.com/nats:2.15.4-legion.4.9@" + unknown, false},
+		{"our tag with two further numbers", rule, "example.com/nats:2.15.4-legion.6.1.1@" + unknown, false},
+		{"our tag with a leading zero in the further number", rule, "example.com/nats:2.15.4-legion.6.01@" + unknown, false},
+		{"our tag with a word for the further number", rule, "example.com/nats:2.15.4-legion.6.x@" + unknown, false},
+		{"our tag with a dot at the end", rule, "example.com/nats:2.15.4-legion.6.@" + unknown, false},
 		{"our tag's words in the name", rule, "example.com/2.15.4-legion.5/nats@" + unknown, false},
 		{"our tag's words at the end of the name", rule, "example.com/nats-2.15.4-legion.5@" + unknown, false},
 		{"no image", rule, "", false},
@@ -151,6 +160,16 @@ func TestAnImageCarriesWhatTheBuildInItCarries(t *testing.T) {
 	}
 	if rule.ImageCarries("example.com/nats:2.15.4-legion.5@"+unknown, "fix-another-member") {
 		t.Error("our tag vouches for a member other than the one that the tag is known for")
+	}
+	for _, row := range []struct{ earlier, later string }{
+		{":2.15.4-legion.4.9", ":2.15.4-legion.5"},
+		{":2.15.4-legion.6", ":2.15.4-legion.6.1"},
+		{":2.15.4-legion.6.9", ":2.15.4-legion.6.10"},
+		{":2.15.4-legion.6.1", ":2.15.4-legion.7"},
+	} {
+		if !tagFrom(row.later, row.earlier) || tagFrom(row.earlier, row.later) {
+			t.Errorf("%s does not come before %s", row.earlier, row.later)
+		}
 	}
 	cloned := rule.clone()
 	cloned.Marks[0].Images[0] = "changed"

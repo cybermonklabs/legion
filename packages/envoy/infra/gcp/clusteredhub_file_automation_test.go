@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -27,8 +26,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optrefresh"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -265,60 +262,40 @@ func (a *hubAPI) writesOf(deploy func()) []string {
 }
 
 type hubStack struct {
-	t                *testing.T
-	api              *hubAPI
-	stack            auto.Stack
-	home, kubeconfig string
-	outputs          auto.OutputMap
-	args             *gcp.ClusteredNatsHubArgs
-	partition        int
-	limit            time.Duration
+	t                          *testing.T
+	api                        *hubAPI
+	stack                      auto.Stack
+	kubeconfig, accounts, file string
+	args                       *gcp.ClusteredNatsHubArgs
+	partition                  int
+	previewed                  bool
+	limit                      time.Duration
 }
 
-func newHubStack(t *testing.T) *hubStack {
+func newHubStack(t *testing.T, plugins string) *hubStack {
 	t.Helper()
 	api := &hubAPI{objects: map[string]map[string]any{}, created: map[string]bool{}}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
-	h := newHubStackOn(t, fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+	h := newHubStackOn(t, plugins, fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
 		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL), hubAPILimit)
 	h.api = api
 	return h
 }
 
-func newHubStackOn(t *testing.T, kubeconfig string, limit time.Duration) *hubStack {
+func newHubStackOn(t *testing.T, plugins, kubeconfig string, limit time.Duration) *hubStack {
 	t.Helper()
-	home := t.TempDir()
-	h := &hubStack{t: t, limit: limit, home: home, kubeconfig: kubeconfig}
-	plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
-	require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
-	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
-		plugin = filepath.Join(runfiles, plugin)
-	}
-	install := exec.CommandContext(t.Context(), "pulumi", "plugin", "install", "resource", "kubernetes", "v4.35.0", "--file", plugin)
-	install.Env = append(os.Environ(), "PULUMI_HOME="+home, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true")
-	output, err := install.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	program := func(ctx *pulumi.Context) error {
+	h := &hubStack{t: t, limit: limit, kubeconfig: kubeconfig}
+	h.stack = newPulumiStack(t, plugins, "hub-file", func(ctx *pulumi.Context) error {
 		h.args.Kubeconfig = pulumi.String(kubeconfig)
 		hub, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait, h.partitioned}))
 		if err != nil {
 			return err
 		}
-		ctx.Export("accounts", hub.Accounts)
-		ctx.Export("fileConfigMapName", hub.FileConfigMapName)
+		hub.Accounts.ApplyT(func(accounts string) string { h.accounts = accounts; return accounts })
+		hub.FileConfigMapName.ApplyT(func(name string) string { h.file = name; return name })
 		return nil
-	}
-	ws, err := auto.NewLocalWorkspace(t.Context(), auto.Program(program), auto.WorkDir(t.TempDir()),
-		auto.Project(workspace.Project{Name: tokens.PackageName("hub-file"), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
-		auto.EnvVars(map[string]string{
-			"PULUMI_HOME": home, "PULUMI_BACKEND_URL": "file://" + t.TempDir(), "PULUMI_CONFIG_PASSPHRASE": "test",
-			"PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true", "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
-			"PULUMI_IGNORE_AMBIENT_PLUGINS": "true", "PULUMI_SKIP_UPDATE_CHECK": "true",
-		}))
-	require.NoError(t, err)
-	h.stack, err = auto.NewStack(t.Context(), "test", ws)
-	require.NoError(t, err)
+	})
 	return h
 }
 
@@ -362,7 +339,9 @@ func (h *hubStack) apply(args *gcp.ClusteredNatsHubArgs) gcp.ClusteredNatsHubSet
 	settings, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(h.t, err)
 	h.args = args
-	require.NoError(h.t, h.preview())
+	if h.previewed {
+		require.NoError(h.t, h.preview())
+	}
 	require.NoError(h.t, h.up(optup.Parallel(4)))
 	return settings
 }
@@ -381,8 +360,7 @@ func (h *hubStack) preview() error {
 func (h *hubStack) up(opts ...optup.Option) error {
 	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
 	defer cancel()
-	result, err := h.stack.Up(ctx, opts...)
-	h.outputs = result.Outputs
+	_, err := h.stack.Up(ctx, opts...)
 	return h.within(ctx, "the update", err)
 }
 
@@ -450,7 +428,9 @@ func before(t *testing.T, writes []string, first, second string) {
 // Kubernetes refuses: an object whose name exists, new data in an immutable ConfigMap, and another kind for
 // a volume of the same name in the preview of the first change after an object's creation. The plugin
 // creates an object under one field manager and previews that change under another, so the API server keeps
-// the volume's old source beside the new one.
+// the volume's old source beside the new one. So the first change after the hub's creation has a preview
+// before its deploy, once to a file with accounts and once to one without, and so has each refused deploy.
+// The other deploys have none: this API refuses nothing else in a preview alone.
 //
 // A hub goes from no accounts to a file A with accounts, to B, back to A and to B again, each by an
 // ordinary deploy. A's object stands from its first deploy, or somebody has deleted it. The pod template
@@ -471,15 +451,22 @@ func before(t *testing.T, writes []string, first, second string) {
 // in the limit of one ConfigMap: over it, the preview fails, and an update starts no server.
 func TestHubFileByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
-	t.Run("forward, back and forward again", hubFileForwardBackAndForwardAgain)
-	t.Run("a file that somebody deleted while a server needs it", hubFileDeletedWhileInUse)
-	t.Run("the old place after the comparison", hubFileLeavesTheOldPlaceAfterTheComparison)
-	t.Run("a new hub", hubFileOfANewHub)
+	plugins := pulumiPlugins(t)
+	for name, run := range map[string]func(*testing.T, string){
+		"forward, back and forward again":                      hubFileForwardBackAndForwardAgain,
+		"a file that somebody deleted while a server needs it": hubFileDeletedWhileInUse,
+		"the old place after the comparison":                   hubFileLeavesTheOldPlaceAfterTheComparison,
+		"a new hub":                                            hubFileOfANewHub,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run(t, plugins)
+		})
+	}
 }
 
-func hubFileForwardBackAndForwardAgain(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileForwardBackAndForwardAgain(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	_, _, writes := h.deploy(flatHub())
 	before(t, writes, sharedPath, statefulSetPath)
 	old := h.api.held(sharedPath)
@@ -500,7 +487,7 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 		if step.deleted {
 			h.api.remove(files[step.file])
 		}
-		h.partition = 2 - i%3
+		h.partition, h.previewed = 2-i%3, i == 0
 		h.proofs(map[string]any{natsproof.LayoutKey: "example", "other": "kept"})
 		configMap, authConf, writes := h.deploy(args)
 		require.Equal(t, map[string]any{"auth.conf": authConf}, h.api.data(configMap))
@@ -559,7 +546,11 @@ func configMapsNamedIn(value any) []string {
 // accounts.
 func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
-	t.Run("before it wrote the servers", hubFileOfADeployThatEndsBeforeTheServers)
+	plugins := pulumiPlugins(t)
+	t.Run("before it wrote the servers", func(t *testing.T) {
+		t.Parallel()
+		hubFileOfADeployThatEndsBeforeTheServers(t, plugins)
+	})
 	containment := func() *gcp.ClusteredNatsHubArgs {
 		args := accountsHub("example.a")
 		args.AccountLayout = string(natslayout.StepContainment)
@@ -578,7 +569,7 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, row.sameAccounts, accountsOf(t, row.ended) == accountsOf(t, row.back))
-			h := newHubStack(t)
+			h := newHubStack(t, plugins)
 			h.args = row.back
 			require.NoError(t, h.up())
 			wanted := h.api.held(statefulSetPath)
@@ -597,9 +588,8 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	}
 }
 
-func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(accountsHub("example.a"))
 	servers := h.api.held(statefulSetPath)
 	named := map[string]map[string]any{}
@@ -649,11 +639,13 @@ func (h *hubStack) endAfterItWrote(signal syscall.Signal, at string, args *gcp.C
 	case err := <-ended:
 		require.FailNow(h.t, "the update ended before it wrote "+at, "%v", err)
 	}
+	home := h.stack.Workspace().GetEnvVars()["PULUMI_HOME"]
+	require.NotEmpty(h.t, home)
 	processes, err := filepath.Glob("/proc/[0-9]*/environ")
 	require.NoError(h.t, err)
 	for _, process := range processes {
 		held, err := os.ReadFile(process)
-		if err != nil || !slices.Contains(strings.Split(string(held), "\x00"), "PULUMI_HOME="+h.home) {
+		if err != nil || !slices.Contains(strings.Split(string(held), "\x00"), "PULUMI_HOME="+home) {
 			continue
 		}
 		name, err := os.ReadFile(filepath.Join(filepath.Dir(process), "comm"))
@@ -692,7 +684,6 @@ func (h *hubStack) urnOf(typ string) string {
 
 func (h *hubStack) gate() error {
 	h.t.Helper()
-	accounts := h.outputs["accounts"].Value.(string)
 	set := h.api.held(statefulSetPath)
 	revision := set["status"].(map[string]any)["updateRevision"]
 	object := func(kind, name string, rest map[string]any) map[string]any {
@@ -704,18 +695,17 @@ func (h *hubStack) gate() error {
 		name := fmt.Sprintf("envoy-nats-%d", i)
 		h.api.put("/api/v1/namespaces/envoy/pods/"+name, object("Pod", name, nil))
 	}
-	h.api.put(proofsPath, object("ConfigMap", natsproof.ProofsConfigMap, map[string]any{"data": map[string]any{natsproof.LayoutKey: accounts}}))
+	h.api.put(proofsPath, object("ConfigMap", natsproof.ProofsConfigMap, map[string]any{"data": map[string]any{natsproof.LayoutKey: h.accounts}}))
 	metadata := set["metadata"].(map[string]any)
 	_, err := accountgate.Gate(h.t.Context(), h.kubeconfig, accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: "envoy", StatefulSet: "envoy-nats", Service: "envoy-nats"},
-		Accounts: accounts, FileConfigMap: h.outputs["fileConfigMapName"].Value.(string),
+		Accounts: h.accounts, FileConfigMap: h.file,
 	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64))}, clock.Real(), func(string) {})
 	return err
 }
 
-func hubFileDeletedWhileInUse(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileDeletedWhileInUse(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(flatHub())
 	old := h.api.data(sharedPath)
 	configMap, authConf, _ := h.deploy(accountsHub())
@@ -731,9 +721,8 @@ func hubFileDeletedWhileInUse(t *testing.T) {
 	require.Equal(t, template, h.api.held(statefulSetPath)["spec"].(map[string]any)["template"], "no server restarts")
 }
 
-func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(flatHub())
 	_, authConf, _ := h.deploy(accountsHub())
 	setting := func(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
@@ -758,16 +747,16 @@ func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {
 	before(t, writes, sharedPath, statefulSetPath)
 }
 
-func hubFileOfANewHub(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileOfANewHub(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(accountsHub())
 	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
+	h.previewed = true
 	_, flat, writes := h.deploy(flatHub())
 	require.Equal(t, flat, h.api.data(sharedPath)["auth.conf"])
 	before(t, writes, sharedPath, statefulSetPath)
 
-	empty := newHubStack(t)
+	empty := newHubStack(t, plugins)
 	resolved := func(args *gcp.ClusteredNatsHubArgs) int {
 		settings, err := gcp.ResolveClusteredNatsHub(args)
 		require.NoError(t, err)
