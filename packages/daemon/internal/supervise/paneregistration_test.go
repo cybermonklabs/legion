@@ -25,7 +25,9 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 		name string
 		dirs []string
 		file string
-		want claim.Refusal
+		// The launcher runs the agent and opens its conversation, so the agent names no file.
+		launcherRuns bool
+		want         claim.Refusal
 	}{
 		{name: "a file under the pane's own home", dirs: ompDirs, file: paneHome + "/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"},
 		{name: "a Claude Code claim's file under its own Claude Code directory", dirs: claudeDirs, file: claimsClaude + "/projects/-w/5f0c2a.jsonl"},
@@ -34,6 +36,9 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 		{name: "a home whose name begins with the pane's", dirs: ompDirs, file: paneHome + "-2/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl",
 			want: claim.SessionFileOutsideThePanesData(paneHome+"-2/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl", ompDirs)},
 		{name: "no session file at all", dirs: ompDirs, file: "", want: claim.SessionFileUnnamed(ompDirs)},
+		{name: "no session file at all, of an agent that a launcher runs", dirs: claudeDirs, launcherRuns: true},
+		{name: "a file under none of them, of an agent that a launcher runs", dirs: ompDirs, file: "/home/legion/x.jsonl", launcherRuns: true,
+			want: claim.SessionFileOutsideThePanesData("/home/legion/x.jsonl", ompDirs)},
 		{name: "a file under none of them, with no pane user", file: "/home/legion/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"},
 		{name: "no session file at all, with no pane user"},
 	} {
@@ -43,6 +48,7 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 			h.m.deps.PaneDataDirs = func(Claim) []string { return tc.dirs }
 			h.launch()
 			h.helloWithIdentity()
+			h.m.deps.AgentRun = func(claim.Token, uint64) bool { return tc.launcherRuns }
 
 			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: tc.file,
 				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})

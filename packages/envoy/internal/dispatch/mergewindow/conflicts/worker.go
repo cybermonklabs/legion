@@ -208,6 +208,7 @@ type handler struct {
 	pause          func(req Request)
 	maintenanceEnd context.Context
 	endMaintenance context.CancelFunc
+	maintenanceMu  sync.RWMutex
 }
 
 type deadlineClock interface {

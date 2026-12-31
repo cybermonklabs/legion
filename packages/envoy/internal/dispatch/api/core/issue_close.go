@@ -810,7 +810,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if inputs.basis.repo != "" {
 		repo = &inputs.basis.repo
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
 	reader.shareGitHubFacts(ctx)
 	if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
@@ -822,7 +822,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return nil, err
 	}
 	for i := range checks {
-		if err := reader.answer(ctx, &checks[i]); err != nil {
+		if _, err := reader.answer(ctx, &checks[i]); err != nil {
 			return nil, err
 		}
 	}
