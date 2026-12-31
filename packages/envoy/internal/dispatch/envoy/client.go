@@ -66,8 +66,6 @@ func (canceledError) Is(target error) bool { return target == context.Canceled }
 
 func (e canceledError) Unwrap() error { return e.error }
 
-// The words of a listener failure drop the error behind it. A caller that left has to stay
-// recognisable, since its request is no fault of the listener's (accesslog.ClosedByClient).
 func keepCanceled(failure, cause error) error {
 	if errors.Is(cause, context.Canceled) {
 		return canceledError{failure}

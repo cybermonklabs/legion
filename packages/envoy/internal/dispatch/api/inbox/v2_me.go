@@ -400,8 +400,6 @@ type markStale struct {
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-// requestedMarks is what a write of marks names, once its sender may act and sees each target. A first write and its
-// repeat both read their marks here, so a repeat tells nothing of a target that a first write doesn't.
 func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.Request, model.Actor, []markWrite, bool) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -427,7 +425,8 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 }
 
 // SeesMarked is whether a repeated mark passes what a first one is asked about each target that it names. If not, it
-// answers as a first one does.
+// answers as a first one does. Both read their targets through requestedMarks: a check of the repeat's own would tell a
+// hidden target from a missing one wherever the two differ.
 func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 	if !core.ViewerHidesRows(r.Context()) {
 		return true
@@ -441,20 +440,16 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 		if !marksAgent {
 			continue
 		}
-		if err := s.requireMarkable(r.Context(), write.id, mark); err != nil {
+		state, err := parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(mark))
+		if err == nil {
+			err = requireMarkableAgent(r.Context(), s.Database(), write.id, state.readReplies)
+		}
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
 	}
 	return true
-}
-
-func (s *Server) requireMarkable(ctx context.Context, sessionID string, mark agentMarkV2Input) error {
-	write, err := parseUserAgentStateInput(s.Clock().Now(), sessionID, userAgentStateInput(mark))
-	if err != nil {
-		return err
-	}
-	return requireMarkableAgent(ctx, s.Database(), sessionID, write.readReplies)
 }
 
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {

@@ -128,7 +128,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.handler != nil {
 			missing = prepared.handler
 		}
-		missing(repeatedRefusal{w}, r)
+		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
@@ -145,7 +145,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	}
 	switch {
 	case err == nil && names == keptMarks:
-		return (&apiinbox.Server{Server: s.Server}).SeesMarked(repeatedRefusal{w}, r)
+		return (&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 	case err == nil:
 		return true
 	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
@@ -161,19 +161,6 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	}
 	return false
 }
-
-// The refusal of a repeat that its caller may no longer read. A failure of the server is no answer to the repeat.
-type repeatedRefusal struct{ http.ResponseWriter }
-
-func (a repeatedRefusal) WriteHeader(status int) {
-	if status < http.StatusInternalServerError {
-		a.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	}
-	a.ResponseWriter.WriteHeader(status)
-}
-
-// Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
-func (a repeatedRefusal) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func hidesPathTarget(r *http.Request) bool {
 	return access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))

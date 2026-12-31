@@ -852,14 +852,31 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 	}
 	testserver.SeedMember(t, rig.database, rig.deps, seenReader, "full", countsPrivateProject)
 	requireAllKept("a member again", writes)
-	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table messages rename to unreadable_messages`)
-	for _, asked := range writes {
-		if asked.target.kind != "message" {
-			continue
+}
+
+// TestARepeatedMarkWhoseTargetTheServerCannotReadIsNoReplay repeats a mark while the read of its target fails. The
+// answer is a failure of the server and no kept one, so it doesn't say that it was replayed.
+func TestARepeatedMarkWhoseTargetTheServerCannotReadIsNoReplay(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	direct := rig.markTargets(t)["direct message"]
+	rig.makePrivate(t)
+	writes := []struct {
+		path, key string
+		body      map[string]any
+	}{
+		{"/api/v2/me/marks/message/" + direct.hidden, uuid.NewString(), direct.mark},
+		{"/api/v2/me/marks", uuid.NewString(), map[string]any{"items": []map[string]any{seenMark("message", direct.hidden, direct.mark)}}},
+	}
+	for _, write := range writes {
+		if first := apitest.KeyedRequest(t, rig.handler, http.MethodPatch, write.path, write.body, seenReader, write.key); first.Code != http.StatusOK {
+			t.Fatalf("the first PATCH %s: %d %s, want 200", write.path, first.Code, first.Body.String())
 		}
-		if again := sendTo(asked, asked.target.hidden, asked.key); again.Code != http.StatusInternalServerError || apitest.Replayed(again) {
-			t.Errorf("%s repeats while the server cannot read its target: %d %s, replayed %t, want a 500 that is no replay",
-				asked.name, again.Code, again.Body.String(), apitest.Replayed(again))
+	}
+	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table messages rename to unreadable_messages`)
+	for _, write := range writes {
+		if again := apitest.KeyedRequest(t, rig.handler, http.MethodPatch, write.path, write.body, seenReader, write.key); again.Code != http.StatusInternalServerError || apitest.Replayed(again) {
+			t.Errorf("PATCH %s repeats: %d %s, replayed %t, want a 500 that is no replay", write.path, again.Code, again.Body.String(), apitest.Replayed(again))
 		}
 	}
 }
