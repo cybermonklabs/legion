@@ -782,7 +782,11 @@ func (c *ComparisonReader) commitStands(
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: scopedLinked}
 		case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: scopedLinked}
+			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
+			if check.When != docs.CheckWhenBeforeMerge {
+				stands.Repo = scopedLinked
+			}
+			return stands
 		}
 	}
 	if c.at != NoCommitNamed {
