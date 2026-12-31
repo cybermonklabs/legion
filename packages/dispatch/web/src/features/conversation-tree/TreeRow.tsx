@@ -22,6 +22,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import {
   closedOf,
+  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
@@ -277,7 +278,7 @@ function useAskedBack(issueKey: string, askId: string | undefined): boolean {
     enabled: askId !== undefined,
     select: (asks: readonly Ask[]) => {
       const ask = askId === undefined ? undefined : asks.find((each) => each.id === askId);
-      return ask?.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
+      return ask !== undefined && isAskedBack(ask);
     },
   });
   return asked.data === true;
