@@ -1,4 +1,4 @@
-kind: Fixed
+kind: Fixd
 body: |-
   A hold renewal that is still waiting at the hold's loss deadline, for a database connection or
   for its answer, now ends there. Before, a renewal that started before the deadline could wait for
