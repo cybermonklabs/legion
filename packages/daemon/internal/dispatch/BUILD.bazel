@@ -82,7 +82,6 @@ go_test(
         "-test.skip",
         anchored(_API_DOCUMENT),
     ],  # keep
-    shared_inner = True,  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/dispatch/dispatch_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -94,6 +93,7 @@ go_test(
     ],
     embed = [":dispatch"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = [
         "x86_64",
     ],  # keep
