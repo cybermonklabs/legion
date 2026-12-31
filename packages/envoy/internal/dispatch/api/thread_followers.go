@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,7 @@ func (s *server) changeThreadFollowerV1(w http.ResponseWriter, r *http.Request, 
 
 func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 	var following commentThreadFollower
-	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID string) error {
+	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error {
 		followers, err := readCommentThreadFollowers(ctx, tx, root)
 		if err != nil {
 			return err
@@ -47,6 +48,7 @@ func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", sessionID, root)
 		}
 		following = followers[index]
+		following.Title = cmp.Or(stamped, following.Title)
 		return nil
 	}) {
 		core.WriteJSON(w, http.StatusOK, following)
@@ -67,7 +69,15 @@ func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, 
 	return ok && s.changeThreadFollower(w, r, sessionID, actor, follow, read)
 }
 
-type threadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID string) error
+type threadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error
+
+// The trigger that stores an event's session title runs at commit, after a threadFollowRead.
+func titleStampedBy(actor model.Actor, sessionID string) string {
+	if actor.Kind != "session" || actor.ID != sessionID || actor.Origin == nil {
+		return ""
+	}
+	return actor.Origin.SessionTitle
+}
 
 func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, sessionID string, actor model.Actor, follow bool, read threadFollowRead) bool {
 	ctx := r.Context()
@@ -97,7 +107,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	}
 	if !changed {
 		if read != nil {
-			if err := read(ctx, tx, root, sessionID); err != nil {
+			if err := read(ctx, tx, root, sessionID, ""); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return false
 			}
@@ -112,7 +122,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err == nil && read != nil {
-		err = read(ctx, tx, root, sessionID)
+		err = read(ctx, tx, root, sessionID, titleStampedBy(actor, sessionID))
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

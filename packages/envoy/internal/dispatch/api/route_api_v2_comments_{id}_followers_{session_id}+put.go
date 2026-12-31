@@ -19,9 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a " +
 			"session that wrote in the thread and has not left it since follows it already, and its how stays writer. Following " +
 			"a thread the session already follows answers the same and writes nothing. 404 COMMENT_NOT_FOUND, once the " +
-			"follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read; 409 " +
-			"ASK_THREAD for a comment in an ask's thread: follow the ask; 409 THREAD_ROOTLESS for a thread that reaches no " +
-			"first comment.",
+			"follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, " +
+			"unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: follow the ask; 409 " +
+			"THREAD_ROOTLESS for a thread that reaches no first comment.",
 		Handler:  (&server{Server: s}).followCommentThreadV2,
 		Resource: "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

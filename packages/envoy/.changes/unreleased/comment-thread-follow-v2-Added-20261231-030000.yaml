@@ -5,8 +5,9 @@ body: |-
   `GET /api/v2/comments/{id}/followers` lists it, and answers the same, and writes nothing, for a
   session that follows the thread already; `DELETE` answers 204, also for a session that never
   followed the thread. A comment that does not exist, or whose project the caller cannot read,
-  answers `404 COMMENT_NOT_FOUND`; a comment in an ask's thread `409 ASK_THREAD`, which names the
-  ask's own route; and a thread that reaches no first comment `409 THREAD_ROOTLESS`. The
+  answers `404 COMMENT_NOT_FOUND`, unless the caller's token is held to that project; a comment in
+  an ask's thread `409 ASK_THREAD`, which names the ask's own route; and a thread that reaches no
+  first comment `409 THREAD_ROOTLESS`. The
   `/api/v2` actions of `GET /api/v2/going-actions` now give these routes for `dispatch_follow` and
   `dispatch_unfollow` of a comment, and `POST /api/v2/me/capability-checks` judges both. The two
   `/api/v1` routes are unchanged.

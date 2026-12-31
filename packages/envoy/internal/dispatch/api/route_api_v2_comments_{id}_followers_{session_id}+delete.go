@@ -20,8 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204, also for a " +
 			"session that never followed the thread, whose leave is recorded, and for one that has left it, which writes " +
 			"nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment " +
-			"of a project the caller cannot read; 409 ASK_THREAD for a comment in an ask's thread: unfollow the ask; 409 " +
-			"THREAD_ROOTLESS for a thread that reaches no first comment.",
+			"of a project the caller cannot read, unless its token is held to that project; 409 ASK_THREAD for a comment in " +
+			"an ask's thread: unfollow the ask; 409 THREAD_ROOTLESS for a thread that reaches no first comment.",
 		Handler:  (&server{Server: s}).unfollowCommentThreadV2,
 		Resource: "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
