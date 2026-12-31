@@ -249,8 +249,9 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 // part, on the read of what the reader sees at the request's start (findNothing in
 // runSearchStages). Where the project is given to the reader after that read, the search still
 // finds nothing, calls no reranker, records no rerank step and keeps no meaning slot. The next
-// search reads the project: its words are reranked once, and a key alone keeps its order without
-// the reranker, though the issue that names the key gives the reranker a hit to order.
+// search reads the project: its words are reranked once, to the reverse of the same search without
+// the reranker, and a key alone keeps the order of that search without the reranker, though the two
+// issues that name the key give the reranker two hits to order below the named issue.
 func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *testing.T) {
 	t.Parallel()
 	const word = "Lanternwort"
@@ -259,9 +260,10 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 		words    func(key string) string
 		calls    int32
 		reranked []string
+		reversed bool
 	}{
-		{"a word", func(string) string { return word }, 1, []string{"reranked"}},
-		{"a key alone", func(key string) string { return key }, 0, nil},
+		{"a word", func(string) string { return word }, 1, []string{"reranked"}, true},
+		{"a key alone", func(key string) string { return key }, 0, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -273,6 +275,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 			apitest.SeedSnapshotReader(t, rig.Database)
 			key := rig.Issue(t, apitest.PrivateTestProject, word+" orrery", nil)
 			naming := rig.Issue(t, apitest.PrivateTestProject, word+" harbour beside "+key, nil)
+			alsoNaming := rig.Issue(t, apitest.PrivateTestProject, word+" quay beside "+key, nil)
 			rig.MakePrivate(t)
 			apitest.ProcessAllPending(t, rig.Database, embedder)
 			testserver.AwaitQuietDatabase(t, rig.Database, false)
@@ -322,12 +325,26 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 				t.Error("a meaning slot is still held after the search the grant came into")
 			}
 			order, called, reranked = search("the next search")
-			if !slices.Contains(order, "issue/"+key) || !slices.Contains(order, "issue/"+naming) {
-				t.Errorf("%s as %s found %q once the project is open, want %s and %s", path, apitest.SnapshotReader, order, key, naming)
+			found := []string{"issue/" + key, "issue/" + naming, "issue/" + alsoNaming}
+			if len(order) != len(found) || slices.ContainsFunc(found, func(hit string) bool { return !slices.Contains(order, hit) }) {
+				t.Errorf("%s as %s found %q once the project is open, want %q in some order", path, apitest.SnapshotReader, order, found)
 			}
 			if called != row.calls || !slices.Equal(reranked, row.reranked) {
 				t.Errorf("%s as %s called the reranker %d times and recorded the rerank steps %q once the project is open, want %d and %q",
 					path, apitest.SnapshotReader, called, reranked, row.calls, row.reranked)
+			}
+			api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{}
+			unranked, called, reranked := search("the same search without the reranker")
+			if len(unranked) < 2 || called != 0 || len(reranked) != 0 {
+				t.Fatalf("%s as %s without the reranker found %q, called it %d times and recorded the rerank steps %q, want two or more hits, no call and no rerank step",
+					path, apitest.SnapshotReader, unranked, called, reranked)
+			}
+			want := slices.Clone(unranked)
+			if row.reversed {
+				slices.Reverse(want)
+			}
+			if !slices.Equal(order, want) {
+				t.Errorf("%s as %s found %q with the reranker and %q without it, want %q", path, apitest.SnapshotReader, order, unranked, want)
 			}
 		})
 	}
