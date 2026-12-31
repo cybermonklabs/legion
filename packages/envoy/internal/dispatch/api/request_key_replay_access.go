@@ -292,9 +292,6 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 	ctx := asof.WithoutCut(r.Context())
 	var places []keptPlace
 	if held.Kept {
-		if held.Response, err = s.withoutHiddenAgents(r, held.Response); err != nil {
-			return held, false, err
-		}
 		places = keptPlacesOf(held.Response)
 	}
 	if len(places) == 0 {
@@ -317,24 +314,6 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 		return err
 	})
 	return held, ended, err
-}
-
-// withoutHiddenAgents shows an agent of a project that the caller doesn't see as Dispatch, as a fresh answer does. A kept
-// answer names the agent that wrote it, and another agent of the same person can ask for it.
-func (s *server) withoutHiddenAgents(r *http.Request, answer []byte) ([]byte, error) {
-	caller, _, admitted := core.AdmittedCallerOf(r)
-	if !admitted || !json.Valid(answer) {
-		return answer, nil
-	}
-	viewer, hides, err := s.viewerHidingRows(r, caller)
-	if err != nil || !hides {
-		return answer, err
-	}
-	shown, _, err := contracts.RedactDispatchActors(answer, "", viewer.Reads, func(string) bool { return true })
-	if err != nil {
-		return nil, fmt.Errorf("hide the agents of hidden projects in a kept answer: %w", err)
-	}
-	return shown, nil
 }
 
 func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, places []keptPlace) ([]bool, error) {

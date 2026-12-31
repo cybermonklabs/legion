@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,14 +149,21 @@ func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer m
 // A result of an issue can be of a check of its parent, which stands in another project. The gate reads the path's issue
 // alone.
 func (s *server) refuseHiddenCheck(ctx context.Context, held core.HeldRequestKey) error {
-	var result struct {
+	var recorded struct {
 		CheckIssue string `json:"check_issue_key"`
+		Result     struct {
+			CheckIssue string `json:"check_issue_key"`
+		} `json:"result"`
 	}
 	stored := held.StoredSuccess()
-	if stored == nil || !core.ViewerHidesRows(ctx) || json.Unmarshal(stored, &result) != nil || result.CheckIssue == "" {
+	if stored == nil || !core.ViewerHidesRows(ctx) || json.Unmarshal(stored, &recorded) != nil {
 		return nil
 	}
-	seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{result.CheckIssue})
+	checked := cmp.Or(recorded.Result.CheckIssue, recorded.CheckIssue)
+	if checked == "" {
+		return nil
+	}
+	seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{checked})
 	if err == nil && len(seen) == 0 {
 		err = errKeptUnjudged
 	}

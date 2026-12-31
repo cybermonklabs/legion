@@ -4,50 +4,15 @@ package routes_test
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
-
-func TestAKeptAnswerShowsNoAgentOfAHiddenProject(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
-	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
-	open := testserver.SeedProject(t, rig, repeatsOpen, "Open")
-	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
-	writer := agentHolding(t, rig, "the hidden project's agent", func(says *ciphertoken.Introspection) {
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{repeatsHidden}
-	})
-	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
-	var named []string
-	for _, write := range repeatedWrites(open) {
-		key := uuid.NewString()
-		first := writer.send(t, write.path, write.body, key)
-		if first.Code != http.StatusCreated || !write.names || !strings.Contains(first.Body.String(), repeatsHidden) {
-			t.Logf("%s by an agent of HIDDEN: %d %s", write.name, first.Code, first.Body.String())
-			continue
-		}
-		named = append(named, write.name)
-		if again := person.send(t, write.path, write.body, key); !isKeptAnswer(again, http.StatusCreated) || !strings.Contains(again.Body.String(), repeatsHidden) {
-			t.Errorf("%s: the person repeats: %d %s, want the kept answer with its agent", write.name, again.Code, again.Body.String())
-		}
-		again := other.send(t, write.path, write.body, key)
-		if !isKeptAnswer(again, http.StatusCreated) || strings.Contains(again.Body.String(), repeatsHidden) || !strings.Contains(again.Body.String(), `"id":"dispatch"`) {
-			t.Errorf("%s: %s repeats: %d %s, want the kept answer with Dispatch in the agent's place", write.name, other.name, again.Code, again.Body.String())
-		}
-	}
-	if want := []string{"a comment on v1", "a comment on v2", "a question of the project"}; !slices.Equal(named, want) {
-		t.Errorf("the answers %q name the agent's project, want %q", named, want)
-	}
-}
 
 func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	t.Parallel()
