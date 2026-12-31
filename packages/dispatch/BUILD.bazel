@@ -409,6 +409,22 @@ bun_test(
 )
 
 bun_test(
+    name = "selection_replay_test",
+    size = "small",
+    srcs = ["e2e/tools/selection-replay.test.ts"],
+    bun_args = ["e2e/tools/selection-replay.test.ts"],
+    data = [
+        "e2e/configurations.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/tools/bep.ts",
+        "e2e/tools/population-index.ts",
+        "e2e/tools/row-identity.ts",
+        "e2e/tools/selection-replay.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "main_bundle_test",
     size = "small",
     srcs = ["e2e/main-bundle.test.ts"],
@@ -1709,9 +1725,7 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}) | ({
-            "DISPATCH_E2E_STORE_PROBE_SCOPE": "read-write",
-        } if phase.startswith("dashboard_") else {}),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
@@ -1975,7 +1989,7 @@ _CROSS_BUILD_PHASES = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "readonly"} if suffix == "_store" else {}),
+        },
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",

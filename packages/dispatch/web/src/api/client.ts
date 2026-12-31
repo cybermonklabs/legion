@@ -188,7 +188,9 @@ export class ApiError extends Error {
     retryAfter?: string,
     beforeKey = false
   ) {
-    super(payload.error ?? `Dispatch request failed (${status})`);
+    super(
+      typeof payload.error === "string" ? payload.error : `Dispatch request failed (${status})`
+    );
     this.name = "ApiError";
     this.code = payload.code;
     this.status = status;

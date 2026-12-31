@@ -234,7 +234,7 @@ func TestTheControllerLaunchCarriesNoDispatchToken(t *testing.T) {
 		r2 := secondRuntime(t, g, dispatchBroker(""))()
 		g.connectRunning(controllerToken, loc.Sandbox.Generation)
 		g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-			state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+			state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 			return connected && state.Child != nil
 		})
 		spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-controller-g2", controllerSession
