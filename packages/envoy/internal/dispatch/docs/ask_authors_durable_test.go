@@ -127,7 +127,7 @@ func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T)
 		t.Fatalf("doc_ask_block_authors after the stamp = %+v, want the minted id recorded as bob", recorded)
 	}
 	for minted, author := range recorded {
-		if author != bob || !storableAskBlockID(minted) {
+		if author != bob || !storableID(minted) {
 			t.Fatalf("doc_ask_block_authors after the stamp = %+v, want the minted id recorded as bob", recorded)
 		}
 	}
