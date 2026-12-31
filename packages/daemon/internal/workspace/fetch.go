@@ -1121,25 +1121,31 @@ func gitsOwnParts(stderr string) (own []string, fatal string) {
 }
 
 type gitReport struct {
-	cause       string
-	caused, cut bool
+	cause                          string
+	caused, accessed, refused, cut bool
 }
 
-func readGitsReport(stderr string) gitReport {
-	own, fatal := gitsOwnParts(stderr)
-	cut := slices.ContainsFunc(own, streamCut.MatchString)
-	if access := accessReport.FindStringSubmatch(fatal); access != nil {
-		return gitReport{cause: access[1], caused: true, cut: cut}
+func readGitsReport(result Result) gitReport {
+	if result.trace != nil {
+		return result.trace.report()
 	}
+	report := gitReport{refused: containsAny(result.Stderr, gitHubRefusals)}
+	own, fatal := gitsOwnParts(result.Stderr)
 	if httpRefusal.MatchString(fatal) {
-		return gitReport{}
+		return report
+	}
+	report.cut = slices.ContainsFunc(own, streamCut.MatchString)
+	if access := accessReport.FindStringSubmatch(fatal); access != nil {
+		report.cause, report.caused, report.accessed = access[1], true, true
+		return report
 	}
 	for _, part := range own {
 		if rpc := rpcFailure.FindStringSubmatch(part); rpc != nil {
-			return gitReport{cause: rpc[1], caused: true, cut: cut}
+			report.cause, report.caused = rpc[1], true
+			return report
 		}
 	}
-	return gitReport{cut: cut}
+	return report
 }
 
 var curlNetworkFailures = []string{
@@ -1165,7 +1171,7 @@ func transientCloneFailure(result Result) bool {
 	if result.TimedOut || result.ExitCode != gitFatalExit {
 		return false
 	}
-	report := readGitsReport(result.Stderr)
+	report := readGitsReport(result)
 	if !report.caused {
 		return report.cut
 	}
@@ -1183,14 +1189,14 @@ func transientStatus(status string) bool {
 var gitHubRefusals = []string{"Authentication failed", "Repository not found"}
 
 func outsideVolumeFailure(result Result) bool {
-	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result.Stderr)
+	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result)
 }
 
-func gitOriginFailure(stderr string) bool {
-	if containsAny(stderr, gitHubRefusals) {
+func gitOriginFailure(result Result) bool {
+	report := readGitsReport(result)
+	if report.refused {
 		return true
 	}
-	report := readGitsReport(stderr)
 	if !report.caused {
 		return report.cut
 	}

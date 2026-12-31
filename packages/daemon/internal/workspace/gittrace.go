@@ -1,0 +1,114 @@
+package workspace
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type gitTraceFile struct {
+	read, write *os.File
+}
+
+func traceTransfer(child *exec.Cmd, argv []string) (*gitTraceFile, error) {
+	if _, _, ok := gitTransfer(argv); !ok {
+		return nil, nil
+	}
+	read, err := os.CreateTemp("", "git-trace2-")
+	if err != nil {
+		return nil, fmt.Errorf("make the file git writes its transfer's events to: %w", err)
+	}
+	defer func() { _ = os.Remove(read.Name()) }()
+	write, err := os.OpenFile(read.Name(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		_ = read.Close()
+		return nil, fmt.Errorf("open the file git writes its transfer's events to: %w", err)
+	}
+	child.ExtraFiles = []*os.File{write}
+	child.Env = merge(child.Env, []string{"GIT_TRACE2_EVENT=3"})
+	return &gitTraceFile{read: read, write: write}, nil
+}
+
+func (f *gitTraceFile) close() {
+	if f != nil {
+		_ = f.read.Close()
+		_ = f.write.Close()
+	}
+}
+
+func (f *gitTraceFile) trace() *gitTrace {
+	if f == nil {
+		return nil
+	}
+	_ = f.write.Close()
+	return readGitTrace(json.NewDecoder(f.read))
+}
+
+type gitTraceError struct{ format, message string }
+
+type gitTrace struct {
+	errors []gitTraceError
+}
+
+var gitTransferCommands = []string{"fetch", "clone", "ls-remote"}
+
+func readGitTrace(events *json.Decoder) *gitTrace {
+	var trace gitTrace
+	transferred := false
+	servers := map[string]bool{}
+	for {
+		var event struct{ Event, SID, Name, Fmt, Msg string }
+		if events.Decode(&event) != nil {
+			break
+		}
+		switch event.Event {
+		case "cmd_name":
+			transferred = transferred || slices.Contains(gitTransferCommands, event.Name)
+			servers[event.SID] = event.Name == "upload-pack"
+		case "error":
+			if !servers[event.SID] {
+				trace.errors = append(trace.errors, gitTraceError{format: event.Fmt, message: event.Msg})
+			}
+		}
+	}
+	if !transferred {
+		return nil
+	}
+	return &trace
+}
+
+const (
+	accessFormat = "unable to access '%s': %s"
+	rpcFormat    = "RPC failed; %s"
+)
+
+var (
+	tracedAccess   = regexp.MustCompile(`^unable to access '.*?': (.*)`)
+	tracedCuts     = []string{"early EOF", "the remote end hung up unexpectedly", "protocol error: bad pack header"}
+	tracedRefusals = []string{"repository '%s' not found", "Authentication failed for '%s'"}
+)
+
+func (t *gitTrace) report() gitReport {
+	var report gitReport
+	decided := false
+	for _, failure := range t.errors {
+		switch {
+		case slices.Contains(tracedCuts, failure.format):
+			report.cut = true
+		case decided:
+		case failure.format == accessFormat:
+			if access := tracedAccess.FindStringSubmatch(failure.message); access != nil {
+				report.cause, report.caused, report.accessed, decided = access[1], true, true, true
+			}
+		case failure.format == rpcFormat:
+			report.cause, report.caused, decided = strings.TrimPrefix(failure.message, "RPC failed; "), true, true
+		case slices.Contains(tracedRefusals, failure.format):
+			report.refused, decided = true, true
+		}
+	}
+	return report
+}
