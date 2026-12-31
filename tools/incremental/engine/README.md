@@ -364,6 +364,7 @@ Delete such a link once a line or a reason names it.
 
 Elsewhere the engine removes only files that other results left.
 When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
+A unit that read the file and was kept earlier in that run is decided again; one that ran before the file went starts in the next run, and a line says so.
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
 Then it stays, and the engine says `<path>, which a result of <unit> left, stays: <reason>`; delete it if nobody needs it.
 A run of a unit takes nothing away, so what an older result left stays too where the unit runs and does not make it any more, or is kept.

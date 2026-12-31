@@ -3832,3 +3832,96 @@ fn a_copied_project_goes_on_and_stops_only_where_something_would_be_lost() {
         assert_eq!(all_in(&one.path("keep")), BTreeMap::from([("x".to_owned(), "somebody's".to_owned())]));
     }
 }
+
+/// Two versions of the plug-in by turns. The one has `one` write `far/1` alone, the other one also what somebody else reads. As the
+/// result of the first comes back, what the other one left goes, and who was decided before that and kept is decided again: no
+/// result of this version says that `one` makes anything there.
+#[test]
+fn who_was_kept_on_what_goes_later_in_the_run_is_decided_again() {
+    let own = |scratch: &Scratch| scratch.write("out/d/own", "of a person");
+    let readers = [
+        ("read 1 reads out/b", "far/1, out/b", "nothing"),
+        ("read 1 lists out/d", "far/1, out/d/: x z", "nothing"),
+        ("read 1 names out/d", "far/1, out/d/x", "own"),
+        ("read 1 guesses out/d", "far/1, out/d/x", "own"),
+    ];
+    for (reader, left, so) in readers {
+        for reader_is_first in [true, false] {
+            let scratch = Scratch::new();
+            if so == "own" {
+                own(&scratch);
+            }
+            let mut says = Says::new(&scratch);
+            let units = |one: &'static str| {
+                let mut units = vec![("one", one), ("read", reader)];
+                units.rotate_left(usize::from(reader_is_first));
+                units
+            };
+            let turn = |says: &mut Says, version, one, wanted: &[&str]| {
+                says.version = version;
+                words(&says.drive(&units(one), wanted))
+            };
+            let first = "far/1 = 2";
+            assert_eq!(turn(&mut says, "1", first, &[]), "one ran, read ran", "{reader}");
+            assert_eq!(turn(&mut says, "2", left, &[]), "one ran, read ran", "{reader}");
+            // It is there still, and nobody asked for `one`.
+            turn(&mut says, "1", first, &["read"]);
+            assert_ne!(scratch.read("found"), so, "{reader}");
+            assert!(turn(&mut says, "1", first, &[]).starts_with("one restored, read "), "{reader}");
+            assert_eq!(scratch.read("found"), so, "{reader}, {reader_is_first}");
+            assert_eq!(turn(&mut says, "1", first, &[]), "one kept, read kept", "{reader}");
+        }
+    }
+}
+
+/// The same where the reader ran in this run, before that file went. It does not start twice in one run for that, as for any path
+/// that nobody declared: the run says so, and the next one starts it.
+#[test]
+fn who_ran_on_what_goes_later_in_the_run_is_said() {
+    let scratch = Scratch::new();
+    let mut says = Says::new(&scratch);
+    let read = ("read", "read 1 reads out/b");
+    let mut turn = |version, one: &str| {
+        says.version = version;
+        told();
+        (words(&says.drive(&[("one", one), read], &[])), scratch.read("found"), told().join("\n"))
+    };
+    turn("1", "far/1 = 2");
+    turn("2", "far/1, out/b");
+    let (ends, found, lines) = turn("1", "far/1 = 2");
+    assert_eq!((&*ends, &*found), ("one restored, read ran", "there"));
+    assert!(lines.contains("read: out/b changed after it had run"), "{lines}");
+    let (ends, found, lines) = turn("1", "far/1 = 2");
+    assert_eq!((&*ends, &*found), ("one kept, read ran", "nothing"));
+    assert!(!lines.contains("out/b"), "{lines}");
+    assert_eq!(turn("1", "far/1 = 2").0, "one kept, read kept");
+}
+
+/// Two units that both had read what the other one left, and both come back: what each left goes from under the other. The run ends,
+/// each starts once more at most, and each says what is so.
+#[test]
+fn two_that_take_away_what_the_other_read_come_to_an_end() {
+    let scratch = Scratch::new();
+    let mut says = Says::new(&scratch);
+    let mut turn = |version, read: &str, look: &str| {
+        says.version = version;
+        let ran = says.found.borrow().len();
+        let ends = words(&says.drive(&[("read", read), ("look", look)], &[]));
+        (ends, [scratch.read("found"), scratch.read("found.beside")], says.found.borrow().len() - ran)
+    };
+    let first = ("far/r = 2, read 1 reads out/l", "far/l = 2, look 1 reads out/r");
+    let second = ("far/r, out/r, read 2 reads out/l", "far/l, out/l, look 2 reads out/r");
+    turn("1", first.0, first.1);
+    turn("2", second.0, second.1);
+    // Each has a result of this version now that says "there" of what the other one left.
+    turn("1", first.0, first.1);
+    turn("2", second.0, second.1);
+    let mut last = None;
+    for _ in 0..3 {
+        let (ends, found, ran) = turn("1", first.0, first.1);
+        assert!(ran <= 4, "{ends}: {ran} starts");
+        last = Some((ends, found));
+    }
+    let nothing = || "nothing".to_owned();
+    assert_eq!(last, Some(("look kept, read kept".to_owned(), [nothing(), nothing()])));
+}

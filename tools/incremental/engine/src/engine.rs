@@ -4007,10 +4007,10 @@ impl<'a> Engine<'a> {
         self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs, marks: OnceCell::new() })
     }
 
-    /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
-    /// nothing of them and lets two units write the same one. They say only that whoever asks about such a path reads from
-    /// this unit, so [`crate::drive`] decides that one again once this one has ended. A directory that it only made counts
-    /// for that too, since a list of it changed.
+    /// Notes the paths that a run of this unit wrote and that no output stands for, or at which the engine took away what another
+    /// result of it had left ([`Engine::clear_left`]). They are no outputs: the engine keeps nothing of them and lets two units
+    /// write the same one. They say only that whoever asks about such a path reads from this unit, so [`crate::drive`] decides
+    /// that one again once this one has ended. A directory that it only made counts for that too, since a list of it changed.
     fn note_touched(&mut self, unit: &str, touched: &[Below], only_made: &BTreeSet<&Below>) {
         let mut ways = Ways::new(&self.world);
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
@@ -5545,6 +5545,11 @@ impl<'a> Engine<'a> {
             for one in goes {
                 self.note_put(unit, &one.at);
                 let did = if one.whole.is_some() { self.clear_whole(one) } else { self.clear(one) };
+                // Whoever was decided before this saw it there. No result says that this unit makes something there: it was another
+                // version of the plug-in that made it, or a result that is no more.
+                if !matches!(did, Ok(false)) {
+                    self.note_touched(unit, std::slice::from_ref(&one.path), &BTreeSet::new());
+                }
                 if let Err(error) = did {
                     self.tell_that_stays(unit, &one.at, &error.to_string());
                 }
