@@ -253,7 +253,9 @@ impl<'s> Says<'s> {
                 "found"
             } else if let Some((_, dir)) = one.split_once(" lists ") {
                 let into = if name == "read" { "found" } else { "found.beside" };
-                scratch.write(into, &names(&scratch.path(dir)).join(" "));
+                let found =
+                    if scratch.path(dir).is_dir() { names(&scratch.path(dir)).join(" ") } else { "nothing".into() };
+                scratch.write(into, &found);
                 ran.asked.push(Asked::Alone(Question::Dir(dir.to_owned())));
                 into
             } else {
@@ -346,8 +348,8 @@ fn in_dir(scratch: &Scratch) -> Vec<&'static str> {
 
 /// One result of a unit has files one by one, and another one the whole directory with them, or a directory further down. A file
 /// that both have stays where one of them is put back, by whichever path, and however deep it is in the directory. A file that
-/// only the other one has by itself goes, if no link leads to it. A directory of the other one stays, and so does a file of
-/// somebody's. Where a link leads to a file of the other one, or the result of now has that file by a link, it stays too.
+/// only the other one has by itself goes, if no link leads to it. A directory of the other one stays, and then nobody is kept who
+/// looks for a file in it that the result of now does not have. A file of somebody's stays too. Where a link leads to a file of the other one, or the result of now has that file by a link, it stays too.
 #[test]
 fn what_a_result_has_stays_in_whichever_directory_another_one_had_it() {
     let both: [(&[&str], &[&str]); 11] = [
@@ -402,8 +404,8 @@ fn what_a_result_has_stays_in_whichever_directory_another_one_had_it() {
             let is_there = |ends| (ends, format!("{}, 2", there.join(" ")), there.clone());
             let runs = [run(), run()];
             let case = format!("{before:?}, then {now:?}, all gone: {is_all_gone}");
-            // Where a file stays that only the older result had, whoever lists the directory runs each time.
-            let copy = if is_unsure && there.iter().any(|one| !own(one)) { "ran" } else { "kept" };
+            // Where a file stays that only the older result had, whoever looks for it runs each time.
+            let copy = if there.iter().any(|one| !own(one)) { "ran" } else { "kept" };
             assert_eq!(runs, [is_there(["restored", "ran"]), is_there(["kept", copy])], "{case}");
             assert_eq!(scratch.path("out/d/mine").exists(), has_mine, "{case}");
         }
@@ -1252,6 +1254,8 @@ fn a_line_names_each_file_that_stays_and_no_other_one() {
     ] {
         let scratch = Scratch::new();
         fs::create_dir_all(scratch.path("out")).unwrap();
+        // So that neither directory is empty once a file went.
+        ["out/beside", "far/beside"].iter().for_each(|one| scratch.write(one, "somebody's"));
         symlink("out", scratch.path("way")).unwrap();
         let says = Says::new(&scratch);
         let of = |[one, two]: [&'static str; 2]| [("one", one), ("two", two)];
@@ -1420,25 +1424,39 @@ fn what_ran_in_the_run_that_finds_a_file_that_stays_is_started_by_the_next_one()
     }
 }
 
-/// The same for a file of a unit that the project does not have any more.
+/// The same for a file or a directory of a unit that the project does not have any more.
 #[test]
 fn nothing_is_kept_that_rests_on_what_a_unit_left_that_is_gone() {
-    let scratch = Scratch::new();
-    fs::create_dir_all(scratch.path("out")).unwrap();
-    symlink("out", scratch.path("way")).unwrap();
-    scratch.write("src/own", "somebody's");
-    let says = Says::new(&scratch);
-    says.drive(&[("old", "way/a"), ("beside", "beside 1 reads src/own"), ("read", "read 1 reads out/a")], &[]);
-    let run = || {
-        let now = [("beside", "beside 1 reads src/own"), ("read", "read 1 reads out/a")];
-        says.with(&now, |engine| {
-            engine.clear_gone(&["old".to_owned()].into()).unwrap();
-            words(&drive::drive(engine, &[], 1).unwrap())
-        })
-    };
-    assert_eq!([run(), run()], ["beside kept, read ran"; 2]);
-    fs::remove_file(scratch.path("out/a")).unwrap();
-    assert_eq!([run(), run()], ["beside kept, read ran", "beside kept, read kept"]);
+    let link = "out/a, which a result of old left, stays: way is a symbolic link";
+    let whole = "out/a, which a result of old left, stays: it is a directory, and only files are taken away";
+    for (old, looks, line) in [
+        ("way/a", "reads out/a", link),
+        ("out/a/: x", "reads out/a/x", whole),
+        ("out/a/: x", "lists out", whole),
+        ("out/a/: x deep/y", "lists out/a", whole),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        symlink("out", scratch.path("way")).unwrap();
+        scratch.write("src/own", "somebody's");
+        let says = Says { needs: [("read", "old")].into(), ..Says::new(&scratch) };
+        let read = format!("read 1 {looks}");
+        let now = [("beside", "beside 1 reads src/own"), ("read", &*read)];
+        says.drive(&[now[0], now[1], ("old", old)], &[]);
+        let says = Says::new(&scratch);
+        let run = || {
+            says.with(&now, |engine| {
+                assert_eq!(engine.clear_gone(&["old".to_owned()].into()).unwrap(), 0, "{old}");
+                words(&drive::drive(engine, &[], 1).unwrap())
+            })
+        };
+        told();
+        assert_eq!([run(), run()], ["beside kept, read ran"; 2], "{old}, {looks}");
+        let is_line = |told: &&String| told.replace("way/a, which", "out/a, which") == line;
+        assert_eq!(told().iter().filter(is_line).count(), 2, "{old}, {looks}: each run says it");
+        fs::remove_file(scratch.path("out/a")).or_else(|_| fs::remove_dir_all(scratch.path("out/a"))).unwrap();
+        assert_eq!([run(), run()], ["beside kept, read ran", "beside kept, read kept"], "{old}, {looks}");
+    }
 }
 
 /// By another path the file that `one` left is an output that `two` has now. Whoever reads that rests on `two`, and is kept.
@@ -1484,6 +1502,331 @@ fn nothing_is_kept_that_rests_on_an_older_file_of_a_unit_that_is_kept_since_anot
         assert_eq!(again(), ["one kept, read ran, two kept"; 2], "{first}");
         fs::remove_file(scratch.path("out/b")).unwrap();
         assert_eq!(again(), ["one kept, read ran, two kept", "one kept, read kept, two kept"], "{first}");
+    }
+}
+
+/// What `two` had is put back from the store, and what it had since then is a whole directory, or one with nothing in it, or a file
+/// alone in a directory: that directory stays, and it would not be there from nothing. So whoever looks at it, for it or in it is
+/// not kept, with a reason that names it and who left it, and not in a later run either. Once somebody deletes it, `read` runs once
+/// more by itself, and then it is kept with what it finds from nothing.
+#[test]
+fn nothing_is_kept_that_rests_on_a_directory_that_a_result_left() {
+    let whole = ["reads out/l/x", "reads way/l/x", "reads out/l", "lists out", "lists way", "lists out/l", "names out"];
+    let around = ["reads out/l", "reads way/l", "lists out", "lists out/l", "names out", "sees out/l"];
+    let above = ["reads out/m", "lists out", "lists out/m"];
+    for (left, top, looks) in [
+        ("out/l/: x", "out/l", &whole[..]),
+        ("way/l/: x", "out/l", &whole),
+        ("out/l/: x deep/y", "out/l", &whole),
+        // The file goes, and its directory is empty then.
+        ("out/l/x", "out/l", &around),
+        ("out/m/l/x", "out/m", &above),
+        ("out/m/l/: x", "out/m", &above),
+    ] {
+        for looks in looks {
+            for needs in [vec![("read", "two")], vec![]] {
+                let (scratch, nothing) = (Scratch::new(), Scratch::new());
+                for scratch in [&scratch, &nothing] {
+                    scratch.write("out/own", "somebody's");
+                    scratch.write("src/own", "somebody's");
+                    symlink("out", scratch.path("way")).unwrap();
+                }
+                // It is another one on the way back, so no older result of it holds.
+                let read = [1, 2].map(|turn| format!("read {turn} {looks}"));
+                let of =
+                    |two, turn: usize| [("beside", "beside 1 reads src/own"), ("read", &*read[turn]), ("two", two)];
+                let (says, new) = [&scratch, &nothing]
+                    .map(|scratch| Says { needs: needs.iter().copied().collect(), ..Says::new(scratch) })
+                    .into();
+                says.drive(&of("far/2", 0), &[]);
+                says.drive(&of(left, 0), &[]);
+                fs::remove_file(scratch.path("far/2")).unwrap();
+                let case = format!("{left}, {looks}, {needs:?}");
+                let now = of("far/2", 1);
+                for (turn, two) in ["restored", "kept", "kept"].into_iter().enumerate() {
+                    let foreseen = says.status(&now);
+                    let ends = says.drive(&now, &[]);
+                    assert_eq!(words(&ends), format!("beside kept, read ran, two {two}"), "{case}: {ends:?}");
+                    if turn > 0 {
+                        let End::Ran(why, _) = &ends["read"] else { panic!("{case}: {ends:?}") };
+                        let why = format!("{why:?}");
+                        let is_named =
+                            why.contains(&format!("it looked where {top}")) && why.contains("a result of two left");
+                        assert!(is_named, "{case}: {why}");
+                        assert!(matches!(foreseen["read"], Now::Runs(_)), "{case}: {foreseen:?}");
+                        assert!(matches!(foreseen["beside"], Now::Holds(_)), "{case}: {foreseen:?}");
+                    }
+                }
+                fs::remove_dir_all(scratch.path(top)).unwrap();
+                new.drive(&now, &[]);
+                for read in ["ran", "kept"] {
+                    assert_eq!(words(&says.drive(&now, &[])), format!("beside kept, read {read}, two kept"), "{case}");
+                    let found = |scratch: &Scratch| fs::read_to_string(scratch.path("found")).ok();
+                    assert_eq!(found(&scratch), found(&nothing), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// One unit has `out` as a whole directory, first at one place, then at another one, then at the first one again, and a file that is
+/// always the same. `read` needs only that file, opens what is in the second place and lists the directory above, and tells nobody.
+/// This is how a pipeline had it whose stage got its directory from its code.
+#[test]
+fn whoever_looks_into_a_directory_that_moved_and_came_back_is_not_kept() {
+    for looks in [&["reads data/b/x"][..], &["lists data"], &["reads data/b/x", "lists data"]] {
+        let scratch = Scratch::new();
+        let says = Says { needs: [("read", "makes")].into(), ..Says::new(&scratch) };
+        let run = |at: &str, turn| {
+            let read = looks.iter().map(|look| format!("read {turn} {look}")).collect::<Vec<_>>().join(", ");
+            words(&says.drive(&[("makes", &format!("data/{at}/: x deep/y, far/done")), ("read", &read)], &[]))
+        };
+        assert_eq!([run("a", 1), run("b", 1)], ["makes ran, read ran"; 2]);
+        fs::remove_dir_all(scratch.path("data/a")).unwrap();
+        let ends = ["makes restored, read ran", "makes kept, read ran", "makes kept, read ran"];
+        assert_eq!([run("a", 2), run("a", 2), run("a", 2)], ends, "{looks:?}");
+        fs::remove_dir_all(scratch.path("data/b")).unwrap();
+        assert_eq!([run("a", 2), run("a", 2)], ["makes kept, read ran", "makes kept, read kept"], "{looks:?}");
+    }
+}
+
+/// Whoever asks for something that is not there, in a directory that was left or beside it, finds the same from nothing, and is kept.
+/// So is whoever looks at a file that somebody put into the directory, or at a directory in which nothing is but one of somebody's:
+/// nobody left these.
+#[test]
+fn what_would_be_the_same_without_a_directory_that_was_left_is_kept() {
+    for (left, looks) in [
+        ("out/l/x", "reads out/l/x"),
+        ("out/l/x", "reads out/l/none"),
+        ("out/l/: x", "reads out/l/none"),
+        ("out/l/: x", "reads out/ll"),
+        ("out/l/: x", "reads out/l/mine"),
+        ("out/l/x", "lists out/l"),
+        ("out/l/x", "reads out/l"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        let says = Says { needs: [("read", "two")].into(), ..Says::new(&scratch) };
+        let run = |two, turn| words(&says.drive(&[("two", two), ("read", &format!("read {turn} {looks}"))], &[]));
+        run("far/2", 1);
+        run(left, 1);
+        fs::remove_file(scratch.path("far/2")).unwrap();
+        match looks {
+            "reads out/l/mine" => scratch.write("out/l/mine", "somebody's"),
+            "lists out/l" | "reads out/l" => fs::create_dir(scratch.path("out/l/mine")).unwrap(),
+            _ => {}
+        }
+        assert_eq!(run("far/2", 2), "read ran, two restored", "{left}, {looks}");
+        assert_eq!(run("far/2", 2), "read kept, two kept", "{left}, {looks}");
+    }
+}
+
+/// `one` had `out/l` once and has the directory `out/d` later. As the first result comes back, `out/d` stays, since it is a directory.
+/// So the second result is still there as a whole once it is wanted: `one` is kept and not put back, and nothing takes `out/l` away.
+/// From nothing it would not be there, so whoever looks for it is not kept with what he found.
+#[test]
+fn nothing_is_kept_that_rests_on_an_older_file_of_a_unit_that_is_kept_since_its_directory_stayed() {
+    let scratch = Scratch::new();
+    scratch.write("out/own", "somebody's");
+    let says = Says { needs: [("read", "one")].into(), ..Says::new(&scratch) };
+    let run = |one: &str, turn| words(&says.drive(&[("one", one), ("read", &format!("read {turn} reads out/l"))], &[]));
+    run("out/l", 1);
+    run("out/d/: x", 1);
+    fs::remove_file(scratch.path("out/l")).unwrap();
+    assert_eq!(run("out/l", 1), "one restored, read kept");
+    assert_eq!([run("out/d/: x", 2), run("out/d/: x", 2)], ["one kept, read ran"; 2]);
+    fs::remove_file(scratch.path("out/l")).unwrap();
+    assert_eq!([run("out/d/: x", 2), run("out/d/: x", 2)], ["one kept, read ran", "one kept, read kept"]);
+}
+
+/// An older result had a file in the directory in which the one of now has its own. All is deleted but the directory itself. Once the
+/// own file is back, the directory is as from nothing, and a status knows that before.
+#[test]
+fn a_directory_into_which_an_output_comes_back_is_none_that_was_left() {
+    for looks in ["reads out/l", "lists out"] {
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        let says = Says { needs: [("read", "two")].into(), ..Says::new(&scratch) };
+        let read = format!("read 1 {looks}");
+        let of = |two| [("read", &*read), ("two", two)];
+        for two in ["out/l/x", "out/l/y"] {
+            says.drive(&of(two), &[]);
+            fs::remove_file(scratch.path(two)).unwrap();
+        }
+        told();
+        let foreseen = says.status(&of("out/l/y"));
+        assert!(matches!(foreseen["read"], Now::Holds(_)), "{looks}: {foreseen:?}");
+        assert_eq!(words(&says.drive(&of("out/l/y"), &[])), "read kept, two restored", "{looks}");
+        assert_eq!(told(), Vec::<String>::new(), "{looks}");
+    }
+}
+
+/// The words with which a unit can't be put back, or none.
+fn in_the_way(end: &End) -> &str {
+    if let End::Unplaced(unplaced) = end { &unplaced.error } else { "" }
+}
+
+/// `one` has this at `out/l` in the result that is to come back, and `two` a file of its own. Then `one` has `had` and `two` has
+/// `left`, and the own file of `two` is gone, so that both are to be put back.
+fn left_by_two<'s>(scratch: &'s Scratch, back: &str, had: &str, left: &str) -> Says<'s> {
+    scratch.write("keep/k", "somebody's");
+    scratch.write("out/own", "somebody's");
+    symlink("out", scratch.path("way")).unwrap();
+    let says = Says::new(scratch);
+    assert_eq!(words(&says.drive(&[("one", back), ("two", "far/2")], &[])), "one ran, two ran");
+    fs::remove_file(scratch.path("out/l")).unwrap();
+    assert_eq!(words(&says.drive(&[("one", had), ("two", left)], &[])), "one ran, two ran");
+    fs::remove_file(scratch.path("far/2")).unwrap();
+    told();
+    says
+}
+
+/// What another unit left at the place of an output is a whole directory. It stays, and a line says so. The unit of the output can't be
+/// put back, whatever it had itself once: nothing, a directory with another file, or one with the same file at another place. The
+/// words for that name whose result left the directory, in each run until somebody deletes it.
+#[test]
+fn a_directory_that_was_left_in_the_way_of_an_output_is_named() {
+    for back in ["out/l -> ../keep/k", "out/l"] {
+        for had in ["far/1", "out/m/: y", "out/m/: x"] {
+            let scratch = Scratch::new();
+            let says = left_by_two(&scratch, back, had, "out/l/: x");
+            let (case, now) = (format!("{back}, after {had}"), [("one", back), ("two", "far/2")]);
+            for two in ["restored", "kept"] {
+                let foreseen = says.status(&now);
+                let ends = says.drive(&now, &[]);
+                assert_eq!(words(&ends), format!("one failed, two {two}"), "{case}");
+                let why =
+                    "Is a directory; a result of two left it as out/l, and it can be deleted if no unit makes it now";
+                assert_eq!(in_the_way(&ends["one"]), why, "{case}");
+                assert!(matches!(foreseen["one"], Now::Unplaced(_)), "{case}: {foreseen:?}");
+            }
+            let line = "out/l, which a result of two left, stays: it is a directory, and only files are taken away";
+            assert_eq!(told().iter().filter(|told| *told == line).count(), 2, "{case}: a status says it, and the run");
+            fs::remove_dir_all(scratch.path("out/l")).unwrap();
+            assert_eq!(words(&says.drive(&now, &[])), "one restored, two kept", "{case}");
+        }
+    }
+}
+
+/// As soon as something in the directory is not as the result had it, it is not said that it can be deleted: something of somebody's
+/// is in it. It stays with all that is in it.
+#[test]
+fn a_directory_that_was_left_stays_with_what_somebody_put_in_it() {
+    for case in ["a file more", "a hidden file more", "an empty directory more", "a link more", "a program now"] {
+        let scratch = Scratch::new();
+        let says = left_by_two(&scratch, "out/l -> ../keep/k", "far/1", "out/l/: x y");
+        match case {
+            "a file more" => scratch.write("out/l/mine", "mine"),
+            "a hidden file more" => scratch.write("out/l/.mine", "mine"),
+            "an empty directory more" => fs::create_dir(scratch.path("out/l/mine")).unwrap(),
+            "a link more" => symlink("../../keep/k", scratch.path("out/l/mine")).unwrap(),
+            _ => fs::set_permissions(scratch.path("out/l/x"), fs::Permissions::from_mode(0o755)).unwrap(),
+        }
+        let is = || (names(&scratch.path("out/l")), scratch.read("out/l/x"));
+        let (was, now) = (is(), [("one", "out/l -> ../keep/k"), ("two", "far/2")]);
+        for two in ["restored", "kept"] {
+            let ends = says.drive(&now, &[]);
+            assert_eq!(words(&ends), format!("one failed, two {two}"), "{case}");
+            assert_eq!(is(), was, "{case}");
+            let why = in_the_way(&ends["one"]);
+            assert!(
+                why.starts_with("Is a directory") && why.contains("a result of two left it as out/l"),
+                "{case}: {why}"
+            );
+            assert!(!why.contains("can be deleted"), "{case}: {why}");
+        }
+        assert_eq!(
+            told(),
+            ["out/l, which a result of two left, stays: not all that is in it is as it was then"],
+            "{case}"
+        );
+    }
+}
+
+/// That a directory has the same names and bytes as one that the unit had at another place says nothing of whose it is. It stays where
+/// another unit has it now, or a file in it, and where somebody made it at a place where no result had a directory.
+#[test]
+fn a_directory_is_not_the_own_one_because_its_content_is_the_same() {
+    for (case, two) in [
+        ("another unit has it", "out/l/: x"),
+        ("another unit has a file in it", "out/l/x"),
+        ("somebody made it", "far/2"),
+    ] {
+        let scratch = Scratch::new();
+        let is_somebodys = case == "somebody made it";
+        let says = left_by_two(&scratch, "out/l -> ../keep/k", "out/m/: x", if is_somebodys { "far/3" } else { two });
+        if is_somebodys {
+            scratch.write("out/l/x", "the same");
+        }
+        let now = [("one", "out/l -> ../keep/k"), ("two", two)];
+        for of_two in [if is_somebodys { "restored" } else { "kept" }, "kept"] {
+            let ends = says.drive(&now, &[]);
+            assert_eq!(words(&ends), format!("one failed, two {of_two}"), "{case}");
+            assert_eq!(scratch.read("out/l/x"), "the same", "{case}");
+            let why = in_the_way(&ends["one"]);
+            assert!(!why.contains("can be deleted") || why.ends_with("if no unit makes it now"), "{case}: {why}");
+        }
+    }
+}
+
+/// What is a doubt for a file that was left is one for a directory too, and its line says that: the run does not come to a unit that
+/// had it too, or a link is in its path.
+#[test]
+fn the_line_of_a_directory_that_was_left_says_who_can_have_it() {
+    let line = |at: &str, why: &str| vec![format!("{at}, which a result of two left, stays: {why}")];
+    for (left, is_threes, lines) in [
+        ("out/l/: x y", true, line("out/l", "a result of three had it too, and this run does not come to that unit")),
+        ("way/l/: x y", false, line("way/l", "way is a symbolic link")),
+    ] {
+        let scratch = Scratch::new();
+        let says = left_by_two(&scratch, "out/l -> ../keep/k", "far/1", "far/3");
+        if is_threes {
+            says.drive(&[("one", "far/1"), ("two", "far/3"), ("three", left)], &[]);
+            fs::remove_dir_all(scratch.path("out/l")).unwrap();
+        }
+        says.drive(&[("one", "far/1"), ("two", left)], &[]);
+        let mut now = vec![("one", "far/1"), ("two", "far/2")];
+        now.extend(is_threes.then_some(("three", "far/4")));
+        told();
+        assert_eq!(word(&says.drive(&now, &["two"])["two"]), "restored", "{left}");
+        assert_eq!(told(), lines, "{left}");
+        assert_eq!(names(&scratch.path("out/l")), ["x", "y"], "{left}");
+    }
+}
+
+/// A file goes, and its directory is empty then. That stays, and the line names it by the first one of those in which nothing else is.
+#[test]
+fn a_line_names_a_directory_that_is_empty_once_a_file_went() {
+    for (left, top) in [("out/l/x", Some("out/l")), ("out/m/l/x", Some("out/m")), ("out/x", None)] {
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        let says = Says::new(&scratch);
+        says.drive(&[("two", "far/2")], &[]);
+        says.drive(&[("two", left)], &[]);
+        fs::remove_file(scratch.path("far/2")).unwrap();
+        told();
+        assert_eq!(words(&says.drive(&[("two", "far/2")], &[])), "two restored", "{left}");
+        let why = "stays: it is empty, and nobody can tell who made it";
+        let lines: Vec<_> = top.iter().map(|top| format!("{top}, which a result of two left, {why}")).collect();
+        assert_eq!(told(), lines, "{left}");
+        assert_eq!(
+            (words(&says.drive(&[("two", "far/2")], &[])), told()),
+            ("two kept".to_owned(), Vec::new()),
+            "{left}"
+        );
+        // The same once the project does not have a unit any more whose file is there.
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        let says = Says::new(&scratch);
+        says.drive(&[("two", "far/2"), ("old", left)], &[]);
+        for lines in [lines.iter().map(|line| line.replace("two", "old")).collect(), Vec::new()] {
+            told();
+            let ends = says.with(&[("two", "far/2")], |engine| {
+                engine.clear_gone(&["old".to_owned()].into()).unwrap();
+                words(&drive::drive(engine, &[], 1).unwrap())
+            });
+            assert_eq!((ends, told()), ("two kept".to_owned(), lines), "{left}");
+        }
     }
 }
 
@@ -2065,7 +2408,7 @@ fn a_link_goes_though_a_unit_had_it_to_which_the_run_does_not_come() {
     let link = "out/l -> ../keep/k";
     for of_two in [link, "way/l -> ../keep/k"] {
         let scratch = Scratch::new();
-        fs::create_dir_all(scratch.path("out")).unwrap();
+        scratch.write("out/own", "somebody's");
         symlink("out", scratch.path("way")).unwrap();
         scratch.write("keep/k", "somebody's");
         let says = Says::new(&scratch);

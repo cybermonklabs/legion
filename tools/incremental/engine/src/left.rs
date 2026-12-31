@@ -4,22 +4,29 @@
 //! mount, and a file system can take two names for one. So each output that somebody has is compared by its place, which is
 //! the directory by its number and the name in it. Where one of them can be the file by another way than by the file's own path,
 //! nobody can tell whose it is. Then it stays, and a line says so. A number never makes a file go.
+//!
+//! Where a result had a whole directory, each file in it is one that it left. None of these goes, as nothing takes a directory
+//! away, but it counts as left, and so does each directory in which nothing else is ([`Left::take_dirs`]).
 
 use crate::foreseen::Entry;
 use crate::message::Kept;
 use crate::place::{Below, Places};
 use crate::store::Store;
 use crate::world::{self, Kind, World};
-use std::cell::LazyCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Device and inode.
 pub type Number = (u64, u64);
+
+/// Why a file stays that lies in a directory which a result had as a whole, where there is no other reason.
+pub const IN_A_WHOLE: &str = "it is a directory, and only files are taken away";
 
 /// Whose a file is that a result left.
 enum Whose {
@@ -36,6 +43,7 @@ struct Old {
     place: PathBuf,
     path: Below,
     content: String,
+    whole: Option<Whole>,
     dir: Number,
     /// The units whose results left it.
     of: Vec<String>,
@@ -46,6 +54,12 @@ struct Old {
     /// Whether an output that somebody has now comes in its place, which is something else.
     gives_way: bool,
 }
+
+/// The path and the content of an output that is a directory.
+pub type Whole = Rc<(Below, String)>;
+
+/// Directories in which results had something, each with its path and the units whose results these are.
+pub type Dirs = HashMap<PathBuf, (Below, Vec<String>)>;
 
 /// An output that somebody has.
 struct Has<'h> {
@@ -65,6 +79,8 @@ pub struct Leftover {
     pub path: Below,
     /// The content that it had there.
     pub content: String,
+    /// The directory that was the output, where each result that left the file had it only in one.
+    pub whole: Option<Whole>,
     /// The directories in which it lies that units have as their outputs now, and not with this file, and the outputs that come
     /// in its place.
     pub within: Vec<(String, PathBuf)>,
@@ -132,6 +148,9 @@ pub struct Left<'l> {
     places: &'l Places,
     store: &'l Store,
     files: Vec<Old>,
+    dirs: Dirs,
+    /// Which of the directories that were asked for are there, and whether one is there by itself and not by a link of its name.
+    is_there: HashMap<PathBuf, Option<bool>>,
     by_path: HashMap<PathBuf, usize>,
     /// The files by their places ([`alike`]).
     by_place: HashMap<(Number, String), Vec<usize>>,
@@ -182,6 +201,31 @@ pub fn number(dir: &Path) -> Option<Number> {
     fs::metadata(dir).ok().filter(fs::Metadata::is_dir).map(|there| (there.dev(), there.ino()))
 }
 
+/// The path of the directory in which this path is, or nothing for one right below its place.
+pub fn above(path: &str) -> &str {
+    path.rfind('/').map_or("", |no| &path[..no])
+}
+
+/// Paths of directories to which no link leads. Each directory is looked at once, so this is for a moment in which nothing is written.
+#[derive(Default)]
+pub struct Real(RefCell<HashMap<PathBuf, Option<PathBuf>>>);
+
+impl Real {
+    /// What [`fs::canonicalize`] gives for this directory.
+    pub fn of(&self, dir: &Path) -> Option<PathBuf> {
+        if let Some(known) = self.0.borrow().get(dir) {
+            return known.clone();
+        }
+        let is_dir = || fs::symlink_metadata(dir).is_ok_and(|there| there.is_dir());
+        let real = match (dir.parent(), dir.file_name()) {
+            (Some(above), Some(name)) if is_dir() => self.of(above).map(|above| above.join(name)),
+            _ => fs::canonicalize(dir).ok(),
+        };
+        self.0.borrow_mut().insert(dir.to_owned(), real.clone());
+        real
+    }
+}
+
 /// Whether both paths are the same name in the same directory.
 pub fn is_one(one: &Path, other: &Path) -> bool {
     let dir = |at: &Path| at.parent().and_then(number);
@@ -220,6 +264,8 @@ impl<'l> Left<'l> {
             places: world.places(),
             store,
             files: Vec::new(),
+            dirs: HashMap::new(),
+            is_there: HashMap::new(),
             by_path: HashMap::new(),
             by_place: HashMap::new(),
             contents: HashSet::new(),
@@ -232,11 +278,16 @@ impl<'l> Left<'l> {
         }
     }
 
-    /// Adds the file at this path below this place, which is as a result of this unit had it.
-    pub fn add(&mut self, place: &Path, path: &Below, unit: &str, content: &str) {
+    /// Adds the file at this path below this place, which is as a result of this unit had it, by itself or in a `whole` directory.
+    pub fn add(&mut self, place: &Path, path: &Below, unit: &str, content: &str, whole: Option<&Whole>) {
         let (at, of) = (place.join(&path.path), unit.to_owned());
         if let Some(no) = self.by_path.get(&at) {
-            self.files[*no].of.push(of);
+            let file = &mut self.files[*no];
+            // A result that had it by itself left a file, whatever another one had there.
+            file.whole = file.whole.take().filter(|_| whole.is_some());
+            if !file.of.contains(&of) {
+                file.of.push(of);
+            }
             return;
         }
         let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { return };
@@ -253,8 +304,60 @@ impl<'l> Left<'l> {
         self.letters.insert(letters(content));
         self.names.insert(alike(name));
         let (place, path, content) = (place.to_owned(), path.clone(), content.to_owned());
-        let (of, within, is) = (vec![of], Vec::new(), Whose::Nobodys);
-        self.files.push(Old { at, place, path, content, dir, of, within, is, gives_way: false });
+        let (of, within, is, whole) = (vec![of], Vec::new(), Whose::Nobodys, whole.cloned());
+        self.files.push(Old { at, place, path, content, whole, dir, of, within, is, gives_way: false });
+    }
+
+    /// Adds the directory with this path below this place, which has this name, and each one above it up to the place, as far as they are
+    /// there: a result of this unit had something in it, or had it. Says whether the first one is there. What the unit has `now` lies
+    /// in others, and these count for nothing. All of one unit come one after the other.
+    pub fn add_dir(&mut self, place: &Path, name: &str, dir: &str, now: &HashSet<(&str, &str)>, unit: &str) -> bool {
+        let (mut dir, mut is_first) = (dir, None);
+        while !dir.is_empty() {
+            let at = place.join(dir);
+            let is = self.is_there(&at);
+            is_first.get_or_insert(is.is_some());
+            if now.contains(&(name, dir)) {
+                break;
+            }
+            if is == Some(true) {
+                match self.dirs.get_mut(&at) {
+                    // Then those above have it too.
+                    Some((_, of)) if of.last().is_some_and(|last| last == unit) => break,
+                    Some((_, of)) => of.push(unit.to_owned()),
+                    None => {
+                        let below = Below { place: name.to_owned(), path: dir.to_owned() };
+                        self.dirs.insert(at, (below, vec![unit.to_owned()]));
+                    }
+                }
+            }
+            dir = above(dir);
+        }
+        is_first.unwrap_or(true)
+    }
+
+    /// Takes over which directories are there from another look at the same moment.
+    pub fn knows(&mut self, other: Self) {
+        self.is_there = other.is_there;
+    }
+
+    fn is_there(&mut self, dir: &Path) -> Option<bool> {
+        if let Some(known) = self.is_there.get(dir) {
+            return *known;
+        }
+        let is = match fs::symlink_metadata(dir) {
+            Ok(there) if there.is_symlink() => dir.is_dir().then_some(false),
+            Ok(there) => there.is_dir().then_some(true),
+            Err(_) => None,
+        };
+        self.is_there.insert(dir.to_owned(), is);
+        is
+    }
+
+    /// The directories in which results had something where the one of now has nothing. Each is one that they left if nothing is in it
+    /// but what results left.
+    pub fn take_dirs(&mut self) -> Dirs {
+        std::mem::take(&mut self.dirs)
     }
 
     /// Whether nothing is left.
@@ -438,14 +541,17 @@ impl<'l> Left<'l> {
                 Whose::Somebodys => continue,
                 Whose::Unsure(why) => Some(why.clone()),
                 Whose::Nobodys if lost_an_output => Some("an output went with such a file in this run".to_owned()),
-                Whose::Nobodys => self.on_the_way(file, mounts.as_ref()),
+                Whose::Nobodys => {
+                    let in_a_whole = || file.whole.is_some().then(|| IN_A_WHOLE.to_owned());
+                    self.on_the_way(file, mounts.as_ref()).or_else(in_a_whole)
+                }
             };
             if why.is_none() {
                 found.takes_away(&file.at);
             }
             found.concerned.extend(file.within.iter().map(|(unit, _)| unit.clone()));
             let (at, path, content) = (file.at.clone(), file.path.clone(), file.content.clone());
-            let one = Leftover { at, path, content, within: file.within.clone() };
+            let one = Leftover { at, path, content, whole: file.whole.clone(), within: file.within.clone() };
             for unit in &file.of {
                 found.concerned.insert(unit.clone());
                 match &why {

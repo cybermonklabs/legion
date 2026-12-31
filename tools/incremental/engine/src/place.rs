@@ -97,6 +97,11 @@ impl Places {
         Ok(())
     }
 
+    /// Where the place of this name is, if somebody names it.
+    pub fn of(&self, name: &str) -> Option<&Path> {
+        self.0.get(name).map(PathBuf::as_path)
+    }
+
     /// Where this is now, or `None` where nobody names its place.
     pub fn at(&self, below: &Below) -> Option<PathBuf> {
         Some(self.0.get(&below.place)?.join(&below.path))

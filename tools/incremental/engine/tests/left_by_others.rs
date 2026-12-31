@@ -137,6 +137,40 @@ fn nothing_is_put_back_beside_a_file_of_a_result_that_just_went() {
     }
 }
 
+/// Such a directory is not taken away, so whoever lists the one above it finds it beside the file. He is not kept, however often
+/// it runs, until somebody deletes it. For that a collection has to leave the record that says that a result left it.
+#[test]
+fn a_collection_leaves_who_knows_of_a_directory_that_was_left() {
+    let scratch = after(&["b/ 1", "a 1", "b/ 1"], "a directory");
+    scratch.store().collect(30 * DAY, 1).unwrap();
+    let ends = [(); 3].map(|()| drive(&scratch, &scratch.store_dir(), "a 1"));
+    assert!(matches!(ends[0][0], End::Restored(_)), "{ends:?}");
+    assert!(ends.iter().all(|[_, count]| matches!(count, End::Ran(..))), "{ends:?}");
+    assert_eq!(scratch.read("said"), "a b");
+    fs::remove_dir_all(scratch.path("out/b")).unwrap();
+    let ends = [(); 2].map(|()| drive(&scratch, &scratch.store_dir(), "a 1"));
+    assert!(matches!(ends[1], [End::Kept(_), End::Kept(_)]), "{ends:?}");
+    assert_eq!(scratch.read("said"), "a");
+}
+
+/// The same while all of them go. At each step either `make` runs, after which nothing else is there, or the directory is known.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_is_put_back_beside_a_directory_of_a_result_that_just_went() {
+    let scratch = after(&["b/ 1", "a 1", "b/ 1"], "a directory");
+    used(&scratch.store_dir(), 40 * DAY);
+    let (out, before) = (scratch.path("out"), scratch.path("before"));
+    copy(&out, &before);
+    let states = states_of_a_collection(&scratch.store_dir(), &scratch.path("states"));
+    assert!(states.len() >= 2, "{states:?}");
+    for (place, state) in states.iter().enumerate() {
+        copy(&before, &out);
+        let ends = [(); 3].map(|()| drive(&scratch, state, "a 1"));
+        let is_known = ends.iter().all(|[_, count]| matches!(count, End::Ran(..)));
+        assert!(there(&scratch) == ["a"] || is_known, "after step {place} of {}: {ends:?}", states.len());
+    }
+}
+
 /// Another directory with the same store made many results since this one had `b 1`.
 #[test]
 fn what_a_result_left_is_known_however_many_came_later() {
