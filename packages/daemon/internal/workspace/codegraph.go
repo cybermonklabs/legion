@@ -68,12 +68,12 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 }
 
 // WarmCodegraphIndexUnder is WarmCodegraphIndex for an agent that the pod's launcher runs. The launcher ends the
-// build with the agent, by SIGKILL, so its record names this launcher: a build that it ended is no failed one.
-func WarmCodegraphIndexUnder(ctx context.Context, start procgroup.Starter, dir, launcher string) {
-	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, time.Now(), "", launcher)
+// build with the agent, by SIGKILL, so its record names run, the run of the agent: a build that a stop ended is no failed one.
+func WarmCodegraphIndexUnder(ctx context.Context, start procgroup.Starter, dir, run string) {
+	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, time.Now(), "", run)
 }
 
-func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer, launcher string) {
+func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer, run string) {
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up skipped for %s: %s\n", dir, err)
@@ -129,10 +129,10 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not read when the workspace was created: %s\n", dir, err)
 			}
-			holding = record.holds(version, codegraphMemoryCap, created, createdOK, launcher)
+			holding = record.holds(version, codegraphMemoryCap, created, createdOK, run)
 			died = record.died()
 			if (record.exited() || died) && record.sameRun(version, codegraphMemoryCap, created, createdOK) {
-				priorExits = record.failures(launcher)
+				priorExits = record.failures(run)
 			}
 		}
 	}
@@ -167,7 +167,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 	}
 	buildStarted := time.Now()
-	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits, Launcher: launcher}
+	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits, Run: run}
 	if podGuard {
 		if err := writeWarmBuild(recordFile, running); err != nil {
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not record its build: %s\n", dir, err)

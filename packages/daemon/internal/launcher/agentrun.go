@@ -261,7 +261,8 @@ func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, 
 	return route, env, err
 }
 
-// launcherLife names this process of the launcher in the record of a build, for all roles of the pod.
+// launcherLife names this process of the launcher in the run of each agent (shimwire.AgentRunEnv), for all roles of
+// the pod.
 var launcherLife = randomID()
 
 // warmCodegraph has the role build the CodeGraph index of its workspace, or repair it, beside the agent. The
@@ -714,7 +715,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	warm := shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1"
 	if warm {
-		env = append(slices.Clip(env), shimwire.LauncherLifeEnv+"="+launcherLife)
+		env = append(slices.Clip(env), fmt.Sprintf("%s=%s/%s/%d", shimwire.AgentRunEnv, launcherLife, m.role, command.Generation))
 	}
 	var err error
 	if env, err = active.login.Open(life, env); err != nil {

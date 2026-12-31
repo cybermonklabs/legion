@@ -6,9 +6,9 @@ import "strings"
 // that it runs itself, and the working-copy command for each copy that it makes.
 const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
 
-// LauncherLifeEnv names the process of the launcher that runs the agent, for the record of each build that the
-// agent's end ends: the one beside the agent, and those of its working copies.
-const LauncherLifeEnv = "LEGION_LAUNCHER_LIFE"
+// AgentRunEnv names one run of an agent that the launcher runs, as `<process of the launcher>/<role>/<generation>`.
+// Each build that the run's end ends has it in its record: the one beside the agent, and those of its working copies.
+const AgentRunEnv = "LEGION_AGENT_RUN"
 
 const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"
 

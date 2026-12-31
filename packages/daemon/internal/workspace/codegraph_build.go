@@ -41,7 +41,7 @@ type warmBuild struct {
 	Cap        uint64    `json:"cap_bytes"`
 	Peak       uint64    `json:"peak_bytes,omitempty"`
 	Exits      int       `json:"exits,omitempty"`
-	Launcher   string    `json:"launcher,omitempty"`
+	Run        string    `json:"run,omitempty"`
 }
 
 func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time, createdOK bool) bool {
@@ -55,20 +55,22 @@ func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit
 
 func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
 
-// failures counts the builds in a row that ended in a way that can come again, this one with them. A build that
-// died while its launcher lives on is none: that launcher ended it with the agent.
-func (rec warmBuild) failures(launcher string) int {
-	if rec.died() && (rec.Launcher == "" || rec.Launcher != launcher) {
+// failures counts the builds in a row that ended in a way that can come again, this one with them. run is the run of
+// the agent (shimwire.AgentRunEnv) that asks. A build of an earlier run under the same process of the launcher is
+// none: the launcher ended it with that agent. One of this very run died while its agent lives, so no stop ended it.
+func (rec warmBuild) failures(run string) int {
+	launcher, _, named := strings.Cut(rec.Run, "/")
+	if rec.died() && !(named && rec.Run != run && strings.HasPrefix(run, launcher+"/")) {
 		return rec.Exits + 1
 	}
 	return rec.Exits
 }
 
-func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool, launcher string) bool {
+func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool, run string) bool {
 	if !rec.sameRun(version, capBytes, created, createdOK) {
 		return false
 	}
-	return !rec.exited() && !rec.died() || rec.failures(launcher) >= warmExitsHeld
+	return !rec.exited() && !rec.died() || rec.failures(run) >= warmExitsHeld
 }
 
 func (rec warmBuild) describe() string {

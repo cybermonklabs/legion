@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,10 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// aCodegraphBuild stands for the build of the index: it says in its working directory how it was called and by which
-// launcher, and works until it is killed.
+// aCodegraphBuild stands for the build of the index: it says in its working directory how it was called and for
+// which run of the agent, and works until it is killed.
 const aCodegraphBuild = `#!/bin/sh
-echo "$@" "$LEGION_LAUNCHER_LIFE" > asked
+echo "$@" "$LEGION_AGENT_RUN" > asked
 while :; do echo tick >> ticks; sleep 0.05; done
 `
 
@@ -67,7 +68,7 @@ func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
 				t.Fatalf("the start of the agent run: %q; the launcher's log:\n%s", result.Error, a.log.String())
 			}
 			conversation := a.conversation(t)
-			if asked, want := buildAsked(t, a.work), "worker-shim host warm-codegraph-pod-run "+a.work+" "+launcherLife; asked != want {
+			if asked, want := buildAsked(t, a.work), "worker-shim host warm-codegraph-pod-run "+a.work+" "+runName(tc.role, generation); asked != want {
 				t.Errorf("the launcher asked for the index with %q, want %q", asked, want)
 			}
 			if answer, ok := a.prompt(t, generation, conversation, "say what you are").(launcherwire.TurnStarted); !ok {
@@ -133,6 +134,10 @@ func TestABuildOfTheCodeGraphIndexThatFailsCostsTheIndexAlone(t *testing.T) {
 	a.conn.stop(7)
 }
 
+func runName(role string, generation uint64) string {
+	return fmt.Sprintf("%s/%s/%d", launcherLife, role, generation)
+}
+
 func TestTheCodeGraphIndexWaitsForTheConversationAndNothingWaitsForIt(t *testing.T) {
 	t.Parallel()
 	m, command, env, dir, active := agentOrder(t)
@@ -140,8 +145,8 @@ func TestTheCodeGraphIndexWaitsForTheConversationAndNothingWaitsForIt(t *testing
 	asked := filepath.Join(command.Agent.Directory, "asked")
 	opened := make(chan time.Duration, 1)
 	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
-		if life := shimwire.EnvValue(settings.Environment, shimwire.LauncherLifeEnv); life != launcherLife {
-			t.Errorf("the agent has the launcher %q in its environment, want %q: the builds of its working copies name it", life, launcherLife)
+		if run, want := shimwire.EnvValue(settings.Environment, shimwire.AgentRunEnv), runName(m.role, command.Generation); run != want {
+			t.Errorf("the agent has the run %q in its environment, want %q: the builds of its working copies name it", run, want)
 		}
 		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 60"}})
 		if err != nil {

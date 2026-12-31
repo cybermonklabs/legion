@@ -290,7 +290,7 @@ index) exit 0 ;;
 `)
 	dir := t.TempDir()
 	started := time.Date(2026, 11, 24, 15, 59, 0, 0, time.UTC)
-	died := warmBuild{Subcommand: "init", Started: started, Outcome: warmOutcomeRunning, CodeGraph: "1.5.0", Cap: codegraphMemoryCap, Exits: 1, Launcher: "gone"}
+	died := warmBuild{Subcommand: "init", Started: started, Outcome: warmOutcomeRunning, CodeGraph: "1.5.0", Cap: codegraphMemoryCap, Exits: 1, Run: "gone/tester/1"}
 	writeWarmBuildRecord(t, dir, died)
 	captured := captureStderr(t)
 
@@ -363,10 +363,13 @@ func TestWarmCodegraphIndexRepairsABuildThatDied(t *testing.T) {
 		by, now      string
 		before, want int
 	}{
-		{"with its container or its pod", "gone", "this", 0, 1},
-		{"under a shim or an earlier release, which name no launcher", "", "this", 0, 1},
-		{"at a stop, and the launcher lives", "this", "this", 0, 0},
-		{"at a stop, after a build that failed", "this", "this", 1, 1},
+		{"with its container or its pod", "gone/tester/2", "this/tester/3", 0, 1},
+		{"under a shim or an earlier release, which name no run", "", "this/tester/3", 0, 1},
+		{"at a stop, and the launcher lives", "this/tester/2", "this/tester/3", 0, 0},
+		{"at a stop, after a build that failed", "this/tester/2", "this/tester/3", 1, 1},
+		{"at the stop of another role", "this/reviewer/3", "this/tester/3", 0, 0},
+		{"while its agent lives, as the memory guard ends one", "this/tester/3", "this/tester/3", 0, 1},
+		{"under a launcher whose name only begins the same", "th/tester/2", "this/tester/3", 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scratch := t.TempDir()
@@ -374,7 +377,7 @@ func TestWarmCodegraphIndexRepairsABuildThatDied(t *testing.T) {
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildName+` '`+seen+`' ;;
 `)
-			dir, _ := leaveKilledBuild(t, warmBuild{Exits: tc.before, Launcher: tc.by}, 4*time.Minute)
+			dir, _ := leaveKilledBuild(t, warmBuild{Exits: tc.before, Run: tc.by}, 4*time.Minute)
 
 			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, tc.now)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
@@ -388,8 +391,8 @@ index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildNa
 			if err := json.Unmarshal(body, &rec); err != nil {
 				t.Fatal(err)
 			}
-			if rec.Exits != tc.want || rec.Launcher != tc.now {
-				t.Errorf("the record of the repair is %+v, want %d failed builds before it, under the launcher %q", rec, tc.want, tc.now)
+			if rec.Exits != tc.want || rec.Run != tc.now {
+				t.Errorf("the record of the repair is %+v, want %d failed builds before it, for the run %q", rec, tc.want, tc.now)
 			}
 			if rec, left := readWarmBuildRecord(t, dir); left {
 				t.Errorf("a repair that ended well left the record %+v", rec)
@@ -414,7 +417,7 @@ func TestWarmCodegraphIndexLeavesALockThatIsNotOfTheBuildThatDied(t *testing.T) 
 			callLog := filepath.Join(t.TempDir(), "calls.log")
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 `)
-			dir, lock := leaveKilledBuild(t, warmBuild{Launcher: "this"}, tc.lockAge)
+			dir, lock := leaveKilledBuild(t, warmBuild{Run: "this/tester/2"}, tc.lockAge)
 			if tc.noLease {
 				if err := os.Remove(filepath.Join(dir, ".codegraph", warmLeaseName)); err != nil {
 					t.Fatal(err)
