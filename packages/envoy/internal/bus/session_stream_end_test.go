@@ -730,7 +730,7 @@ func TestAConsumerThatAnotherListenerMadeAfterALossIsNoLongerInDoubt(t *testing.
 			t.Parallel()
 			eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
 				first := newOldEndRig(t, mode, 5)
-				first.copies.NameEnd(first.stored[1], -testnats.PastServerClocks)
+				first.copies.NameEnd(first.stored[1], -serverClocksApart)
 				first.requireKept(t, first.restart(t), true)
 				second := first.another(t)
 				start := second.restart(t)
@@ -769,7 +769,7 @@ func TestAConsumerMadeAfterALossWhoseCreateHadNoAnswerIsKeptAndToldOnce(t *testi
 				r := newOldEndRig(t, mode, 5)
 				ctx := testwait.Context(t)
 				first := streamStateOf(t, r.consumers).firstSeq
-				r.copies.NameEnd(r.stored[1], -testnats.PastServerClocks)
+				r.copies.NameEnd(r.stored[1], -serverClocksApart)
 				r.requireKept(t, r.restart(t), true)
 				r.copies.StoreLaterFrom(r.stored[1])
 				r.copies.NameEnd(r.stored[1], testnats.PastServerClocks)
