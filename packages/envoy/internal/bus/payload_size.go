@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -109,8 +109,8 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 	if maxPayload <= 0 {
 		return 0, 0, false
 	}
-	size, ok = encodedBytes(item)
-	return size, maxPayload, ok
+	size, err := copyrules.EncodedBytes(item)
+	return size, maxPayload, err == nil
 }
 
 func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload int64) error {
@@ -126,14 +126,6 @@ func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
 		return nil
 	}
 	return &MessageTooLargeError{Size: frame, Data: data, MaxPayload: maxPayload}
-}
-
-func encodedBytes(item contracts.Envelope) (int64, bool) {
-	var encoded byteCount
-	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
-		return 0, false
-	}
-	return int64(encoded) - 1, true
 }
 
 func (c *Client) refused(err error, msg *nats.Msg) error {
@@ -208,11 +200,4 @@ func withMsgID(header nats.Header, msgID string) nats.Header {
 	header = maps.Clone(header)
 	header.Set(nats.MsgIdHdr, msgID)
 	return header
-}
-
-type byteCount int64
-
-func (n *byteCount) Write(p []byte) (int, error) {
-	*n += byteCount(len(p))
-	return len(p), nil
 }
