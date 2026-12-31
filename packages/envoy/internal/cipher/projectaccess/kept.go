@@ -143,6 +143,8 @@ func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
 }
 
+// keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
+// where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
 	readCtx, cancel := keptKindContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
@@ -160,6 +162,9 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 		kept = keptNone
 	default:
 		kept = keptLabel(member.Kind)
+	}
+	if kept != keptRestricted && !Unanswered(cause) {
+		return "", cause
 	}
 	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
 		kept = keptStale
@@ -291,10 +296,15 @@ func deadline(answer cachedPerson) *time.Time {
 }
 
 // settleLocked remembers what an answer refuses where err says that it is not stored. An err of
-// accesscount.ErrMoved says that only what it allows was left out, which is remembered no more.
+// accesscount.ErrMoved says that only what it allows was left out, which is remembered no more. An
+// answer without a known kind leaves a remembered restricted, as store.KeepPersonAnswer does.
 func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
 	overtaken := errors.Is(err, accesscount.ErrMoved)
 	switch remembered, ok := k.unkept[person]; {
+	case ok && remembered.kind == MemberRestricted && !knownKind(answer.kind):
+		if answer.asOf.After(remembered.asOf) {
+			k.unkept[person] = unkeptKind{kind: MemberRestricted, asOf: answer.asOf}
+		}
 	case err == nil && ok && !remembered.asOf.After(answer.asOf):
 		delete(k.unkept, person)
 	case err != nil && answer.kind != MemberFull && (!ok || answer.asOf.After(remembered.asOf)):

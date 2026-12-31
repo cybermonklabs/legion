@@ -5,10 +5,16 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // projectUnchecked is the broker_project_visibility_unchecked_total sample labelled kept.
@@ -260,5 +266,69 @@ func TestAKeptPublicShowsNoRowOnceTheProjectIsMadePrivate(t *testing.T) {
 	}
 	if decision, err := m.ApplyDecision(ctx, pubp, true, insider); err != nil || decision.GrantID == "" {
 		t.Fatalf("an approval of PUBP's request by %s while Dispatch is down = %+v, %v; want a grant", insider, decision, err)
+	}
+}
+
+// TestALossHidesTheProjectThatAKeptAnswerShows is the person rule (maySee) while Dispatch is down,
+// before and after the broker is told of a loss. Dispatch answered at first that it holds no NEWP, and
+// that answer hides nothing, so it must not count again once the loss takes back the later one.
+func TestALossHidesTheProjectThatAKeptAnswerShows(t *testing.T) {
+	t.Parallel()
+	const newProject = "NEWP"
+	type look struct{ person, project string }
+	for name, c := range map[string]struct {
+		loss          wire.AccessLoss
+		hidden, shown []look
+	}{
+		"a person loses a project": {
+			loss:   wire.AccessLoss{Person: insider, Project: privProject},
+			hidden: []look{{insider, privProject}},
+			shown:  []look{{insider, teamProject}, {outsider, privProject}},
+		},
+		"a person loses a project that was made since": {
+			loss:   wire.AccessLoss{Person: insider, Project: newProject},
+			hidden: []look{{insider, newProject}},
+			shown:  []look{{insider, privProject}},
+		},
+		"a person becomes limited": {
+			loss:   wire.AccessLoss{Person: insider, Limited: true},
+			hidden: []look{{insider, privProject}, {insider, teamProject}},
+			shown:  []look{{outsider, privProject}, {outsider, teamProject}},
+		},
+		"a project becomes private": {
+			loss:   wire.AccessLoss{Project: teamProject},
+			hidden: []look{{insider, teamProject}, {outsider, teamProject}, {"", teamProject}},
+			shown:  []look{{insider, privProject}, {outsider, privProject}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			private := projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{insider, outsider}}
+			rows := dispatchRows(publicTeam)
+			rows[privProject] = private
+			dispatch := projectaccesstest.NewServer(t, rows, map[string]string{insider: projectaccess.MemberFull, outsider: projectaccess.MemberFull})
+			expect := func(when string, want bool, looks ...look) {
+				t.Helper()
+				m := &Machine{Projects: newKeptProcess(dispatch, st).client}
+				for _, l := range looks {
+					shown, _, err := m.maySee(t.Context(), l.person, []string{l.project}, "")
+					if shown != want || errors.Is(err, ErrProjectAccessUnavailable) == want {
+						t.Errorf("maySee(%q, %s) %s = %v, %v; want %v", l.person, l.project, when, shown, err, want)
+					}
+				}
+			}
+			expect("before NEWP is made", true, look{outsider, newProject})
+			dispatch.SetRow(newProject, private)
+			expect("while Dispatch answers", true, slices.Concat(c.hidden, c.shown)...)
+			dispatch.SetDown(true)
+			expect("while Dispatch is down", true, slices.Concat(c.hidden, c.shown)...)
+			c.loss.ID, c.loss.RecordedAt = uuid.NewString(), time.Now()
+			if err := oauthstore.New(st.Pool).EndLost(t.Context(), []wire.AccessLoss{c.loss}); err != nil {
+				t.Fatalf("EndLost: %v", err)
+			}
+			expect("after the loss", false, c.hidden...)
+			expect("after the loss", true, c.shown...)
+		})
 	}
 }
