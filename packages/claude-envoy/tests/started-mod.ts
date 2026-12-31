@@ -94,18 +94,22 @@ export function startClock(): EngineInterface["clock"] {
 
 const HELD_WAIT_MS = 1_000
 
+interface HeldWait extends Wait {
+  readonly stop: (error: Error) => void
+}
+
 export function heldClock() {
   let now = Date.now()
-  let waits: readonly Wait[] = []
+  let waits: readonly HeldWait[] = []
   const time = spyOn(Date, "now").mockImplementation(() => now)
   onTestFinished(() => {
     time.mockRestore()
   })
   const clock: EngineInterface["clock"] = {
     sleep(ms) {
-      const { promise, resolve } = Promise.withResolvers<void>()
+      const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = now + ms
-      if (ms >= HELD_WAIT_MS) waits = [...waits, { due, wake: resolve }]
+      if (ms >= HELD_WAIT_MS) waits = [...waits, { due, wake: resolve, stop: reject }]
       else {
         setImmediate(() => {
           now = Math.max(now, due)
@@ -122,6 +126,12 @@ export function heldClock() {
       const over = waits.filter(({ due }) => due <= now)
       waits = waits.filter(({ due }) => due > now)
       for (const { wake } of over) wake()
+    },
+    breaks(ms: number): void {
+      now += ms
+      const broken = waits
+      waits = []
+      for (const { stop } of broken) stop(new Error("the turn was aborted"))
     },
   }
 }

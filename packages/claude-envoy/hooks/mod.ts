@@ -338,10 +338,11 @@ function createLink(): SessionLink {
         await host.sleep(left)
       } catch {}
       const now = Date.now()
-      left -= Math.max(0, now - at)
+      const passed = Math.max(0, now - at)
+      left -= passed
       at = now
       if (left <= 0) return true
-      if (!(await probe())) return false
+      if (passed === 0 && !(await probe())) return false
     }
     return false
   }

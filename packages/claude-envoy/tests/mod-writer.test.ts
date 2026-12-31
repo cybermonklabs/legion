@@ -1676,20 +1676,28 @@ test.each([
   },
 )
 
-test("a card whose row stands where the plugin aborts the turn of a prompt for an ended session is quoted", async () => {
-  const { card, keepRows, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
-  void person("m1", "Ship it.")
-  await settled()
-  writer.sessionEnded()
-  await card(LEFT)
-  keepRows("row-1")
-  expect(writer.claimForeignRow([{ type: "text", text: "Ship it." }])).toBe(true)
-  writer.turnStarted("foreign")
-  writer.abortsTurn()
-  await writer.turnEnded("foreign", "aborted")
-  writer.pointAtTurnEnd("foreign")
-  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([expect.stringContaining(LEFT)])
-})
+test.each([
+  ["stands", 0],
+  ["cannot be looked up", Number.POSITIVE_INFINITY],
+] as const)(
+  "a card whose row %s where the plugin aborts the turn of a prompt for an ended session is quoted",
+  async (_, losses) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { card, keepRows, loseLookups, person, submits, writer } = running
+    void person("m1", "Ship it.")
+    await settled()
+    writer.sessionEnded()
+    await card(LEFT)
+    keepRows("row-1")
+    loseLookups(losses)
+    expect(writer.claimForeignRow([{ type: "text", text: "Ship it." }])).toBe(true)
+    writer.turnStarted("foreign")
+    writer.abortsTurn()
+    await writer.turnEnded("foreign", "aborted")
+    writer.pointAtTurnEnd("foreign")
+    expect(submits.slice(1).map(({ args }) => args.text)).toEqual([expect.stringContaining(LEFT)])
+  },
+)
 
 test.each(["person", "card"] as const)(
   "a %s's message starts one more turn where each turn fails before its request, and the next request reads it",

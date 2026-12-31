@@ -8,6 +8,7 @@ import type {
 } from "claude-code"
 import {
   MOD_PLUGIN_NAME,
+  MOD_ROUTE_HEALTH,
   type ModRowAttributionAnswer,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
@@ -433,6 +434,30 @@ test("the line of a message that a person took back says so, and one that only c
   const unsaved = await lineOf({ saved: false, ended: true })
   expect([stopped, unsaved].filter((line) => line.includes(WORDS))).toEqual([])
   expect(stopped).not.toBe(unsaved)
+})
+
+test("the line of a message is the message's own where an Escape breaks the wait for it while the server does not answer", async () => {
+  const { clock, breaks } = heldClock()
+  const { directory, engine, enters, run, server, submits } = await startMod({
+    clock,
+    submit: async ({ text }) => ({ text }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  const written = server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "person", messageId: "m1", text: WORDS },
+  })
+  await until("the message's prompt", () => submits.length > 0)
+  await loopTurns()
+
+  const { fetch } = engine.http
+  engine.http.fetch = (url, init) =>
+    url.endsWith(MOD_ROUTE_HEALTH) ? Promise.reject(new Error("no server")) : fetch(url, init)
+  breaks(500)
+  await loopTurns()
+  engine.http.fetch = fetch
+  await enters({ text: WORDS, uuid: "line" })
+  expect(await written).toEqual({ as: "row", uuid: "line", waits: true })
 })
 
 const COMPOSER = { kind: "composer" } as const
