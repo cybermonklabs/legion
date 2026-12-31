@@ -11,9 +11,16 @@ const CLAIMED_MS = 30_000;
 const ROUTED_MS = 20_000;
 const SHOWS_MS = 60_000;
 const QUIET_MS = 5_000;
+const ROW_MS = 15_000;
+const CLAIM = "/v1/roles/set";
 const HELD_BEFORE = [undefined, "another role"] as const;
 
-const roleName = (): string => `host-records-${randomUUID().slice(0, 8)}`;
+type AnsweredCut = "append" | "after-append" | "the-answer";
+const FOLDERS: Readonly<Record<AnsweredCut, string>> = {
+  append: "topics-not-saved",
+  "after-append": "topics-saved",
+  "the-answer": "answer-on-its-way",
+};
 
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100))
@@ -21,108 +28,164 @@ async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise
   return read();
 }
 
-async function posted(scenarios: PiScenarios, host: PiHost, topic: string, name: string): Promise<string> {
-  const words = piTag(name);
-  await scenarios.relay.publish(host.id, words, {}, topic.replace(/\.>$/, ".host-records"));
-  return words;
-}
-
 interface Fate {
+  readonly to: string;
   readonly rows: number;
   /** Whether Envoy was told that the message is dealt with. */
   readonly isDone: boolean;
+  /** Whether Envoy gave the message to the session after its next start. */
+  readonly cameAgain: boolean;
 }
 
-async function fateOf(scenarios: PiScenarios, host: PiHost, words: string): Promise<Fate> {
-  const { relay } = scenarios;
-  const isDone = (): boolean =>
-    relay.deliveries
-      .filter(({ data }) => data.includes(words))
-      .some((frame) => relay.answers(frame).some(({ data }) => data === "done"));
-  await soon(isDone, SHOWS_MS);
-  await Bun.sleep(QUIET_MS);
-  return { rows: (await scenarios.rows(host, words)).length, isDone: isDone() };
+/** One session that asks for a role with a topic of its own, behind a gate to the listener. */
+class RoleSession {
+  readonly role = `host-records-${randomUUID().slice(0, 8)}`;
+  readonly topic = teamTopic("role");
+  readonly gate: PiHttpGate;
+  readonly host: PiHost;
+  private readonly asks = piTag("asks-for-its-role");
+  constructor(
+    readonly scenarios: PiScenarios,
+    readonly dir: string
+  ) {
+    this.gate = new PiHttpGate(scenarios.rig.listener, join(dir, "listener-gate.jsonl"));
+    this.host = scenarios.pi(dir, {
+      listener: this.gate.url,
+      environment: { ENVOY_ROLE_TOPICS: JSON.stringify({ [this.role]: [this.topic] }) },
+    });
+  }
+  private calls(): number {
+    return this.scenarios.door.calls.filter(({ input }) => String(input).includes(this.role)).length;
+  }
+  claims(): Json[] {
+    return this.gate.calls.filter(({ path, role }) => path === CLAIM && role === this.role);
+  }
+  async events(): Promise<Json[]> {
+    return jsonl(await this.host.file("events"));
+  }
+  /** Asks for the role once the session is quiet and `prepare` has run. */
+  async ask(prepare: () => Promise<void> | void): Promise<void> {
+    const { model, door } = this.scenarios;
+    model.hold(this.asks);
+    try {
+      this.scenarios.tool(this.host, "envoy_role_set", { role: this.role }, this.asks).catch(() => undefined);
+      if (!(await soon(() => this.calls() > 0, CLAIMED_MS)))
+        throw new Refusal(`The agent did not call the tool: ${door.calls.length} calls`);
+      await Bun.sleep(QUIET_MS);
+      await prepare();
+    } finally {
+      model.release(this.asks);
+    }
+  }
+  async isHolder(): Promise<boolean> {
+    return (await this.scenarios.holder(this.role)) === this.host.id;
+  }
+  async hasTopic(): Promise<boolean> {
+    return (await this.scenarios.topics(this.host.id)).includes(this.topic);
+  }
+  async post(to: "role" | "topic", name: string): Promise<string> {
+    const words = piTag(name);
+    if (to === "topic") await this.scenarios.relay.publish(this.host.id, words, {}, this.topic);
+    else
+      await this.scenarios.relay.post(this.scenarios.rig.listener, "/v1/messages/publish", {
+        source: "agent",
+        source_session: "host-records-driver",
+        topic: `notifications.role.${this.role}`,
+        message: words,
+        idempotency_key: randomUUID(),
+      });
+    return words;
+  }
+  private frames(words: string, from = 0): Json[] {
+    return this.scenarios.relay.deliveries.slice(from).filter(({ data }) => data.includes(words));
+  }
+  isOnItsWay(words: string): Promise<boolean> {
+    return soon(() => this.frames(words).length > 0, SHOWS_MS);
+  }
+  async fateOf(to: string, words: string, from: number): Promise<Fate> {
+    const { relay } = this.scenarios;
+    const isDone = (): boolean =>
+      this.frames(words).some((frame) => relay.answers(frame).some(({ data }) => data === "done"));
+    const rows = async (): Promise<number> => (await this.scenarios.rows(this.host, words)).length;
+    await soon(isDone, SHOWS_MS);
+    await soon(async () => (await rows()) > 0, ROW_MS);
+    await Bun.sleep(QUIET_MS);
+    return { to, rows: await rows(), isDone: isDone(), cameAgain: this.frames(words, from).length > 0 };
+  }
+  /** Whether the session holds its role again, and what became of a post on the topic from then on. */
+  async afterTheStart(): Promise<{ readonly isHeld: boolean; readonly later: Fate | null }> {
+    const isHeld = await soon(async () => (await this.isHolder()) && (await this.hasTopic()), SHOWS_MS);
+    if (!isHeld) return { isHeld, later: null };
+    const from = this.scenarios.relay.deliveries.length;
+    return { isHeld, later: await this.fateOf("topic", await this.post("topic", "after-the-start"), from) };
+  }
+  refuseASecondCall(seen: Json): void {
+    if (this.calls() > 1)
+      throw new Refusal(`The agent asked for the role again by itself: ${JSON.stringify(seen)}`);
+  }
 }
 
-/** Judges a message only once Envoy was told of it, since one that is still to come is neither lost nor shown. */
-function judgeShownOnce(fate: Fate, what: string, seen: Json): void {
-  if (fate.rows === 0 && !fate.isDone)
-    throw new Refusal(`Envoy still keeps the post, so nothing tells its fate: ${JSON.stringify(seen)}`);
-  assert.equal(fate.rows, 1, `${what}: ${JSON.stringify(seen)}`);
-}
-
-const asksOf = (gate: PiHttpGate, from: number): Json[] =>
-  gate.calls.slice(from).filter(({ path }) => String(path).startsWith("/v1/roles/set"));
-
-async function holdsWithItsTopic(
-  scenarios: PiScenarios,
-  host: PiHost,
-  role: string,
-  topic: string
-): Promise<boolean> {
-  return (
-    (await scenarios.holder(role)) === host.id && (await scenarios.topics(host.id)).includes(topic)
-  );
+/** Judges a post that Envoy still keeps only where Envoy has given it to the session again. */
+function judgeShownOnce({ to, rows, isDone, cameAgain }: Fate, seen: Json): void {
+  if (rows === 0 && !isDone && !cameAgain)
+    throw new Refusal(`Envoy still keeps the post on the ${to}, so nothing tells its fate: ${JSON.stringify(seen)}`);
+  assert.equal(rows, 1, `A post on the ${to} that Envoy owed the session did not show once: ${JSON.stringify(seen)}`);
 }
 
 /**
- * The process dies while a save is held that the claim of a role needs, or right after that save. If the listener already
- * sends the role's posts to the session, a post of that time shows once at the next start. A build that asks only after its
- * save has asked for nothing at the first cut, and its next start asks after the second one.
+ * The listener has given the role to the session, and the process dies: while the save after it is held, right after that
+ * save, or before the listener's answer comes. Each post that the listener takes for the session shows once at the next
+ * start, and the session holds the role again.
  */
-async function killedAtTheSave(
-  scenarios: PiScenarios,
-  dir: string,
-  at: "append" | "after-append"
-): Promise<void> {
-  const own = join(dir, at === "append" ? "before-the-save" : "after-the-save");
-  const role = roleName();
-  const topic = teamTopic("role");
-  const gate = new PiHttpGate(scenarios.rig.listener, join(own, "listener-gate.jsonl"));
-  const host = scenarios.pi(own, {
-    listener: gate.url,
-    environment: { ENVOY_ROLE_TOPICS: JSON.stringify({ [role]: [topic] }) },
-  });
+async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: AnsweredCut): Promise<void> {
+  const session = new RoleSession(scenarios, join(dir, FOLDERS[cut]));
+  const { host, gate } = session;
   await host.start();
-  const events = async (): Promise<Json[]> => jsonl(await host.file("events"));
-  const from = { calls: gate.calls.length, events: (await events()).length };
-  await host.control(at);
-  const asking = scenarios.tool(host, "envoy_role_set", { role });
-  asking.catch(() => undefined);
-  const isSaving = await soon(
-    async () => (await events()).slice(from.events).some(({ operation }) => operation === at),
+  let saves = 0;
+  await session.ask(async () => {
+    saves = (await session.events()).length;
+    if (cut === "the-answer") gate.holdAnswer(CLAIM);
+    else await host.control(cut);
+  });
+  const isAtTheCut = await soon(
+    async () =>
+      cut === "the-answer"
+        ? session.claims().some(({ answerHeld }) => answerHeld === true)
+        : (await session.events()).slice(saves).some(({ operation }) => operation === cut),
     CLAIMED_MS
   );
-  const isRouted = await soon(() => holdsWithItsTopic(scenarios, host, role, topic), ROUTED_MS);
-  const asked = asksOf(gate, from.calls).length;
-  const words = isRouted ? await posted(scenarios, host, topic, "owed-role") : undefined;
-  if (words !== undefined) await scenarios.relay.delivery(host.id, words);
-  await scenarios.restart(host);
-  const isHeld = await soon(() => holdsWithItsTopic(scenarios, host, role, topic), SHOWS_MS);
-  const later = isHeld ? await posted(scenarios, host, topic, "after-the-start") : undefined;
+  const isHolder = await soon(() => session.isHolder(), ROUTED_MS);
+  const hasTopic = await soon(() => session.hasTopic(), ROUTED_MS);
+  const posts: { to: "role" | "topic"; words: string; isOnItsWay: boolean }[] = [];
+  for (const to of ["role", "topic"] as const) {
+    if (!(to === "role" ? isHolder : hasTopic)) continue;
+    const words = await session.post(to, `owed-to-the-${to}`);
+    posts.push({ to, words, isOnItsWay: await session.isOnItsWay(words) });
+  }
+  let from = 0;
+  await scenarios.restart(host, async () => {
+    from = scenarios.relay.deliveries.length;
+    gate.release();
+  });
+  const owed: Fate[] = [];
+  for (const { to, words } of posts) owed.push(await session.fateOf(to, words, from));
   const seen: Json = {
     at: Date.now(),
-    cut: at,
-    isSaving,
-    asked,
-    isRouted,
-    owed: words === undefined ? null : await fateOf(scenarios, host, words),
-    isHeld,
-    later: later === undefined ? null : await fateOf(scenarios, host, later),
+    cut,
+    isAtTheCut,
+    isHolder,
+    hasTopic,
+    onTheirWay: posts.map(({ to, isOnItsWay }) => ({ to, isOnItsWay })),
+    owed,
+    ...(await session.afterTheStart()),
   };
-  record(join(own, "role-claim-cut.jsonl"), seen);
-  if (!isSaving) throw new Refusal(`No save stood at the hold: ${JSON.stringify(seen)}`);
-  if (asked > 0 && !isRouted)
-    throw new Refusal(`The role was asked for and its posts did not come: ${JSON.stringify(seen)}`);
-  if (seen.owed !== null)
-    judgeShownOnce(
-      seen.owed,
-      "A post on the role's topic, stored after the listener gave the role to the session, did not show once after a kill",
-      seen
-    );
-  if (at === "append" && asked === 0) return;
-  assert(isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
-  judgeShownOnce(seen.later, "A post on the topic of the role that the session holds again did not show once", seen);
+  record(join(session.dir, "role-claim-cut.jsonl"), seen);
+  if (!isAtTheCut || !isHolder)
+    throw new Refusal(`The process did not die at its cut, with the role given: ${JSON.stringify(seen)}`);
+  session.refuseASecondCall(seen);
+  for (const fate of owed) judgeShownOnce(fate, seen);
+  assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
+  judgeShownOnce(seen.later, seen);
 }
 
 /** The process dies while its request for a role is on the way. The next start asks for that role again, and gets its posts. */
@@ -131,59 +194,50 @@ async function killedBeforeTheClaim(
   dir: string,
   heldBefore: (typeof HELD_BEFORE)[number]
 ): Promise<void> {
-  const own = join(dir, `before-the-claim${heldBefore === undefined ? "" : "-of-a-second-role"}`);
-  const role = roleName();
-  const older = roleName();
-  const topic = teamTopic("role");
-  const gate = new PiHttpGate(scenarios.rig.listener, join(own, "listener-gate.jsonl"));
-  const host = scenarios.pi(own, {
-    listener: gate.url,
-    environment: { ENVOY_ROLE_TOPICS: JSON.stringify({ [role]: [topic] }) },
-  });
+  const session = new RoleSession(
+    scenarios,
+    join(dir, `request-on-its-way${heldBefore === undefined ? "" : "-of-a-second-role"}`)
+  );
+  const { host, gate } = session;
+  const older = `host-records-${randomUUID().slice(0, 8)}`;
   await host.start();
   if (heldBefore !== undefined) {
     await scenarios.takeRole(host, older);
     if (!(await soon(async () => (await host.journal()).includes(`Now holding role: ${older}`), CLAIMED_MS)))
       throw new Refusal("The claim of the older role did not end");
   }
-  const from = gate.calls.length;
-  gate.hold("/v1/roles/set");
-  const asking = scenarios.tool(host, "envoy_role_set", { role });
-  asking.catch(() => undefined);
-  const isAsked = await soon(
-    () => gate.calls.slice(from).some((call) => call.held === true),
-    CLAIMED_MS
-  );
+  await session.ask(() => gate.hold(CLAIM));
+  const heldClaims = (): Json[] => session.claims().filter(({ held }) => held === true);
+  const isAsked = await soon(() => heldClaims().length > 0, CLAIMED_MS);
   let heldAtTheKill: string | undefined;
   await scenarios.restart(host, async () => {
     gate.release();
     await Bun.sleep(1_000);
-    heldAtTheKill = await scenarios.holder(role);
+    heldAtTheKill = await scenarios.holder(session.role);
   });
-  const isHeld = await soon(() => holdsWithItsTopic(scenarios, host, role, topic), SHOWS_MS);
-  const words = isHeld ? await posted(scenarios, host, topic, "after-the-start") : undefined;
-  const later = words === undefined ? null : await fateOf(scenarios, host, words);
   const seen: Json = {
     at: Date.now(),
     isAsked,
     heldAtTheKill: heldAtTheKill ?? null,
-    isAbandoned: asksOf(gate, from).some(({ held, abandoned }) => held === true && abandoned === true),
-    isHeld: isHeld && (await scenarios.holder(role)) === host.id,
+    isAbandoned: heldClaims().every(({ abandoned }) => abandoned === true),
+    ...(await session.afterTheStart()),
     holdsTheOlder: (await scenarios.holder(older)) === host.id,
-    later,
   };
-  record(join(own, "role-claim-cut.jsonl"), seen);
+  record(join(session.dir, "role-claim-cut.jsonl"), seen);
   if (!isAsked || heldAtTheKill !== undefined || seen.isAbandoned !== true)
     throw new Refusal(`The kill did not come before the listener had the claim: ${JSON.stringify(seen)}`);
+  session.refuseASecondCall(seen);
   assert(seen.isHeld, `After a kill during its request, the session did not ask for the role again: ${JSON.stringify(seen)}`);
-  judgeShownOnce(seen.later, "The session holds the role again, and a post on its topic did not show once", seen);
+  judgeShownOnce(seen.later, seen);
   assert.equal(seen.holdsTheOlder, false, "The session holds the role that it left, too");
 }
 
 export async function piRoleClaimCut(scenarios: PiScenarios, dir: string): Promise<void> {
   await sideBySide(
     [
-      ...(["append", "after-append"] as const).map((at) => () => killedAtTheSave(scenarios, dir, at)),
+      ...(["append", "after-append", "the-answer"] as const).map(
+        (cut) => () => killedAfterTheClaim(scenarios, dir, cut)
+      ),
       ...HELD_BEFORE.map((heldBefore) => () => killedBeforeTheClaim(scenarios, dir, heldBefore)),
     ],
     1
