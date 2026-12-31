@@ -84,12 +84,12 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 
 // TestNumberedPullRequestsWithTheInstalledLeakChecker runs the installed shared checker, which comes
 // from a private repository, so it runs on demand by legion_leak_check (BUILD.bazel) where
-// LEGION_TEST_SHARED_GH_CHECK names it. legion_test leaves it out. Its rows run in CI with a stand-in
-// checker (TestNumberedPullRequestsWithAStandInLeakChecker).
+// LEGION_TEST_SHARED_GH_CHECK names it. Ordinary runs skip it unless the checker is configured.
+// TestNumberedPullRequestsWithAStandInLeakChecker runs its rows in CI.
 func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	check := os.Getenv("LEGION_TEST_SHARED_GH_CHECK")
 	if check == "" {
-		t.Fatal("set LEGION_TEST_SHARED_GH_CHECK to an absolute path to the installed shared checker")
+		t.Skip("set LEGION_TEST_SHARED_GH_CHECK to an absolute path to the installed shared checker")
 	}
 	t.Parallel()
 	check, err := filepath.Abs(check)
