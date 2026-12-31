@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -775,7 +776,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
-	apitest.SeedExec(t, w.database, "the ask's typed block in a document of "+other,
+	facts.ExecItems(t, w.database.Pool,
 		`update public.asks set block_artifact_id = $1, block_id = 'seeded-block' where id = $2`, document.ID, ask)
 	w.Settle(t)
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", cutItem{kind: "ask", id: ask}.owner(), apitest.AngledVector(0.9, 3))

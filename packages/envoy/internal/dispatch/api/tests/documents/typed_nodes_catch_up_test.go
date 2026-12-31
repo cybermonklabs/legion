@@ -46,7 +46,7 @@ func catchUpMarkdown(key, askID string, later bool) string {
 func uploadAsTheAgent(t *testing.T, handler http.Handler, database *store.Store, issueKey, specID, content string) int {
 	t.Helper()
 	before := apitest.LatestVersion(t, database, specID).Number
-	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": content, "precondition": apitest.UploadBase(t, handler, specID),
 	}), http.StatusCreated)
 	written := apitest.LatestVersion(t, database, specID).Number

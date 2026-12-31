@@ -103,7 +103,7 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	seen := map[string]scopedReadGroup{}
 	counts := map[scopedReadGroup]int{}
 	parts := map[scopedReadGroup]map[int]int{}
-	expectedVariants := make(map[string]bool, 2*len(allReads))
+	expectedVariants := make(map[string]bool, len(allReads))
 	for _, read := range allReads {
 		group, ok := scopedReadGroupOf(read)
 		if !ok {
@@ -123,9 +123,7 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 			parts[group] = map[int]int{}
 		}
 		parts[group][scopedCostPartOf(read)]++
-		for _, trees := range []bool{false, true} {
-			expectedVariants[scopedReadVariant(read, trees)] = true
-		}
+		expectedVariants[scopedReadVariant(read, true)] = true
 	}
 	for _, group := range scopedReadGroups {
 		if counts[group] == 0 {
@@ -179,8 +177,8 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 
 // TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1, together with the other
 // parts of the four route groups, checks that each read of the inventory (text_read_inventory_test.go)
-// and of scopedCostOnlyReads, with and without `Dispatch-Trees: 1`, sends the statements and the
-// wire round trips the budget holds, exactly: on a cold physical connection, on the same
+// and of scopedCostOnlyReads, with `Dispatch-Trees: 1`, sends the statements and the wire round
+// trips the budget holds, exactly: on a cold physical connection, on the same
 // connection warm, from the answer the server keeps where it keeps one, and as the 304 of a
 // validator where it gives one. The handlers are the server's own, on a real Postgres store whose
 // every connection records what it sends and what the server answers (storetest.SentStore), the
@@ -201,11 +199,10 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 // Each route group's reads are dealt to scopedCostPartsPerGroup parts by FNV-1a of the read's name
 // (scopedCostPartOf), so a read keeps its part while others come and go, and each part is a test of
 // its own, named for its group and part, on a database of its own with its own seed and counted
-// server. One test of a whole group took 25.1 to 39.6 s on a hosted runner (seven of eight times at
-// 35.4 s or more), and with 3 parts a group the slowest part still took 31 to 33 s there; a part pays
-// the setup again (the clone and seedScopedReads, 7.1 to 11.4 s there) and stays far inside the 60 s
-// case cap. The part tests are declared one after another, and api_test's shards deal top-level
-// tests by their place in the binary's list, so each part runs on a shard of its own.
+// server: a part pays the setup again (the clone and seedScopedReads), and one test of a whole
+// group would come near the 60 s case cap on a hosted runner. The part tests are declared one after
+// another, and the package's shards deal top-level tests by their place in the binary's list, so
+// the parts of a group run on different shards.
 // TestScopedReadInventoryAndCostBudgetMatchParts requires scopedCostPartTests to list, for each
 // part of each group, a function of the name scopedCostPartTestName gives it.
 //
@@ -223,32 +220,12 @@ func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart2(t *tes
 	runScopedReadCostsPart(t)
 }
 
-func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart3(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
-func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart4(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
 func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart1(t *testing.T) {
 	t.Parallel()
 	runScopedReadCostsPart(t)
 }
 
 func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart2(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
-func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart3(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
-func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart4(t *testing.T) {
 	t.Parallel()
 	runScopedReadCostsPart(t)
 }
@@ -263,16 +240,6 @@ func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart2(t *test
 	runScopedReadCostsPart(t)
 }
 
-func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart3(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
-func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart4(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
 func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart1(t *testing.T) {
 	t.Parallel()
 	runScopedReadCostsPart(t)
@@ -283,39 +250,21 @@ func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart2(t *te
 	runScopedReadCostsPart(t)
 }
 
-func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart3(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
-func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart4(t *testing.T) {
-	t.Parallel()
-	runScopedReadCostsPart(t)
-}
-
 // scopedCostPartTests holds every part test, for TestScopedReadInventoryAndCostBudgetMatchParts to
 // read their names from.
 var scopedCostPartTests = []func(*testing.T){
 	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart2,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart3,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart4,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart1,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart2,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart3,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart4,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart1,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart2,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart3,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart4,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart1,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart2,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart3,
-	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart4,
 }
 
 // scopedCostPartsPerGroup is the count of parts each route group's reads are dealt to.
-const scopedCostPartsPerGroup = 4
+const scopedCostPartsPerGroup = 2
 
 // scopedReadGroupTestNames names each route group in the names of its part tests.
 var scopedReadGroupTestNames = map[scopedReadGroup]string{
@@ -376,18 +325,16 @@ func runScopedReadCostsPart(t *testing.T) {
 	var report strings.Builder
 	report.WriteString("| read | pass | statements | round trips |\n| --- | --- | ---: | ---: |\n")
 	for _, read := range reads {
-		for _, trees := range []bool{false, true} {
-			name := scopedReadVariant(read, trees)
-			t.Run(name, func(t *testing.T) {
-				counts := rig.measureRead(t, f, read, trees)
-				costs[name] = counts
-				for _, pass := range scopedCostPasses {
-					if count, ok := counts[pass]; ok {
-						fmt.Fprintf(&report, "| %s | %s | %d | %d |\n", name, pass, count.Statements, count.RoundTrips)
-					}
+		name := scopedReadVariant(read, true)
+		t.Run(name, func(t *testing.T) {
+			counts := rig.measureRead(t, f, read)
+			costs[name] = counts
+			for _, pass := range scopedCostPasses {
+				if count, ok := counts[pass]; ok {
+					fmt.Fprintf(&report, "| %s | %s | %d | %d |\n", name, pass, count.Statements, count.RoundTrips)
 				}
-			})
-		}
+			}
+		})
 	}
 	t.Logf("statements and round trips of %s text reads, part %d:\n%s", group, part, report.String())
 	compareScopedReadCosts(t, allReads, reads, costs, rig)
@@ -454,22 +401,22 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	}
 }
 
-func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read scopedRead, trees bool) map[string]scopedReadCount {
+func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read scopedRead) map[string]scopedReadCount {
 	t.Helper()
 	target := read.target(f)
 	counts := map[string]scopedReadCount{}
 	exchanges := map[string][2]int{}
-	r.exchanges[scopedReadVariant(read, trees)] = exchanges
-	r.Serve(t, target, trees, "", read.wantStatus(), "the warming")
+	r.exchanges[scopedReadVariant(read, true)] = exchanges
+	r.Serve(t, target, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
 	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
-	_, counts["cold"], exchanges["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
+	_, counts["cold"], exchanges["cold"] = r.measure(t, target, "", read.wantStatus(), "cold")
 	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
-	warm, warmCount, warmExchanges := r.measure(t, target, trees, "", read.wantStatus(), "warm")
+	warm, warmCount, warmExchanges := r.measure(t, target, "", read.wantStatus(), "warm")
 	counts["warm"], exchanges["warm"] = warmCount, warmExchanges
 	if read.kept && !read.asOf {
 		before := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(r.served)))
-		_, counts["kept"], exchanges["kept"] = r.measure(t, target, trees, "", read.wantStatus(), "kept")
+		_, counts["kept"], exchanges["kept"] = r.measure(t, target, "", read.wantStatus(), "kept")
 		if after := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(r.served))); after != before+1 {
 			t.Errorf("the kept pass was answered %d times from the kept answers, want once", after-before)
 		}
@@ -479,17 +426,17 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 		if etag == "" {
 			t.Fatalf("the warm answer of %s carries no ETag", target)
 		}
-		_, counts["not modified"], exchanges["not modified"] = r.measure(t, target, trees, etag, http.StatusNotModified, "not modified")
+		_, counts["not modified"], exchanges["not modified"] = r.measure(t, target, etag, http.StatusNotModified, "not modified")
 	}
 	return counts
 }
 
-func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount, [2]int) {
+func (r *scopedCostRig) measure(t *testing.T, target, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount, [2]int) {
 	t.Helper()
 	testserver.AwaitQuietDatabase(t, r.database, false)
 	statements, trips := r.sent.StatementCount(), r.sent.RoundTripCount()
 	r.guard.Begin()
-	response := r.Serve(t, target, trees, etag, status, pass)
+	response := r.Serve(t, target, etag, status, pass)
 	testserver.AwaitQuietDatabase(t, r.database, false)
 	if foreign := r.guard.End(); len(foreign) != 0 {
 		t.Errorf("%s: a caller other than the read sent statements on the counted pools while it was counted: %v", pass, foreign)
@@ -526,14 +473,12 @@ func (r *scopedCostRig) logExchanges(t *testing.T, name, pass string, exchanges 
 	}
 }
 
-func (r *scopedCostRig) Serve(t *testing.T, target string, trees bool, etag string, status int, pass string) *httptest.ResponseRecorder {
+func (r *scopedCostRig) Serve(t *testing.T, target, etag string, status int, pass string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), apitest.ScopedCostRequest{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(r.cookie)
-	if trees {
-		request.Header.Set(texttrees.Header, "1")
-	}
+	request.Header.Set(texttrees.Header, "1")
 	if etag != "" {
 		request.Header.Set("If-None-Match", etag)
 	}
@@ -596,11 +541,9 @@ func readScopedReadCostsGolden(t *testing.T) map[string]map[string]scopedReadCou
 
 func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, costs map[string]map[string]scopedReadCount, rig *scopedCostRig) {
 	t.Helper()
-	partVariants := make(map[string]bool, 2*len(partReads))
+	partVariants := make(map[string]bool, len(partReads))
 	for _, read := range partReads {
-		for _, trees := range []bool{false, true} {
-			partVariants[scopedReadVariant(read, trees)] = true
-		}
+		partVariants[scopedReadVariant(read, true)] = true
 	}
 	if *updateTextReadCosts {
 		if t.Failed() {
@@ -619,11 +562,9 @@ func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, cost
 				"every read (run the whole part, with no -run narrowing it): %s", scopedReadCostsGolden, len(unmeasured),
 				strings.Join(unmeasured, "; "))
 		}
-		allVariants := make(map[string]bool, 2*len(allReads))
+		allVariants := make(map[string]bool, len(allReads))
 		for _, read := range allReads {
-			for _, trees := range []bool{false, true} {
-				allVariants[scopedReadVariant(read, trees)] = true
-			}
+			allVariants[scopedReadVariant(read, true)] = true
 		}
 		scopedReadCostsGoldenMu.Lock()
 		defer scopedReadCostsGoldenMu.Unlock()

@@ -1294,7 +1294,7 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
 	func() {
-		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
+		for _, conn := range storetest.IdleConnections(t, ctx, database.Pool) {
 			defer conn.Release()
 			// Force a flush when this statement's transaction ends.
 			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
@@ -1874,7 +1874,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 		t.Fatalf("the former holder's record counted %v events published, want the 1 it closed", got)
 	}
 	laterRegistry, later := publishedCounter()
-	if _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
+	if _, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
 		t.Fatalf("the new holder's record of the published event: %v", err)
 	}
 	if got := publishedTotal(t, laterRegistry); got != 0 {

@@ -125,6 +125,11 @@ var bentFlaws = []flaw{
 			r.Whole, r.Add = false, []string{}
 		}
 	}}},
+	{name: "says in a whole list that the host saved what it did not", statement: "told", says: "and none stands that it has saved", script: "no list is left", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
+		if r.Whole {
+			r.Saved = append(r.Saved, topic1)
+		}
+	}}},
 	{name: "adds a topic to the remembered list", statement: "whole list", says: "and the list of its base has", script: "no list is left", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
 		if r.Whole {
 			r.Add = append(r.Add, topic3)
@@ -193,6 +198,10 @@ var bentFlaws = []flaw{
 	}}},
 	{name: "tells a topic twice in one save", statement: "told", says: "twice in one save", script: "the service takes a topic off", bend: bend{save: func(_ *sample, news *runs.News) bool {
 		news.TakenOff = slices.Concat(news.TakenOff, news.TakenOff)
+		return true
+	}}},
+	{name: "tells a topic as taken off beside taking it on", statement: "told", says: "as taken off, want map[]", script: "a topic that was ended and followed again is added back", call: "list 3", fault: "answer_lost", bend: bend{save: func(_ *sample, news *runs.News) bool {
+		news.TakenOff = slices.Concat(news.TakenOff, news.TakenOn)
 		return true
 	}}},
 	{name: "never saves the mark", statement: "the mark", says: "does not save that the service has no list", script: "no list is left", bend: bend{save: func(_ *sample, news *runs.News) bool { return !news.ListWasAsked }}},
