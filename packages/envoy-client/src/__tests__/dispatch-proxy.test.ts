@@ -1127,38 +1127,6 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
-test("refuses a comment POST whose Connection header names its Idempotency-Key, which would reach Dispatch without one", async () => {
-  useRowGuard(15_000);
-  const broker = standInBroker({ kind: "token", seconds: 3600 });
-  const dispatch = standInDispatch();
-  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
-  const body = JSON.stringify({ body: "Posted twice by a resend." });
-
-  for (const path of [COMMENTS, COMMENTS_V1]) {
-    const answer = await rawRequest(
-      run.socket,
-      [
-        `POST ${path} HTTP/1.1`,
-        "Host: dispatch",
-        "Content-Type: application/json",
-        `Idempotency-Key: ${randomUUID()}`,
-        `Content-Length: ${Buffer.byteLength(body)}`,
-        "Connection: close, Idempotency-Key",
-        "",
-        body,
-      ].join("\r\n")
-    );
-    expect(answer.status).toBe(405);
-    expect(refusalOf(answer)).toMatchObject({
-      code: "PROXY_METHOD_REFUSED",
-      error: expect.stringContaining("Idempotency-Key"),
-    });
-  }
-
-  expect(dispatch.received).toEqual([]);
-  expect((await finish(run)).code).toBe(0);
-}, 15_000);
-
 test("refuses a target in absolute form and one that starts with // with 400 PROXY_TARGET_REFUSED, and sends nothing", async () => {
   useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -2148,6 +2116,22 @@ function refusedRequests(): readonly RefusedRequest[] {
       send: sent("POST", COMMENTS_V1, json, body),
       names: "comment",
     },
+    ...[COMMENTS, COMMENTS_V1].map((path) => ({
+      what: `POST ${path} whose Connection header names its Idempotency-Key`,
+      send: written(
+        [
+          `POST ${path} HTTP/1.1`,
+          "Host: dispatch",
+          "Content-Type: application/json",
+          `Idempotency-Key: ${randomUUID()}`,
+          `Content-Length: ${Buffer.byteLength(body)}`,
+          "Connection: close, Idempotency-Key",
+          "",
+          body,
+        ].join("\r\n")
+      ),
+      names: "comment",
+    })),
     {
       what: "POST /api/v1/issues/DSP-1/messages with an Idempotency-Key",
       send: sent("POST", "/api/v1/issues/DSP-1/messages", keyed(), body),

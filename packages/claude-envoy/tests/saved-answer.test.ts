@@ -1,10 +1,20 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-constants"
+import { bearerCredential } from "@legion/envoy-client/bearer"
+import {
+  type DeliveryReplyArgs,
+  postDeliveryReply,
+  renderInbound,
+} from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -20,7 +30,7 @@ import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("saved-answer-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -28,19 +38,25 @@ const messageId = "44444444-4444-4444-8444-444444444444"
 const binding = { sessionId, journalId: sessionId }
 const subject = `notifications.agent.${sessionId}`
 const runtimes = new Set<ClaudeRecordRuntime>()
+const servers = new Set<Bun.Server<undefined>>()
 afterEach(async () => {
   await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
   runtimes.clear()
+  for (const server of servers) server.stop(true)
+  servers.clear()
 })
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
 
-async function fixture(body: string, mode: "steer" | "btw" = "steer") {
+async function fixture(
+  body: string,
+  mode: "steer" | "btw" = "steer",
+  raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode }),
+) {
   const configDir = temp()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
   const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
-  const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode })
   const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
   const f = { configDir, records, raw, identity, body, runtime: runtimeOn(records) }
   await f.runtime.append([
@@ -308,6 +324,124 @@ for (const host of HOSTS) {
     expect(owed).toEqual([])
   })
 }
+
+const COMMENTS = [
+  {
+    asked: "an issue comment",
+    owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
+    earlier: "reply",
+    route: "replies",
+  },
+  { asked: "a direct post", owner: undefined, earlier: "direct-replies", route: "direct-replies" },
+] as const
+
+function askedIn(owner: (typeof COMMENTS)[number]["owner"]): Promise<Fixture> {
+  const body = "what blocks it?"
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "send",
+    postId: messageId,
+    body,
+    mode: "btw",
+    ...(owner === undefined ? {} : { owner }),
+  })
+  return fixture(body, "btw", raw)
+}
+
+function dispatchOfKeys(earlier: Readonly<Record<string, string>> = {}, ...stored: string[]) {
+  const pathOf = new Map(Object.entries(earlier))
+  const sent: { readonly key: string; readonly path: string }[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const key = request.headers.get("Idempotency-Key") ?? ""
+        const path = new URL(request.url).pathname
+        sent.push({ key, path })
+        const first = pathOf.get(key) ?? path
+        pathOf.set(key, first)
+        if (first !== path) {
+          const error = "the key was used for a different request"
+          return Response.json({ code: IDEMPOTENCY_KEY_REUSED, error }, { status: 422 })
+        }
+        if (stored.length === 0) stored.push(String(read.body["body"]))
+        return Response.json({}, { status: 201 })
+      },
+      { judged: () => true },
+    ),
+  })
+  servers.add(server)
+  const config = { url: server.url.origin, credential: bearerCredential(fixtureSecret("dsp")) }
+  const reply: UserTurnRouterOptions["reply"] = (target, result, _recipient, client) =>
+    postDeliveryReply(config, sessionId, target, result, undefined, client)
+  return { reply, sent, stored }
+}
+
+test.each(
+  HOSTS.flatMap((host) =>
+    COMMENTS.flatMap((comment) => [true, false].map((arrived) => ({ host, arrived, ...comment }))),
+  ),
+)(
+  "on $host, an answer to $asked that a build before /api/v2 saved and sent is stored once (arrived: $arrived)",
+  async ({ host, owner, earlier, route, arrived }) => {
+    const f = await askedIn(owner)
+    await owing(f)
+    const dispatch = arrived
+      ? dispatchOfKeys(
+          { "the-first-key": `/api/v1/comments/${messageId}/${earlier}` },
+          "the saved answer",
+        )
+      : dispatchOfKeys()
+    await sideQuestionsOn(host, f, f.runtime, {
+      ask: async () => "another answer",
+      reply: dispatch.reply,
+    }).enqueue({ subject, raw: f.raw }, openDelivery)
+
+    expect(dispatch.sent).toEqual([
+      { key: "the-first-key:v2", path: `/api/v2/comments/${messageId}/${route}` },
+    ])
+    expect(dispatch.stored).toEqual(["the saved answer"])
+    const { completions, owed } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["answered-side-question"])
+    expect(owed).toEqual([])
+  },
+)
+
+test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment }))))(
+  "on $host, an answer to $asked that Dispatch stored before a kill goes again under the same key",
+  async ({ host, owner, route }) => {
+    const f = await askedIn(owner)
+    const dispatch = dispatchOfKeys()
+    let asked = 0
+    const questionsOn = (runtime: ClaudeRecordRuntime) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: async () => {
+          asked++
+          return `answer ${asked}`
+        },
+        reply: dispatch.reply,
+      })
+    const killed = runtimeUntilKilled(f, "completion")
+    const cutOff = questionsOn(killed)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    await until("Dispatch to have the answer", () => dispatch.stored.length > 0)
+    await killed.close()
+    await cutOff
+
+    await questionsOn(f.runtime).enqueue({ subject, raw: f.raw }, openDelivery)
+    const [first, ...later] = dispatch.sent
+    expect(first?.path).toBe(`/api/v2/comments/${messageId}/${route}`)
+    expect(first?.key).toEndWith(":v2")
+    expect(later).toEqual([first as NonNullable<typeof first>])
+    expect(asked).toBe(1)
+    expect(dispatch.stored).toEqual(["answer 1"])
+    expect((await f.runtime.read()).owed).toEqual([])
+  },
+)
 
 test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
   const f = await fixture("what blocks it?", "btw")

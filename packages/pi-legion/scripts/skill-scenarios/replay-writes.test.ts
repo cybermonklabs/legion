@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { answersOf, instance } from "@legion/envoy-client/test/route-answers";
+import { answersOf } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
@@ -34,9 +34,9 @@ const specToken = `sha256:${"a".repeat(64)}`;
 const encoder = new TextEncoder();
 
 function capturedIssue() {
-  const schema = answersOf("GET /api/v1/issues/{key}")[0]?.schema;
-  if (schema === undefined) throw new Error("Dispatch's document declares no issue read");
-  const least = z.record(z.string(), z.unknown()).parse(instance(schema, "least"));
+  const answer = answersOf("GET /api/v1/issues/{key}")[0];
+  if (answer === undefined) throw new Error("Dispatch's document declares no issue read");
+  const least = z.record(z.string(), z.unknown()).parse(answer.instance("least"));
   return {
     ...least,
     key: "DEMO-21",
