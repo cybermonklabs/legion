@@ -90,7 +90,7 @@ func (rig *PrivateProjectRig) Prepare(t *testing.T, write apitest.AskWrite, issu
 			http.StatusNoContent)
 	}
 	if write.Snoozed {
-		apitest.RequireTaken(t, who+"'s snooze of "+ask, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
+		apitest.RequireTaken(t, who+"'s snooze of "+ask, apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks/ask/"+ask,
 			map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}, who), http.StatusOK)
 	}
 	if write.Replied {
