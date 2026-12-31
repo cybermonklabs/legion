@@ -324,8 +324,8 @@ func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string)
 	}
 }
 
-func (d *Launchers) request(ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
-	session, err := d.Await(ctx, token, podUID)
+func (d *Launchers) request(awaiting, ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
+	session, err := d.Await(awaiting, token, podUID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
 	}
@@ -452,7 +452,14 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 func SliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *Launchers) Stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
-	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
+	return d.StopAwaiting(ctx, ctx, token, podUID, command)
+}
+
+// StopAwaiting is Stop whose wait for the pod's launcher to connect ends at awaiting,
+// while the stop it sends to a connected launcher and the wait for its answer end at ctx.
+// A launcher that is connected and has told its state when awaiting ends still gets the stop.
+func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
+	answer, session, err := d.request(awaiting, ctx, token, podUID, command, command.ID)
 	if err != nil {
 		return err
 	}

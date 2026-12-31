@@ -195,6 +195,7 @@ type Options struct {
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
+	LaunchersClosed                          <-chan struct{}
 	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
