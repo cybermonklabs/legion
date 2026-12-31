@@ -1,10 +1,12 @@
 package core
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 )
 
@@ -146,6 +148,36 @@ func AnswersAtACut(read ReadEntry, atACut string) ReadEntry {
 
 // SharedWithInboxRow is the StillRequired of a member of a schema that the Inbox's answer holds too.
 const SharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
+
+// InboxAskFields are the members that an answer at a cut can leave out of the ask at prefix and of its thread, with
+// why as the StillRequired of each that the type of an Inbox row requires.
+func InboxAskFields(why, prefix string) []asof.AbsentField {
+	thread := prefix + "/thread"
+	return slices.Concat(
+		stillRequiringUnder(prefix, why, asof.AskFields(prefix),
+			"/approval/documents", "/anchor/block_id", "/question", "/options", "/multiple", "/urgency"),
+		stillRequiringUnder(thread, why, asof.RouteReachFields(thread), "/route_status", "/route_holder", "/route_status_reason"),
+		InboxCommentFields(why, thread+"/replies/*"),
+	)
+}
+
+// InboxCommentFields are the members that an answer at a cut can leave out of the comment at prefix, with why as the
+// StillRequired of each that the type of an Inbox row requires.
+func InboxCommentFields(why, prefix string) []asof.AbsentField {
+	return stillRequiringUnder(prefix, why, asof.CommentFields(prefix),
+		"/body", "/reply_block/text", "/reply_block/removed", "/anchor/orphaned", "/anchor/block_id",
+		"/deliveries/*/state", "/deliveries/*/reply_id", "/deliveries/*/envelope_id", "/deliveries/*/resolve_error",
+		"/deliveries/*/created_at", "/deliveries/*/delivery", "/deliveries/*/session_id",
+	)
+}
+
+func stillRequiringUnder(prefix, why string, fields []asof.AbsentField, members ...string) []asof.AbsentField {
+	pointers := make([]string, len(members))
+	for index, member := range members {
+		pointers[index] = prefix + member
+	}
+	return asof.StillRequiring(why, fields, pointers...)
+}
 
 func ReadNoHistoryNoted(note string) ReadEntry {
 	return ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI, WriteNote: note}

@@ -283,7 +283,7 @@ func TestAGoingCallSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	t.Parallel()
 	catalogue := goingCatalogueAt(t, core.ApiV1ForTest)
 	edit := func(precondition map[string]any, count any) map[string]any {
-		arguments := map[string]any{"issue": "DSP-1", "artifact": "spec",
+		arguments := map[string]any{"artifact": "01234567-0000-4000-8000-000000000001",
 			"ops": []any{map[string]any{"op": "delete_column", "block": "table-123", "index": 1}}, "precondition": precondition}
 		if count != nil {
 			arguments["delete_count"] = count
