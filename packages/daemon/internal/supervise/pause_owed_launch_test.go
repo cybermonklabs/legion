@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -223,4 +224,79 @@ func TestAPausesEndThatCutAStartShortAndFailedEndsTheStartAgainAtTheProbe(t *tes
 			owed.want(t, pause, tc.owed)
 		})
 	}
+}
+
+type spawnCutThenLands struct {
+	*fake.Runtime
+	entered chan struct{}
+	calls   atomic.Int32
+}
+
+func (s *spawnCutThenLands) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if s.calls.Add(1) > 1 {
+		return s.Runtime.Spawn(ctx, spec)
+	}
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return runtime.Locator{}, ctx.Err()
+}
+
+func TestALaunchWrittenAfterAFailedWriteOfAPausesOwedLaunchLeavesNoLaunchOwedToALaterEnd(t *testing.T) {
+	t.Parallel()
+	const pause = int64(7)
+	h := newBareHarness(t)
+	flag := &pauseFlag{}
+	owed := &owedLaunches{}
+	var standsFaults, oweFaults atomic.Int32
+	standsFaults.Store(1)
+	oweFaults.Store(2)
+	gated := &spawnCutThenLands{Runtime: h.rt, entered: make(chan struct{}, 1)}
+	h.deps.Runtime = gated
+	h.deps.Paused, h.deps.PausedController = flag.Paused, flag.ControllerPaused
+	h.deps.PauseStands = func(ctx context.Context, p int64) error {
+		if standsFaults.Add(-1) >= 0 {
+			return errors.New("planted: the store cannot be reached")
+		}
+		return owed.stands(ctx, p)
+	}
+	h.deps.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, write func(context.Context) error) error {
+		if oweFaults.Add(-1) >= 0 {
+			return brokenConnection()
+		}
+		return owed.record(ctx, c, p, write)
+	}
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	launched := make(chan error, 1)
+	go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: testToken}) }()
+	testwait.Receive(t, "the launch reaching the runtime", gated.entered)
+	flag.set(pause)
+	ended := make(chan error, 1)
+	go func() { ended <- h.m.Handle(h.ctx, pauseEnd(testToken, pause)) }()
+	testwait.Receive(t, "the cut-short launch's answer", launched)
+	if err := testwait.Receive(t, "the end's answer", ended); err == nil {
+		t.Fatal("the premise: the end over the planted read fault answered nil")
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+
+	flag.set(0)
+	h.advance(h.deps.Timeouts.Probe)
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	if left := oweFaults.Load(); left != 1 {
+		t.Fatalf("the premise: after the resume the claim's own retry of the end asked the write of the launch its pause owes %d time(s), want once, on the first planted fault", 2-left)
+	}
+	_ = h.m.Handle(h.ctx, RequestSpawn{Claim: testToken})
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	if c := h.claim(); c.Locator == nil || oweFaults.Load() > 0 {
+		t.Fatalf("the premise: after the spawn the claim is %s with process %+v and %d planted write faults left; want it launched by the spawn, the repair of the owed write having met the second fault",
+			c.State, c.Locator, oweFaults.Load())
+	}
+
+	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken, Reason: "the work is done"}); err != nil {
+		t.Fatalf("the end of the launched claim: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	owed.want(t, pause, false)
 }
