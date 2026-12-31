@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -176,8 +177,11 @@ func (p *pacedLaunchRig) secondLaunch() store.SavedTaskLaunch {
 func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool) {
 	p.t.Helper()
 	p.rt.ScriptIssuePod(p.issue, podWithoutTheRole)
+	var mu sync.Mutex
 	pod, built := podWithoutTheRole, 0
 	enter := func(call string, script func(...fake.SpawnResult)) error {
+		mu.Lock()
+		defer mu.Unlock()
 		calls := p.rt.CallsOf(call)
 		token, generation := calls[len(calls)-1].Spec.Claim, calls[len(calls)-1].Spec.Generation
 		if n := p.replacements(); n != built {
