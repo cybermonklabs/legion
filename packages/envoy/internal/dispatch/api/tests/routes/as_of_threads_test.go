@@ -1049,7 +1049,8 @@ func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apit
 		}
 		return statements
 	}
-	return slices.Concat(toggle("disable"), writes, toggle("enable"))
+	finishDeferredWrites := []apitest.CutBulkStatement{{Text: "set constraints all immediate"}}
+	return slices.Concat(toggle("disable"), writes, finishDeferredWrites, toggle("enable"))
 }
 
 // TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
