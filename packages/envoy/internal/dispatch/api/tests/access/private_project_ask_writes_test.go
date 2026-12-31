@@ -201,3 +201,55 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		rig.SettleRewrite(t, c.control)
 	}
 }
+
+// A definition of a private project's ask answers a session that may not read the project as an id
+// that names nothing does, on both versions of the reply route: the session its side question went
+// to and any other one learn nothing, and no answer is kept. The same session's answer is kept
+// while the project is not private.
+func TestAReplyToAPrivateProjectsDefinitionAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "The walk", nil))
+	define := func(writer string) string {
+		t.Helper()
+		var id string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			insert into definitions (id, person, ask_id, project, words, writer, agent_question)
+			values (gen_random_uuid(), $1, $2::uuid, $3, '{node}', $4, 'What is a node?')
+			returning id::text`, apitest.ListedPerson, ask, apitest.PrivateTestProject, writer).Scan(&id); err != nil {
+			t.Fatalf("store a definition whose side question went to %s: %v", writer, err)
+		}
+		return id
+	}
+	token := rig.NamingTokenOf(apitest.UnlistedPerson)
+	reply := func(path, id string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Send(t, token, http.MethodPost, strings.ReplaceAll(path, "{id}", id), map[string]any{
+			"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}, "attempt": 1, "body": "The machine it runs on.",
+		})
+	}
+	paths := []string{"/api/v1/messages/{id}/reply", "/api/v2/messages/{id}/replies"}
+	for _, path := range paths {
+		apitest.RequireTaken(t, "the asked session's answer while the project is not private, on "+path,
+			reply(path, define(apitest.BrokerTestSession)), http.StatusAccepted)
+	}
+	asked, anothers := define(apitest.BrokerTestSession), define("ses_another_writer")
+	rig.MakePrivate(t)
+
+	for _, path := range paths {
+		missing := reply(path, apitest.MissingAsk)
+		if missing.Code != http.StatusNotFound || !answerRefusesWith(t, missing, apicode.MessageNotFound) {
+			t.Fatalf("a reply on %s to an id that names nothing: %d %s, want 404 MESSAGE_NOT_FOUND", path, missing.Code, missing.Body.String())
+		}
+		for name, hidden := range map[string]string{"this session": asked, "another session": anothers} {
+			names := strings.NewReplacer(apitest.MissingAsk, hidden)
+			for _, difference := range apitest.AnswerDifferences(reply(path, hidden), missing, names) {
+				t.Errorf("a reply on %s to a private definition that asks %s %s", path, name, difference)
+			}
+		}
+	}
+	if kept := apitest.CountRows(t, rig.Database,
+		`select count(*) from definitions where id::text = any($1) and agent_answer is not null`, []string{asked, anothers}); kept != 0 {
+		t.Errorf("%d of the private definitions keep an answer, want none", kept)
+	}
+}
