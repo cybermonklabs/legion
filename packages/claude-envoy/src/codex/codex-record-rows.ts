@@ -334,15 +334,29 @@ export function createCodexRecordRows(options: {
       successors: readonly HeldRollout[],
     ): Promise<void> => {
       if (successors.includes(rollout)) {
-        throw new Error(`the Codex rollout ${rollout.path} goes on from itself`)
+        const ring = successors.slice(successors.indexOf(rollout)).map(({ path }) => path)
+        const name = `what lies behind the Codex rollout ${(process.env["LEGION_CONTROL"] === "ring-one-name") ? ring[0] : ring.toSorted()[0]}`
+        const error = new Error(`the Codex rollout ${rollout.path} goes on from itself`)
+        if (process.env["LEGION_CONTROL"] === "ring-waits") throw error
+        await sourceReads.read(name, () => Promise.reject(error))
+        isCut = true
+        return
       }
       const content = await contentOf(rollout)
       if (base !== undefined) checkCutoff(rollout.path, content, base)
       const end = base?.endByteOffset ?? content.complete
       through.set(rollout, Math.max(end, through.get(rollout) ?? 0))
       const next = content.head?.base
-      if (next === undefined) {
-        if (content.firstUnread === 0) isCut = true
+      if (next === "unreadable" && rollout.owner === options.thread) {
+        throw new Error(
+          `the Codex rollout ${(process.env["LEGION_CONTROL"] === "names-file") ? '' : rollout.path} names a history that nothing can go on from`,
+        )
+      }
+      if (next === undefined || next === "unreadable") {
+        if (next === "unreadable" || ((process.env["LEGION_CONTROL"] === "no-header") ? content.firstUnread === 0 : content.head === undefined && content.ends.length > 0)) {
+          isCut = true
+          sourceReads.tellDamaged(rollout.path)
+        }
         return
       }
       const [latest = rollout] = successors

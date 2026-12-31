@@ -832,3 +832,16 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_told_once",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'is told once where a link'"],
+    env = {"LEGION_CONTROL": "told-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
