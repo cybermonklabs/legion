@@ -21,11 +21,13 @@ import {
   addToCodexQueue,
   type CodexRelayDelivery,
   type CodexRelayNewsTarget,
+  childEnv,
   codexRelayDeliveryWasHandled,
   fitArgument,
   isCodexQueueRemote,
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
+  runQueue,
 } from "../codex/codex-cli"
 import { hookTakeState, recordCodexTake } from "../codex/codex-inbox"
 import { writeAtomicStateFile } from "../session-state"
@@ -103,8 +105,38 @@ function parseTurnEvent(line: string): z.output<typeof TurnEvent> {
   throw new Error(`the bridge sent an event that this program does not know: ${faults.join("; ")}`)
 }
 
+export const REMIND_COMMAND = "remind"
+
+export async function sendCodexReminder(
+  threadId: string,
+  clientId: string,
+  text: string,
+): Promise<void> {
+  const remote = process.env["LEGION_CODEX_QUEUE_REMOTE"]
+  const home = process.env["CODEX_HOME"]
+  if (!isCodexQueueRemote(remote) || home === undefined) {
+    throw new Error("The Codex reminder sender requires the private queue and CODEX_HOME")
+  }
+  await addToCodexQueue({
+    remote,
+    threadId,
+    text,
+    clientId,
+    beforeAdd() {
+      try {
+        recordCodexReminder(home, threadId, clientId)
+      } catch (error) {
+        process.stderr.write(
+          `legion: a Codex phase reminder is sent with no record: ${messageFor(error)}\n`,
+        )
+      }
+    },
+  })
+}
+
 /** Run the phase reminder for root turn events supplied by the native bridge on stdin. */
 export async function runCodexPhaseLifecycle(deps: {
+  readonly entry: string
   readonly home: string
   readonly stateFile: string
   readonly updateDirectory: string
@@ -112,10 +144,12 @@ export async function runCodexPhaseLifecycle(deps: {
   readonly daemon: LegionDaemonClient
 }): Promise<void> {
   const env = process.env
-  const remote = env["LEGION_CODEX_QUEUE_REMOTE"]
-  if (!isCodexQueueRemote(remote)) {
+  if (!isCodexQueueRemote(env["LEGION_CODEX_QUEUE_REMOTE"])) {
     throw new Error("The Codex phase reminder requires the private queue")
   }
+  const queueEnv = childEnv({ codexHome: deps.home, env })
+  delete queueEnv["LEGION_BOOT_TOKEN_FILE"]
+  delete queueEnv["LEGION_CODEX_CLAIM_FILE"]
   const restored = await readPrivateRoleState(deps.stateFile, "Codex phase state").catch(
     (error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return undefined
@@ -231,20 +265,21 @@ export async function runCodexPhaseLifecycle(deps: {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
-      const clientId = Bun.randomUUIDv7()
-      await addToCodexQueue({
-        remote,
-        threadId: claim.sessionID,
-        text: input,
-        clientId,
-        beforeAdd() {
-          try {
-            recordCodexReminder(deps.home, claim.sessionID, clientId)
-          } catch (error) {
-            warn(`legion: a Codex phase reminder is sent with no record: ${messageFor(error)}`)
-          }
-        },
-      })
+      const said = await runQueue(
+        "the Codex reminder sender",
+        process.execPath,
+        [
+          "--no-env-file",
+          "--config=/dev/null",
+          deps.entry,
+          REMIND_COMMAND,
+          claim.sessionID,
+          Bun.randomUUIDv7(),
+          input,
+        ],
+        queueEnv,
+      )
+      if (said !== "") warn(said.trimEnd())
     },
     retainsCards: true,
     armTimer(callback, delay) {

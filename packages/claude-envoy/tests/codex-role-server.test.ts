@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
-import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
 import {
@@ -1011,6 +1011,60 @@ test("a phase reminder that a stop finds on its way to Codex still arrives", asy
       expect(role.queued.map(({ text }) => text)).toEqual([
         expect.stringContaining("the implementation still owed"),
       ])
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
+async function childOf(parent: number) {
+  for (const pid of await readdir("/proc")) {
+    const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "")
+    if (!status.includes(`\nPPid:\t${parent}\n`)) continue
+    const parts = async (file: string) =>
+      (await readFile(`/proc/${pid}/${file}`, "utf8")).split("\0")
+    const variables = (await parts("environ")).map((entry) => entry.split("=")[0])
+    return { command: await parts("cmdline"), variables }
+  }
+  return undefined
+}
+
+test("a phase reminder on its way to Codex outlives a killed lifecycle while the queue lives, and arrives once under its own id", async () => {
+  const home = scratch()
+  const daemon = owingDaemon()
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+      holdQueue: "greeting",
+      env: { LEGION_STALL_REMINDER_MS: "25" },
+    })
+    try {
+      await role.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await role.handled()
+      await until("the reminder to dial the native queue", () =>
+        role.queueMethods.includes("initialize"),
+      )
+      const sender = await childOf(role.pid)
+      expect(sender?.command.slice(1, 3)).toEqual(["--no-env-file", "--config=/dev/null"])
+      expect(sender?.variables).toContain("LEGION_CODEX_QUEUE_REMOTE")
+      expect(sender?.variables).not.toContain("LEGION_BOOT_TOKEN_FILE")
+      expect(sender?.variables).not.toContain("LEGION_CODEX_CLAIM_FILE")
+      await role.killAlone()
+      role.releaseQueue()
+      const reminder = await until(
+        "the reminder to reach the native queue without its lifecycle",
+        () => role.queued[0],
+      )
+      expect(reminder.text).toContain("the implementation still owed")
+      expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(true)
+      expect(role.queued).toHaveLength(1)
     } finally {
       await role.kill()
     }

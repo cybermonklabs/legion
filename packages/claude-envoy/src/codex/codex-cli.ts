@@ -47,7 +47,7 @@ export function codexProcessEnv(
   return Object.keys(env).length === 0 ? fallback : env
 }
 
-function childEnv(command: CodexCommand): Record<string, string> {
+export function childEnv(command: Pick<CodexCommand, "codexHome" | "env">): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(command.env)) {
     if (value !== undefined) env[name] = value
@@ -78,21 +78,28 @@ export function queueMessage(
   command: CodexCommand,
   threadId: string,
   message: string,
-): Promise<void> {
+): Promise<string> {
   const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
   if (remote && !isCodexQueueRemote(remote)) {
     return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
   }
   const endpoint = remote ? ["--remote", remote] : []
+  return runQueue(
+    `${command.executable} queue`,
+    command.executable,
+    ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
+    childEnv(command),
+  )
+}
+
+export function runQueue(
+  name: string,
+  executable: string,
+  args: readonly string[],
+  env: Record<string, string>,
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      command.executable,
-      ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
-      {
-        env: childEnv(command),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
+    const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
     let stderr = ""
     child.stdout.on("data", (chunk: Buffer) => {
@@ -104,17 +111,17 @@ export function queueMessage(
     const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
       clearTimeout(timer)
-      reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
+      reject(new Error(`could not run ${name}: ${error.message}`))
     })
     child.on("close", (code, signal) => {
       clearTimeout(timer)
-      if (code === 0) resolve()
+      if (code === 0) resolve(stderr)
       else {
         const refused =
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
         const Failure = refused ? CodexQueueRefusedError : Error
         const said = `${stdout}${stderr}`.trim().slice(-500)
-        reject(new Failure(`${command.executable} queue exited ${signal ?? code}: ${said}`))
+        reject(new Failure(`${name} exited ${signal ?? code}: ${said}`))
       }
     })
   })

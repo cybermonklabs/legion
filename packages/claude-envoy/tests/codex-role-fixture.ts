@@ -274,6 +274,7 @@ export async function startPhaseFixture(options: {
     return { code, stderr }
   }
   return {
+    pid: role.pid,
     queueSocket,
     queueMethods: queue.methods,
     queued: queue.queued,
@@ -306,6 +307,10 @@ export async function startPhaseFixture(options: {
       const { code, stderr } = await finish()
       expect(code).toBe(0)
       return stderr
+    },
+    async killAlone() {
+      role.kill("SIGKILL")
+      await role.exited
     },
     async kill(signal?: "SIGKILL") {
       if (role.exitCode === null && role.signalCode === null) role.kill(signal)
