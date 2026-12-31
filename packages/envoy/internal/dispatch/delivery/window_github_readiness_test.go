@@ -847,7 +847,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		control <- fmt.Errorf("the checks event never queued behind the sweep backend: %w", deadline.Err())
 	})
 	writerPool, _ := windowChecksConnection(t, pool, gate)
-	writer := WindowReconcile{pool: writerPool}
+	writer := WindowReconcile{pool: writerPool, clock: clock.Real()}
 	parsed, err := settingRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -979,7 +979,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 			}
 		}
 	})
-	sweep := WindowReconcile{pool: writerPool}
+	sweep := WindowReconcile{pool: writerPool, clock: clock.Real()}
 	parsed, err := settingRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -1126,7 +1126,7 @@ func storeUnderANewerObservation(t *testing.T, ctx context.Context, pool *store.
 	if gate != nil {
 		writerPool, _ = windowChecksConnection(t, pool, gate)
 	}
-	sweep := WindowReconcile{pool: writerPool}
+	sweep := WindowReconcile{pool: writerPool, clock: clock.Real()}
 	parsed, err := settingRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -1635,7 +1635,7 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 		changed <- err
 	})
 	pool, _ := windowChecksConnection(t, r.pool, gate)
-	writer := WindowReconcile{pool: pool}
+	writer := WindowReconcile{pool: pool, clock: r.clock}
 	repo, err := settingRepo(repoName)
 	if err != nil {
 		t.Fatal(err)
