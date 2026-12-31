@@ -171,7 +171,7 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 	serve := func(when, refusal string) {
 		t.Helper()
 		var out bytes.Buffer
-		code := runCILane(t.Context(), []string{"serve", "--generation", "3"}, envGetter(rig.env), nil, &out, &out, nil)
+		code := runCILane(t.Context(), []string{"serve", "--generation", "3"}, envGetter(rig.env), nil, &out, &out, ciLaneHooks{})
 		switch {
 		case refusal == "" && code != 0:
 			t.Errorf("%s, ci-lane serve exited %d, want 0:\n%s", when, code, out.String())
@@ -215,7 +215,7 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 		t.Error("the served activation does not select event evidence")
 	}
 	var legacy bytes.Buffer
-	if code := runCILane(t.Context(), []string{"legacy"}, envGetter(rig.env), nil, &legacy, &legacy, nil); code != 0 {
+	if code := runCILane(t.Context(), []string{"legacy"}, envGetter(rig.env), nil, &legacy, &legacy, ciLaneHooks{}); code != 0 {
 		t.Fatalf("roll back to legacy: exit %d\n%s", code, legacy.String())
 	}
 	rejected := contracts.Envelope{

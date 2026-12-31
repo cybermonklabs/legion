@@ -315,6 +315,8 @@ var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
 
+var VerifiedCIRecordForTest = verifiedCIRecord
+
 func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
 	projection, err := liveVerification(ctx, documents, artifactID)
 	if err != nil {
@@ -326,5 +328,3 @@ func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, 
 func PreparedCloseChecksForTest(ctx context.Context, q Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
 	return projectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)
 }
-
-var VerifiedCIRecordForTest = verifiedCIRecord
