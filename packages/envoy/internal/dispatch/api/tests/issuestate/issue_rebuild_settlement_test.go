@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package issues_test
+package issuestate_test
 
 import (
 	"net/http"
