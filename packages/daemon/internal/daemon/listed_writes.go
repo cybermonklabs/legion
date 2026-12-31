@@ -442,6 +442,9 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 			continue
 		}
 		life := event.Lifecycle
+		if life.Change.SessionResume && !listed.TaskBound {
+			continue
+		}
 		if atTodo && life.Hint.Revision > recorded.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel || len(events) > 0) {
 			events = append(events, life.Hint)
 		}
@@ -625,12 +628,17 @@ func (w *workflowRuntime) sessionOwnTodo(ctx context.Context, recorded record.Is
 	return actor, nil
 }
 
-// sessionTodoActor is the stop actor of a session whose own move of the child recorded to todo, at
-// seq, may clear that session's own stop of it: a child of a tree, as the issue worker resumes only
-// a child bound to a task of its parent's plan (sessionResumesOwnStop), held by itself at a stop
-// older than the move. It is empty for any other fact, a person's or the controller's move included.
+// sessionTodoActor is the stop actor of a session whose own move of the issue recorded to todo, at
+// seq, may clear that session's own stop of it: a child of a tree, or a root that a task binds, since
+// the issue worker resumes only an issue bound to a task of its parent's plan
+// (sessionResumesOwnStop), held by itself at a stop older than the move. It is empty for any other
+// fact, a person's or the controller's move included.
 func sessionTodoActor(recorded record.Issue, fact intake.DispatchIssue, seq int64) string {
-	if recorded.Parent == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree) || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq {
+	bound := recorded.Parent != nil
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		bound = fact.TaskBound
+	}
+	if !bound || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq {
 		return ""
 	}
 	return sessionTodoMover(fact)

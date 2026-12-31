@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -86,8 +87,8 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if recorded := records[fact.Key]; recorded != nil {
 			var err error
 			if fact, err = w.readTaskBinding(ctx, fact, *recorded); err != nil {
-				w.log.Warn("could not read whether a task binds the listed root", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				w.log.Warn("could not read whether a task binds the listed root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
 		}
@@ -123,7 +124,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				w.oweListed(*recorded, fact, err)
 				continue
 			}
 			if settled {
@@ -213,10 +214,16 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			var passed []intake.IssueHint
-			var err error
+			err := intake.ErrTaskLogUnusable
 			if claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(fact.Seq) {
 				passed, err = w.listingPassesStopOfRoot(ctx, readLog, *recorded, fact)
-			} else {
+				if err != nil && !errors.Is(err, intake.ErrTaskLogUnusable) {
+					w.log.Warn("could not read whether the listing passes a stop of the root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+					w.taskIssues.deferAdmissionRead(fact.Key)
+					continue
+				}
+			}
+			if errors.Is(err, intake.ErrTaskLogUnusable) {
 				passed, err = w.listingPassesOwnStop(ctx, *recorded, fact.Seq)
 			}
 			if err != nil {
@@ -250,7 +257,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			w.log.Warn("workflow: could not take a status the listing shows and no delivered event applied; the issue is read again",
 				"issue", fact.Key, "sequence", fact.Seq, "status", fact.Status, "error", err)
-			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+			w.oweListed(*records[fact.Key], fact, err)
 		}
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
@@ -339,18 +346,29 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return w.recordRootParent(ctx, fact)
 	}
 	if !closed || !snapshot.Labeled {
-		if stopped, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact); err != nil || stopped || !closed {
+		stopped, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+		switch {
+		case closed && errors.Is(err, intake.ErrTaskLogUnusable):
+			w.log.Warn("workflow: a close that the listing shows is taken with no stop before it",
+				"issue", fact.Key, "sequence", fact.Seq, "error", err)
+		case err != nil:
 			return err
+		case !closed:
+			return w.recordRootParent(ctx, fact)
+		case stopped:
+			return nil
 		}
 	}
 	fact.Type = "issue.closed"
-	if snapshot.Parent == nil {
-		if fact.VerifiedCloseAt, err = w.listedVerifiedClose(ctx, snapshot, fact); err != nil {
-			w.log.Warn("workflow: a close that the listing shows is taken with no word of its checks, since its event could not be read",
-				"issue", fact.Key, "sequence", fact.Seq, "error", err)
-		} else if fact.VerifiedCloseAt != nil {
-			fact.TaskCloseRetros = heldTaskCloseRetros(snapshot)
-		}
+	fact.VerifiedCloseAt, err = w.listedVerifiedClose(ctx, snapshot, fact)
+	switch {
+	case errors.Is(err, intake.ErrTaskLogUnusable):
+		w.log.Warn("workflow: a close that the listing shows is taken with no word of its checks",
+			"issue", fact.Key, "sequence", fact.Seq, "error", err)
+	case err != nil:
+		return err
+	case fact.VerifiedCloseAt != nil:
+		fact.TaskCloseRetros = heldTaskCloseRetros(snapshot)
 	}
 	handlers := w.taskIssues.lifecycleHandlers
 	if len(handlers) == 0 {
@@ -498,11 +516,25 @@ func (w *workflowRuntime) listedVerifiedClose(ctx context.Context, snapshot disp
 	if people := snapshot.People; people != nil && people.Status.Changed != nil && !recorded.Behind(people.Status.Changed.Sequence) {
 		return closedAt, nil
 	}
+	if snapshot.Parent != nil {
+		return nil, nil
+	}
 	last, err := intake.ReadLastTaskClose(ctx, w.dispatch.EventsPage, listed.Key, recorded.LastDispatchSeq, listed.Seq)
-	if err != nil || last == nil {
-		return closedAt, err
+	switch {
+	case err != nil:
+		return nil, err
+	case last == nil:
+		return closedAt, nil
 	}
 	return last.VerifiedCloseAt, nil
+}
+
+func (w *workflowRuntime) oweListed(recorded record.Issue, listed intake.DispatchIssue, err error) {
+	if err != nil && !errors.Is(err, intake.ErrTaskLogUnusable) && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		w.taskIssues.deferAdmissionRead(listed.Key)
+		return
+	}
+	w.taskIssues.deferRead(intake.IssueHint{Issue: listed.Key, Revision: listed.Seq, Reload: true})
 }
 
 func awaitsTodo(recorded record.Issue, listed intake.DispatchIssue) bool {
@@ -532,7 +564,7 @@ func (w *workflowRuntime) listingHoldsTodo(ctx context.Context, recorded record.
 	if err != nil {
 		return nil, err
 	}
-	// A session's own todo of a child it stopped clears that stop only through the issue worker's
+	// A session's own todo of an issue it stopped clears that stop only through the issue worker's
 	// custody write (ResumeOwnStop), so it too waits for its own event.
 	var held string
 	if recorded.StoppedBy == recorded.Key {
@@ -558,6 +590,9 @@ func (w *workflowRuntime) listingHoldsTodo(ctx context.Context, recorded record.
 			if asked, err = w.taskIssues.personMayHaveAskedTodo(ctx, *entry.issue); err != nil {
 				return nil, err
 			}
+		}
+		if entry.issue != nil {
+			entry.issue.TaskBound = listed.TaskBound
 		}
 		switch issue := entry.issue; {
 		case notice:

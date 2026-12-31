@@ -100,6 +100,7 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 
 func TestOnlyAStopACloseOrARemovedLabelHoldsARootsStart(t *testing.T) {
 	const issue = "ACME-1"
+	const verifiedClose = `{"key":"ACME-1","status":"done","closed_at":"2026-12-27T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}`
 	for _, tc := range []struct {
 		name    string
 		changes []string
@@ -126,16 +127,16 @@ func TestOnlyAStopACloseOrARemovedLabelHoldsARootsStart(t *testing.T) {
 			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"triage","changed":["status"]}`,
 		}, held: "its move to icebox at revision 19"},
 		{name: "a session's todo after a close", changes: []string{
-			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"status":"done"}`,
+			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"key":"ACME-1","status":"done"}`,
 			`"actor":{"kind":"session","id":"worker"},"payload":{"status":"todo","changed":["status"]}`,
 		}},
 		{name: "a close after that todo", changes: []string{
-			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"status":"done"}`,
+			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"key":"ACME-1","status":"done"}`,
 			`"actor":{"kind":"session","id":"worker"},"payload":{"status":"todo","changed":["status"]}`,
-			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"status":"done"}`,
+			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"key":"ACME-1","status":"done"}`,
 		}, held: "its close at revision 21"},
 		{name: "a session's todo after a close and a park", changes: []string{
-			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"status":"done"}`,
+			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"key":"ACME-1","status":"done"}`,
 			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"backlog","changed":["status"]}`,
 			`"actor":{"kind":"session","id":"worker"},"payload":{"status":"todo","changed":["status"]}`,
 		}, held: "its close at revision 19"},
@@ -156,6 +157,27 @@ func TestOnlyAStopACloseOrARemovedLabelHoldsARootsStart(t *testing.T) {
 			`"type":"issue.stopped","actor":{"kind":"user","id":"editor"},"payload":{"by":"ACME-2","by_seq":7,"cause":"backlog"}`,
 			`"actor":{"kind":"session","id":"worker"},"payload":{"status":"todo","changed":["status"]}`,
 		}, held: "the stop by ACME-2 at revision 19"},
+		{name: "a session's todo after a verified close", changes: []string{
+			`"type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":` + verifiedClose,
+			`"actor":{"kind":"session","id":"worker"},"payload":{"status":"todo","changed":["status"]}`,
+		}, held: "its close at revision 19"},
+		{name: "the daemon's todo after a verified close", changes: []string{
+			`"type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":` + verifiedClose,
+			`"actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"status":"todo","changed":["status"]}`,
+		}, held: "its close at revision 19"},
+		{name: "the controller's todo after a verified close", changes: []string{
+			`"type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":` + verifiedClose,
+			`"actor":{"kind":"session","id":"controller"},"payload":{"status":"todo","status_role":"controller","changed":["status"]}`,
+		}, held: "its close at revision 19"},
+		{name: "a person's todo after a verified close", changes: []string{
+			`"type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":` + verifiedClose,
+			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"todo","changed":["status"]}`,
+		}},
+		{name: "a session's todo after a verified close and a person's close", changes: []string{
+			`"type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":` + verifiedClose,
+			`"type":"issue.closed","actor":{"kind":"user","id":"editor"},"payload":{"key":"ACME-1","status":"done"}`,
+			`"actor":{"kind":"session","id":"worker"},"payload":{"status":"todo","changed":["status"]}`,
+		}},
 		{name: "label removed and re-added", changes: []string{
 			`"payload":{"changed":["labels"],"legion_label_change":"removed"}`,
 			`"payload":{"changed":["labels"],"legion_label_change":"added"}`,

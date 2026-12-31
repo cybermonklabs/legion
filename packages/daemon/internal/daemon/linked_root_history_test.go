@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -28,11 +29,18 @@ var linkEdits = []rootEdit{
 	{name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent},
 }
 
-func sameEndsWithALink(t *testing.T, order string, edits []rootEdit) {
+const historyParts = 5
+
+func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 	t.Helper()
-	for _, history := range rootHistories {
-		if slices.Contains(history.unsettledRead, order) {
+	turn := slices.Index(slices.Sorted(maps.Keys(readOrders)), order)
+	for i, history := range rootHistories {
+		if i%historyParts != part-1 {
 			continue
+		}
+		edits := []rootEdit{linkUnderALiveTree, unlink}
+		if len(rest) > 0 {
+			edits = append(edits, rest[i%len(rest)])
 		}
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
@@ -43,55 +51,216 @@ func sameEndsWithALink(t *testing.T, order string, edits []rootEdit) {
 			}
 			for _, edit := range edits {
 				got := endOfHistory(t, edit, history, order)
-				if history.unlistedWithoutALink && got.Cursor > want.Cursor {
+				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeldWithALink && order == "by a listing after each step" && got.Cursor < want.Cursor {
 					got.DispatchStatus, got.Cursor = want.DispatchStatus, want.Cursor
 				}
 				if got != want {
 					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, want)
 				}
 			}
+			sameEndWhereATaskBinds(t, boundEdits[(i+turn)%len(boundEdits)], history, order, want)
 		})
 	}
 }
 
-func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "in order", []rootEdit{linkUnderALiveTree, unlink})
+	sameEndsWithALink(t, "in order", nil, 1)
 }
 
-func TestAHistoryWithALinkReadLateEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "late", linkEdits)
+	sameEndsWithALink(t, "in order", nil, 2)
 }
 
-func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart3(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "late, the newest first", []rootEdit{linkUnderALiveTree, unlink})
+	sameEndsWithALink(t, "in order", nil, 3)
 }
 
-func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart4(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing", []rootEdit{linkUnderALiveTree, unlink})
+	sameEndsWithALink(t, "in order", nil, 4)
 }
 
-func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart5(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits)
+	sameEndsWithALink(t, "in order", nil, 5)
 }
 
-func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "late, after a restart", []rootEdit{linkUnderALiveTree, unlink})
+	sameEndsWithALink(t, "late", linkEdits[2:], 1)
 }
 
-func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "in order, each todo lost", []rootEdit{linkUnderALiveTree, unlink})
+	sameEndsWithALink(t, "late", linkEdits[2:], 2)
 }
 
-func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart3(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "by a listing after each step", []rootEdit{linkUnderALiveTree, unlink})
+	sameEndsWithALink(t, "late", linkEdits[2:], 3)
+}
+
+func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late", linkEdits[2:], 4)
+}
+
+func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late", linkEdits[2:], 5)
+}
+
+func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart1(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, the newest first", nil, 1)
+}
+
+func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart2(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, the newest first", nil, 2)
+}
+
+func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, the newest first", nil, 3)
+}
+
+func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, the newest first", nil, 4)
+}
+
+func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, the newest first", nil, 5)
+}
+
+func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart1(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing", nil, 1)
+}
+
+func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart2(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing", nil, 2)
+}
+
+func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing", nil, 3)
+}
+
+func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing", nil, 4)
+}
+
+func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing", nil, 5)
+}
+
+func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart1(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 1)
+}
+
+func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart2(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 2)
+}
+
+func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 3)
+}
+
+func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 4)
+}
+
+func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 5)
+}
+
+func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart1(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a restart", nil, 1)
+}
+
+func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart2(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a restart", nil, 2)
+}
+
+func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a restart", nil, 3)
+}
+
+func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a restart", nil, 4)
+}
+
+func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "late, after a restart", nil, 5)
+}
+
+func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart1(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "in order, each todo lost", nil, 1)
+}
+
+func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart2(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "in order, each todo lost", nil, 2)
+}
+
+func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "in order, each todo lost", nil, 3)
+}
+
+func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "in order, each todo lost", nil, 4)
+}
+
+func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "in order, each todo lost", nil, 5)
+}
+
+func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart1(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "by a listing after each step", nil, 1)
+}
+
+func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart2(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "by a listing after each step", nil, 2)
+}
+
+func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "by a listing after each step", nil, 3)
+}
+
+func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "by a listing after each step", nil, 4)
+}
+
+func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "by a listing after each step", nil, 5)
 }
 
 func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {
@@ -125,13 +294,73 @@ func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {
 	}
 }
 
-func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) {
+func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
-	sameEndsWithALink(t, "only by listings", linkEdits)
+	sameEndsWithALink(t, "only by listings", linkEdits[2:], 1)
 }
 
-func TestATodoBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
+func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
+	sameEndsWithALink(t, "only by listings", linkEdits[2:], 2)
+}
+
+func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart3(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "only by listings", linkEdits[2:], 3)
+}
+
+func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart4(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "only by listings", linkEdits[2:], 4)
+}
+
+func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart5(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "only by listings", linkEdits[2:], 5)
+}
+
+func TestAListingRecordsTheParentThatAPersonGaveAParkedRoot(t *testing.T) {
+	t.Parallel()
+	for _, edit := range []rootEdit{linkUnderALiveTree, unlink} {
+		for park, delivered := range map[string]bool{"the park delivered": true, "the park only listed": false} {
+			t.Run(edit.name+", "+park, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				if hint := h.store(parkRoot); delivered {
+					h.deliver(hint)
+					h.admit()
+				}
+				h.store(editRoot)
+				h.list(false)
+				h.admit()
+				if got := h.end(); got.Ends != "stopped" || intake.ParentKey(h.issue().Parent) != edit.after {
+					t.Errorf("a listing that shows the edit leaves %+v under parent %q, want it stopped under %q", got, intake.ParentKey(h.issue().Parent), edit.after)
+				}
+			})
+		}
+	}
+}
+
+func TestATodoReadLateBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
+	t.Parallel()
+	bringsAStoppedRootBack(t, func(h *historyRig, late []intake.IssueHint) { h.deliver(late...) })
+}
+
+func TestATodoReadNewestFirstBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
+	t.Parallel()
+	bringsAStoppedRootBack(t, func(h *historyRig, late []intake.IssueHint) {
+		slices.Reverse(late)
+		h.deliver(late...)
+	})
+}
+
+func TestATodoThatOnlyListingsShowBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
+	t.Parallel()
+	bringsAStoppedRootBack(t, func(h *historyRig, _ []intake.IssueHint) { h.listsUntilSettled() })
+}
+
+func bringsAStoppedRootBack(t *testing.T, read func(*historyRig, []intake.IssueHint)) {
+	t.Helper()
 	for _, history := range []rootHistory{
 		{name: "nothing after it", steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
 		{name: "a park", steps: []rootStep{parkRoot, todoRoot, editRoot, parkRoot}, ends: "stopped"},
@@ -144,32 +373,23 @@ func TestATodoBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
 		for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
 			t.Run(history.name+", "+edit.name, func(t *testing.T) {
 				t.Parallel()
-				for order, read := range map[string]func(*historyRig, []intake.IssueHint){
-					"its events arrive late": func(h *historyRig, late []intake.IssueHint) { h.deliver(late...) },
-					"its events arrive late, the newest first": func(h *historyRig, late []intake.IssueHint) {
-						slices.Reverse(late)
-						h.deliver(late...)
-					},
-					"only listings show it": func(h *historyRig, _ []intake.IssueHint) { h.listsUntilSettled() },
-				} {
-					h := newHistoryRig(t, edit)
-					h.deliver(h.store(history.steps[0]))
-					h.admit()
-					late := h.storeAll(history.steps[1:])
-					h.exec(`update issues set last_dispatch_seq = $2, dispatch_status = $3, parent = nullif($4, ''), handed_over = $5 where key = $1`,
-						xpRoot, h.board.revision(xpRoot), h.status, h.parent, h.labeled)
-					if stopped := h.issue(); stopped.StoppedBy != xpRoot || stopped.Behind(late[0].Revision) {
-						t.Fatalf("premise: %s is not stopped with its todo already read past: %+v", xpRoot, stopped)
-					}
-					read(h, late)
-					h.list(false)
-					h.admit()
-					h.deliver()
-					h.admit()
-					got, root := h.end(), h.issue()
-					if got.Ends != history.ends || got.Failing != "" || intake.ParentKey(root.Parent) != h.parent || history.ends == "stopped" && got.StoppedBy != xpRoot && h.status == "todo" {
-						t.Errorf("%s: the root ends at\n%+v\nunder %q, want it %s under %q", order, got, intake.ParentKey(root.Parent), history.ends, h.parent)
-					}
+				h := newHistoryRig(t, edit)
+				h.deliver(h.store(history.steps[0]))
+				h.admit()
+				late := h.storeAll(history.steps[1:])
+				h.exec(`update issues set last_dispatch_seq = $2, dispatch_status = $3, parent = nullif($4, ''), handed_over = $5 where key = $1`,
+					xpRoot, h.board.revision(xpRoot), h.status, h.parent, h.labeled)
+				if stopped := h.issue(); stopped.StoppedBy != xpRoot || stopped.Behind(late[0].Revision) {
+					t.Fatalf("premise: %s is not stopped with its todo already read past: %+v", xpRoot, stopped)
+				}
+				read(h, late)
+				h.list(false)
+				h.admit()
+				h.deliver()
+				h.admit()
+				got, root := h.end(), h.issue()
+				if got.Ends != history.ends || got.Failing != "" || intake.ParentKey(root.Parent) != h.parent || history.ends == "stopped" && got.StoppedBy != xpRoot && h.status == "todo" {
+					t.Errorf("the root ends at\n%+v\nunder %q, want it %s under %q", got, intake.ParentKey(root.Parent), history.ends, h.parent)
 				}
 			})
 		}

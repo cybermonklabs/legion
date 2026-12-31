@@ -513,11 +513,11 @@ type TaskMissedEvent struct {
 
 // ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers, in
 // sequence order, each park, each label removal, each move to todo that can resume the issue (a
-// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo) and each
-// issue.stopped notice. It drops none: the issue worker takes each at its own event (R36), so a stop
-// it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
-// stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
-// does (settleStopReached).
+// person's or the controller's, TaskIssueLifecycle.Resumed, the daemon's own, OwnTodo, or another
+// session's, SessionResume) and each issue.stopped notice. It drops none: the issue worker takes
+// each at its own event (R36), so a stop it missed still ends the run that stop reached, and a later
+// move resumes only what it resumes. A stored move to todo proves no run, so it outdates no notice:
+// only a readmission the daemon proved does (settleStopReached).
 func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
 	var missed []TaskMissedEvent
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
@@ -533,7 +533,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+			if change.Resumed || change.OwnTodo || change.SessionResume || change.Parked || change.RemovedLabel {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}
@@ -884,12 +884,13 @@ func taskTodoSuperseded(ctx context.Context, read func(context.Context, string, 
 
 // TaskRootStartHeldBy names the first stored change after the readmission of a root of its own tree
 // that holds the start of its architect, or nothing: a close, a stop that reached the root, a move to
-// a parked status or triage, or the removal of its legion label. A later todo ends the hold: any todo
-// where only a close holds, else one of a person or one that the daemon writes for a person. Every
-// other change leaves the readmission standing, whoever made it.
+// a parked status or triage, or the removal of its legion label. A person's later todo ends the hold.
+// So does a todo that the daemon wrote, and any other todo where only a close holds, but neither ends
+// the hold of a verified close, which the daemon reopens only at the event of that todo. Every other
+// change leaves the readmission standing, whoever made it.
 func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (string, error) {
 	var by string
-	stopped := false
+	stopped, verified := false, false
 	hold := func(stops bool, reason string, args ...any) {
 		stopped = stopped || stops
 		if by == "" {
@@ -899,6 +900,11 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.closed":
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return err
+			}
+			verified = fact.(DispatchIssue).VerifiedCloseAt != nil
 			hold(false, "its close at revision %d", event.Seq)
 		case StopReachedEventType:
 			fact, err := decodeStopReached(event)
@@ -917,8 +923,8 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 				hold(true, "the removal of its legion label at revision %d", event.Seq)
 			case moved && TaskIssueParked(payload.Status):
 				hold(true, "its move to %s at revision %d", payload.Status, event.Seq)
-			case moved && payload.Status == "todo" && (!stopped || personOf(event.Actor.Actor) != "" || event.daemonActor()):
-				by, stopped = "", false
+			case moved && payload.Status == "todo" && (personOf(event.Actor.Actor) != "" || !verified && (!stopped || event.daemonActor())):
+				by, stopped, verified = "", false, false
 			}
 		}
 		return nil
@@ -943,12 +949,21 @@ func TaskParentChangedAfter(ctx context.Context, read func(context.Context, stri
 	return changed, err
 }
 
+// ErrTaskLogUnusable reports that Dispatch answered a read of an issue's event log with one that a
+// later read would only repeat: a refusal, a gap, or an event the daemon cannot decode.
+var ErrTaskLogUnusable = errors.New("the issue's Dispatch event log cannot be used")
+
+func taskLogUnusable(err error) error { return fmt.Errorf("%w: %w", ErrTaskLogUnusable, err) }
+
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
 	for after < through {
 		start := after
 		page, err := read(ctx, issue, after)
 		if err != nil {
-			return err
+			if dispatch.Unreachable(err) || ctx.Err() != nil {
+				return err
+			}
+			return taskLogUnusable(err)
 		}
 		for _, raw := range page.Events {
 			if after == through {
@@ -956,18 +971,18 @@ func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, 
 			}
 			var event dispatchEvent
 			if err := json.Unmarshal(raw, &event); err != nil {
-				return err
+				return taskLogUnusable(err)
 			}
 			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
-				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+				return taskLogUnusable(fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1))
 			}
 			after = event.Seq
 			if err := observe(event); err != nil {
-				return err
+				return taskLogUnusable(err)
 			}
 		}
 		if after < through && (!page.More || page.Last != after || after == start) {
-			return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			return taskLogUnusable(fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1))
 		}
 	}
 	return nil

@@ -1140,7 +1140,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		}
 		life := *event.Lifecycle
 		switch {
-		case life.Change.Resumed || life.Change.OwnTodo:
+		case life.Change.Resumed || life.Change.OwnTodo || life.Change.SessionResume && snapshot.Parent != nil:
 			if !took {
 				continue
 			}
@@ -1248,6 +1248,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	if !snapshot.Open && !(stop && change.RemovedLabel) || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
+	}
+	if !snapshot.Open && snapshot.Parent == nil {
+		current, err := q.readTaskIssue(ctx, "read whether the record stands at the verified close that the removed label left", hint.Issue)
+		if err != nil || current != nil && current.VerifiedClosedRoot() {
+			return false, err
+		}
 	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return false, err
