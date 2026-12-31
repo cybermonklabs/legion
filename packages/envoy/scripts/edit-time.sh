@@ -19,6 +19,9 @@ usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   operations  with commas: $default_operations
               (these by default), fresh
   profile     also writes a CPU profile of each run to $out
+
+It fails when a median is over its limit. The limits are those of the processor 8481C,
+so on another one a pass or a failure says nothing about them.
 USAGE
 }
 
@@ -100,7 +103,7 @@ pattern=$(IFS='|'; echo "${tests[*]}")
 set +e
 EDIT_TIME_SHAPES=$(IFS=,; echo "${timed[*]}") EDIT_TIME_OPERATIONS=$operations EDIT_TIME_RUNS=$runs \
   EDIT_TIME_PROFILE=$profile EDIT_TIME_STATES=$states \
-  go test -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
+  go test $(scripts/nats-server-stamp.sh) -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 exit "$status"

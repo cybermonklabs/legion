@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends was not stored")
-
 var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reaches were not marked")
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
@@ -57,7 +55,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	}
 	applied, ended, err := in.endGitHubAuthority(ctx, change)
 	if err != nil {
-		return fmt.Errorf("%w: delivery %s (%s %s): %w", errGitHubAuthorityNotApplied, event.Delivery, event.Kind, event.Action, err)
+		return fmt.Errorf("end the authority that a GitHub event ends (%s %s): %w", event.Kind, event.Action, err)
 	}
 	if !applied {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event's delivery was applied before; it ends nothing again",

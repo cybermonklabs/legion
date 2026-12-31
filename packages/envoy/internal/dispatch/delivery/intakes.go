@@ -19,7 +19,6 @@ import (
 
 const (
 	intakeConnectionName        = "dispatch-intake"
-	jobIntakeConnectionName     = "dispatch-job-intake"
 	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
@@ -27,7 +26,6 @@ const IntakeWriteDeadline = 5 * time.Second
 
 type IntakeLeases struct {
 	events DurableLeases
-	jobs   DurableLeases
 }
 
 func DurableLeaseCallers(durable string) []string {
@@ -36,7 +34,7 @@ func DurableLeaseCallers(durable string) []string {
 }
 
 func IntakeLeaseCallers() []string {
-	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchJobDurable)...)
+	return DurableLeaseCallers(bus.DispatchDeliveryDurable)
 }
 
 func DurableDuties(durable string) []string {
@@ -44,7 +42,7 @@ func DurableDuties(durable string) []string {
 }
 
 func IntakeDuties() []string {
-	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable)...)
+	return DurableDuties(bus.DispatchDeliveryDurable)
 }
 
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
@@ -52,11 +50,7 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	if err != nil {
 		return IntakeLeases{}, err
 	}
-	jobs, err := ReserveDurableLeases(callers, bus.DispatchJobDurable)
-	if err != nil {
-		return IntakeLeases{}, err
-	}
-	return IntakeLeases{events: events, jobs: jobs}, nil
+	return IntakeLeases{events: events}, nil
 }
 
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
@@ -82,6 +76,7 @@ type IntakeDeps struct {
 	WindowCI     CIRecords
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
+	Outcomes     *EventOutcomes
 }
 
 func (deps IntakeDeps) missing(github bool) []string {
@@ -95,7 +90,6 @@ func (deps IntakeDeps) missing(github bool) []string {
 	need("Pool", deps.Pool == nil)
 	need("Leases (the delivery durable's)", deps.Leases.events == nil)
 	if github {
-		need("Leases (the job durable's)", deps.Leases.jobs == nil)
 		need("Broker", deps.Broker == nil)
 		need("Attributor", deps.Attributor == nil)
 	}
@@ -104,7 +98,7 @@ func (deps IntakeDeps) missing(github bool) []string {
 
 // ErrIntakeDependencyMissing is StartIntakes' refusal of an IntakeDeps without a field the intakes it
 // would start need: the compiler holds a caller to no field of a struct.
-var ErrIntakeDependencyMissing = errors.New("a dependency the delivery intakes need is missing")
+var ErrIntakeDependencyMissing = errors.New("a dependency the delivery intake needs is missing")
 
 func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption) (stop func(), err error) {
 	return startIntakes(ctx, tunedBy(options), deps)
@@ -113,7 +107,7 @@ func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption)
 func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (stop func(), err error) {
 	if deps.GitHub == nil {
 		if deps.Connect == nil || deps.Pool == nil {
-			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
+			tuning.log.Info("dispatch delivery: no GitHub App key — the intake is idle")
 			return func() {}, nil
 		}
 		if missing := deps.missing(false); missing != nil {
@@ -128,11 +122,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
-	jobClient, err := deps.Connect(jobIntakeConnectionName)
-	if err != nil {
-		intakeClient.Close()
-		return nil, fmt.Errorf("connect the job intake: %w", err)
-	}
 	settings := newSettingsCache(deps.Pool, deps.SettingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
@@ -140,13 +129,12 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.windowCI = deps.WindowCI
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
-	job := newJobIntake(tuning, jobClient, deps.Pool, deps.Leases.jobs, deps.GitHub, tuning.clock, settings)
+	intake.outcomes = deps.Outcomes
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
-	running.Go(func() { job.Run(ctx) })
 	return sync.OnceFunc(func() {
-		stopIntakes(&running, &intake.heldDurable, &job.heldDurable)
+		stopIntakes(&running, &intake.heldDurable)
 	}), nil
 }
 
@@ -155,7 +143,7 @@ func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect fun
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI record watch: %w", err)
 	}
-	tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone")
+	tuning.log.Info("dispatch delivery: no GitHub App key — the intake is idle; the CI record watch runs alone")
 	watch := &watchOnlyRecords{
 		watch:  &recordWatch{nats: client, pool: pool, markAll: true, tuning: tuning},
 		leases: leases.events, holder: uuid.New(), throttle: &bindThrottle{},

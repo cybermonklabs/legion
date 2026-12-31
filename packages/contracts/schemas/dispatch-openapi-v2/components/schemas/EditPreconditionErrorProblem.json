@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "current": {
+      "$ref": "#/components/schemas/EditPreconditionCurrent"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "mismatches": {
+      "items": {
+        "$ref": "#/components/schemas/EditPreconditionMismatch"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "unguarded_blocks": {
+      "items": {
+        "$ref": "#/components/schemas/EditBlockPrecondition"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "current",
+    "error",
+    "mismatches"
+  ],
+  "type": "object"
+}

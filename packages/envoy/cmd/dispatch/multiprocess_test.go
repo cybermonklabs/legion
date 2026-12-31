@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -67,7 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -496,6 +494,21 @@ func (s *testSession) reconnect(t *testing.T) error {
 	return s.connect(t)
 }
 
+func (s *testSession) receiveAllSent(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush session %s's connection: %v", s.id, err)
+	}
+	received := make(chan struct{})
+	if err := conn.Barrier(func() { close(received) }); err != nil {
+		t.Fatalf("wait for session %s's callbacks: %v", s.id, err)
+	}
+	testwait.Receive(t, "session "+s.id+" to finish its callbacks", received)
+}
+
 func (s *testSession) receive(msg *natsgo.Msg) {
 	at := time.Now()
 	var item contracts.Envelope
@@ -743,8 +756,6 @@ func collectEnvelopesThrough(t *testing.T, from <-chan contracts.Envelope, marke
 const (
 	takeOverWithin       = 10 * time.Second
 	outboxDeliveryWithin = 60 * time.Second
-	frozenFor            = 10 * time.Second
-	resumedQuiet         = 3 * time.Second
 	sceneWritesAtOnce    = 8
 
 	outboxLogPrefix = "dispatch outbox: "
@@ -2054,6 +2065,12 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	if released.reason != "NATS lost" {
 		t.Errorf("the publisher released the hold for %q after %s, want NATS lost: %s", released.reason, what, released.text)
 	}
+	s.deliverEightMore(t, stop)
+	s.requireOnceAndInOrder(t)
+}
+
+func (s *outboxScene) deliverEightMore(t *testing.T, stop func()) {
+	t.Helper()
 	written := s.writtenCount()
 	testwait.Until(t, "eight more comments written", func() (int, bool) {
 		count := s.writtenCount()
@@ -2061,7 +2078,6 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	})
 	stop()
 	s.waitDelivered(t)
-	s.requireOnceAndInOrder(t)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -2083,14 +2099,37 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
-	time.Sleep(time.Until(stopped.Add(frozenFor)))
-	stop()
-	scene.waitDelivered(t)
+	scene.deliverEightMore(t, stop)
 
+	tries := recordHoldTries(t, pair.database, outboxPublisherHold)
 	resumed := publisher.signal(t, syscall.SIGCONT)
 	lost := publisher.waitForOutboxLine(t, lostHold, resumed)
 	t.Logf("the resumed process logged that it lost the hold %v after it resumed", lost.at.Sub(resumed).Round(time.Millisecond))
-	time.Sleep(resumedQuiet)
+	testwait.Until(t, "the resumed process to try for the publisher hold again", func() (int, bool) {
+		made := tries(lost.instance)
+		return made, made > 0
+	})
+	reading := testwait.Context(t)
+	for process, want := range map[*dispatchProcess]bool{publisher: false, standby: true} {
+		report, err := process.readHealthReport(reading)
+		if err != nil || report.publishing() != want {
+			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
+		}
+	}
+	publisher.Terminate(t)
+	publisher.WaitExit(t, "its SIGTERM")
+	testwait.UntilPolling(t, 100*time.Millisecond, "NATS to finish the resumed process's outbox connection, which leaves one open, the standby's", func() (int, bool) {
+		open := 0
+		for _, connection := range pair.natsServer.Connections(t) {
+			if connection.Name == "dispatch-outbox" && connection.Stop == nil {
+				open++
+			}
+		}
+		return open, open == 1
+	})
+	for _, session := range scene.sessions() {
+		session.receiveAllSent(t)
+	}
 
 	for session, frames := range scene.framesSince(resumed) {
 		for _, frame := range frames {
@@ -2098,20 +2137,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
 	}
-	publisher.awaitLinesQueuedSoFar(t)
 	for _, line := range publisher.outboxLines(t) {
 		switch {
 		case line.message == sentBatch && line.started.After(stopped):
 			t.Errorf("the stopped publisher logged a batch started after it was stopped: %s", line.text)
 		case (line.message == tookHold || line.message == releasedHold) && !line.at.Before(resumed.Truncate(time.Millisecond)):
 			t.Errorf("the resumed process logged %q: %s", line.message, line.text)
-		}
-	}
-	reading := testwait.Context(t)
-	for process, want := range map[*dispatchProcess]bool{publisher: false, standby: true} {
-		report, err := process.readHealthReport(reading)
-		if err != nil || report.publishing() != want {
-			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
 	scene.requireOnceAndInOrder(t)
@@ -2541,7 +2572,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 				durable, binding, subjects[durable])
 		}
 	}
-	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
+	t.Logf("the standby bound the delivery durable %v after the stop", time.Since(stopped))
 }
 
 const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second
@@ -3009,7 +3040,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
-		return readWith("no failed handling logged by either process's intake: either no process delivered it, or its handling no longer fails at the fake's 404",
+		return readWith("no kept event logged by either process's intake: either no process delivered it, or its handling no longer keeps the event at the fake's 404",
 			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, subject)+intakeHandlings(pair.b, subject) > 0
 	})
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
@@ -3047,7 +3078,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		if errorLines := deliveryOutcomeFor(process, durable).errors; len(errorLines) > 0 {
-			t.Errorf("%s logged a delivery error for %s; a NATS outage under the holder and a standby polling for a hold another process holds are both ordinary, and so is the fake's 404 for the pull request, which the intake logs at WARN and acknowledges:\n%s\n%s",
+			t.Errorf("%s logged an error that names %s; a NATS outage under the holder and a standby polling for a hold another process holds are both ordinary:\n%s\n%s",
 				pair.name(process), durable, strings.Join(errorLines, "\n"), pair.buffers())
 		}
 	}
@@ -3060,7 +3091,7 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 }
 
 func intakeHandlings(process *dispatchProcess, subject string) int {
-	return len(process.linesMatching(logLine("dispatch delivery: process event", "subject", subject)))
+	return len(process.linesMatching(logLine("dispatch delivery: saved an envelope for reconcile", "subject", subject)))
 }
 
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
@@ -4776,32 +4807,6 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)
-	}
-}
-
-func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) {
-	t.Helper()
-	for drained := false; !drained; {
-		select {
-		case <-editor.Answers:
-		default:
-			drained = true
-		}
-	}
-	if err := editor.AskForDocument(); err != nil {
-		return "", fmt.Errorf("ask the room for its document: %w", err)
-	}
-	select {
-	case answer := <-editor.Answers:
-		doc, err := docspeer.AnswerDoc(answer)
-		if err != nil {
-			return "", fmt.Errorf("apply the room's document: %w", err)
-		}
-		return renderDocument(doc), nil
-	case <-editor.Ended:
-		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
-	case <-testwait.Context(t).Done():
-		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
 	}
 }
 
@@ -7742,10 +7747,10 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 
 	before := writeKeywordFillComments(t, database, 50)
 	textversionstest.AwaitRowsUntil(t, database, before, nil)
-	first.kill(t)
 	killed := time.Now()
+	first.kill(t)
 	after := writeKeywordFillComments(t, database, 50)
-	secondHolder := keywordFillHolderWithin(t, second, keywordFillTakeOverWithin-time.Since(killed))
+	secondHolder := keywordFillHolderAfter(t, second, killed)
 	textversionstest.AwaitRowsUntil(t, database, after, nil)
 	t.Logf("the second process wrote the events written after the kill %v after it", time.Since(killed).Round(time.Millisecond))
 
@@ -7787,20 +7792,10 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	})
 
 	recorded := writes()
-	requireKeywordFillWritersInTurn(t, recorded, firstHolder, secondHolder)
-	for i, write := range recorded {
-		if write.holder != secondHolder {
-			continue
-		}
-		if i == 0 || recorded[i-1].eventID != left || write.eventID <= left {
-			t.Errorf("the new process's first batch moved the cursor to %d after %v; want a batch past the cursor %d the killed process left",
-				write.eventID, recorded[max(i-1, 0)], left)
-		}
-		break
-	}
-	if got := keywordRowsThrough(t, database, left); got != kept {
-		t.Errorf("the rows of the events through the cursor %d were %s when the first process was killed and are %s now: the new process wrote them again",
-			left, kept, got)
+	requireKeywordFillContinuedFrom(t, database, recorded, firstHolder, secondHolder, left, kept)
+	if i := slices.IndexFunc(recorded, func(write keywordFillWrite) bool { return write.holder == secondHolder }); i >= 0 && recorded[i].eventID <= left {
+		t.Errorf("the new process's first batch left the cursor at %d, want it past %d, since every event stood before the process started: %+v",
+			recorded[i].eventID, left, recorded)
 	}
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
 }
@@ -7835,7 +7830,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	waitFrozen(t, frozen, 10*time.Second)
 
 	whileFrozen := writeKeywordFillComments(t, database, 20)
-	standbyHolder := keywordFillHolderWithin(t, standby, keywordFillTakeOverWithin-time.Since(frozenAt))
+	standbyHolder := keywordFillHolderAfter(t, standby, frozenAt)
 	textversionstest.AwaitRowsUntil(t, database, whileFrozen, nil)
 	t.Logf("the standby took the hold and wrote the events written meanwhile %v after the holder was frozen",
 		time.Since(frozenAt).Round(time.Millisecond))
@@ -7845,10 +7840,19 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillLostHoldLine)
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 	t.Logf("the resumed process reported its hold lost and stood by %v after it resumed", time.Since(resumedAt).Round(time.Millisecond))
+	const hold = "search-text-versions-fill"
+	tries := recordHoldTries(t, database, hold)
 	var afterResume []int64
 	for range 6 {
 		afterResume = append(afterResume, writeKeywordFillComments(t, database, 5)...)
-		time.Sleep(textversions.ShortTestHoldRenewal / 2)
+		before := tries(frozenHolder)
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, duty.HoldReleasedChannel, hold); err != nil {
+			t.Fatalf("wake the processes that stand by for the hold: %v", err)
+		}
+		testwait.Until(t, "the resumed process to try for the hold after the comments", func() (int, bool) {
+			made := tries(frozenHolder)
+			return made, made > before
+		})
 	}
 	textversionstest.AwaitRowsUntil(t, database, afterResume, nil)
 
@@ -7899,15 +7903,51 @@ func recordKeywordFillWrites(t *testing.T, database *store.Store) func() []keywo
 	}
 }
 
+func recordHoldTries(t *testing.T, database *store.Store, hold string) func(holder string) int {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		create table hold_tries (holder uuid not null);
+		create function hold_try() returns trigger language plpgsql as $$
+		begin
+			insert into hold_tries (holder) values (new.holder);
+			return new;
+		end $$;
+		create trigger hold_try before insert on duty_holds
+			for each row when (new.name = `+store.QuoteLiteral(hold)+`) execute function hold_try();
+	`); err != nil {
+		t.Fatalf("record the tries for the hold %s: %v", hold, err)
+	}
+	reading := testwait.ReadingContext(t)
+	return func(holder string) int {
+		t.Helper()
+		var made int
+		if err := database.Pool.QueryRow(reading, `select count(*) from hold_tries where holder = $1::uuid`, holder).Scan(&made); err != nil {
+			t.Fatalf("read the tries for the hold %s: %v", hold, err)
+		}
+		return made
+	}
+}
+
 func keywordFillHolder(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
 	p.awaitLoggedLine(t, keywordFillTookLine)
 	return keywordFillHolderLogged(t, p)
 }
 
-func keywordFillHolderWithin(t *testing.T, p *dispatchProcess, within time.Duration) string {
+func keywordFillHolderAfter(t *testing.T, p *dispatchProcess, signalled time.Time) string {
 	t.Helper()
+	deadline := signalled.Add(keywordFillTakeOverWithin)
+	within := time.Until(deadline)
+	if within <= 0 {
+		t.Fatalf("no time remains for the process to take the keyword fill's hold: %v", within)
+	}
 	p.waitForLoggedLine(t, within, keywordFillTookLine)
+	if !time.Now().Before(deadline) {
+		t.Fatalf("the process did not take the keyword fill's hold within %v:\n%s", keywordFillTakeOverWithin, p.Output.String())
+	}
+	if took := p.loggedLineAt(t, keywordFillTookLine); took.Before(signalled.Truncate(time.Millisecond)) {
+		t.Fatalf("the process took the keyword fill's hold at %v, before its holder was signalled at %v:\n%s", took, signalled, p.Output.String())
+	}
 	return keywordFillHolderLogged(t, p)
 }
 
@@ -7935,6 +7975,35 @@ func requireKeywordFillWritersInTurn(t *testing.T, recorded []keywordFillWrite, 
 	}
 	if turn != second {
 		t.Fatalf("the cursor row was never written by %s, which took the hold: %+v", second, recorded)
+	}
+}
+
+func requireKeywordFillContinuedFrom(t *testing.T, database *store.Store, recorded []keywordFillWrite, first, second string, left int64, kept string) {
+	t.Helper()
+	requireKeywordFillWritersInTurn(t, recorded, first, second)
+	previous, advanced := left, false
+	for i, write := range recorded {
+		if write.holder != second {
+			continue
+		}
+		if write.eventID < previous {
+			t.Errorf("the new process moved the keyword cursor back from %d to %d: %+v", previous, write.eventID, recorded)
+		}
+		if !advanced && write.eventID != left {
+			if i == 0 || recorded[i-1].eventID != left || write.eventID <= left {
+				t.Errorf("the new process's first batch moved the cursor to %d after %v; want a batch past the cursor %d the killed process left",
+					write.eventID, recorded[max(i-1, 0)], left)
+			}
+			advanced = write.eventID > left
+		}
+		previous = write.eventID
+	}
+	if !advanced {
+		t.Errorf("the new process never advanced the keyword cursor beyond %d: %+v", left, recorded)
+	}
+	if got := keywordRowsThrough(t, database, left); got != kept {
+		t.Errorf("the rows of the events through the cursor %d were %s when the first process was killed and are %s now: the new process wrote them again",
+			left, kept, got)
 	}
 }
 

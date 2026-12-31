@@ -583,10 +583,8 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
 // line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
 // of a request its client closed (ClosedByClient) goes to logger too, nil being the default logger.
-// A server that times work of its own inside the request on a clock a test drives (api's
-// Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the request's
-// line on that clock too, so the line and that work read one clock; a server that writes its own
-// lines to a logger of its own (api's Deps.Logger) writes its requests' lines there too.
+// A server that writes its own lines to a logger of its own (api's Deps.Logger) writes its requests'
+// lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -826,6 +824,25 @@ func ActingSession(ctx context.Context) string {
 	return ""
 }
 
+// ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
+// the session a broker token proved, whether or not the request names it, the one a token acts for
+// (NoteActingSession), or the one a Note of KindSession named. It is "" for a line charged to no
+// session, and for a context no request made. A search's record stores it beside its caller, which
+// for a broker token is the person or the service that many sessions share (Caller).
+func ChargedSession(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kind, id, _ := rec.caller.lineFields()
+	if kind != KindSession {
+		return ""
+	}
+	return Clip(id)
+}
+
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
 // as an agent's read of a route for its run's person (core's AgentListener.serveRead): that
 // request's line names kind and id, and its database time is charged to them, as after Note,
@@ -947,6 +964,26 @@ func MarkClientEnded(ctx context.Context) {
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
+}
+
+// KeepCaller returns a function that puts back the caller ctx's request names now, with the session
+// it is charged to. A check that resolves the request's credential again on the request's own line
+// (core.CallerStillResolves) calls it after that resolution, which notes the credential alone and
+// so drops the session the request named. Unlike Detached, it leaves the check's statements
+// counted on the line.
+func KeepCaller(ctx context.Context) (restore func()) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return func() {}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kept := rec.caller
+	return func() {
+		rec.mu.Lock()
+		rec.caller = kept
+		rec.mu.Unlock()
+	}
 }
 
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized

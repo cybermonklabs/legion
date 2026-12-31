@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,35 +86,33 @@ func TestTheArchitectureStartMarkAndItsReadEndWhileStandardErrorIsHeld(t *testin
 	released := time.Now()
 
 	pipe.resume(t, p)
-	type importerLine struct {
-		Level    string    `json:"level"`
-		Time     time.Time `json:"time"`
-		Sources  *int      `json:"sources"`
-		Repo     string    `json:"repo"`
-		Stored   bool      `json:"stored"`
-		Answered bool      `json:"answered"`
-	}
-	heldLine := func(message string, ranHeld func(importerLine) bool) importerLine {
-		var found importerLine
-		testwait.Until(t, fmt.Sprintf("the JSON line %q of a step that ran while standard error was held", message), func() ([]string, bool) {
-			lines := p.logLines(`"msg":"` + message + `"`)
-			return lines, slices.ContainsFunc(lines, func(line string) bool {
-				found = importerLine{}
-				return json.Unmarshal([]byte(line), &found) == nil && ranHeld(found)
+	heldLine := func(message string, matches func(dispatchlog.Line) bool) dispatchlog.Line {
+		var found dispatchlog.Line
+		testwait.Until(t, fmt.Sprintf("the log line %q from while standard error was held", message), func() (string, bool) {
+			lines := p.linesMatching(logLine(message))
+			at := slices.IndexFunc(lines, func(line dispatchlog.Line) bool {
+				value, _ := line.Field("time")
+				stamp, err := time.Parse(time.RFC3339Nano, value)
+				return err == nil && stamp.After(held) && stamp.Before(released) && matches(line)
 			})
+			if at >= 0 {
+				found = lines[at]
+			}
+			return rawLines(lines), at >= 0
 		})
 		return found
 	}
-	marked := heldLine("dispatch architecture: marked each source no answer of GitHub reached for a day", func(line importerLine) bool {
-		return line.Time.After(held) && line.Time.Before(released)
-	})
-	if marked.Level != "INFO" || marked.Sources == nil || *marked.Sources != 1 {
-		t.Errorf("the held mark logged %+v, want level INFO and sources 1", marked)
+	marked := heldLine("dispatch architecture: marked each source no answer of GitHub reached for a day", func(dispatchlog.Line) bool { return true })
+	if sources, _ := marked.Field("sources"); marked.Level != "INFO" || sources != "1" {
+		t.Errorf("the held mark logged %s, want severity INFO and sources 1", marked.Raw)
 	}
-	read := heldLine("dispatch architecture: read a source", func(line importerLine) bool {
-		return line.Repo == "acme/held" && line.Time.After(held)
+	read := heldLine("dispatch architecture: read a source", func(line dispatchlog.Line) bool {
+		repo, _ := line.Field("repo")
+		return repo == "acme/held"
 	})
-	if !read.Stored || !read.Answered {
-		t.Errorf("the held read logged %+v, want it to have stored GitHub's answer", read)
+	stored, _ := read.Field("stored")
+	answered, _ := read.Field("answered")
+	if stored != "true" || answered != "true" {
+		t.Errorf("the held read logged %s, want it to have stored GitHub's answer", read.Raw)
 	}
 }

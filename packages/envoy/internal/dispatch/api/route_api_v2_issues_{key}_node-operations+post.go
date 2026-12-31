@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -66,12 +67,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
-			"changes a requirement or a check appends one node.changed event of the issue naming each requirement and check it " +
-			"changed, its words, the node it stands under, its state before and after and the act; a node whose revision " +
-			"changed is in it, and its act is edited where nothing else says more, as for a change of informed_by alone, which " +
-			"the event does not name. A write that changes none, the same words again and a move of an ask or a comment " +
-			"alone included, appends none. A person's write notifies the sessions a person's " +
-			"comment on the issue reaches and the author session of each node it changed; an agent's notifies nobody.",
+			"changes a node appends one node.changed event of the issue naming each requirement and check it changed and each " +
+			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
+			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
+			"a change of informed_by alone, which the event does not name. A node that the write leaves as it was is not in it, " +
+			"also where its revision changed, as by a delete and a restore in one write. A write that changes none, the same " +
+			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
+			"the author session of each requirement and check it changed; a write that only moves asks and comments, and an " +
+			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Handler:  (&server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
@@ -152,7 +155,7 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	written, changed, err := s.applyNodeOperations(ctx, tx, writer, key, input.Ops)
+	written, changed, err := (&apiissues.Server{Server: s.Server}).ApplyNodeOperations(ctx, tx, writer, key, input.Ops)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

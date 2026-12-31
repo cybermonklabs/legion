@@ -140,8 +140,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("install the commit's refusal: %v", err)
 	}
-	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); !errors.Is(err, errGitHubAuthorityNotApplied) {
-		t.Fatalf("a delivery whose commit is refused routed %v, want %v", err, errGitHubAuthorityNotApplied)
+	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); len(failures) != 1 || failures[0].part != partAuthority {
+		t.Fatalf("a delivery whose commit is refused routed the failures %v, want one of the authority", failures)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 1 {
 		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, wireevents.GitHubRepositoryInvalidatedEvent)
@@ -149,8 +149,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	if _, err := pool.Exec(ctx, `drop trigger refuse_invalidation on events; drop function refuse_invalidation()`); err != nil {
 		t.Fatalf("remove the commit's refusal: %v", err)
 	}
-	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); err != nil {
-		t.Fatal(err)
+	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); len(failures) != 0 {
+		t.Fatal(failures)
 	}
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 2 {
 		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and 2", generation, effects, notices)
@@ -200,17 +200,21 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 		if record["delivery_guid"] != envelope.SourceEventID {
 			continue
 		}
-		switch record["msg"] {
-		case "dispatch delivery: a GitHub authority event was not applied; handing the envelope back":
-			if delivery, _ := record["delivery"].(float64); record["level"] != "WARN" || delivery != float64(warned+1) || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back through the cap = %v, want WARN at delivery %d with subject %s and the error", record, warned+1, envelope.Topic)
-			}
-			warned++
-		case "dispatch delivery: a GitHub authority event was not applied past the head-write delivery cap; handing the envelope back, still holding an in-flight slot":
-			if deliveries, _ := record["deliveries"].(float64); record["level"] != "ERROR" || deliveries <= 2 || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back past the cap = %v, want ERROR after delivery 2 with subject %s and the error", record, envelope.Topic)
-			}
+		if record["msg"] != eventHandedBackLine {
+			continue
+		}
+		level := "WARN"
+		if delivery, _ := record["delivery"].(float64); delivery > 2 {
+			level = "ERROR"
 			failed++
+		} else {
+			warned++
+			if delivery != float64(warned) {
+				t.Errorf("hand-back through the cap = %v, want delivery %d", record, warned)
+			}
+		}
+		if record["level"] != level || record["subject"] != envelope.Topic || record["error"] == nil {
+			t.Errorf("hand-back = %v, want %s with subject %s and the error", record, level, envelope.Topic)
 		}
 	}
 	if warned != 2 || failed == 0 {
@@ -369,8 +373,8 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 	} {
 		imports := &recordingPushes{}
 		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
-		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
-			t.Fatalf("%s: route: %v", row.name, err)
+		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
+			t.Fatalf("%s: route: %v", row.name, failures)
 		}
 		var want []recordedReach
 		if row.reach != (recordedReach{}) {
@@ -379,8 +383,8 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 		if got := imports.recordedReaches(); !slices.Equal(got, want) {
 			t.Fatalf("%s: marked %+v, want %+v", row.name, got, want)
 		}
-		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
-			t.Fatalf("%s: route again: %v", row.name, err)
+		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
+			t.Fatalf("%s: route again: %v", row.name, failures)
 		}
 		if got := imports.recordedReaches(); !slices.Equal(got, want) {
 			t.Fatalf("%s: duplicate delivery left marks %+v, want %+v", row.name, got, want)
@@ -389,10 +393,10 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 
 	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	_, err := in.route(withDeliveryID(ctx, "a refused grant"), nil, envelope(t, "a refused grant", "installation",
+	_, failures := in.route(ctx, nil, envelope(t, "a refused grant", "installation",
 		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
-	if !errors.Is(err, errGrantNotMarked) {
-		t.Fatalf("a grant whose mark the importer refused routed to %v; want errGrantNotMarked, which hands the envelope back under the head write's bound", err)
+	if len(failures) != 1 || failures[0].part != partAuthority || !errors.Is(failures[0].err, errGrantNotMarked) {
+		t.Fatalf("a grant whose mark the importer refused routed to %v; want one authority failure wrapping errGrantNotMarked", failures)
 	}
 }
 

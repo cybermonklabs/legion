@@ -60,9 +60,9 @@ body: |-
   `answered` and `commit` or `error`), `dispatch architecture: marked each source no answer of GitHub reached for a
   day` (with `sources`) and their siblings; the `architecture-import` lease and
   `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START` are gone. With the lease's caller gone,
-  `store.LeasePoolSize` is 52, one fewer, and a process running `all` at the default pool sizes
-  opens up to 144 connections (`store.ConnectionsPerProcess`); envoy-infra's
-  `dispatchConnectionsPerPod` is 144 to match.
+  `store.LeasePoolSize` is 49, one fewer, and a process running `all` at the default pool sizes
+  opens up to 141 connections (`store.ConnectionsPerProcess`). Envoy infrastructure uses 141 for
+  `dispatchConnectionsPerPod`.
 time: 2026-12-27T19:27:14Z
 custom:
   Issue: INFRA-3663
