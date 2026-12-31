@@ -189,11 +189,27 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	}
 }
 
-func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
+func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameWithThemAndOnARestoredCopy(t *testing.T) {
 	t.Parallel()
 	written := writeBlocksToRead(t)
-	database := written.rig.Database
 	without := written.answers(t, "without a block's own values", written.rig)
+	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
+	restored := storetest.Restore(t, written.rig.Database)
+	t.Run("on a restored copy", func(t *testing.T) {
+		t.Parallel()
+		copied := testserver.NewAsOfRigOn(t, restored, testserver.TestServerOptions{})
+		requireTheSameAnswers(t, "on a restored copy", without, written.answers(t, "read", copied))
+		requireTheCensusAgrees(t, "a restored copy", restored)
+	})
+	t.Run("with a block's own values", func(t *testing.T) {
+		t.Parallel()
+		requireTheSameAnswersWithStatedValues(t, written, without)
+	})
+}
+
+func requireTheSameAnswersWithStatedValues(t *testing.T, written writtenBlocks, without map[string]string) {
+	t.Helper()
+	database := written.rig.Database
 	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
 	if err != nil {
 		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
@@ -216,21 +232,11 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("reserve the requirement for its author: %v", err)
 	}
-	written.reads = slices.DeleteFunc(written.reads, func(read blockRead) bool { return read.route != "GET /api/v1/references" })
+	written.reads = slices.DeleteFunc(slices.Clone(written.reads), func(read blockRead) bool { return read.route != "GET /api/v1/references" })
 	reserved := written.answers(t, "with a reserved block", written.rig)
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(reserved)), func(read string) bool { return reserved[read] != with[read] }) {
 		t.Error("no read answers otherwise once a block is its author's alone, so the comparison sees no block's visibility")
 	}
-}
-
-func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
-	t.Parallel()
-	written := writeBlocksToRead(t)
-	first := written.answers(t, "in the first database", written.rig)
-	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
-	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})
-	requireTheSameAnswers(t, "on a restored copy", first, written.answers(t, "on a restored copy", restored))
-	requireTheCensusAgrees(t, "a restored copy", restored.Database)
 }
 
 func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader {
