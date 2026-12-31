@@ -90,24 +90,61 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	shown, err := storedGoingPlanShown(r.Context(), reader, &plan)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case !shown:
+		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+	}
+	return err == nil && shown
+}
+
+func storedGoingPlanShown(ctx context.Context, reader *core.PlanBackend, plan *goingplan.Plan) (bool, error) {
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
 		before, after := row.Before, row.After
-		err := reader.ReleaseRow(r.Context(), row)
+		err := reader.ReleaseRow(ctx, row)
 		var hidden goingplan.Refusal
 		switch {
 		case errors.As(err, &hidden):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
+			return false, nil
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return false
+			return false, err
 		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
+}
+
+func (s *Server) authorizeStoredGoingStop(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	id, caller, ok := s.callGoingRun(w, r)
+	if !ok || !s.requireOwnGoingRun(w, r, id, model.CanonicalLogin(caller.ID)) {
+		return false
+	}
+	var answer struct {
+		Plan *goingplan.Plan `json:"plan"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if answer.Plan == nil {
+		return true
+	}
+	reader, err := s.GoingPlanReader(r.Context(), s.Deps.Store.Pool, caller)
+	shown := false
+	if err == nil {
+		shown, err = storedGoingPlanShown(r.Context(), reader, answer.Plan)
+	}
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case !shown:
+		writeGoingRunNotFound(w, r)
+	}
+	return err == nil && shown
 }
 
 func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
