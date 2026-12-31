@@ -3068,7 +3068,7 @@ const REPLACED = "A message from Dispatch stood here";
 const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
 
 /** How a request holds a message: the message itself, the plugin's prompt that quotes its card, and the note that a person withdrew it. */
-function copiesIn(request: Json, words: string): { itself: number; quotes: number; withdrawals: number } {
+function howItStandsIn(request: Json, words: string): { itself: number; quotes: number; withdrawals: number } {
   const seen = { itself: 0, quotes: 0, withdrawals: 0 };
   const texts = (request.input.messages as Json[]).flatMap(({ content }) =>
     typeof content === "string" ? [content] : content.map((part: Json) => String(part.text ?? JSON.stringify(part)))
@@ -3228,7 +3228,7 @@ async function unsavedOnItsLine(
       isReadByItself,
       isRead: isRead(),
       requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
-      inTheLastRequest: copiesIn(last, words),
+      inTheLastRequest: howItStandsIn(last, words),
       wasRefused,
       isReplaced: isReplaced(),
       rows: await rows(),
