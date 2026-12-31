@@ -210,6 +210,7 @@ export function NodeRow({
         <Bullet
           collapsed={collapsed}
           current={current}
+          editing={editing !== undefined}
           expanded={expanded}
           foldable={foldable}
           onToggle={onToggle}
@@ -342,7 +343,8 @@ const BULLET_BOX =
 
 export const NODE_ROW_LAYOUT = {
   bullet: `${BULLET_BOX} h-(--leading-prose)`,
-  foldControl: `${BULLET_BOX} -mt-px h-6 cursor-pointer max-[761px]:-mx-1 any-pointer-coarse:relative any-pointer-coarse:z-(--layer-rail-overlap) any-pointer-coarse:mx-0 any-pointer-coarse:mt-0 any-pointer-coarse:before:absolute any-pointer-coarse:before:-inset-x-1 any-pointer-coarse:before:-top-1 any-pointer-coarse:before:h-[min(44px,2.75rem)]`,
+  foldControl: `${BULLET_BOX} -mt-px h-6 cursor-pointer max-[761px]:-mx-1 any-pointer-coarse:relative any-pointer-coarse:mx-0 any-pointer-coarse:mt-0 any-pointer-coarse:before:absolute any-pointer-coarse:before:-inset-x-1 any-pointer-coarse:before:-top-1 any-pointer-coarse:before:h-[min(44px,2.75rem)]`,
+  foldOverEditor: "any-pointer-coarse:z-(--layer-rail-overlap)",
   foldRoom: "any-pointer-coarse:min-h-[min(44px,2.75rem)]",
   box: "relative grid min-w-0 grid-cols-[var(--row-bullet,20px)_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-1 pr-1 max-[761px]:grid-cols-[var(--row-bullet,16px)_minmax(0,1fr)] max-[761px]:gap-x-1",
   content: "col-start-2 row-start-1 min-w-0",
@@ -454,6 +456,7 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
 function Bullet({
   collapsed,
   current,
+  editing,
   expanded,
   foldable,
   onToggle,
@@ -462,6 +465,7 @@ function Bullet({
 }: {
   collapsed: boolean;
   current?: PointMark;
+  editing: boolean;
   expanded?: boolean;
   foldable: boolean;
   onToggle: () => void;
@@ -492,7 +496,7 @@ function Bullet({
     <button
       aria-expanded={expanded}
       aria-label={expanded ? CONTROL_LABELS.fold : CONTROL_LABELS.unfold}
-      className={NODE_ROW_LAYOUT.foldControl}
+      className={`${NODE_ROW_LAYOUT.foldControl} ${editing ? NODE_ROW_LAYOUT.foldOverEditor : ""}`}
       data-node-bullet=""
       onClick={onToggle}
       onMouseDown={(event) => event.preventDefault()}
@@ -712,7 +716,7 @@ export function NodeOptions({
               <LineAct
                 aria-pressed={picks.includes(option.label)}
                 data-pick-option={option.label}
-                line={node.waiting ? pageStateText.waiting : pageQuietText}
+                line={`${pageRowOption} ${node.waiting ? pageStateText.waiting : pageQuietText}`}
                 onClick={(event) => {
                   writer.pick(node, option.label);
                   const row = event.currentTarget.closest<HTMLElement>("[data-node-row]");
@@ -722,7 +726,7 @@ export function NodeOptions({
                 }}
                 tabIndex={tabStops ? undefined : -1}
               >
-                <span className={`flex min-w-0 items-baseline gap-2 ${pageRowOption}`}>
+                <span className="flex min-w-0 items-baseline gap-2 px-1 py-2 md:py-1 any-pointer-coarse:py-3">
                   <ReferenceHostIs host="control">{words}</ReferenceHostIs>
                 </span>
               </LineAct>

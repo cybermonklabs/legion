@@ -158,15 +158,42 @@ function cutOutline(option: Locator): Promise<string[]> {
   });
 }
 
-function tintHeight(option: Locator): Promise<number> {
+interface Tint {
+  readonly bare: number;
+  readonly height: number;
+}
+
+function tintsOf(option: Locator): Promise<Tint[]> {
   return option.evaluate((element) => {
-    const row = element.closest("[data-node-option]");
-    if (row === null) throw new Error("the option stands in no list of options");
-    const painted = [...row.querySelectorAll("*")].filter(
-      (part) => getComputedStyle(part).backgroundColor !== "rgba(0, 0, 0, 0)"
-    );
-    return Math.max(0, ...painted.map((part) => part.getBoundingClientRect().height));
+    const line = element.closest("[data-node-option]");
+    if (line === null) throw new Error("the option stands in no list of options");
+    const room = line.getBoundingClientRect();
+    return [...line.querySelectorAll("*")].flatMap((part) => {
+      const box = part.getBoundingClientRect();
+      const layer = getComputedStyle(part, "::before");
+      const painted = [];
+      if (getComputedStyle(part).backgroundColor !== "rgba(0, 0, 0, 0)") painted.push(box);
+      if (layer.content !== "none" && layer.backgroundColor !== "rgba(0, 0, 0, 0)") {
+        const [left = 0, top = 0, width = 0, height = 0] = [
+          layer.left,
+          layer.top,
+          layer.width,
+          layer.height,
+        ].map(Number.parseFloat);
+        painted.push(new DOMRect(box.x + left, box.y + top, width, height));
+      }
+      return painted.map((tint) => ({
+        bare: Math.round(Math.max(0, tint.left - room.left, room.right - tint.right)),
+        height: Math.round(tint.height),
+      }));
+    });
   });
+}
+
+async function expectWholeTint(option: Locator, at: string, height: number): Promise<void> {
+  await expect
+    .poll(() => tintsOf(option), { message: `the tint of the option's line ${at}` })
+    .toEqual([{ bare: 0, height }]);
 }
 
 // SLOW(>=2s): a sign-in on a touch screen, and at each of two widths a load of the outline and one
@@ -220,7 +247,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         "aria-pressed",
         "true"
       );
-      expect(await tintHeight(picked), `the tint of a picked option ${at}`).toBeCloseTo(face, 0);
+      await expectWholeTint(picked, `after a press ${at}`, face);
     };
     for (const size of [
       { height: 900, width: 1280 },
@@ -314,6 +341,52 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   }
 });
 
+// SLOW(>=2s): a sign-in and a load of the outline at each of two widths.
+test("with a mouse an open question's option takes a press on its whole line, and shows its tint there at a control's height", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const ask = await createAsk(key, {
+    options: [{ label: "Yes" }, { label: "No" }],
+    question: "Does the list keep its pages?",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    for (const { face, label, width } of [
+      { face: 28, label: "Yes", width: 1280 },
+      { face: 36, label: "No", width: 390 },
+    ]) {
+      const at = `at ${width} px`;
+      await page.setViewportSize({ height: 800, width });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const option = (await focusRow(page, ask.id)).locator(`[data-pick-option="${label}"]`);
+      await expect(option, `an option is picked ${at} before a press`).toHaveAttribute(
+        "aria-pressed",
+        "false"
+      );
+      await option.scrollIntoViewIfNeeded();
+      const line = await option.locator("xpath=ancestor::li").boundingBox();
+      if (line === null) throw new Error("the option's line has no box");
+      await page.mouse.move(line.x + line.width - 2, line.y + line.height / 2);
+      await expectWholeTint(option, `under the pointer ${at}`, face);
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(option, `a press at the line's end ${at} picks nothing`).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await page.mouse.move(0, 0);
+      await expectWholeTint(option, `after a press ${at}`, face);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 function foldFaults(page: Page): Promise<string[]> {
   return page.evaluate((side) => {
     const folds = [
@@ -331,9 +404,13 @@ function foldFaults(page: Page): Promise<string[]> {
       const edge = words.getBoundingClientRect().left;
       const pressed = (x: number, y: number) => fold.contains(document.elementFromPoint(x, y));
       const name = (words.textContent ?? "").trim().slice(0, 30);
+      const picks = (x: number, y: number) =>
+        [...words.querySelectorAll("[data-pick-option]")].some((option) =>
+          option.contains(document.elementFromPoint(x, y))
+        );
       return [top + 1, top + side / 2, top + side - 1].flatMap((y) => [
         ...[middle - side / 2 + 1, middle, middle + side / 2 - 1].flatMap((x) =>
-          pressed(x, y)
+          pressed(x, y) || picks(x, y)
             ? []
             : [`${name}: ${Math.round(x - middle)}, ${Math.round(y - top)} does not fold the row`]
         ),
@@ -345,6 +422,30 @@ function foldFaults(page: Page): Promise<string[]> {
   }, 44);
 }
 
+function pressedInFoldSquare(row: Locator): Promise<string[]> {
+  return row.evaluate((element, side) => {
+    const card = element.querySelector("[data-node-card]");
+    const fold = element.querySelector("button[data-node-bullet]");
+    if (card === null || fold === null) throw new Error("the row draws no fold control");
+    fold.scrollIntoView({ block: "center" });
+    const face = fold.getBoundingClientRect();
+    const right = face.left + face.width / 2 + side / 2;
+    const bottom = card.getBoundingClientRect().top + side;
+    return [...element.querySelectorAll("[data-pick-option]")].flatMap((option) => {
+      const box = option.getBoundingClientRect();
+      const parts = [option, ...option.querySelectorAll("*")];
+      const x = Math.min(...parts.map((part) => part.getBoundingClientRect().left)) + 1;
+      return [box.top + 1, bottom - 1]
+        .filter((y) => x < right && y > box.top && y < bottom)
+        .map((y) => {
+          const hit = document.elementFromPoint(x, y);
+          const taker = option.contains(hit) ? "option" : fold.contains(hit) ? "fold" : "nothing";
+          return `${option.getAttribute("data-pick-option")}: ${taker}`;
+        });
+    });
+  }, 44);
+}
+
 // SLOW(>=2s): a sign-in on a touch screen and a load of the outline at each of three widths.
 test("on a touch screen a row's fold control takes a press over 44 by 44 px, beside its words and apart from the next row's", async ({
   browser,
@@ -352,6 +453,11 @@ test("on a touch screen a row's fold control takes a press over 44 by 44 px, bes
   const { key, thread } = await seedTalk();
   const second = await createComment(key, { body: "A third thread, with an answer." });
   await createComment(key, { body: "Its answer.", reply_to: second.id });
+  const ask = await createAsk(key, {
+    options: [{ label: "Yes" }, { label: "No" }],
+    question: "Does it keep its pages?",
+  });
+  await createComment(key, { ask_id: ask.id, body: "It drops them today." });
   const edited = await createIssue({
     force: true,
     project: "CORE",
@@ -383,7 +489,19 @@ test("on a touch screen a row's fold control takes a press over 44 by 44 px, bes
       const row = nodeRow(page, thread).first();
       const open = await row.getAttribute("aria-expanded");
       expect(open, `the thread's row at ${width} px has nothing to fold`).toMatch(/^(true|false)$/);
+      const question = nodeRow(page, ask.id).first();
+      const fold = question.locator("button[data-node-bullet]");
+      await expect(fold, `the question at ${width} px has nothing to fold`).toHaveCount(1);
+      if ((await question.getAttribute("aria-expanded")) === "false") await fold.tap();
+      await expect(
+        question.locator("[data-pick-option]"),
+        `the open question at ${width} px draws other options`
+      ).toHaveCount(2);
       expect(await foldFaults(page), `at ${width} px`).toEqual([]);
+      expect(
+        await pressedInFoldSquare(question),
+        `what takes a press on an option's corner inside the square at ${width} px`
+      ).toEqual(width < 761 ? ["Yes: option", "Yes: option"] : []);
       const card = await row.locator("[data-node-card]").boundingBox();
       if (card === null) throw new Error("the thread's row has no box");
       await page.touchscreen.tap(card.x + 1, card.y + 42);
