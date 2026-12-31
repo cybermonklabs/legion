@@ -93,6 +93,15 @@ func awaitStoredText(t *testing.T, pair processPair, browser *docstest.Peer, wha
 	}
 }
 
+func openRelayReaders(t *testing.T, pair processPair) (onA, onB *docstest.Peer) {
+	t.Helper()
+	onA = pair.openReader(t, pair.serverA, "alice")
+	takeQueryOwner(t, pair.taskA, pair.artifactID)
+	onB = pair.openReader(t, pair.serverB, "bob")
+	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	return onA, onB
+}
+
 func awaitRelayRoom(t *testing.T, service *Service, room string) {
 	t.Helper()
 	testwait.Eventually(t, "the loaded room's catch-up reservation to finish", func() bool {
@@ -201,9 +210,7 @@ func TestARelayedBatchReachesTheOtherRoomOnce(t *testing.T) {
 			t.Fatalf("the append published signals %+v, want its committed head once: %+v", got, want)
 		}
 	}
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	alice, bob := openRelayReaders(t, pair)
 	room := pair.taskB.srv.GetDoc(pair.artifactID)
 	before := storedRows(t, pair.database, pair.artifactID)
 	head := before[len(before)-1].version
@@ -278,9 +285,7 @@ func TestADroppedRelayedBatchIsRepairedByTheNextEdit(t *testing.T) {
 		relayAlone(t, pair.taskA, roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindRelay}})
 		relayAlone(t, pair.taskB, roombus.FaultSettings{})
 	})
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	alice, bob := openRelayReaders(t, pair)
 	first := peerMarkdown(bob)
 	before := storedRows(t, pair.database, pair.artifactID)
 	read := len(pair.traceB.Statements())
@@ -319,9 +324,7 @@ func TestALargeRelayedBatchReachesTheOtherRoomThroughTheStore(t *testing.T) {
 		relayAlone(t, pair.taskA, roombus.FaultSettings{})
 		relayAlone(t, pair.taskB, roombus.FaultSettings{})
 	})
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	alice, bob := openRelayReaders(t, pair)
 	relays := tapRelays(t, pair)
 	read := len(pair.traceB.Statements())
 	before := storedRows(t, pair.database, pair.artifactID)
@@ -350,9 +353,7 @@ func TestARelayedEditAfterADroppedPruneLoadsTheNewGeneration(t *testing.T) {
 		relayAlone(t, pair.taskA, roombus.FaultSettings{})
 		relayAlone(t, pair.taskB, roombus.FaultSettings{})
 	})
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	alice, bob := openRelayReaders(t, pair)
 	base := storedHead(t, pair.database, pair.artifactID)
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nThe obsolete branch.\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
@@ -366,7 +367,6 @@ func TestARelayedEditAfterADroppedPruneLoadsTheNewGeneration(t *testing.T) {
 	branch := storedUpdatesInOrder(t, pair.database, pair.artifactID)
 	obsolete := branch[len(branch)-1]
 	read := len(pair.traceB.Statements())
-	takeQueryOwner(t, pair.taskA, pair.artifactID)
 	if err := pair.taskA.persistence.pgVersioned().PruneAfter(testwait.Context(t), pair.artifactID, persistence.Version(base), nil); err != nil {
 		t.Fatalf("prune the obsolete branch: %v", err)
 	}
@@ -467,15 +467,11 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 		relayAlone(t, pair.taskA, roombus.FaultSettings{})
 		relayAlone(t, pair.taskB, roombus.FaultSettings{})
 	})
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	alice, bob := openRelayReaders(t, pair)
 	other := pair
 	other.artifactID = createDocument(t, pair.database, "# Other")
 	seedServiceText(t, pair.taskA, other.artifactID, "Other room.\n")
-	otherAlice := other.openReader(t, pair.serverA, "alice")
-	otherBob := other.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, other.artifactID)
+	otherAlice, otherBob := openRelayReaders(t, other)
 	release := holdCatchUpLock(t, pair.taskB, pair.artifactID)
 
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nThe busy room's edit.\n")
@@ -496,9 +492,7 @@ func TestADroppedRelayedDeliveryQueuesACatchUp(t *testing.T) {
 		relayAlone(t, pair.taskA, roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindRelay}})
 		relayAlone(t, pair.taskB, roombus.FaultSettings{})
 	})
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	alice, bob := openRelayReaders(t, pair)
 	before := peerMarkdown(bob)
 	drain(pair.appendReleasesA)
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nThe overflowed line.\n")
