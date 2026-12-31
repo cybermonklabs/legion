@@ -3,7 +3,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 
 	"net/http"
@@ -44,16 +43,6 @@ var AttachEventTreesForTest = AttachEventTrees
 func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
 	return BindRequestKeyRecovery[T](ctx, tx, point)
 }
-
-var BrokerAccountRefusalsForTest = brokerAccountRefusals
-
-type BrokerCallForTest = BrokerCall
-
-var BrokerLookupCallForTest = BrokerLookupCall
-
-const BrokerNotFoundCodeForTest = brokerNotFoundCode
-
-type BrokerRefusalV2ForTest = brokerRefusalV2
 
 const CallerAuthorForTest = CallerAuthorForAPI
 
@@ -163,14 +152,7 @@ type IdRouteForTest = IdRoute
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 
-func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
-
 var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
-
-type KeyedAnswerFieldsForTest struct {
-	Request *http.Request
-	W       http.ResponseWriter
-}
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 
@@ -183,6 +165,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 const KindLogForTest = KindLogForAPI
 
 var MarkCISupersessionForTest = markCISupersession
+
+const MaxEventIDsForTest = MaxEventIDs
 
 const ModuleAPIForTest = ModuleAPI
 
@@ -198,10 +182,6 @@ func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingR
 
 func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptions {
 	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
-}
-
-func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
-	return &KeyedAnswer{Request: f.Request, W: f.W}
 }
 
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
@@ -233,8 +213,6 @@ var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
-
-var RequestWithViewerForTest = RequestWithViewer
 
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
@@ -286,8 +264,6 @@ var SocketMountsForTest = SocketMounts
 const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
-
-type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
 

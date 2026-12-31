@@ -116,6 +116,18 @@ test_suite(
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
 )
 
+exports_files(
+    ["nats_server_stamp.bzl"],
+    visibility = [
+        "//bazel/images/nats-hub:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tests/models:__pkg__",
+    ],
+)
+
 nogo(
     name = "nogo",
     visibility = ["//visibility:public"],
