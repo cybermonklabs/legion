@@ -4364,6 +4364,33 @@ test("a merge whose source fails its checks after the moves shows Dispatch's rea
   ]);
 });
 
+test("a merge whose final close fails its checks leaves the source without a reason message", async () => {
+  const user = userEvent.setup();
+  const rows = mergeRows("in_progress");
+  const sent = answerOnRows(rows);
+  const message = "The release check stopped passing after the preview.";
+  const refusal = new ApiError(409, { code: "ISSUE_CHECKS_NOT_PASSING", error: message });
+  answerIssuePatches().mockImplementation(async (key, input) => {
+    sent.push(["PATCH", key, input]);
+    if (input.status === "done") throw refusal;
+    rewrite(rows, key, { parent: input.parent ?? null });
+    return savedIssue(key);
+  });
+  answerRoute<() => Promise<unknown>>("PUT", "/api/v2/issues/*/state").mockRejectedValue(refusal);
+  table(rows, "?group=epic");
+  await mergeInto(user, "CORE-1", "Target");
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+      name: "Merge",
+    })
+  );
+
+  expect((await screen.findByRole("alert")).textContent).toContain(message);
+  expect(rows.find((row) => row.key === "CORE-1")?.status).toBe("in_progress");
+  expect(rows.find((row) => row.key === "CORE-3")?.parent).toBe("CORE-2");
+  expect(sent.filter(([route]) => route === "message")).toEqual([]);
+});
+
 test.each([
   ["before it moves an issue", false],
   ["after the moves", true],

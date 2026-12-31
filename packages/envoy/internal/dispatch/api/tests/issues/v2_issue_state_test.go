@@ -160,6 +160,43 @@ func TestIssueStateReasonCommitsOnceAndReplays(t *testing.T) {
 	})
 }
 
+func TestIssueStateCloseCommitsFieldsAndNamesItsReason(t *testing.T) {
+	t.Parallel()
+	rig := newStatusChangeRig(t, true)
+	named := rig.File(t, "An open title", "in_progress", "")
+	reason := "The release check passed."
+	body := map[string]any{
+		"state": "done", "reason": reason,
+		"fields": map[string]any{"title": "A closed title", "labels": []string{"shipped"}},
+	}
+	requestKey := "close-with-fields-and-reason"
+	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), body, "alice", requestKey)
+	apitest.RequireTaken(t, "close with fields and a reason", first, http.StatusOK)
+	type closeAnswer struct {
+		Issue           model.Issue `json:"issue"`
+		ReasonMessageID string      `json:"reason_message_id"`
+	}
+	answer := apitest.DecodeBody[closeAnswer](t, first)
+	if answer.Issue.Status != "done" || answer.Issue.Title != "A closed title" || !slices.Equal(answer.Issue.Labels, []string{"shipped"}) {
+		t.Fatalf("close answer = %s; want closed with its title and labels saved", first.Body.String())
+	}
+	var storedID string
+	if err := rig.Database.Pool.QueryRow(t.Context(), "select id::text from messages where issue_key = $1 and body = $2", named, reason).Scan(&storedID); err != nil {
+		t.Fatal(err)
+	}
+	if answer.ReasonMessageID != storedID {
+		t.Fatalf("reason_message_id = %q, want stored message %q", answer.ReasonMessageID, storedID)
+	}
+	apitest.LoseAnswer(t, rig.Database, requestKey)
+	testserver.LapseRequestKeyLease(t, &testserver.KeyedRig{Database: rig.Database}, requestKey)
+	replayed := apitest.KeyedRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), body, "alice", requestKey)
+	recovered := apitest.DecodeBody[closeAnswer](t, replayed)
+	if replayed.Code != http.StatusOK || !apitest.Replayed(replayed) || !reflect.DeepEqual(recovered, answer) {
+		t.Fatalf("recovered close = %d %s, want the original close %s", replayed.Code, replayed.Body.String(), first.Body.String())
+	}
+	requireIssueStateReason(t, rig.Database, named, reason, "alice")
+}
+
 func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
