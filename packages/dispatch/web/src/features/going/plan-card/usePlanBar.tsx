@@ -16,7 +16,12 @@ import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import { type FirstLine, followUpLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
-import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
+import {
+  type ApprovalMode,
+  LEVEL_BOUNDS,
+  type RunControlsModel,
+  type RunLevel,
+} from "../RunControls";
 import type { EndAction } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
@@ -39,6 +44,7 @@ import {
 } from "./result-words";
 import {
   type ChangePlan,
+  type ChangeRun,
   type RunPlace,
   runEnded,
   runGone,
@@ -581,6 +587,18 @@ function waitsForChanges(live: Run, canChange: boolean): boolean {
   );
 }
 
+function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
+  if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
+  const calls = run.used.calls;
+  return [
+    "Done",
+    LEVEL_BOUNDS.find((one) => one.level === run.level)?.label,
+    calls > 0 ? `${calls} model ${calls === 1 ? "call" : "calls"}` : undefined,
+  ]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+}
+
 export function restingModel(
   live: Run,
   login: string | undefined,
@@ -605,6 +623,7 @@ export function restingModel(
       local.busy === undefined &&
       approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
     failure: undefined,
+    foot: footOf(run, live.phase),
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
@@ -1477,6 +1496,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       onPlan?.act === "approve" &&
       (focus === "box" || focus === "tick" || focus === "approve"),
     failure: shownFailure,
+    foot: footOf(run, shownPhase),
     hint: waits
       ? phase === "landing"
         ? kept

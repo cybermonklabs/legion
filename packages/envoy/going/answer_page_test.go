@@ -1,6 +1,7 @@
 package going_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,5 +78,34 @@ func TestWordsThatNameAnotherIssueKeepTheirOwnLead(t *testing.T) {
 	}
 	if strings.Contains(asked, "id: "+pageIssue.ID) || strings.Contains(asked, "page of the issue") {
 		t.Fatalf("the model was given the page's issue for words that name DEMO-7:\n%s", asked)
+	}
+}
+
+func TestThePagesIssueAndAnIssueTheWordsNameAreReadWithTheirAsksAndSubIssues(t *testing.T) {
+	other := going.Hit{Kind: "issue", ID: "DEMO-9", Title: "Search: highlight the matched words", Href: "/issues/DEMO-9"}
+	for _, c := range []struct{ words, lead string }{
+		{"which children are open", pageIssue.ID},
+		{"what blocks DEMO-7", firstHit.ID},
+	} {
+		t.Run(c.words, func(t *testing.T) {
+			search := &reads{hits: []going.Hit{firstHit, other}, named: map[string]going.Hit{pageIssue.ID: pageIssue}}
+			model := goingtest.NewModel(t, answer("DEMO-1 has four open children."))
+			stream := &answerStream{}
+			request := search.request(c.words, stream)
+			request.Page = pageIssue.ID
+			if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			stream.terminal(t)
+			var leads []string
+			for _, hit := range search.bodied {
+				if hit.Lead {
+					leads = append(leads, hit.ID)
+				}
+			}
+			if len(search.bodied) == 0 || !slices.Equal(leads, []string{c.lead}) {
+				t.Fatalf("the bodies were read for %+v with leads %v, want %s alone read whole", search.bodied, leads, c.lead)
+			}
+		})
 	}
 }

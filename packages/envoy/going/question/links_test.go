@@ -210,7 +210,7 @@ func TestTheDrawnReadingRefusesImagesHTMLAndLinksToUnknownAddresses(t *testing.T
 func TestAnItemTitleIsWrittenAsWordsInTheClosestItems(t *testing.T) {
 	a := &answer{}
 	a.cites = []citation{{ref: "1", Item: Item{Kind: "document", Title: "![x](https://x.example/p.png) [y](1)", Href: "dispatch://FERRY/artifact/plan"}}}
-	fallback, safe := a.linker().all(a.fallback(NoAnswer))
+	fallback, safe := a.linker().all(a.fallback(unconfirmed))
 	if !safe || strings.Contains(fallback, "x.example") && len(drawnOutside(t, fallback, []string{"dispatch://FERRY/artifact/plan"})) > 0 {
 		t.Fatalf("the closest items are %q (safe %t), want the title as words in a link to the document", fallback, safe)
 	}
