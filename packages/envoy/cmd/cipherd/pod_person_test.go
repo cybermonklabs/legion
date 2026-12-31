@@ -950,6 +950,8 @@ type managedFixture struct {
 	workspace         string
 	class             string
 	action            string
+	absent            string
+	warns             string
 	managerUID        string
 	workloadUID       string
 	workloadOwnerUID  string
@@ -1048,15 +1050,24 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 			if snapshot.admission != nil {
 				snapshot.admission()
 			}
+			if name == snapshot.absent {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","reason":"NotFound"}`))
+				return
+			}
 			meta := map[string]any{"name": name, "uid": name + "-uid", "generation": 2}
 			switch group {
 			case "validatingadmissionpolicies":
 				encode(map[string]any{"apiVersion": strings.TrimSuffix(strings.TrimPrefix(admission, "/apis/"), "/"),
 					"kind": "ValidatingAdmissionPolicy", "metadata": meta, "spec": map[string]any{"failurePolicy": "Fail"}})
 			case "validatingadmissionpolicybindings":
+				action := snapshot.action
+				if name == snapshot.warns {
+					action = "Warn"
+				}
 				encode(map[string]any{"apiVersion": strings.TrimSuffix(strings.TrimPrefix(admission, "/apis/"), "/"),
 					"kind": "ValidatingAdmissionPolicyBinding", "metadata": meta, "spec": map[string]any{
-						"policyName": strings.TrimSuffix(name, "-binding"), "validationActions": []string{snapshot.action},
+						"policyName": strings.TrimSuffix(name, "-binding"), "validationActions": []string{action},
 					}})
 			default:
 				t.Errorf("the broker called an unexpected worker API group %s", group)

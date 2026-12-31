@@ -251,7 +251,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 					if route == "metadata reaches the hard end" {
 						fixed.Set(hardEnd)
 					}
-					return secrets.Metadata{CheckMints: true}, nil
+					return secrets.Metadata{}, nil
 				},
 			}
 			var err error
@@ -270,7 +270,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 			}
 			want := []string{"mint FIRST_LOGIN"}
 			if route == "session Airlock check" {
-				want = []string{"check FIRST_LOGIN", "mint FIRST_LOGIN"}
+				want = []string{"check FIRST_LOGIN", "check SECOND_LOGIN"}
 			}
 			if route == "metadata reaches the hard end" {
 				want = []string{"check FIRST_LOGIN"}
@@ -278,7 +278,14 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 			if !slices.Equal(calls, want) {
 				t.Fatalf("provider calls at the hard end = %q, want %q (release error %v)", calls, want, err)
 			}
-			if !errors.Is(err, ErrGrantNotLive) || released != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
+			used := len(grantUsedDetails(t, m, grant))
+			if route == "session Airlock check" {
+				if err != nil || released != 2 || used != 1 {
+					t.Fatalf("metadata-only release returned %d placeholders and %v, recorded %d uses, want two placeholders and one use", released, err, used)
+				}
+				return
+			}
+			if !errors.Is(err, ErrGrantNotLive) || released != 0 || used != 0 {
 				t.Fatalf("release at the hard end returned %d values and %v, want ErrGrantNotLive without values or a grant.used row", released, err)
 			}
 		})
