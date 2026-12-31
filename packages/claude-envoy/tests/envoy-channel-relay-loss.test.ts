@@ -1208,6 +1208,29 @@ test("a session told that its records do not answer is told that they do once it
   )
 }, 30_000)
 
+test("a session opened again while its store still refuses the follow that it left keeps that follow, and saves it at last", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: true },
+    async ({ session, left, goTo, openRelayOf, until }) => {
+      await goTo(NEXT)
+      await openRelayOf(NEXT)
+      expect(session.topics()).not.toContain(FOLLOWED)
+
+      await goTo(LEFT)
+      await openRelayOf(LEFT)
+      expect(session.topics()).toContain(FOLLOWED)
+      expect(left.saved).toEqual([])
+
+      void session.unfollow([FOLLOWED])
+      left.answers = true
+      const changes = () => left.saved.filter(({ kind }) => kind === "follow-change")
+      await until("the follow and its end saved", () => changes().length === 2)
+      expect(left.follows()).toEqual([])
+    },
+  )
+}, 30_000)
+
 test("a fork saves its follows and opens its relay while the store of the session that it left refuses", async () => {
   useRowGuard(30_000)
   await inSessionOfRefusingStore(

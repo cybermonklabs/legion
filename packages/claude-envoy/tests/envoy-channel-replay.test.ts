@@ -985,6 +985,7 @@ interface SavingSession {
   readonly shown: readonly Shown[]
   readonly before: PeerMessage
   readonly release: () => void
+  readonly stop: () => Promise<void>
   readonly goTo: (sessionId: string) => Promise<void>
   readonly openInNewProcess: (connection: FakeNats) => Promise<ChannelSession>
   readonly fileTurns: () => Promise<void>
@@ -1025,18 +1026,22 @@ async function whileAMessageIsSaved(run: (rig: SavingSession) => Promise<void>):
   )
   const calls: string[] = []
   const sink = channelSink()
-  const start = (connection: FakeNats, handoffPid?: number): Promise<ChannelSession> =>
+  const start = (
+    connection: FakeNats,
+    extra: Parameters<typeof optionsWithoutRecords>[2] = {},
+  ): Promise<ChannelSession> =>
     startChannelSession(
       optionsWithoutRecords(new SessionIdentity("ses_old", "/tmp"), directory, {
         connection,
         notifier: sink.notifier,
         client: recordingClient(calls),
         heartbeatMs: 20,
-        ...(handoffPid === undefined ? {} : { handoffPid }),
+        ...extra,
       }),
     )
   const nats = new FakeNats()
-  const session = await start(nats, 933)
+  const stopping = new AbortController()
+  const session = await start(nats, { handoffPid: 933, startSignal: stopping.signal })
   try {
     await session.follow([ISSUE_TOPIC])
     relayToOld(nats, before, 1)
@@ -1049,6 +1054,10 @@ async function whileAMessageIsSaved(run: (rig: SavingSession) => Promise<void>):
       shown: sink.shown,
       before,
       release: held.resolve,
+      async stop() {
+        stopping.abort()
+        await session.shutdown()
+      },
       async goTo(sessionId) {
         await writeSessionHandoff(handoff, sessionId)
         await waitFor(
@@ -1099,13 +1108,13 @@ it("a session that is opened again while its last save still runs keeps what tha
 for (const end of ["a /clear", "a stop"]) {
   it(`a message shown while the one before it is saved shows once, though ${end} comes then and the session is resumed in a new process`, async () => {
     await whileAMessageIsSaved(async (rig) => {
-      const { session, nats, shown, before, release, goTo, openInNewProcess } = rig
+      const { nats, shown, before, release, stop, goTo, openInNewProcess } = rig
       const second = peerMessage("ses_old", "second")
       relayToOld(nats, second, 2)
       await waitFor(async () => cards(shown, second.eventId).length === 1, "the second message")
       await turn()
       if (end === "a /clear") await goTo("ses_new")
-      const stopped = session.shutdown()
+      const stopped = stop()
       release()
       await stopped
 
