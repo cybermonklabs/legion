@@ -1678,7 +1678,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
         state: "running" as (typeof states)[number],
         title: `Child ${n}`,
       }));
-      const named = new Map<string, string>();
+      const named = new Map<string, (typeof states)[number]>();
       let state = applyFrames(EMPTY_CONVERSATION, [call]);
       for (let step = 0; step < 12; step += 1) {
         const at = below(children.length);
