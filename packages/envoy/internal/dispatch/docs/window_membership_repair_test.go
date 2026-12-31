@@ -773,6 +773,47 @@ func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T)
 	}
 }
 
+func TestWindowMembershipRepairReadsTheIDsBesideAnEmptyParagraph(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		at   int
+	}{{"between two paragraphs", 1}, {"after the last paragraph", 2}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			holdRoomsResident(t, service)
+			document := writeIndexedDocument(t, database, service, "holds-an-empty-paragraph", "First paragraph.\n\nLast paragraph.\n")
+			settle(t, database, document)
+			newRoomPeer(t, service, document, 1, reuseAlice, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children = slices.Insert(tree.Children, test.at, &pmdoc.Node{Type: "paragraph"})
+				return tree
+			})
+			waitForLandedAppends(t, service, document)
+			settleCurrentGeneration(t, service, document)
+			for range 3 {
+				reconcileBlockIndex(t, service, "")
+			}
+			covers := windowsOf(t, database, refs.DocumentWindowKind, document)
+			if len(covers) == 0 {
+				t.Fatal("the document has no windows before the repair")
+			}
+			for _, table := range []string{"embeddings", "embedding_queue"} {
+				membershipExec(t, database, `update `+table+` set covers = array['obsolete'] where kind = $1 and split_part(id, '#', 1) = $2`, refs.DocumentWindowKind, document)
+			}
+
+			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+			repaired, err := service.repairWindowOwner(t.Context(), "document", document)
+			if reason, listed := membershipReasons(t, database)[document]; err != nil || !repaired || listed {
+				t.Errorf("the repair answered %t, %v and lists the document %t with the reason %q, want it settled", repaired, err, listed, reason)
+			}
+			if got := windowsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(got, covers) {
+				t.Errorf("the repaired windows cover %v, want %v", got, covers)
+			}
+		})
+	}
+}
+
 func TestWindowMembershipRepairFollowsRetiredDocumentWindowRules(t *testing.T) {
 	t.Parallel()
 	database, writer := blockIndexService(t)

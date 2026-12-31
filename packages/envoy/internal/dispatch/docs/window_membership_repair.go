@@ -203,7 +203,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return settle()
 	case !source.known:
 		return refuse(refusedRetiredIndex)
-	case (cause != nil || source.unnamed) && source.readable && source.settling && !source.owner.Retired:
+	case (cause != nil || source.judged == liveIsUnnamed) && source.readable && source.settling && !source.owner.Retired:
 		return false, nil
 	case cause != nil:
 		return refuse(cause)

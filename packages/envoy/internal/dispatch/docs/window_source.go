@@ -23,11 +23,11 @@ type windowSource struct {
 	read       DocumentStamp
 	live       string
 	liveBlocks []pmdoc.BlockOffset
+	unnamed    bool
 	readable   bool
 	readErr    error
 	settling   bool
 	judged     liveText
-	unnamed    bool
 
 	stored           string
 	number, declared int
@@ -55,6 +55,8 @@ const (
 	liveIsLatest liveText = iota
 	liveIsAhead
 	liveIsStray
+	// kept for one release: window-membership-repair
+	liveIsUnnamed
 )
 
 func judgeLive(live, stored string, renderer *int, declared int, settling bool) liveText {
@@ -67,37 +69,10 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 	return liveIsStray
 }
 
-func lacksBlockID(live string, blocks []pmdoc.BlockOffset) bool {
-	tree, err := pmdoc.ParseRendering(live)
-	if err != nil {
-		return true
-	}
-	markdown, all, err := documentMarkdownWithOffsets(tree)
-	if err != nil || markdown != live {
-		return true
-	}
-	holders := make(map[string]int, len(blocks))
-	for _, block := range blocks {
-		holders[block.ID]++
-	}
-	type place struct {
-		blockType string
-		from, to  int
-	}
-	named := make(map[place]bool, len(blocks))
-	for _, block := range blocks {
-		if holders[block.ID] == 1 {
-			named[place{block.Type, block.From, block.To}] = true
-		}
-	}
-	return slices.ContainsFunc(all, func(block pmdoc.BlockOffset) bool {
-		return !named[place{block.Type, block.From, block.To}]
-	})
-}
-
+// kept for one release: window-membership-repair
 func (source *windowSource) requireLiveIDs(ctx context.Context, artifactID string) (err error) {
-	if source.readable && source.judged == liveIsLatest && lacksBlockID(source.live, source.liveBlocks) {
-		source.unnamed = true
+	if source.readable && source.unnamed && source.judged == liveIsLatest {
+		source.judged = liveIsUnnamed
 		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)
 	}
 	return err
@@ -114,7 +89,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 		}
 	}
 	switch {
-	case source.readable && source.judged == liveIsLatest && !source.unnamed:
+	case source.readable && source.judged == liveIsLatest:
 		return source.live, source.liveBlocks, nil
 	case !source.readable && source.current() && len(source.rows) == 0:
 		return source.stored, nil, nil
@@ -158,7 +133,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 			return windowSource{}, err
 		}
 	}
-	read, live, liveBlocks, hasState, readErr := s.stampedText(ctx, artifactID)
+	read, rendered, hasState, readErr := s.stampedText(ctx, artifactID)
 	if ctx.Err() != nil {
 		return windowSource{}, ctx.Err()
 	}
@@ -175,7 +150,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 			_ = source.tx.Rollback(ctx)
 		}
 	}()
-	source.read, source.live, source.liveBlocks = read, live, liveBlocks
+	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	err = source.tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stored, &source.declared, &source.number,
 		&source.renderer, &source.known, &source.indexed, &source.settling)
@@ -188,7 +163,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	}
 	source.settling = source.settling && !source.owner.Removed
 	if source.readable {
-		source.judged = judgeLive(live, source.stored, source.renderer, source.declared, source.settling)
+		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
 	} else if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
 		return source, err
 	}

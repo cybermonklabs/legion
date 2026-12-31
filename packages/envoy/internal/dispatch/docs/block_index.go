@@ -770,7 +770,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	}
 	schema := pmdoc.ServedSchema()
-	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
+	read, rendered, hasState, err := s.stampedText(ctx, document.id)
+	markdown, blocks := rendered.markdown, rendered.offsets
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
