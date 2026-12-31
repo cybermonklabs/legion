@@ -70,7 +70,13 @@ func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http
 func newDepthWorld(t *testing.T, side string, filled storetest.Filled) *depthWorld {
 	t.Helper()
 	database := storetest.OpenFilled(t, filled)
-	handler, _, deps, served := testserver.NewRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
+	return depthWorldOn(t, side, database, testserver.TestServerOptions{})
+}
+
+func depthWorldOn(t *testing.T, side string, database *store.Store, options testserver.TestServerOptions) *depthWorld {
+	t.Helper()
+	options.Store, options.Embedder, options.SearchItemsWorkerRuns = database, hiddenRowsEmbedder{}, true
+	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: side, handler: handler, database: database, served: served, deps: deps, hidden: map[string]bool{}, crowd: map[string][]string{},
 		paths: map[string]int{}}
 	w.readable = w.comments(t, `select 'comment ' || id::text from comments where strpos(body, 'harbour log') > 0 order by id`)
@@ -187,7 +193,19 @@ type depthStep struct {
 }
 
 func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
-	fixture, twin := newDepthWorld(t, "fixture", filled), newDepthWorld(t, "twin", filled)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		fixture := depthWorldOn(t, "fixture", options.Store, options)
+		twinDatabase := storetest.OpenFilled(t, filled)
+		if options.MeaningVectorArms {
+			apitest.FillMeaningVectors(t, t.Context(), twinDatabase)
+		}
+		twin := depthWorldOn(t, "twin", twinDatabase, options)
+		compareDepthWalk(t, fixture, twin, steps)
+	}, func(t *testing.T) *store.Store { return storetest.OpenFilled(t, filled) })
+}
+
+func compareDepthWalk(t *testing.T, fixture, twin *depthWorld, steps []depthStep) {
+	t.Helper()
 	targets := depthTargets(depthQuery, "&keywords_only=true")
 	read := func(phase string, below bool) {
 		t.Run(phase, func(t *testing.T) {
@@ -466,7 +484,12 @@ const capReadable = decidedSearchCountCap
 // on each.
 func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: hiddenRowsEmbedder{}})
+	testserver.WithMeaningVectorArms(t, theCountCapCountsOnlyRowsItsReaderMayRead)
+}
+
+func theCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T, options testserver.TestServerOptions) {
+	options.Embedder = hiddenRowsEmbedder{}
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: "the cap fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
 		paths: map[string]int{}}
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key

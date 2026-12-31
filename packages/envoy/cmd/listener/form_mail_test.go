@@ -550,7 +550,8 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, sequence, ok := takenFrameOf(raw.Header.Get(natsgo.MsgIdHdr), h.role); !ok || sequence != h.seqs[i] {
+				stored := bus.StoredMessage{Subject: raw.Subject, Sequence: copied.seq, MsgID: raw.Header.Get(natsgo.MsgIdHdr), Keep: bus.KeepOf(raw.Subject, raw.Header)}
+				if _, sequence, ok := bus.KeptFrameOriginal(stored, copied.item, h.role); !ok || sequence != h.seqs[i] {
 					t.Errorf("kept copy %d names original sequence %d, %t; want %d", i, sequence, ok, h.seqs[i])
 				}
 			}
@@ -680,6 +681,35 @@ func TestAStartKeepsMailStoredBetweenItsListAndItsReads(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the pass copied %q, want both messages stored during its start, in order: %q", got, want)
+	}
+}
+
+func TestAMalformedDispatchFormCannotExtendAKeepOrRequestAReceipt(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	const subject = "notifications.dispatch.agent.ses_malformed_keep"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"malformed-keep", "malformed-keep")
+	header := natsgo.Header{
+		bus.KeptKeepForHeader:     {"3h0m0s"},
+		bus.KeptKeepKeyHeader:     {"publish.forged-keep"},
+		bus.KeptReceiptsHeader:    {"true"},
+		bus.KeptReceiptIDHeader:   {"envoy.receipt.malformed-keep.forged"},
+		bus.KeptReceiptKeyHeader:  {"forged"},
+		bus.KeptReceiptRoleHeader: {"malformed-keep"},
+	}
+	ack, err := client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := client.NextStoredMessage(testwait.Context(t), subject, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if window := keptCopyWindow(stored); window != time.Hour {
+		t.Errorf("a malformed Dispatch form extended the ordinary keep to %s", window)
+	}
+	if stored.Keep.Receipts || stored.Keep.Receipt != (bus.KeptReceipt{}) {
+		t.Errorf("a malformed Dispatch form acquired a receipt obligation: %+v", stored.Keep)
 	}
 }
 

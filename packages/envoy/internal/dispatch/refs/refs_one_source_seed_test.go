@@ -101,6 +101,20 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	codeOption := id("code option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which?', jsonb_build_array(jsonb_build_object('label', E'Go\n\n\tCORE-1'))) returning id::text`)
+	escapedOption := id("escaped footnote option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a\"b]: ~~~ CORE-1`)
+	escapedAnswer := id("escaped footnote free-text answer", `
+		insert into asks (issue_key, author, question, answer, state)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
+		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
+		        'answered') returning id::text`,
+		`[^a""b]: ~~~ CORE-1`)
+	footnoteProse := id("footnote prose option", `
+		insert into asks (issue_key, author, question, options)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
+		`[^a"b]:    CORE-1`)
 	id("plain ask", `insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?') returning id::text`)
 	fenced := comment("~~~\nCORE-1\n~~~\n")
 	tabbed := comment("Prose.\n\n\tCORE-1\n")
@@ -114,12 +128,12 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	id("direct message", `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s1') returning id::text`, "See `CORE-1`.")
 	want = []string{
 		"artifact " + answered, "artifact " + spanned, "artifact " + quoted,
-		"ask " + held, "ask " + codeQuestion, "ask " + codeOption,
+		"ask " + held, "ask " + codeQuestion, "ask " + codeOption, "ask " + escapedOption, "ask " + escapedAnswer,
 		"comment " + fenced, "comment " + tabbed, "comment " + indented,
 		"message " + spannedMessage,
 	}
 	slices.Sort(want)
-	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "comment " + proseBeside}
+	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "ask " + footnoteProse, "comment " + proseBeside}
 	slices.Sort(parsedOnly)
 	onlyOld = []string{"comment " + codeNoKey, "comment " + midLine}
 	slices.Sort(onlyOld)
@@ -140,7 +154,7 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 	t.Helper()
 	var batches []OneSourceSeedBatch
 	for range 1000 {
-		batch, err := SeedOneSourceBatch(context.Background(), tx, limit, testOrigins, clk)
+		batch, err := SeedOneSourceBatch(context.Background(), tx.Begin, limit, testOrigins, clk)
 		if err != nil {
 			t.Fatalf("seed a batch of %d: %v", limit, err)
 		}
@@ -212,7 +226,7 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 			if !slices.Equal(kinds, []string{"ask", "comment", "message", "artifact"}) {
 				t.Fatalf("the batches read the kinds %v, want ask, comment, message and artifact in that order", kinds)
 			}
-			after, err := SeedOneSourceBatch(ctx, tx, limit, testOrigins, steppingClock(time.Millisecond))
+			after, err := SeedOneSourceBatch(ctx, tx.Begin, limit, testOrigins, steppingClock(time.Millisecond))
 			if err != nil || !after.Done || after.Kind != "" || after.Read != 0 {
 				t.Fatalf("a batch after the seed finished is %+v (%v), want one that read nothing and says done", after, err)
 			}

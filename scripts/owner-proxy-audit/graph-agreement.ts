@@ -2,6 +2,11 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  everyRow,
+  type ListPage,
+  WholeListUnread,
+} from "../../packages/contracts/src/whole-list.ts";
 import { flag } from "../owner-proxy/graph/args.ts";
 import {
   captureCommand,
@@ -12,7 +17,7 @@ import {
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
 import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
-import { field, stringField } from "../owner-proxy/graph/json.ts";
+import { stringField } from "../owner-proxy/graph/json.ts";
 import {
   judgeHomeOf,
   modelsFileOf,
@@ -219,16 +224,22 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   let projects: Set<string>;
   const repoProjects = new Map<string, string>();
   try {
-    const body = await getOk(deps.dispatchGet, "/api/v1/projects");
-    const rows = Array.isArray(body) ? body : field(body, "projects");
-    if (!Array.isArray(rows)) throw new Unreadable("/api/v1/projects answered no project list");
+    const rows = await everyRow(
+      async ({ limit, offset }) =>
+        (await getOk(
+          deps.dispatchGet,
+          `/api/v2/projects?limit=${limit}&offset=${offset}`
+        )) as ListPage<unknown>,
+      (row) => stringField(row, "key"),
+      "the projects kept changing while they were read; run the audit again"
+    );
     projects = new Set(rows.map((row) => stringField(row, "key")).filter((key) => key !== ""));
     for (const row of rows) {
-      const repo = stringField(row, "default_repo").toLowerCase();
+      const repo = stringField(row, "default_repository").toLowerCase();
       if (repo !== "" && !repoProjects.has(repo)) repoProjects.set(repo, stringField(row, "key"));
     }
   } catch (error) {
-    if (!(error instanceof Unreadable)) throw error;
+    if (!(error instanceof Unreadable || error instanceof WholeListUnread)) throw error;
     return unknown(error.message);
   }
   const work = flag(argv, "--work") ?? (await mkdtemp(join(tmpdir(), "graph-backtest-")));

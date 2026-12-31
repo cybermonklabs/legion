@@ -88,7 +88,7 @@ func requireAdmitted(t *testing.T, conn *natsgo.Conn, admitted bool, violation s
 func TestEachUserReachesTheWaitingItemsAsItsRowSays(t *testing.T) {
 	t.Parallel()
 	const machine = "waiting-machine"
-	grants, err := natsgrant.Grants("waiting-session", []string{machine}, []string{"PRIV"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("waiting-session", []string{machine}, []string{"PRIV"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	hub := newWaitingHub(t, grants)
 

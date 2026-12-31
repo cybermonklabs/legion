@@ -280,7 +280,7 @@ func (rig *inclusionCloseRig) acceptIdentityProbeReport(t *testing.T, attempt st
 	if _, err := tx.Exec(ctx, `delete from workflow_run_reports where issue_key = $1 and run_id = $2`, rig.Issue, attempt); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := workflowstore.ReadReportPullIdentity(ctx, tx, rig.Issue, apitest.CloseRepo, inclusionPull)
+	identity, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, rig.Issue, apitest.CloseRepo, inclusionPull, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

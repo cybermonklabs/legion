@@ -130,6 +130,12 @@ func (s *Server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.reopenCommentAs(w, r, actor)
+		})
+		return
+	}
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -232,6 +238,12 @@ func (s *Server) editComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input EditCommentInput, match *ifMatch) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.editCommentAs(w, r, actor, input, match)
+		})
+		return
+	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if err := EditCommentRefusal(input, match != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -507,6 +519,12 @@ func (s *Server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.commentActionAs(w, r, actor, action)
+		})
+		return
+	}
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -543,12 +561,13 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.WriteHandlerError(w, r, core.ErrGoingMutation)
 			return
 		}
+		mutation.MarkRejection(false)
 		keep = func(ctx context.Context, tx pgx.Tx) error {
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
-			mutation.KeptRejection()
+			mutation.MarkRejection(true)
 			if err := ledger.CommitReading(r.Context(), keep); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -629,7 +648,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 			if markErr != nil {
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
-					mutation.KeptRejection()
+					mutation.MarkRejection(true)
 					if err := ledger.CommitReading(r.Context(), keep); err != nil {
 						s.WriteHandlerError(w, r, err)
 						return
@@ -642,7 +661,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					return
 				}
 				if mutation != nil {
-					mutation.KeptRejection()
+					mutation.MarkRejection(true)
 				}
 				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {

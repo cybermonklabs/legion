@@ -512,6 +512,12 @@ func TestTheRawReadersFindAValueInADamagedLine(t *testing.T) {
 	}{
 		{"text bare route cut at start", strings.TrimPrefix(text, "time=2026-12-18T17:50:21.603Z "), true},
 		{"text quoted route", strings.Replace(text, `route=/ws/doc/{room}`, `route="/ws/doc/{room}"`, 1), true},
+		{"text field behind a value that ends in a colon", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note:" route=/ws/doc/{room}`, true},
+		{"text field behind a value that ends in an equals sign", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note=" route=/ws/doc/{room}`, true},
+		{"text field behind a value that ends in a brace", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note {" route=/ws/doc/{room}`, true},
+		{"text field behind a value that ends in a quoted name and a colon", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: \"note\":" route=/ws/doc/{room}`, true},
+		{"text field inside a value that ends in a colon", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note" detail="about route=/ws/doc/{room} :"`, false},
+		{"text field inside a value behind one that ends in a colon", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note:" detail="about route=/ws/doc/{room} today"`, false},
 		{"text unterminated quote before route", strings.Replace(text, "level=INFO", `level="INFO`, 1), true},
 		{"cloud JSON damage before route", strings.Replace(cloud, `"method":"GET",`, `"method":"GET" `, 1), true},
 		{"cloud JSON unterminated string before route", strings.Replace(cloud, `"method":"GET",`, `"method":"GET,`, 1), true},
@@ -529,8 +535,8 @@ func TestTheRawReadersFindAValueInADamagedLine(t *testing.T) {
 		{"JSON mention in detail", `{"time":"2026-12-18T23:34:38Z","severity":"INFO","message":"dispatch: note","detail":"about /ws/doc/{room}"}`, false},
 		{"JSON escaped route inside string", `{"time":"2026-12-18T23:34:38Z","severity":"INFO","message":"dispatch: note","detail":"\"route\":\"/ws/doc/{room}\""}`, false},
 	} {
-		if got := dispatchlog.HasRawField(tc.raw, "route", "/ws/doc/{room}"); got != tc.want {
-			t.Errorf("%s: HasRawField = %t, want %t: %s", tc.name, got, tc.want, tc.raw)
+		if got, found := dispatchlog.RawField(tc.raw, "route"); (found && got == "/ws/doc/{room}") != tc.want {
+			t.Errorf("%s: RawField = %q, %t, want the route %t: %s", tc.name, got, found, tc.want, tc.raw)
 		}
 	}
 

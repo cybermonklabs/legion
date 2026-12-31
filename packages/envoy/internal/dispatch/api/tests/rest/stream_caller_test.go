@@ -27,6 +27,7 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -160,7 +161,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		rig.Rewrite(id)
 		apitest.WaitUntil(t, "the model's call, before which the run clears its draft", func() bool { return len(rig.RewriteRequests()) == 1 })
-		return stream{rig.Served, rig.Handler, "/api/v1/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
+		return stream{rig.Served, rig.Handler, "/api/v2/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
 	}
 	const runFrames = "select sequence, name, data from going_run_events"
 
@@ -263,7 +264,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		admitted := signIn.asked.Load()
 		apitest.WaitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.Armed.Store(true)
-		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, "alice", apiMoveGoing.GoingStoppedByPersonForTest); err != nil {
+		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{}}, apiMoveGoing.GoingStoppedByPersonForTest); err != nil {
 			t.Fatalf("stop the run: %v", err)
 		}
 		api.ServerGoingRunEventsForTest(s.served).NotifyRunChanged(id)

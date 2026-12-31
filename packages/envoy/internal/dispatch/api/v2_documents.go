@@ -8,11 +8,13 @@ import (
 )
 
 func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireArtifactV2(w, r, r.PathValue("id")) {
+	document, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	written := s.askRoutes().NewWritten(r)
-	status, answer, answered := (&documents.Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[documents.ApprovalRequestInput](r), written.ReadBack)
+	status, answer, answered := (&documents.Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[documents.ApprovalRequestInput](r), &document, written.ReadBack)
 	if !answered {
 		return
 	}

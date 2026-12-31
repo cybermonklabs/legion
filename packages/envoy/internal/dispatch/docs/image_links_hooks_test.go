@@ -59,6 +59,14 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		documents++
 		return createIssueDocument(t, database, documents, markdown)
 	}
+	storeUnloadable := func(t *testing.T, artifactID string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
+		`, artifactID, refusedDeleteRangeUpdate(7, 1<<53, 2)); err != nil {
+			t.Fatalf("store a history that cannot load: %v", err)
+		}
+	}
 	replaceLine := func(with string) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, artifactID string) {
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -78,13 +86,13 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		{name: "a replace within a line", before: "Before PICTURE after.\n", after: "Before PICTURE later.\n", loads: true, write: replaceLine("Before " + linked + " later.")},
 		{name: "a replace within a line that refers to a footnote", before: "Before PICTURE after.[^a]\n\n[^a]: Note.\n", after: "Before PICTURE later[^a].[^a]\n\n[^a]: Note.\n", loads: true,
 			write: replaceLine("Before " + linked + " later[^a].")},
-		{name: "an accepted suggestion", before: "Before PICTURE after.\n", after: "Before PICTURE later.\n", loads: true,
+		{name: "an accepted suggestion", before: "Before PICTURE after.\n", after: "Before PICTURE PICTURE later.\n", loads: true,
 			write: func(t *testing.T, service *Service, artifactID string) {
-				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Before  after.", nil); err != nil {
-					t.Fatalf("suggest another line: %v", err)
+				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "after.", nil); err != nil {
+					t.Fatalf("suggest another word: %v", err)
 				}
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					return service.AcceptSuggestion(ctx, artifactID, "", "s1", "Before "+linked+" later.", alice)
+					return service.AcceptSuggestion(ctx, artifactID, "", "s1", linked+" later.", alice)
 				}); err != nil {
 					t.Fatalf("accept the suggestion: %v", err)
 				}
@@ -113,10 +121,8 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 				artifactID := newDocument(t, before)
 				if way.loads {
 					seedServiceText(t, service, artifactID, before)
-				} else if _, err := database.Pool.Exec(context.Background(), `
-					insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
-				`, artifactID, refusedDeleteRangeUpdate(7, 1<<53, 2)); err != nil {
-					t.Fatalf("store a history that cannot load: %v", err)
+				} else {
+					storeUnloadable(t, artifactID)
 				}
 				restore := pmdoc.CreateImageLinksForTest(false)
 				t.Cleanup(restore)
@@ -135,6 +141,28 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		}
 	}
 
+	for _, from := range []RebuildFrom{FromStoredUpdates, FromSavedVersion} {
+		t.Run("a rebuild from "+string(from)+" of a document that holds a linked picture", func(t *testing.T) {
+			before := "Before " + linked + " after.\n"
+			artifactID := newDocument(t, before)
+			rebuilding, held, _ := newUnloadableService(t, database)
+			if from == FromStoredUpdates {
+				seedServiceText(t, rebuilding, artifactID, before)
+				breakHistory(t, rebuilding, held, artifactID)
+			} else {
+				storeUnloadable(t, artifactID)
+			}
+			restore := pmdoc.CreateImageLinksForTest(false)
+			t.Cleanup(restore)
+			report, _, err := rebuildDocument(t, rebuilding, artifactID, nil)
+			if err != nil || report.Source != from {
+				t.Fatalf("the rebuild took its text from %q (%v), want %q", report.Source, err, from)
+			}
+			if stored, err := rebuilding.Text(context.Background(), artifactID); err != nil || stored != before {
+				t.Errorf("after the rebuild the document reads %q (%v), want %q", stored, err, before)
+			}
+		})
+	}
 	t.Run("an ask's option that holds a linked picture", func(t *testing.T) {
 		before := fmt.Sprintf(ask, "Ship it?", "Release it") + "\n" + linked + "\n"
 		before = strings.Replace(before, "- Hold: Wait for review\n", "- Hold: Wait for review\n\n  "+linked+"\n", 1)

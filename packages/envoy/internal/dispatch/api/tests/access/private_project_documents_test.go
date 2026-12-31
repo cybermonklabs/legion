@@ -395,10 +395,64 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	owned := apitest.WantStatus(t, "the owner's Define of the private document",
 		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
 	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
-	apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+	apitest.WaitUntil(t, "the owner's Define completes before the next privacy check", func() bool {
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
 		return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
 	})
+}
+
+func TestADefineOfAHiddenAgentsFileAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	const word = "cobaltlantern"
+	stand := modeltest.New(t)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	upload := func(name string) (id string) {
+		t.Helper()
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('vaulted', $1::text || '-png', $1::text || '.png', 'image', '{"kind":"session","id":"vaulted"}')
+			returning id::text`, name).Scan(&id); err != nil {
+			t.Fatalf("store the session's file %s: %v", name, err)
+		}
+		return id
+	}
+	standing, deleted := upload("standing"), upload(word)
+	apitest.SeedExec(t, rig.Database, "mark the file deleted", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, deleted)
+	apitest.SeedExec(t, rig.Database, "place the session in the private project",
+		`insert into session_projects (session_id, project_key) values ('vaulted', $1)`, apitest.PrivateTestProject)
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "tie the session to a listed person", `insert into session_owners (session_id, login) values ('vaulted', $1)`, apitest.ListedPerson)
+	define := func(document, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
+			map[string]any{"document": document, "words": []string{"build"}}, login)
+	}
+	requireRead := func(login, when string) {
+		t.Helper()
+		if gone := define(deleted, login); gone.Code != http.StatusGone || !strings.Contains(gone.Body.String(), word) {
+			t.Errorf("%s a deleted file answers %s %d %s, want 410 with its name", when, login, gone.Code, gone.Body.String())
+		}
+		if live := define(standing, login); live.Code != http.StatusBadRequest || !strings.Contains(live.Body.String(), "DEFINITION_INPUT") {
+			t.Errorf("%s a standing file answers %s %d %s, want 400 DEFINITION_INPUT", when, login, live.Code, live.Body.String())
+		}
+	}
+	requireRead(apitest.UnlistedPerson, "while no project is private")
+	rig.MakePrivate(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+	requireRead(apitest.ListedPerson, "while the project is private")
+	missing := define(apitest.MissingDocument, apitest.UnlistedPerson)
+	for what, document := range map[string]string{"standing": standing, "deleted": deleted} {
+		for _, difference := range apitest.AnswerDifferences(define(document, apitest.UnlistedPerson), missing, strings.NewReplacer(apitest.MissingDocument, document)) {
+			t.Errorf("the %s file %s", what, difference)
+		}
+	}
+	if asked := len(stand.Requests()); asked != 0 {
+		t.Errorf("the refused definitions asked the model %d times, want none", asked)
+	}
 }
 
 func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.T) {

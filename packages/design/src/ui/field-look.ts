@@ -9,4 +9,7 @@ export const FIELD_LABEL = "text-xs font-semibold text-text-muted";
 
 export const INPUT_FRAME = `${CONTROL_TARGET} block`;
 
-export const INPUT_LOOK = `relative ${CONTROL_FACE} ${FIELD_LOOK} text-ellipsis`;
+export const INPUT_LOOK = `relative ${CONTROL_FACE} ${FIELD_LOOK} text-ellipsis disabled:opacity-50`;
+
+export const LIST_ARROW_HIDDEN =
+  "[&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:w-0";

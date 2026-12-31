@@ -1,11 +1,4 @@
-import {
-  isValidElement,
-  type MouseEvent,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
@@ -24,6 +17,7 @@ export function CopyButton({
   label,
   look = "value",
   role,
+  showsValue = false,
   statusIn,
   value,
   what,
@@ -35,6 +29,7 @@ export function CopyButton({
   label?: string;
   look?: "row" | "value";
   role?: "menuitem";
+  showsValue?: boolean;
   statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
@@ -73,10 +68,6 @@ export function CopyButton({
       : tooltips
         ? dangerText
         : pageFailedText;
-  const visibleValue =
-    isValidElement<{ children?: ReactNode }>(children) && children.type === "code"
-      ? children.props.children
-      : children;
   const statusNote =
     status === "idle" ? null : (
       <span
@@ -88,7 +79,7 @@ export function CopyButton({
       >
         {status === "copied" ? (
           "Copied"
-        ) : visibleValue === status.failed ? (
+        ) : showsValue ? (
           "Copy failed - select the text"
         ) : (
           <>

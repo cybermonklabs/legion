@@ -85,9 +85,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return
 	}
-	if s.beforeParkedAppend != nil {
-		s.beforeParkedAppend(room)
-	}
+	s.serviceSeams.runBeforeParkedAppend(room)
 	err := s.failNextAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64

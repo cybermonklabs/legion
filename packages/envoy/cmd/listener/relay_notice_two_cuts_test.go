@@ -43,7 +43,7 @@ func crossedEvent(t *testing.T, subject, title string, ids ...string) []byte {
 	if len(ids) > 0 {
 		payload["references_changed"] = crossedReferences(ids...)
 	}
-	return routed(t, issueEvent("PUB", "issue.updated", payload), subject, "")
+	return dispatchEventFrame(t, "PUB", "issue.updated", payload, subject, "")
 }
 
 func alteredEvent(t *testing.T, data []byte, alter func(*contracts.Envelope)) []byte {
@@ -59,10 +59,10 @@ func alteredEvent(t *testing.T, data []byte, alter func(*contracts.Envelope)) []
 func statusCommentEvent(t *testing.T, subject, filler, issue string, ids ...string) []byte {
 	t.Helper()
 	body := "Dispatch moved this issue: " + filler + "\n- " + issue
-	return alteredEvent(t, routed(t, issueEvent("PUB", "comment.created", map[string]any{
+	return alteredEvent(t, dispatchEventFrame(t, "PUB", "comment.created", map[string]any{
 		"id": "c-1", "body": body, "author": map[string]string{"kind": "system", "id": contracts.DispatchStatusCommentActor},
 		"references_changed": crossedReferences(ids...),
-	}), subject, ""), func(item *contracts.Envelope) {
+	}, subject, ""), func(item *contracts.Envelope) {
 		item.PayloadSummary = contracts.DispatchPayloadSummary("PUB-1", "comment.created", body)
 	})
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: A text file that PostgreSQL cannot index while another write moves its document to another project no longer keeps the files queued behind it out of the search.
+time: 2026-12-31T00:35:00Z
+custom:
+  Issue: INFRA-7332

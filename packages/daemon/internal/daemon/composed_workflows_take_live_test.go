@@ -701,7 +701,8 @@ func composedSubset(t *testing.T) {
 		code     string
 	}{
 		{"source-app-denied", http.StatusForbidden, http.StatusConflict, "TASK_TAKE_REFUSED"},
-		{"source-app-unreadable", http.StatusNotFound, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
+		{"source-app-hidden", http.StatusNotFound, http.StatusConflict, "TASK_TAKE_REFUSED"},
+		{"source-app-unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
 	} {
 		observed := app.refusals.Load()
 		app.repositoryStatus.Store(int32(check.upstream))

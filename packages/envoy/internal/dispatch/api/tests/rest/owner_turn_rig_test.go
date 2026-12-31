@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -46,6 +48,7 @@ type turnCall struct {
 }
 
 type turnTransaction struct {
+	reads         bool
 	locks, locked bool
 	rolledBack    bool
 }
@@ -54,6 +57,7 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+	file                 string
 }
 
 type commitHold struct {
@@ -77,6 +81,7 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
+		call.gaveBack = false
 		o.mu.Unlock()
 	}
 	return ctx
@@ -143,8 +148,12 @@ func (o *turnObserver) sent(conn *pgx.Conn, sql string) {
 	if call := o.byPID[conn.PgConn().PID()]; call != nil {
 		transaction := call.conns[conn.PgConn().PID()]
 		switch {
+		case strings.HasPrefix(statement, "begin"):
+			transaction.reads = strings.Contains(statement, "read only")
 		case strings.HasPrefix(statement, "commit"):
-			hold = call.holds
+			if !transaction.reads {
+				hold = call.holds
+			}
 		case strings.HasPrefix(statement, "rollback"):
 			transaction.rolledBack = true
 		case strings.Contains(statement, "owner_lock('exclusive'"), strings.Contains(statement, "pg_advisory_xact_lock"):
@@ -226,6 +235,20 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	}
 }
 
+func (p *turnProcess) connectEditor(t *testing.T, document string) *apitest.SyncedPeer {
+	t.Helper()
+	sockets := &apitest.ServedSockets{Finished: map[string]chan struct{}{}}
+	server := httptest.NewServer(sockets.Serve(p.handler.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	editor := &apitest.SyncedPeer{
+		WsURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document, Sockets: sockets,
+		Headers: apitest.AsUser("alice"), ArtifactID: document, Doc: crdt.New(),
+	}
+	editor.Connect(t)
+	testcleanup.Add(t, editor.Close)
+	return editor
+}
+
 func (p *turnProcess) send(t *testing.T, request turnRequest) *turnCall {
 	t.Helper()
 	return p.start(t, &turnCall{turnRequest: request})
@@ -260,6 +283,14 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
 	call.conns = map[uint32]*turnTransaction{}
 	request := apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	if call.file != "" {
+		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Body, request.ContentLength = io.NopCloser(body), int64(body.Len())
+		request.Header.Set("Content-Type", bodyType)
+	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
@@ -307,7 +338,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	t.Helper()
 	rows, err := p.seen.Pool.Query(testwait.ReadingContext(t), `
 		select pid::bigint from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'`)
+		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
 	if err != nil {
 		t.Fatalf("read who waits at a lock: %v", err)
 	}
@@ -320,6 +351,13 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	var count turnCount
 	pool := p.store.Pool.Stat()
 	exhausted := pool.AcquiredConns() == pool.MaxConns()
+	quiet := 0
+	for _, call := range calls {
+		if !call.answered() && len(call.conns) == 0 && call.acquiring == 0 {
+			quiet++
+		}
+	}
+	allInMemory := p.store.Pool.WritersInMemoryForTest() >= quiet
 	for _, call := range calls {
 		atLock := false
 		for pid := range call.conns {
@@ -330,7 +368,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 			count.Answered++
 		case atLock:
 			count.AtLock++
-		case call.gaveBack:
+		case call.gaveBack, allInMemory && len(call.conns) == 0 && call.acquiring == 0:
 			count.InMemory++
 		case call.acquiring > 0 && exhausted:
 			count.ForConnection++
@@ -402,6 +440,40 @@ func turnReview(artifactID, name string) turnRequest {
 	return turnRequest{
 		name: name, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/reviews",
 		body: map[string]any{"state": "changes_requested", "reason": name},
+	}
+}
+
+func turnEdit(artifactID, paragraph string) turnRequest {
+	return turnRequest{
+		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/edits",
+		body: map[string]any{"ops": []map[string]string{{"op": "replace", "find": paragraph, "with": paragraph + ", edited"}}},
+	}
+}
+
+func turnVersion(artifactID, summary string) turnRequest {
+	return turnRequest{
+		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/versions",
+		body: map[string]any{"summary": summary},
+	}
+}
+
+func turnUpload(target, name, content string) turnRequest {
+	return turnRequest{
+		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: target + "/artifacts",
+		body: map[string]any{"name": name, "content": content},
+	}
+}
+
+func turnRename(artifactID, name string) turnRequest {
+	return turnRequest{
+		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,
+		body: map[string]any{"name": name},
+	}
+}
+
+func turnFile(name string) turnRequest {
+	return turnRequest{
+		name: "file " + name, method: http.MethodPost, target: "/api/v1/agents/" + apitest.AgentSession + "/artifacts", file: name,
 	}
 }
 

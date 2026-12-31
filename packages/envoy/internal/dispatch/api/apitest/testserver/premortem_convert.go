@@ -32,9 +32,9 @@ func NewPremortemRig(t *testing.T) PremortemRig {
 
 func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	t.Helper()
-	rig := PremortemRig{ReasoningRig: newReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
+	rig := PremortemRig{ReasoningRig: NewReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
 	project := strings.Split(rig.Issue, "-")[0]
-	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "The issue whose check a risk names",
 		"spec": ":::requirement{#r9}\nEvery node kind has a predicate.\n:::\n",
 	}, "alice")

@@ -3,8 +3,11 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,21 +18,53 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
-
-// SearchItemsQueued answers whether the queue holds a row. The worker reads it before each batch and
-// sends none over an empty queue, so this read is where the worker learns that no file waits any more:
-// it ends the size that the files before it reached, and the next batch of files starts at one.
-func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
-	var queued bool
-	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the search items queue holds a row: %w", err)
+func searchItemKeyColumns(items []SearchItemKey) (kinds, ids []string) {
+	for _, item := range items {
+		kinds, ids = append(kinds, item.Kind), append(ids, item.ID)
 	}
-	if !queued {
+	return kinds, ids
+}
+
+const searchItemsQueueRowIsNotBeside = `not exists (
+	    select from unnest($1::text[], $2::text[]) as beside (kind, id)
+	     where beside.kind = q.kind and beside.id = q.item_id)`
+
+const searchItemsQueuedQuery = `
+	select coalesce(max(q.id), 0), count(*) from search_items_queue q
+	 where ` + searchItemsQueueRowIsNotBeside
+
+// SearchItemsQueue is what one read of the search items queue found: the id of its newest row and
+// how many rows it holds, both 0 where it holds none. A row takes its id before its write commits, so
+// a row that joins the queue can leave Newest as it was, and changes Rows.
+type SearchItemsQueue struct{ Newest, Rows int64 }
+
+// SearchItemsQueued reads the search items queue without the rows of the items in beside. It takes no
+// lock. The worker reads it before each batch and sends none where it holds no row, so this read is
+// where the worker learns that no file waits any more: it ends the size that the files before it
+// reached, and the next batch of files starts at one.
+func (s *Store) SearchItemsQueued(ctx context.Context, beside ...SearchItemKey) (queue SearchItemsQueue, err error) {
+	kinds, ids := searchItemKeyColumns(beside)
+	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery, kinds, ids).Scan(&queue.Newest, &queue.Rows); err != nil {
+		return SearchItemsQueue{}, fmt.Errorf("read the search items queue beside %d items: %w", len(beside), err)
+	}
+	if queue.Rows == 0 {
 		s.searchItemsQueueFiles.Store(1)
 	}
-	return queued, nil
+	return queue, nil
 }
+
+// SearchItemEndedAloneError is the failure of a worker's batch that a limit of the server ended and
+// whose rows all name one item. It names the item, whose rows the batch moved to the queue's end.
+type SearchItemEndedAloneError struct {
+	Item SearchItemKey
+	err  error
+}
+
+func (e *SearchItemEndedAloneError) Error() string {
+	return fmt.Sprintf("write the search item of %s %s alone, which now waits at the queue's end: %v", e.Item.Kind, e.Item.ID, e.err)
+}
+
+func (e *SearchItemEndedAloneError) Unwrap() error { return e.err }
 
 // DocumentItemsQueued answers whether search_items_queue still holds a document item of any of
 // ids: whether the search items worker has yet to write it. api's file text extractor reads it
@@ -57,9 +92,13 @@ const SearchItemsQueueBatch = 500
 const SearchItemsQueueBatchTarget = 2 * time.Second
 
 const drainSearchItemsQueueQuery = `
-	delete from search_items_queue
-	 where id <= (select max(id) from (select id from search_items_queue order by id limit $1) as batch)
-	returning kind, item_id, false, false`
+	delete from search_items_queue q
+	 where q.id <= (select max(id) from (
+	           select q.id from search_items_queue q
+	            where ` + searchItemsQueueRowIsNotBeside + `
+	            order by q.id limit $3) as batch)
+	   and ` + searchItemsQueueRowIsNotBeside + `
+	returning q.kind, q.item_id, false, false`
 
 const searchItemsQueueRowIsATextFile = `case when q.kind = 'document'
 	    then coalesce((select f.state = 'text' from file_text f where f.artifact_id = q.item_id::uuid), false)
@@ -68,29 +107,33 @@ const searchItemsQueueRowIsATextFile = `case when q.kind = 'document'
 const drainSearchItemsQueueInTurnQuery = `
 	with others as materialized (
 	  select q.id from search_items_queue q
-	   where not $3 and not ` + searchItemsQueueRowIsATextFile + `
-	   order by q.id limit $1),
+	   where not $5 and ` + searchItemsQueueRowIsNotBeside + ` and not ` + searchItemsQueueRowIsATextFile + `
+	   order by q.id limit $3),
 	files as materialized (
 	  select array_agg(q.id) as ids from search_items_queue q
-	   where not exists (select from others) and ` + searchItemsQueueRowIsATextFile + `
-	   group by q.item_id order by min(q.id) limit $2),
+	   where not exists (select from others) and ` + searchItemsQueueRowIsNotBeside + ` and ` + searchItemsQueueRowIsATextFile + `
+	   group by q.item_id order by min(q.id) limit $4),
 	others_after_files as materialized (
 	  select q.id from search_items_queue q
-	   where $3 and not exists (select from files) and not ` + searchItemsQueueRowIsATextFile + `
-	   order by q.id limit $1)
+	   where $5 and not exists (select from files) and ` + searchItemsQueueRowIsNotBeside + ` and not ` + searchItemsQueueRowIsATextFile + `
+	   order by q.id limit $3)
 	delete from search_items_queue
 	 where id = any(array(
 	       select id from others union all select unnest(ids) from files union all select id from others_after_files))
 	returning kind, item_id, exists (select from files),
-	          (select count(*) from others) < $1
-	          and exists (select from search_items_queue q where ` + searchItemsQueueRowIsATextFile + `)`
+	          (select count(*) from others) < $3
+	          and exists (select from search_items_queue q
+	                       where ` + searchItemsQueueRowIsNotBeside + ` and ` + searchItemsQueueRowIsATextFile + `)`
+
+const takeSearchItemQuery = `
+	delete from search_items_queue q
+	 where q.kind = $1 and q.item_id = $2
+	returning q.kind, q.item_id, ` + searchItemsQueueRowIsATextFile + `, false`
 
 const deleteSearchItemsQuery = `
 	delete from search_items s
 	 using unnest($1::text[], $2::text[]) as gone (kind, id)
 	 where s.kind = gone.kind and s.id = gone.id`
-
-type searchItemKey struct{ kind, id string }
 
 const moveSearchItemToQueueEndQuery = `update search_items_queue set id = default where kind = $1 and item_id = $2`
 
@@ -101,11 +144,13 @@ const moveSearchItemToQueueEndQuery = `update search_items_queue set id = defaul
 // latest version stays, as after a rename whose batch the time limit ended, unless an older version
 // shares its time; then it is written again with the queued retry.
 const deleteObsoleteFileItemQuery = `
-	delete from search_items s
-	 using file_text f
-	 where s.kind = 'document' and s.id = $1::text and f.artifact_id = $1::text::uuid
-	   and exists (select from artifact_versions v
-	                where v.artifact_id = f.artifact_id and v.number <> f.number and v.created_at = s.written_at)`
+	delete from search_items
+	 where kind = 'document' and id = (
+	       select s.id from search_items s join file_text f on f.artifact_id = $1::text::uuid
+	        where s.kind = 'document' and s.id = $1::text
+	          and exists (select from artifact_versions v
+	                       where v.artifact_id = f.artifact_id and v.number <> f.number and v.created_at = s.written_at)
+	          for update of s skip locked)`
 
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into a limit of the database server; the worker goes on with fewer rows"
 
@@ -118,7 +163,7 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
 	for {
-		taken, more, _, err := s.drainSizedSearchItemsBatch(ctx, form, false)
+		taken, more, _, err := s.drainSizedSearchItemsBatch(ctx, form, false, nil)
 		drained += taken
 		if err != nil || !more {
 			return drained, err
@@ -167,18 +212,22 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // one batch of files at most.
 //
 // Two limits of the server end a batch: the statement_timeout, and one that PostgreSQL answers with an
-// error of class 54, as its text parser does where a text passes its stack. A batch of several rows or
-// files that a limit ended wrote nothing, and the same ones would end the same batch again, so the
-// next asks for at most half of them: it answers no row, more, and no error. Where one row or one file
-// alone is ended, its batch moves it to the queue's end before it lets the lease and the search items
-// lock go, so no other process takes it first and the rows behind it are next. The batch of a file also
-// deletes an item that an older version left, so a search does not find the file by words it no longer
-// holds while its latest version cannot be written. The batch then fails with an error that names its
-// item. The move queues no row, so it wakes no worker. Any other failure leaves the queue and the size
-// of the other rows as they were, and the turn goes to files after a batch of other rows, and to other
-// rows after a batch of files.
+// error of class 54, as its text parser does where a text passes its stack. A batch of the rows of
+// several items that a limit ended wrote nothing, and the same rows would end the same batch again, so
+// the next asks for at most half of them: it answers no row, more, and no error. Where the rows of the
+// ended batch all name one item, however many they are, it moves every queue row of the item to the
+// queue's end before it lets the lease and the search items lock go, so no other process takes them
+// first and the rows behind them are next. The batch of a file also deletes an item that an older
+// version left, so a search does not find the file by words it no longer holds while its latest version
+// cannot be written. The batch then fails with a SearchItemEndedAloneError, which names the item. The
+// move notifies no channel. Any other failure leaves the queue and the size of the other rows as they
+// were, and the turn goes to files after a batch of other rows, and to other rows after a batch of
+// files.
 //
-// Holding the lease, the batch takes the search items lock as every writer of search_items does
+// The batch leaves the rows of the items in beside where they are, and takes, counts and gives the turn
+// to the others as though the queue did not hold them.
+//
+// Holding the lease, the batch takes the search items lock as every writer of an item's text does
 // (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
 // no row read earlier lands over one read later. The lease is taken before the lock, nothing takes
 // them in the other order and a try never waits, so the two cannot deadlock.
@@ -186,15 +235,30 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // The transaction sets its idle timeout (SearchItemsWorkerIdleTimeout, or s.SearchItemsWorkerIdle
 // where a test sets one) before it tries for the lease, so no moment of it holds the lease without
 // the timeout.
-func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, held bool, err error) {
-	return s.drainSizedSearchItemsBatch(ctx, form, true)
+func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form, beside ...SearchItemKey) (taken int, more, held bool, err error) {
+	return s.drainSizedSearchItemsBatch(ctx, form, true, beside)
 }
 
-func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool) (taken int, more, held bool, err error) {
+// RetrySearchItem runs one batch of the search items worker that takes every queue row of item and no
+// other item's, a text file's as another's, so a limit of the server that ends it once it holds a row
+// ends the item alone (SearchItemEndedAloneError). One that ends it before that is a failure like any
+// other. It answers whether it held the worker's lease as TryDrainSearchItemsQueue does, and it leaves
+// the sizes of that one's batches as they were. After a text file it gives the other rows the turn, as
+// a batch of files does.
+func (s *Store) RetrySearchItem(ctx context.Context, form versions.Form, item SearchItemKey) (held bool, err error) {
+	batch, held, _, err := s.drainSearchItemsQueueBatch(ctx, form, SearchItemsAsk{only: item}, true)
+	if batch.files > 0 {
+		s.searchItemsQueueFilesFirst.Store(false)
+	}
+	return held, err
+}
+
+func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool, beside []SearchItemKey) (taken int, more, held bool, err error) {
 	ask := SearchItemsAsk{
 		Rows:       max(int(s.searchItemsQueueRows.Load()), 1),
 		Files:      max(int(s.searchItemsQueueFiles.Load()), 1),
 		FilesFirst: s.searchItemsQueueFilesFirst.Load(),
+		Beside:     beside,
 	}
 	batch, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, ask, worker)
 	if !held || err != nil && (batch.Taken == 0 || !endedByAServerLimit(ctx, err)) {
@@ -217,8 +281,9 @@ func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Fo
 	if batch.files == 0 || batch.More {
 		size.Store(int64(next))
 	}
+	var alone *SearchItemEndedAloneError
 	switch {
-	case err != nil && batch.counted() == 1:
+	case errors.As(err, &alone):
 		return 0, false, true, err
 	case err != nil:
 		slog.Warn(searchItemsBatchEndedLine, "rows", batch.Taken, "files", batch.files, "held", took, "next", next, "error", err)
@@ -269,20 +334,20 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 		if err := savepoint.Commit(ctx); err != nil {
 			return SearchItemsBatch{}, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
-	case batch.counted() == 1 && endedByAServerLimit(ctx, failed):
+	case batch.items == 1 && endedByAServerLimit(ctx, failed):
 		err := savepoint.Rollback(ctx)
 		if err == nil {
-			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
+			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.Kind, batch.first.ID)
 		}
 		if err != nil {
-			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.Kind, batch.first.ID, err)
 		}
 		if batch.files > 0 {
-			if _, err := tx.Exec(ctx, deleteObsoleteFileItemQuery, batch.first.id); err != nil {
-				return SearchItemsBatch{}, true, 0, fmt.Errorf("delete the search item that an older version of the file %s left: %w", batch.first.id, err)
+			if _, err := tx.Exec(ctx, deleteObsoleteFileItemQuery, batch.first.ID); err != nil {
+				return SearchItemsBatch{}, true, 0, fmt.Errorf("delete the search item that an older version of the file %s left: %w", batch.first.ID, err)
 			}
 		}
-		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
+		failed = &SearchItemEndedAloneError{Item: batch.first, err: failed}
 	default:
 		return batch, true, 0, failed
 	}
@@ -294,10 +359,13 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 
 // SearchItemsAsk is what one batch of the search items worker may take: at most Rows queue rows that
 // name no text file or, where it takes text files, at most Files of them. FilesFirst gives text files
-// the turn, where the queue holds any.
+// the turn, where the queue holds any. The batch leaves the rows of the items in Beside where they are,
+// as though the queue did not hold them.
 type SearchItemsAsk struct {
 	Rows, Files int
 	FilesFirst  bool
+	Beside      []SearchItemKey
+	only        SearchItemKey
 }
 
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
@@ -308,9 +376,10 @@ type SearchItemsAsk struct {
 type SearchItemsBatch struct {
 	Taken     int
 	More      bool
+	items     int
 	files     int
 	filesWait bool
-	first     searchItemKey
+	first     SearchItemKey
 }
 
 func (b SearchItemsBatch) counted() int {
@@ -344,8 +413,12 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err
 	}
-	query, asked := drainSearchItemsQueueQuery, []any{ask.Rows}
-	if fileText {
+	besideKinds, besideIDs := searchItemKeyColumns(ask.Beside)
+	query, asked := drainSearchItemsQueueQuery, []any{besideKinds, besideIDs, ask.Rows}
+	switch {
+	case ask.only != SearchItemKey{}:
+		query, asked = takeSearchItemQuery, []any{ask.only.Kind, ask.only.ID}
+	case fileText:
 		query, asked = drainSearchItemsQueueInTurnQuery, append(asked, ask.Files, ask.FilesFirst)
 	}
 	queued, err := tx.Query(ctx, query, asked...)
@@ -353,12 +426,12 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		return batch, fmt.Errorf("take the search items queue: %w", err)
 	}
 	claimed := map[string][]string{}
-	seen := map[searchItemKey]bool{}
+	seen := map[SearchItemKey]bool{}
 	ofFiles := false
 	var applied []SearchItemKey
 	for queued.Next() {
-		var key searchItemKey
-		if err := queued.Scan(&key.kind, &key.id, &ofFiles, &batch.filesWait); err != nil {
+		var key SearchItemKey
+		if err := queued.Scan(&key.Kind, &key.ID, &ofFiles, &batch.filesWait); err != nil {
 			queued.Close()
 			return batch, fmt.Errorf("read a search items queue row: %w", err)
 		}
@@ -369,9 +442,10 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		if seen[key] {
 			continue
 		}
+		batch.items++
 		seen[key] = true
-		claimed[key.kind] = append(claimed[key.kind], key.id)
-		applied = append(applied, SearchItemKey{Kind: key.kind, ID: key.id})
+		claimed[key.Kind] = append(claimed[key.Kind], key.ID)
+		applied = append(applied, key)
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
@@ -381,7 +455,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		return batch, nil
 	}
 	if ofFiles {
-		batch.files = len(seen)
+		batch.files = batch.items
 		batch.More = batch.files == ask.Files
 	} else {
 		batch.More = batch.Taken == ask.Rows || batch.filesWait
@@ -400,13 +474,9 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		items = append(items, read...)
 	}
 	for _, item := range items {
-		delete(seen, searchItemKey{item.kind, item.id})
+		delete(seen, SearchItemKey{item.kind, item.id})
 	}
-	var goneKinds, goneIDs []string
-	for key := range seen {
-		goneKinds = append(goneKinds, key.kind)
-		goneIDs = append(goneIDs, key.id)
-	}
+	goneKinds, goneIDs := searchItemKeyColumns(slices.Collect(maps.Keys(seen)))
 	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
 		return batch, err
 	}

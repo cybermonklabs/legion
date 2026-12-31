@@ -12,12 +12,12 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +
-			"timeout or unreadable, respectively: no_responder when no session listened, so nothing stopped, " +
+			"timeout or unreadable, respectively: no_responder when no session listened or the caller may not see the session, so nothing stopped, " +
 			"timeout when the session did not answer in time, and unreadable when it answered with a frame the " +
 			"route cannot read. On timeout, the turn may still stop, and the live view says so for timeout and " +
 			"unreadable alike. While serving, Dispatch " +
@@ -66,6 +66,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},
 			{Condition: apicode.InterruptUnavailable, Code: apicode.StreamUnavailable},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -148,7 +148,7 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 			return
 		}
 		fenced := r.WithContext(core.WithFencedWrite(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.AfterFenceGate)), project, epoch))
+			legion.TransactionStep(project, epoch, judgedTransaction, s.FenceStepHooks)), project, epoch))
 		if s.AfterFenceCheck != nil {
 			s.AfterFenceCheck()
 		}
@@ -240,7 +240,7 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.AfterRaiseGate})
+	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, s.FenceRaiseHooks)
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):
