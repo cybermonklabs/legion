@@ -340,7 +340,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				} else {
 					<-pending.done
 				}
-				if publish || pending.err == nil || canRetry && !judgedForOneMessage(pending.err) {
+				if publish || pending.err == nil || !judgedForOneMessage(pending.err) {
 					break
 				}
 			}
