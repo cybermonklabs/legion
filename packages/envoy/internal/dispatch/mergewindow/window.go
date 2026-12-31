@@ -293,9 +293,9 @@ func newWindow(s Snapshot) *window {
 			p.Draft = false
 			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		}
-		if layer.Fact == UnreadReviews {
-			o := p.gitHubReadinessAt(w.bases[p.BaseRef])
-			if r := admissionChecks(p, o, s.Producer, s.Admission); r.Failed != "" {
+		if awaitsAnswer(layer) {
+			best, base := p.withBestAnswers(layer), w.bases[p.BaseRef]
+			if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
 				layer = r
 				if QueuePlaceUnread(p) {
 					layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
@@ -306,7 +306,7 @@ func newWindow(s Snapshot) *window {
 			w.unreadLayer[i] = layer
 		}
 		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
-			(s.Admission == RequireHeadCIOK || w.readiness[i].Fact == UnreadReviews)
+			(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
@@ -336,6 +336,23 @@ func (w *window) refreshRanks() {
 			}
 		}
 	}
+}
+
+func awaitsAnswer(r Readiness) bool {
+	return r.Fact == UnreadReviews || r.Fact == UnreadMergeability
+}
+
+// withBestAnswers is pull request p as GitHub's best answers would leave it, where unread waits for
+// its review or its conflict result: approved, with no conflict. GitHub's test merge comes with the
+// conflict result, so until that answer the checks at the head are taken for the ones that count.
+func (p PullRequest) withBestAnswers(unread Readiness) PullRequest {
+	best := *p.GitHubReadiness
+	best.Conflict, best.Review = MergeableYes, "APPROVED"
+	if unread.Fact == UnreadMergeability && best.MergeChecks == nil {
+		best.MergeChecks = &GitHubReadinessChecks{Commit: "unanswered"}
+	}
+	p.GitHubReadiness = &best
+	return p
 }
 
 func runningHoldOf(s Snapshot, p PullRequest, base string) runningHold {
@@ -576,7 +593,7 @@ func (w *window) readyOnDefault(i int) bool {
 // checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
 	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready || w.running[i].ok ||
-		w.readiness[i].Unread != "" && (w.readiness[i].Fact != UnreadReviews || w.unreadLayer[i].Unread != ""))
+		w.readiness[i].Unread != "" && (!awaitsAnswer(w.readiness[i]) || w.unreadLayer[i].Unread != ""))
 }
 
 func (w *window) rankReady(i int) bool {
