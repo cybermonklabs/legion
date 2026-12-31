@@ -46,7 +46,7 @@ The product leaves out five kinds of connection:
   The run keeps it through its retry pauses.
   In a budget that you set by hand, leave one more connection for each migration run that can go at one time.
 
-- A connection that the server takes out of its pool to close it, because it could not take or release a session-level advisory lock on it, or could not roll back a room append.
+- A connection that the server takes out of its pool to close it, because it could not release a session-level advisory lock on it, or could not roll back a room append.
   It closes within 15 seconds.
   Until then, the pool can open another one.
 
@@ -158,7 +158,7 @@ Dispatch sends a few such statements, which read or write only a few rows, as lo
 A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
-The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
+The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
