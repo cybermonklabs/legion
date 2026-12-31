@@ -132,6 +132,17 @@ func (w *workflowRuntime) taskLaunchHold(ctx context.Context, issue string) erro
 	return nil
 }
 
+func (w *workflowRuntime) taskTreeHold(ctx context.Context, c supervise.Claim) error {
+	closing, err := w.bootStore.TreeClosing(ctx, c.Project, c.Tree)
+	if err != nil {
+		return err
+	}
+	if closing {
+		return fmt.Errorf("%w: the cleanup of tree %s, where %s would start, has begun", errTaskLaunchHeld, c.Tree, c.Token)
+	}
+	return nil
+}
+
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
@@ -772,7 +783,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	launchAllowed := func(ctx context.Context) error {
-		return w.taskLaunchHold(ctx, issue)
+		if err := w.taskLaunchHold(ctx, issue); err != nil {
+			return err
+		}
+		return w.taskTreeHold(ctx, m.View().Claim)
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding

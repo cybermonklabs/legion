@@ -2,8 +2,10 @@ kind: Fixed
 body: >-
   A child's task worker whose session a launch replaces now starts again in the tree its issue is
   placed in. Previously, when the child had moved and the worker was still ready in the tree the child
-  left, the new process started in that old tree, where the tree's cleanup could delete its Sandbox and
-  the work in it.
+  left, the new process started in that old tree. A task start in a tree whose cleanup has begun is now
+  held at the last check before the worker starts. Previously only an architect's start was checked, so
+  a task worker could start in a closing tree and lose its work when the tree's cleanup deleted its
+  Sandbox.
 time: 2026-12-31T09:02:08Z
 custom:
   Issue: INFRA-6469

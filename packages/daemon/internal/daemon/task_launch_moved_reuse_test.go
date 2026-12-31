@@ -181,6 +181,7 @@ type movedTaskClient struct {
 	revision      int64
 	moveAt        int
 	moveTo        string
+	closes        string
 	mu            sync.Mutex
 	confirmations int
 	numbers       []uint64
@@ -215,6 +216,11 @@ func (c *movedTaskClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt 
 	if c.moveTo != "" && c.confirmations == c.moveAt {
 		if _, err := c.st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, issue, c.moveTo); err != nil {
 			return report.Confirmation{}, err
+		}
+		if c.closes != "" {
+			if err := beginTreeCleanupForTest(ctx, c.st, c.closes); err != nil {
+				return report.Confirmation{}, err
+			}
 		}
 	}
 	return report.Confirmation{ReportWriteRoute: "reports", Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
