@@ -10,6 +10,7 @@ go_library(
         "ci_repair.go",
         "ci_repair_filter.go",
         "commit_id.go",
+        "cutoff.go",
         "decode_fault.go",
         "dedupe.go",
         "dispatch_actor_json.go",
@@ -63,6 +64,7 @@ go_test(
         "ci_observations_test.go",
         "ci_repair_test.go",
         "ci_unattributed_test.go",
+        "cutoff_test.go",
         "decode_fault_test.go",
         "dedupe_test.go",
         "dispatch_actor_json_test.go",
@@ -112,6 +114,7 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )

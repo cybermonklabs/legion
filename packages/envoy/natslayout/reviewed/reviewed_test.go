@@ -341,6 +341,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {},
+		"notifications.envoy.kept.cutoff.>":                    {},
 		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
 		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
