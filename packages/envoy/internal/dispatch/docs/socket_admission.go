@@ -484,13 +484,15 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.liveSince)
+	mayWrite := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open
+	admitted := fleet.admits(page, admission.liveSince)
+	writable := mayWrite && admitted
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
 	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable, open, admission.cancel)
 	s.unlockState(room, state)
-	s.schemaAdmissions.decide(admission, key, page, writable)
+	s.schemaAdmissions.decide(admission, key, page, writable, mayWrite && !admitted)
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}
