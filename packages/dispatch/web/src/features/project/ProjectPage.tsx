@@ -47,19 +47,13 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
+import { LateAccessPanel } from "./LateAccessPanel";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
     default: module.IssuesTable,
   }))
 );
-const ProjectAccessPanel = lazy(() =>
-  importWhenOnline(() => import("./ProjectAccessPanel")).then((module) => ({
-    default: module.ProjectAccessPanel,
-  }))
-);
-
-const LOADING_ACCESS = <p role="status">Loading project access…</p>;
 
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
@@ -150,11 +144,7 @@ export function ProjectPage(): ReactNode {
     />
   );
   if (standaloneAccess) {
-    return (
-      <Suspense fallback={LOADING_ACCESS}>
-        <ProjectAccessPanel key={route.project} project={route.project} standalone />
-      </Suspense>
-    );
+    return <LateAccessPanel key={route.project} project={route.project} standalone />;
   }
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
@@ -346,9 +336,7 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "access" ? (
-          <Suspense fallback={LOADING_ACCESS}>
-            <ProjectAccessPanel key={route.project} project={route.project} />
-          </Suspense>
+          <LateAccessPanel key={route.project} project={route.project} />
         ) : null}
       </div>
     </section>

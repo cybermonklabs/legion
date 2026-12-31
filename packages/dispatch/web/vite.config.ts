@@ -243,6 +243,12 @@ export default defineConfig({
       "dialog-parts",
       "importDialogParts"
     ),
+    nativeImport(
+      "./src/features/project/access-panel-loader.ts",
+      "./src/features/project/ProjectAccessPanel.tsx",
+      "ProjectAccessPanel",
+      "importAccessPanel"
+    ),
   ],
   worker: {
     format: "es",

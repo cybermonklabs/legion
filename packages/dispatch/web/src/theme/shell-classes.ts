@@ -27,8 +27,7 @@ export const pressClearanceAroundMore =
   "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-2 xl:any-pointer-coarse:has-[[data-layout-more]]:py-1";
 export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
 export const pressClearanceAround = "xl:any-pointer-coarse:py-3";
-export const detailsValue =
-  "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word]";
+export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
 export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
 export const pressClearanceAcross = "xl:any-pointer-coarse:gap-x-6";
 export const pressClearanceAroundAnyWidth = "any-pointer-coarse:py-3";

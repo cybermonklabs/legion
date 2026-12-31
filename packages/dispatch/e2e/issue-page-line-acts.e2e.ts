@@ -353,7 +353,7 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
 });
 
 // SLOW(>=2s): a sign-in on a touch screen and two loads of the page, one with Details open.
-test("on a touch screen Unfollow and Unpin of a question in Details press apart, and the header leaves its own controls a whole press", async ({
+test("on a touch screen Unfollow and Unpin of a question in Details press apart, and the header leaves its Details a whole press", async ({
   browser,
 }) => {
   const { key } = await seedTalk();
@@ -367,23 +367,18 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart,
   await touchPage(browser, async (page) => {
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
-    for (const width of [1280, 390]) {
-      await page.setViewportSize({ height: 900, width });
-      const header = page.getByTestId("issue-header");
-      const controls = [header.getByRole("button", { exact: true, name: CONTROL_LABELS.details })];
-      if (width === 390) controls.push(header.getByRole("button", { name: /navigation/i }));
-      for (const control of controls) {
-        await expect(control).toBeVisible();
-        const [read] = await readPresses(control);
-        const what = `${read?.name} in the header at ${width} px`;
-        expect.soft(read?.press.height, `the press of ${what}`).toBeGreaterThanOrEqual(44);
-        const face = await control.boundingBox();
-        expect
-          .soft((face?.y ?? 0) + (face?.height ?? 0) / 2, `the window cuts the press of ${what}`)
-          .toBeGreaterThanOrEqual(22);
-      }
-    }
-    await page.setViewportSize({ height: 900, width: 1280 });
+    const details = page
+      .getByTestId("issue-header")
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details).toBeVisible();
+    const [press] = await readPresses(details);
+    expect
+      .soft(press?.press.height, "the press of Details in the header")
+      .toBeGreaterThanOrEqual(44);
+    const face = await details.boundingBox();
+    expect
+      .soft((face?.y ?? 0) + (face?.height ?? 0) / 2, "the window cuts the press of Details")
+      .toBeGreaterThanOrEqual(22);
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
     await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();

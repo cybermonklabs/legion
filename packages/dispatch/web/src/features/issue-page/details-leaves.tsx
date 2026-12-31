@@ -14,13 +14,7 @@ import { StatusGlyph } from "../../components/list/status";
 import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
-import {
-  detailsValue,
-  pageInkText,
-  pageQuietText,
-  pressClearance,
-  pressClearanceAround,
-} from "../../theme/shell-classes";
+import { pageInkText, pageQuietText, pressClearanceRow } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -203,7 +197,7 @@ export function Row({
     <div
       className={`grid min-w-0 gap-2 border-b py-2 text-sm ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
-      } ${clearsPresses ? `${pressClearanceAround} ` : ""}${pageRowBorder}`}
+      } ${clearsPresses ? `${pressClearanceRow} ` : ""}${pageRowBorder}`}
       data-details-property={label ?? row ?? testId}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
@@ -225,7 +219,7 @@ export function Row({
         </div>
       )}
       <div
-        className={`${detailsValue} ${clearsPresses ? `${pressClearance} ` : ""}${pageInkText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
         ref={valueRef}
       >
         {children}

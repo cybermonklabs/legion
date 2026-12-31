@@ -836,7 +836,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
-      addsNoAsset: true,
       route: "/projects/:key/access",
       shows: (page) => [
         page

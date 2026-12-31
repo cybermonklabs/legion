@@ -38,12 +38,15 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
+import * as accessLoader from "./access-panel-loader";
+import { loadAccessPanel, resetAccessPanel } from "./access-panel-store";
 import { ProjectPage } from "./ProjectPage";
 
 pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadAccessPanel();
 });
 
 function LocationProbe() {
@@ -471,6 +474,48 @@ test.each(resentChanges)(
       expect(sent[1]).toBe(sent[0] ?? null);
     } finally {
       page.restore();
+    }
+  }
+);
+
+test.each([
+  { at: "its tab", projects: undefined },
+  { at: "a private project's page of its own", projects: [] },
+])(
+  "Access on $at says that its script loads, and one that fails offers a Retry that draws it",
+  async ({ projects }) => {
+    answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+    const parts = await accessLoader.importAccessPanel();
+    resetAccessPanel();
+    const asks: ReturnType<typeof Promise.withResolvers<accessLoader.AccessPanelParts>>[] = [];
+    const load = spyOn(accessLoader, "importAccessPanel").mockImplementation(() => {
+      const ask = Promise.withResolvers<accessLoader.AccessPanelParts>();
+      asks.push(ask);
+      return ask.promise;
+    });
+    const page = renderPage("/projects/CORE/access", projects, coreAccess.owner);
+    try {
+      expect(await screen.findByText("Loading project access…")).toHaveAttribute("role", "status");
+      expect(asks).toHaveLength(1);
+      await act(async () => asks[0]?.reject(new TypeError("Failed to fetch")));
+      const failure = await screen.findByRole("alert");
+      expect(failure).toHaveTextContent("Could not load project access.");
+      expect(screen.queryByText("Loading project access…")).not.toBeInTheDocument();
+
+      const retry = within(failure).getByRole("button", { name: "Retry" });
+      await userEvent.setup().click(retry);
+      expect(asks).toHaveLength(2);
+      expect(heldNotDisabled(retry, "Retry")).toBe(true);
+      expect(retry).toHaveFocus();
+      await act(async () => asks[1]?.resolve(parts));
+      expect(await screen.findByRole("switch", { name: "Private project" })).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(document.body).not.toHaveFocus();
+    } finally {
+      page.restore();
+      load.mockRestore();
+      resetAccessPanel();
+      await loadAccessPanel();
     }
   }
 );
