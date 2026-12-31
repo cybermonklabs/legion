@@ -124,15 +124,58 @@ test("a new thread of a pod's session is not shown again what an older one showe
   expect(await run.fates(frames)).toEqual({ recorded: "done", unrecorded: "done", asked: "done" })
 })
 
+const PROBE_SLOW_MS = 20_000
+
+type Mark = (what: string, more?: object) => void
+
 test("a /new goes on with the pod's session, and each message that waits or comes during it shows once: in the older thread where its queue has it, else in the new one", async () => {
   const run = openPod()
+  const began = Date.now()
+  const marks: string[] = []
+  const mark: Mark = (what, more = {}) => {
+    marks.push(JSON.stringify({ at: Date.now() - began, what, ...more }))
+  }
+  let failure: unknown
+  try {
+    await newRow(run, mark)
+  } catch (error) {
+    failure = error
+  }
+  const took = Date.now() - began
+  if (failure === undefined && took <= PROBE_SLOW_MS) return
+  const records = completeLines(
+    readFileSync(codexHostRecordsFile(run.state, POD_SESSION), "utf8"),
+  ).flatMap((line) => {
+    const { kind, id, recordedAt, payload } = JSON.parse(line)
+    if (kind !== "queued-input" && kind !== "completion") return []
+    const { eventId, person } = payload.identity
+    const thread = payload.thread === FIRST ? "first" : payload.thread === NEXT ? "next" : undefined
+    return [
+      JSON.stringify({
+        at: recordedAt - began,
+        kind,
+        of: eventId ?? person?.id,
+        thread,
+        id,
+        outcome: payload.outcome?.kind,
+      }),
+    ]
+  })
+  throw new Error(
+    ["", `PROBE took ${took} ms`, "PROBE marks", ...marks, "PROBE records", ...records, `PROBE failure ${failure}`].join("\n"),
+  )
+})
+
+async function newRow(run: Conversation, mark: Mark): Promise<void> {
   const role = roleStateFile(run.state, POD_SESSION)
   mkdirSync(dirname(role), { recursive: true })
   writeFileSync(role, JSON.stringify({ session_id: POD_SESSION, role: ROLE }))
   const first = run.rollout({ made: 1 })
   await run.start(first)
+  mark("the first thread registered")
   const handled = run.mail("evt-handled", "shown in the first thread")
   await show(run, first, handled)
+  mark("handled answered")
   const words = {
     waiting: "in the first thread's queue at the /new",
     asked: "Ship it.",
@@ -153,6 +196,11 @@ test("a /new goes on with the pod's session, and each message that waits or come
       const queued = await run.nextRun()
       queued.end()
       taken.push(queued)
+      mark("a codex queue run", {
+        thread: queued.thread === FIRST ? "first" : "next",
+        name: Object.entries(words).find(([, each]) => queued.message.includes(each))?.[0],
+        repeat: queued.message.includes(MAY_BE_A_REPEAT),
+      })
     }
   }
   const waitingSent = []
@@ -170,12 +218,19 @@ test("a /new goes on with the pod's session, and each message that waits or come
   const before = run.registrations.at(-1)?.instance
   const claims = run.roleClaims.length
   await run.record(next)
-  for (const frame of [frames.direct, frames.toRole, frames.toTopic]) run.send(frame)
+  mark("the /new is recorded")
+  const early = [frames.direct, frames.toRole, frames.toTopic].map(run.send)
+  await run.until("the first thread's session to stop", async () => {
+    await takeRuns()
+    return !run.subscribed() || run.registrations.at(-1)?.instance !== before
+  })
+  mark("the first thread's session stopped", { early: early.map((sent) => sent.answers()) })
   await run.until("the new thread to register and take its role back", async () => {
     await takeRuns()
     const moved = run.registrations.at(-1)?.instance !== before
     return moved && run.subscribed() && run.roleClaims.length > claims
   })
+  mark("the new thread registered", { early: early.map((sent) => sent.answers()) })
   expect(waitingSent.flatMap((sent) => sent.answers())).not.toContain("done")
 
   const looked: ReadonlyMap<string, ReturnType<Conversation["send"]>> = new Map([
@@ -194,9 +249,11 @@ test("a /new goes on with the pod's session, and each message that waits or come
       return given
     })
     if (given === undefined) throw new Error(`${name} is with no thread`)
+    mark(`${name} is with a thread`)
     const journal = given.thread === FIRST ? first : next
     journal.append(...inputRows(given.message, given.clientId))
     await run.until(`the answer of ${name}`, () => sent.answers().includes("done"))
+    mark(`${name} answered`, { answers: sent.answers() })
   }
   expect(waiting.map(({ thread }) => thread)).toEqual([FIRST, FIRST])
   expect(await run.fates({ handled, ...frames })).toEqual({
@@ -211,7 +268,7 @@ test("a /new goes on with the pod's session, and each message that waits or come
   expect(run.releases).toEqual([])
   expect(run.roleClaims.at(-1)).toMatchObject({ role: ROLE, session_id: POD_SESSION })
   expect(run.registrations.at(-1)?.topics).toContain(ISSUE_MESSAGE_TOPIC)
-})
+}
 
 async function moveTo(run: Conversation, next: Rollout): Promise<void> {
   const before = run.registrations.at(-1)?.instance
