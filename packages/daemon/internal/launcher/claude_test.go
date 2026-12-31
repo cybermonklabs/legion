@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1631,4 +1632,191 @@ func TestClaudeCodesDirectoryOfAWorkingDirectory(t *testing.T) {
 
 func semanticTranscript(body string) string {
 	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
+}
+
+type claudeStarts struct {
+	*claudeRig
+	ordered                              bool
+	slot, directory, roleText, installer string
+}
+
+func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
+	t.Helper()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &claudeStarts{claudeRig: newClaudeRig(t, Config{}), ordered: ordered, directory: directory,
+		slot:     filepath.Join(t.TempDir(), "scratch", "state", "slot"),
+		roleText: filepath.Join(t.TempDir(), "role.md"), installer: filepath.Join(t.TempDir(), "activate-role")}
+	s.configDir = filepath.Join(s.slot, agentConfigDir)
+	project := "-legion-workspaces-legion-208"
+	if ordered {
+		project = projectOf(directory)
+	}
+	s.transcript = filepath.Join(s.configDir, "projects", project, claudeSession+".jsonl")
+	s.sources = ompsessions.KeeperSourcesPath(s.transcript)
+	s.record = filepath.Join(s.configDir, "legion-phase-stall-"+claudeSession+".json")
+	write(t, s.roleText, "the role", time.Now())
+	if err := os.WriteFile(s.installer, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// start answers "" for a start that went past the keeper, and the refusal of any other.
+func (s *claudeStarts) start(generation uint64) string {
+	s.t.Helper()
+	if !s.ordered {
+		got := s.rig.start(s.command(generation, "exec sleep 600", true))
+		if got.OK {
+			s.stopSaving(generation)
+		}
+		return got.Error
+	}
+	got := s.rig.start(shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+		Argv: []string{"/bin/true"},
+		Env: []string{"XDG_STATE_HOME=" + s.slot, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+			ompsessions.DSNFileVariable + "=" + s.dsnFile},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester",
+			Directory: s.directory, Conversation: claudeSession, RoleTextFile: s.roleText, SkillInstaller: s.installer}})
+	if got.OK || strings.Contains(got.Error, "skills") {
+		return ""
+	}
+	return got.Error
+}
+
+func claudeStartWays() map[string]bool {
+	return map[string]bool{"an agent order": true, "a command with a claim": false}
+}
+
+func TestAClaudeStartFollowsNoSymlinkOnTheWayToItsConversation(t *testing.T) {
+	t.Parallel()
+	for way, ordered := range claudeStartWays() {
+		for _, position := range []string{"the conversation's project directory", "projects", "Claude Code's directory", "a directory above the slot"} {
+			t.Run(way+", a symlink at "+position, func(t *testing.T) {
+				t.Parallel()
+				s := newClaudeStarts(t, ordered)
+				s.seed(s.transcript, "{\"n\":1}\n", time.Now())
+				if refused := s.start(1); refused != "" {
+					t.Fatalf("the first start, in directories of its own, was refused: %s", refused)
+				}
+				at := map[string]string{
+					"the conversation's project directory": filepath.Dir(s.transcript),
+					"projects":                             filepath.Dir(filepath.Dir(s.transcript)),
+					"Claude Code's directory":              s.configDir,
+					"a directory above the slot":           filepath.Dir(s.slot),
+				}[position]
+				apart := filepath.Join(t.TempDir(), "launcher-only")
+				if err := os.Rename(at, apart); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(apart, at); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(apart, strings.TrimPrefix(s.transcript, at)), "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+				before := tree(t, apart)
+				if refused := s.start(2); refused != "" && !strings.Contains(refused, at+" is a symlink") {
+					t.Errorf("the second start was refused with %q, want a sentence that names the symlink %s", refused, at)
+				}
+				if after := tree(t, apart); !maps.Equal(after, before) {
+					t.Errorf("the directory that the symlink points to holds\n%q\nafter the start, want\n%q\nas before it; the launcher logged %q", after, before, s.stderr.String())
+				}
+				for _, path := range []string{s.transcript, s.sources, s.record} {
+					if row, _ := s.row(path); strings.Contains(row, "apart") {
+						t.Errorf("the table holds %q at %s, which the symlink's directory holds", row, path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAClaudeStartAnswersOverAFifoAtTheNameOfItsConversation(t *testing.T) {
+	t.Parallel()
+	for way, ordered := range claudeStartWays() {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			s := newClaudeStarts(t, ordered)
+			s.seed(s.transcript, "{\"n\":1}\n", time.Now())
+			if err := os.MkdirAll(filepath.Dir(s.transcript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(s.transcript, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if refused := s.start(1); refused != "" && !strings.Contains(refused, s.transcript+" is a fifo") {
+				t.Errorf("the start was refused with %q, want a sentence that names the fifo %s", refused, s.transcript)
+			}
+			if info, err := os.Lstat(s.transcript); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+				t.Errorf("after the start %s is %v (%v), want the fifo it was", s.transcript, info, err)
+			}
+		})
+	}
+}
+
+func TestAClaudeStartFollowsNoSymlinkThatTheRoleLeftAboveItsStateDirectory(t *testing.T) {
+	t.Parallel()
+	a := newNamespacedAgentLive(t)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	slot := filepath.Join(a.state, "legion", "scratch", "state", "a")
+	if err := os.MkdirAll(slot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	above := filepath.Dir(slot)
+	apart := filepath.Join(filepath.Dir(filepath.Dir(a.private)), "launcher-only")
+	if err := os.Mkdir(apart, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := filepath.EvalSymlinks(a.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(slot, agentConfigDir, "projects", projectOf(directory), claudeSession+".jsonl")
+	if err := ompsessions.Replace(context.Background(), conn, transcript, ompsessions.Absent, []byte("{\"n\":1}\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(a.work, "program")
+	script := "#!/bin/sh\nif [ ! -L \"$ABOVE\" ]; then mv \"$ABOVE\" \"$ABOVE.aside\" && ln -s \"$APART\" \"$ABOVE\"; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	order := func(generation uint64) shimwire.LauncherStart {
+		order := a.order("a", generation)
+		order.Argv = append([]string{wrapper}, order.Argv...)
+		for i, entry := range order.Env {
+			if strings.HasPrefix(entry, "XDG_STATE_HOME=") {
+				order.Env[i] = "XDG_STATE_HOME=" + slot
+			}
+		}
+		order.Env = append(order.Env, "PATH=/usr/bin:/bin", "ABOVE="+above, "APART="+apart,
+			ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+dsnFile)
+		order.Agent.Conversation = claudeSession
+		return order
+	}
+	if result := a.conn.start(order(1)); !result.OK {
+		t.Fatalf("the first start: %s; the launcher's log:\n%s", result.Error, a.log.String())
+	}
+	a.conn.awaitExit(1)
+	if info, err := os.Lstat(above); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("after the first run %s is %v (%v), want the symlink that the role put there", above, info, err)
+	}
+	result := a.conn.start(order(2))
+	if result.OK {
+		a.conn.awaitExit(2)
+	}
+	if want := above + " is a symlink"; result.OK || !strings.Contains(result.Error, want) {
+		t.Errorf("the second start answered %#v, want its refusal with a sentence that says %q", result, want)
+	}
+	if left, err := os.ReadDir(apart); err != nil || len(left) > 0 {
+		t.Errorf("the directory that only the launcher sees holds %v (%v) after both starts, want nothing", left, err)
+	}
 }

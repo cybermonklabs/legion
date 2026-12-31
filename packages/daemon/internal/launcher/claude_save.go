@@ -503,7 +503,7 @@ func (k *claudeKeeper) eachRow(rows []keeperRow, check func(*os.File, keeperRow)
 	if len(rows) == 0 {
 		return nil
 	}
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, k.transcript.path, k.transcript.path, unix.O_RDONLY, 0)
+	file, err := rolefile.OpenFile(k.transcript.path, unix.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -533,7 +533,7 @@ func rowBytes(file *os.File, start, end int64) ([]byte, error) {
 }
 
 func localRange(path string, start, end int64) ([]byte, error) {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
