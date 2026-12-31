@@ -373,7 +373,7 @@ type heldHandOff struct {
 	data string
 }
 
-func (h heldHandOff) NextStoredMessage(context.Context, string, uint64) (bus.StoredMessage, error) {
+func (h heldHandOff) StoredMessageAt(context.Context, string, uint64) (bus.StoredMessage, error) {
 	return bus.StoredMessage{Data: []byte(h.data)}, nil
 }
 
@@ -388,7 +388,7 @@ func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			stored, err := handoffCopies{heldHandOff{data: row.data}}.NextStoredMessage(t.Context(), "", 1)
+			stored, err := handoffCopies{heldHandOff{data: row.data}}.StoredMessageAt(t.Context(), "", 1)
 			if err != nil || string(stored.Data) != row.want {
 				t.Fatalf("the stored hand-off %s gives the envelope %q, %v, want %q", row.data, stored.Data, err, row.want)
 			}
