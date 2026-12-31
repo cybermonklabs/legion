@@ -317,6 +317,7 @@ type sessionRelays struct {
 	beforeReply         func()
 	beforeProbe         func(sessionID string)
 	afterProbeLost      func(sessionID string, why relayCancelReason)
+	beforeExpiryNotice  func(sessionID string)
 }
 
 type relayRefusal struct {

@@ -80,6 +80,9 @@ func expiryPending(expiry *session.KnownExpiry) bool {
 }
 
 func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID string, confirmed, gone *session.ExpiryKey) (*expiryNotice, error) {
+	if m.beforeExpiryNotice != nil {
+		m.beforeExpiryNotice(sessionID)
+	}
 	return m.judgeExpiryNotice(ctx, sessionID, streamID, expiryAsk{confirmed: confirmed, gone: gone})
 }
 
