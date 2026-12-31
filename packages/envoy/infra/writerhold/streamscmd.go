@@ -55,9 +55,10 @@ hold of its own workflow (streams-update, streams-census), as hold set does; wit
 that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra hold
 release --hold ID --reason R --nats URL... ends it.
 
-The census's families are every family of the broker's cutover rows: session, dispatch and each
-daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
-or the census is UNKNOWN, naming each one missing or extra, before it reads or removes anything.
+The census's families are every family of the broker's cutover rows. The broker takes a row of the
+family session alone; a dispatch or daemon/<P> row is one that an older broker stored. --family is
+optional: when any is given, the values must be exactly the rows' families, or the census is
+UNKNOWN, naming each one missing or extra, before it reads or removes anything.
 
 The census reads each --daemon-database store only at the address one source names: its daemon's
 Deployment in namespace legion (its envoy-infra.consumer-names/project, store-database and
@@ -814,12 +815,12 @@ func daemonFamilies(rows []holdrecord.CutoverRow) []string {
 }
 
 // censusFamilies are the families a census reads and reconciles: every family of the broker's
-// cutover rows (session, dispatch and each daemon/<P>), each once, sorted, in whatever state; the
-// census's convert check then refuses one whose row is not done. The --family values are optional:
-// given, they are a check of the operator's intent against those rows, and when the two sets differ
-// the census is UNKNOWN, naming each family a row holds that the values leave out and each value no
-// row holds, before it reads or removes anything. So it never removes a consumer of a family whose
-// fresh names it did not read, nor reconciles fewer daemon stores than the rows name.
+// cutover rows (session, and each other one an older broker stored), each once, sorted, in whatever
+// state; the census's convert check then refuses one whose row is not done. The --family values are
+// optional: given, they are a check of the operator's intent against those rows, and when the two
+// sets differ the census is UNKNOWN, naming each family a row holds that the values leave out and
+// each value no row holds, before it reads or removes anything. So it never removes a consumer of a
+// family whose fresh names it did not read, nor reconciles fewer daemon stores than the rows name.
 func censusFamilies(ctx context.Context, records *holdrecord.Client, given []string) ([]string, error) {
 	rows, err := records.Cutovers(ctx)
 	if err != nil {

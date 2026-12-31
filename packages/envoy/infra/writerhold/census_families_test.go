@@ -84,8 +84,7 @@ func TestHoldTheCensusReadsTheDaemonFamiliesFromTheCutoverRows(t *testing.T) {
 	require.Equal(t, 1, code, "the census before any family is converted")
 	id := h.row().HoldID
 	for _, family := range []string{"session", "daemon/A", "daemon/B"} {
-		_, err := h.s.Records.PutCutover(ctx, family, "done", id)
-		require.NoError(t, err)
+		h.s.Broker.StoreCutover(t, family, id)
 	}
 
 	for _, row := range []struct {

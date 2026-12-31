@@ -165,6 +165,30 @@ func (b *Broker) Client(t testing.TB) *holdrecord.Client {
 	return c
 }
 
+// StoreCutover stores family's signed done row under the hold holdID, past the route, which takes
+// the family session alone: a broker's database can hold the rows of the other families that an
+// older release's route took.
+func (b *Broker) StoreCutover(t testing.TB, family, holdID string) {
+	t.Helper()
+	store := b.deps.NATSHold.Store
+	row, found, err := natshold.Read(t.Context(), store.Pool, store.Schema)
+	if err != nil || !found {
+		t.Fatalf("holdrecordtest: read the hold row: found %t, %v", found, err)
+	}
+	sig, err := signedrecord.Sign(b.SigningKey, signedrecord.Cutover(family, natshold.CutoverDone, holdID, row.Gen))
+	if err != nil {
+		t.Fatalf("holdrecordtest: sign the %s cutover row: %v", family, err)
+	}
+	_, err = store.PutCutover(t.Context(), natshold.Cutover{
+		Family: family, State: natshold.CutoverDone, HoldID: holdID, WrittenBy: OperatorAccount, Sig: sig,
+	}, func(holdGen uint64) error {
+		return signedrecord.Verify([]ed25519.PublicKey{b.VerifyKey}, sig, signedrecord.Cutover(family, natshold.CutoverDone, holdID, holdGen))
+	})
+	if err != nil {
+		t.Fatalf("holdrecordtest: store the %s cutover row: %v", family, err)
+	}
+}
+
 func (b *Broker) Intercept(hook func(http.ResponseWriter, *http.Request) bool) {
 	if hook == nil {
 		b.hook.Store(nil)

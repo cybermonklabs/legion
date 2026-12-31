@@ -47,8 +47,7 @@ func TestHoldTheCensusReconcilesAStoreOnlyWhereOneSourceNamesIt(t *testing.T) {
 	id := h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)
 	h.s.HoldWithoutTheSteps(t, id)
 	for _, family := range []string{"session", "daemon/BOTH", "daemon/NEITHER", "daemon/RETIRED"} {
-		_, err := h.s.Records.PutCutover(ctx, family, "done", id)
-		require.NoError(t, err)
+		h.s.Broker.StoreCutover(t, family, id)
 	}
 
 	code, stdout, stderr := h.streamsRunWith(stub, stores.reconcile, append([]string{"census", "--hold", id}, args...)...)

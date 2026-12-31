@@ -218,8 +218,8 @@ type CensusInput struct {
 	Settings streamset.Settings
 	// Phase reads the hold row's phase: the census runs only while it is held.
 	Phase Phase
-	// Families are the cutover families the declared set names: session, dispatch, and
-	// daemon/<project key> for each daemon. Cutovers reads each one's row, verified
+	// Families are the cutover families the declared set names: session, and each dispatch or
+	// daemon/<project key> whose row an older broker stored. Cutovers reads each one's row, verified
 	// (holdrecord.Client.Cutovers), family to state: the census runs only once every family's is
 	// done, after the writer hold's convert.
 	Families []string

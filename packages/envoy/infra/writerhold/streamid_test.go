@@ -234,8 +234,7 @@ func TestHoldTheCensusReconcilesTheDaemonStoresStreamID(t *testing.T) {
 	census := h.row().HoldID
 	require.Equal(t, map[string]string{"A": old, "B": old}, stores.snapshot(), "the census refused at its convert check wrote a store")
 	for _, family := range []string{"session", "daemon/A", "daemon/B"} {
-		_, err := h.s.Records.PutCutover(ctx, family, "done", census)
-		require.NoError(t, err)
+		h.s.Broker.StoreCutover(t, family, census)
 	}
 
 	// The control: no writer.
@@ -311,8 +310,7 @@ func TestHoldTheCensusReportsGoneAndUnreconciledStores(t *testing.T) {
 	require.Equal(t, 1, code, "the census before any family's cutover row")
 	census := h.row().HoldID
 	for _, family := range []string{"session", "daemon/A", "daemon/B", "daemon/G"} {
-		_, err := h.s.Records.PutCutover(ctx, family, "done", census)
-		require.NoError(t, err)
+		h.s.Broker.StoreCutover(t, family, census)
 	}
 
 	code, stdout, stderr := h.streamsRunWith(stub, stores.reconcile, append([]string{"census", "--hold", census}, families...)...)

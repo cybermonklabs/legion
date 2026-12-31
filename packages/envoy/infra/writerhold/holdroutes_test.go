@@ -146,7 +146,7 @@ func TestHoldCutoverRecordsOnlyUnderTheHold(t *testing.T) {
 	refused := func(what, holdID string) {
 		t.Helper()
 		before := holdTables(t, b.Pool)
-		_, err := c.PutCutover(ctx, "dispatch", "done", holdID)
+		_, err := c.PutCutover(ctx, "session", "done", holdID)
 		var route *holdrecord.RouteError
 		require.ErrorAs(t, err, &route, "%s", what)
 		require.Equal(t, http.StatusConflict, route.Status, "%s", what)
@@ -258,7 +258,7 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	_, err = operatorClient.MoveRow(ctx, 5, natsgrant.OperatorPhaseHeld, "h-routes-2", "the row's test")
 	require.NoError(t, err)
 
-	bodies := newHoldBodies(t, operatorSigned, 6, "h-routes-2", "others", "dispatch", 0)
+	bodies := newHoldBodies(t, operatorSigned, 6, "h-routes-2", "others", "session", 0)
 	before := holdTables(t, b.Pool)
 	for _, other := range others {
 		require.Equal(t, [3]string{
@@ -326,8 +326,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	}
 	for index, write := range writes {
 		key := fmt.Sprintf("k%d", index)
-		family := []string{"session", "dispatch", "daemon/HOLD", "daemon/SIGNED"}[index]
-		status, code := holdRoute(t, base, token, write.method, write.path, write.body(newHoldBodies(t, operatorSigned, 3, "h-signed", key+"-operator", family, 4)))
+		status, code := holdRoute(t, base, token, write.method, write.path, write.body(newHoldBodies(t, operatorSigned, 3, "h-signed", key+"-operator", "session", 4)))
 		require.Equal(t, write.accepted, status, "control: %s signed with the operator's key", write.name)
 		require.Equal(t, write.code, code, "control: %s signed with the operator's key", write.name)
 		t.Logf("control: %s signed with the operator's key: %d %s", write.name, status, code)
@@ -336,7 +335,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 			sign func([]string) string
 		}{{"unsigned", unsigned}, {"signed with another key", otherSigned}} {
 			before := holdTables(t, pool)
-			status, code := holdRoute(t, base, token, write.method, write.path, write.body(newHoldBodies(t, forged.sign, 3, "h-signed", key+"-forged", "daemon/FORGED", 4)))
+			status, code := holdRoute(t, base, token, write.method, write.path, write.body(newHoldBodies(t, forged.sign, 3, "h-signed", key+"-forged", "session", 4)))
 			require.Equal(t, http.StatusBadRequest, status, "%s %s", write.name, forged.name)
 			require.Equal(t, "bad_signature", code, "%s %s", write.name, forged.name)
 			require.Equal(t, before, holdTables(t, pool), "%s %s stored", write.name, forged.name)
@@ -396,7 +395,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	}{
 		{"a record rewritten by a database writer", `update nats_hold_records set value = '{"written":"forged"}' where kind = 'cohort' and key = 'k0-operator'`,
 			func() error { _, err := s.Records.Records(ctx, "h-signed", "cohort"); return err }},
-		{"a cutover row rewritten by a database writer", `update nats_cutover set state = 'rolled_back' where family = 'dispatch'`,
+		{"a cutover row rewritten by a database writer", `update nats_cutover set state = 'rolled_back' where family = 'session'`,
 			func() error { _, err := s.Records.Cutovers(ctx); return err }},
 	} {
 		require.NoError(t, tamper.read(), "control: %s, before the tamper", tamper.name)

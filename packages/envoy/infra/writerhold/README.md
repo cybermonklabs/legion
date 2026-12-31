@@ -364,11 +364,12 @@ that record `unchanged`; over any other, `hold abort` is the way out. `hold set`
 no such account: its restart and its meta barrier change no stored data, and release's rule reads
 none of set's entries.
 
-`streams census` reads and reconciles every family the broker's cutover rows hold (`session`,
-`dispatch` and each `daemon/<P>`), as hub-restore's abort reads the daemon ones, and its convert
-check refuses one whose row is not `done`. `--family` is optional; when any is given, the values
-must be exactly the rows' families, or the census is UNKNOWN, naming each one missing or extra,
-before it reads or removes anything.
+`streams census` reads and reconciles every family the broker's cutover rows hold, as hub-restore's
+abort reads the daemon ones, and its convert check refuses one whose row is not `done`. The broker
+takes a row of the family `session` alone; a `dispatch` or `daemon/<P>` row is one that an older
+broker stored. `--family` is optional; when any is given, the values must be exactly the rows'
+families, or the census is UNKNOWN, naming each one missing or extra, before it reads or removes
+anything.
 
 The census's three readers (the recorded session consumers, the recorded fresh names and the daemon
 stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry:

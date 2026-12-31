@@ -234,7 +234,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. Two users are the exception, both placed in the system account: the hold's
 // census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
-// is refused while the row reads held.
+// is refused while the row reads held. Every other client but the operator is refused then too.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -281,6 +281,16 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Run("connection-cut", func(t *testing.T) {
 		r.setPhase(t, natsgrant.OperatorPhaseReleased)
 		require.Equal(t, "$SYS", r.account(t, connectionCut))
+	})
+	t.Run("held", func(t *testing.T) {
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		r.refusedAs(t, labelHeld, sessionOccupant)
+		r.refusedAs(t, labelHeld, clickHouseOccupant)
+		for _, kind := range kinds {
+			if kind != config.NATSOperator && kind != config.NATSConnectionCut {
+				r.refusedAs(t, labelHeld, serviceOccupant(kind))
+			}
+		}
 	})
 }
 

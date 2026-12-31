@@ -46,8 +46,7 @@ func (h *heldStack) provenHubRestore() string {
 	require.Equal(h.t, 1, code)
 	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Zero(h.t, code, "the prove of the restored claim")
-	_, err := h.s.Records.PutCutover(context.Background(), "daemon/P", "done", id)
-	require.NoError(h.t, err)
+	h.s.Broker.StoreCutover(h.t, "daemon/P", id)
 	return id
 }
 
