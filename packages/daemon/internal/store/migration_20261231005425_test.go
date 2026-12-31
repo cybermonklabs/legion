@@ -73,7 +73,9 @@ func TestABrokenWayBackOfTheIntakeReconciledMigrationIsSeen(t *testing.T) {
 		"alter table intake_failures drop constraint intake_failures_closed_how;\nalter table intake_failures add constraint intake_failures_closed_how check (\n"+
 			"  (closed_at is null and closed_how is null)\n  or (closed_at is not null and closed_how is not null\n"+
 			"    and closed_how in ('applied', 'already applied', 'no fact', 'discarded')));\n")
-	isClosedHow := func(line string) bool { return strings.HasPrefix(line, "constraint intake_failures.intake_failures_closed_how ") }
+	isClosedHow := func(line string) bool {
+		return strings.HasPrefix(line, "constraint intake_failures.intake_failures_closed_how ")
+	}
 	if !slices.ContainsFunc(extra, isClosedHow) || !slices.ContainsFunc(missing, isClosedHow) {
 		t.Fatalf("the broken way back left %q beside the database before it and lacks %q, want intake_failures_closed_how reported both ways", extra, missing)
 	}
