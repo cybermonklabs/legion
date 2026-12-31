@@ -298,24 +298,35 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 	}
 }
 
-func TestTheReferenceOfAVariantsPlanNamesEachPlanTheLoaderTakes(t *testing.T) {
-	t.Parallel()
-	const path, name = "projects.<KEY>.experiments.<NAME>.variants[]", "plan"
-	var row *ConfigNestedKey
+func referenceRow(t *testing.T, path, name string) ConfigNestedKey {
+	t.Helper()
 	for _, entry := range ConfigReference() {
-		for i, nested := range entry.Nested {
+		for _, nested := range entry.Nested {
 			if nested.Path == path && nested.Name == name {
-				row = &entry.Nested[i]
+				return nested
 			}
 		}
 	}
-	if row == nil {
-		t.Fatalf("the config reference has no row for %s.%s", path, name)
-	}
+	t.Fatalf("the config reference has no row for %s.%s", path, name)
+	return ConfigNestedKey{}
+}
+
+func TestTheReferenceOfAVariantsPlanNamesEachPlanTheLoaderTakes(t *testing.T) {
+	t.Parallel()
+	const path, name = "projects.<KEY>.experiments.<NAME>.variants[]", "plan"
+	row := referenceRow(t, path, name)
 	for _, group := range planGroups {
 		if !strings.Contains(row.Description, "`"+string(group)+"`") {
 			t.Errorf("the config reference describes %s.%s as %q, which names no `%s`, a plan the loader takes", path, name, row.Description, group)
 		}
+	}
+}
+
+func TestTheReferenceOfDefaultStepsNamesTheGroupThatRunsThem(t *testing.T) {
+	t.Parallel()
+	row := referenceRow(t, "projects.<KEY>", "default_steps")
+	if !strings.Contains(row.Description, "`"+string(PlanGroupDefault)+"`") {
+		t.Errorf("the config reference describes projects.<KEY>.default_steps as %q, which names no `%s`, the experiment group whose issues run these steps", row.Description, PlanGroupDefault)
 	}
 }
 
