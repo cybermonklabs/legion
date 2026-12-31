@@ -145,6 +145,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+
 - Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
