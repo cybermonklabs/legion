@@ -41,10 +41,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}
-	listedMove := fact
-	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
-	listedResume := !taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
-		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
+	listedTodo := listedTodoTaken(ctx, *issue, fact)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -67,8 +64,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume {
-		return intake.Result{}, nil
+	if issue.Outdates(record.EventSeq, fact.Seq) {
+		if !listedTodo {
+			return intake.Result{}, nil
+		}
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
 	}
 	if !fact.DaemonActor && !fact.ResolvedOnly {
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -130,7 +134,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
-		if listedResume || !taskSynchronize && authorizedStoppedTodo(*issue, fact) {
+		if !taskSynchronize && authorizedStoppedTodo(*issue, fact) {
 			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
 				return intake.Result{}, err
 			}
@@ -246,13 +250,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
-	}
-	if listedResume && resumed {
-		runs, err := factRunsOf(ctx)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
 	}
 	return intake.Result{}, nil
 }
@@ -382,6 +379,14 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 // handlers apply it: the event shows its own status change, so no earlier move stands in for it.
 func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.StatusChanged && authorizedStoppedTodo(issue, fact)
+}
+
+func listedTodoTaken(ctx context.Context, issue record.Issue, fact intake.DispatchIssue) bool {
+	move := fact
+	move.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
+	return !fact.Listed && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
+		issue.StoppedBy == "" && record.StopResumedInFact(ctx, fact.Key) &&
+		TodoMoveClearsStop(issue, move) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 }
 
 // stopSeq is the Dispatch sequence of the issue's own status event that a person's or the
