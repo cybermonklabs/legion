@@ -119,6 +119,7 @@ import {
   SCHEMA_REFUSAL_DELAYS_MS,
   type ShownPending,
 } from "./connection";
+import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -257,6 +258,7 @@ export interface ProofDocumentProps {
   owner: MarginOwner;
   showDiff: boolean;
   onAskAnswered?: AskAnswered;
+  onBusy?(): void;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -349,6 +351,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onBusy,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
@@ -389,7 +392,10 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const onBusyRef = useRef(onBusy);
+  onBusyRef.current = onBusy;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   const [refusedEdits, setRefusedEdits] = useState<
     Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
@@ -1114,6 +1120,7 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          setBusy(false);
           if (reopening && cachedText !== openedText) {
             refreshReadsBesideText(queryClient, artifactRef.current);
           }
@@ -1130,6 +1137,14 @@ export function ProofDocument({
               setSchemaReadOnly(readOnly);
               if (readOnly) leaveTheCursor();
               construction?.setAccess(liveAccess(connection, isClosedRef.current));
+            },
+            onBusy: (refused) => {
+              if (!mounted || currentSync !== sync) return;
+              if (refused && !page && editor === undefined) {
+                onBusyRef.current?.();
+                return;
+              }
+              setBusy(refused);
             },
             onOutsideSchema: () => readAfterRefusal(sync),
             onDeletedSinceOpened: () => readAfterRefusal(sync),
@@ -1439,6 +1454,7 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
+      {busy ? <DispatchBusy /> : null}
       {rebuild.data?.source === "saved_version" ? (
         <p role="status">
           Dispatch rebuilt this document from version {rebuild.data.source_version}, its latest

@@ -246,6 +246,11 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 	}
 }
 
+// ResolvableKinds is every node kind a read of the graph answers nodes of (ResolvesNodeKind),
+// sorted (nodeKinds): the kinds of VisibilityKinds less those the registry holds a predicate for
+// and no loader, the block schema's supertag and attribute. model.GraphNode's kind enum is these.
+func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
+
 func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 	t.Parallel()
 	ctx := WithResultNodes(context.Background())

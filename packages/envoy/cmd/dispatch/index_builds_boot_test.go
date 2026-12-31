@@ -208,7 +208,7 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 						files = append(files, migration.Version)
 					}
 				}
-				if _, err := database.MigrateVersions(ctx, nil, files); err != nil {
+				if _, err := storetest.MigrateVersions(ctx, database, files); err != nil {
 					t.Fatalf("migrate the empty database through the embedded set's files without the budget: %v", err)
 				}
 			}

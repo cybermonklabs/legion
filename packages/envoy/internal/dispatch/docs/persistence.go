@@ -85,8 +85,9 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 }
 
 // StoredLoad is a room's stored history as one load of it read it: Update, the state through
-// Version, the version that history stands at, and Generation, the history generation its room
-// state row holds (doc_room_state, 0 where no row stands). All three come from one
+// Version, the version that history stands at, Generation, the history generation its room
+// state row holds (doc_room_state, 0 where no row stands), and log, which a room is charged by.
+// All four come from one
 // repeatable-read snapshot (loadStored), so the generation is the one that history was written
 // at, not one a replacement raised while the load ran.
 //
@@ -100,6 +101,7 @@ type StoredLoad struct {
 	Update     []byte
 	Version    persistence.Version
 	Generation int64
+	log        storedLog
 }
 
 func (loaded StoredLoad) loadResult() persistence.LoadResult {
@@ -115,7 +117,7 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stamp, generation, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
@@ -134,7 +136,12 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 	if err != nil {
 		return StoredLoad{}, err
 	}
-	return StoredLoad{Update: update, Version: persistence.Version(stamp.Version), Generation: generation}, nil
+	return StoredLoad{
+		Update:     update,
+		Version:    persistence.Version(stored.stamp.Version),
+		Generation: stored.generation,
+		log:        stored,
+	}, nil
 }
 
 // Load is LoadRoom without the generation: ygo's VersionedPersistence interface, which its
@@ -151,58 +158,57 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return loaded.loadResult(), nil
 }
 
-func (p *PgVersioned) loadStored(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	if err := ctx.Err(); err != nil {
-		return DocumentStamp{}, 0, err
+		return storedLog{}, err
 	}
-	var stamp DocumentStamp
-	var generation int64
+	var stored storedLog
 	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
-		stamp, generation, err = p.loadStoredWithin(ctx, room, uncut, use)
+		stored, err = p.loadStoredWithin(ctx, room, uncut, use)
 		return err
 	})
-	return stamp, generation, loadTimedOut(err)
+	return stored, loadTimedOut(err)
 }
 
 const beginStoredRead = "begin isolation level repeatable read read only; "
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
-		return DocumentStamp{}, 0, err
+		return storedLog{}, err
 	}
 	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
 	if err != nil {
-		return DocumentStamp{}, 0, fmt.Errorf("begin document load: %w", err)
+		return storedLog{}, fmt.Errorf("begin document load: %w", err)
 	}
 	defer store.Rollback(ctx, tx)
 	stored, err := readStoredLog(ctx, tx, room)
 	if err != nil {
-		return DocumentStamp{}, 0, err
+		return storedLog{}, err
 	}
 	head := persistence.Version(stored.stamp.Version)
 	if head == 0 {
 		if err := store.Commit(ctx, tx); err != nil {
-			return DocumentStamp{}, 0, fmt.Errorf("commit document load: %w", err)
+			return storedLog{}, fmt.Errorf("commit document load: %w", err)
 		}
-		return stored.stamp, stored.generation, nil
+		return stored, nil
 	}
 	var cuts *guardedCuts
 	if stored.marked {
 		if cuts, err = readGuardedCuts(ctx, tx, room, int64(head)); err != nil {
-			return DocumentStamp{}, 0, err
+			return storedLog{}, err
 		}
 		cuts.uncut = uncut
 	}
 	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
 		return use(ctx, head, updates, cuts)
 	}); err != nil {
-		return DocumentStamp{}, 0, err
+		return storedLog{}, err
 	}
 	if stored.rows > 1 {
 		p.noted(room, int64(head))
 	}
-	return stored.stamp, stored.generation, nil
+	return stored, nil
 }
 
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
@@ -258,13 +264,15 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 	return p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
 }
 
-// integrate, since it waits for an edit the room has not received (storeParkedEntry) - as one
-// update with no class, no credit and no pending authors, and without marking the document owing a
-// as any append does. It stores nothing, and answers version 0, when that cursor's instance holds
-// an update the store never will (roomCursor.refusalDropped), which the gate reads under the
-// document's lock (gateAppend, appendRoomTx).
+// AppendParkedUpdate stores an update that waits for an edit its room has not received
+// (storeParkedEntry). The update counts as a change, with its author and a settlement owed, only
+// where the document holds another process's update that the entry was not measured on: one that is
+// stored and that the room has not taken in, or one that the room took in since (countUnmeasured).
+// The gate bounds it as any append. It stores nothing, and answers version 0, when the room's
+// instance holds an update that the store never will (roomCursor.refusalDropped), which the gate
+// reads under the document's lock (gateAppend, appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
-	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
+	return p.appendUpdates(ctx, room, []BrowserUpdate{unplacedUpdate(ctx, update)}, false)
 }
 
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
