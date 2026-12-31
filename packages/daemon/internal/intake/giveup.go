@@ -135,6 +135,7 @@ type consumerRun struct {
 	names   *issueNames
 	remade  *remadeFailures
 	applied *appliedEvents
+	placed  *time.Time
 }
 
 func logicalConsumer(metadata *jetstream.MsgMetadata) string {

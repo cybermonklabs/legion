@@ -37,7 +37,7 @@ import (
 const (
 	prodRenderOutEnv     = "PRODUCTION_RENDER_OUT"
 	prodRenderGolden     = "production-render.golden"
-	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test ./gcp -run '^TestProductionRender$'"
+	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test $(../scripts/nats-server-stamp.sh) ./gcp -run '^TestProductionRender$'"
 )
 
 const prodRenderConsumer = "urn:pulumi:s::p::"
