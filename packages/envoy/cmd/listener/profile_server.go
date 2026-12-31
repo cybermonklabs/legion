@@ -17,14 +17,15 @@ const profileListeningLine = "envoy-listener profile listening"
 
 const profileReadHeaderTimeout = 10 * time.Second
 
+const profileBodyLimit = 1 << 10
+
 func profileHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	return mux
+	return http.MaxBytesHandler(mux, profileBodyLimit)
 }
 
 func startProfileServer(addr string, logger *logging.Logger) (*http.Server, error) {
