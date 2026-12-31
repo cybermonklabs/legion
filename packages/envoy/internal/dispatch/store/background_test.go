@@ -690,17 +690,37 @@ func TestTheWorkOfAStepLeavesTimeForItsCommit(t *testing.T) {
 	}
 }
 
-func TestAStepWaitsWithSomeOfItsLocksForHalfOfItsHoldAtMost(t *testing.T) {
+func TestAStepOfSeveralLocksLeavesTheLineInTime(t *testing.T) {
 	t.Parallel()
-	for hold, want := range map[time.Duration]time.Duration{
-		0: defaultTurnLimits.Hold / 2, 2 * time.Second: time.Second, time.Minute: defaultTurnLimits.Partial, -1: defaultTurnLimits.Partial,
+	const hour = time.Hour
+	ago := func(past time.Duration) time.Time { return time.Now().Add(-past) }
+	for _, test := range []struct {
+		name  string
+		knows int
+		asks  int
+		hold  time.Duration
+		lined time.Duration
+		held  time.Time
+		want  time.Duration
+	}{
+		{"with no lock yet", 2, 1, 2 * hour, 0, time.Time{}, 5 * hour},
+		{"with no lock yet, for several at once", 2, 2, 2 * hour, 0, time.Time{}, hour},
+		{"with some of its locks", 2, 1, 4 * hour, 0, ago(hour), hour},
+		{"with some of its locks, without a hold", 2, 1, -1, 0, ago(hour), 5 * hour},
+		{"with the hold of the server", 2, 1, 0, 0, ago(hour), 3 * hour},
+		{"with a lock that it got late", 2, 1, -1, 4 * hour, ago(0), hour},
+		{"with its only lock", 1, 1, 2 * hour, 6 * hour, time.Time{}, 0},
 	} {
-		w := &turnWriter{
-			queue: &turnQueue{}, turn: &turn{known: map[turnLock]turnMode{{owner: IssueOwner("TRN-1")}: turnExclusive, {owner: IssueOwner("TRN-2")}: turnExclusive}}, limits: defaultTurnLimits,
-			step: &stepWait{step: BackgroundStep{Hold: hold}, tries: time.Now()},
+		known := map[turnLock]turnMode{}
+		for _, issue := range turnIssues(test.knows) {
+			known[turnLock{owner: issue}] = turnExclusive
 		}
-		if got, limited := w.partialLeft(2); got != want || !limited {
-			t.Errorf("a step that may hold its locks for %s waits with some of them for %s (limited: %t), want %s", hold, got, limited, want)
+		w := &turnWriter{
+			queue: &turnQueue{}, turn: &turn{known: known}, limits: TurnLimits{Round: 10 * hour, Partial: 5 * hour, Hold: 8 * hour}, firstHeld: test.held,
+			step: &stepWait{step: BackgroundStep{Hold: test.hold}, tries: ago(0), lined: ago(test.lined)},
+		}
+		if got, limited := w.partialLeft(test.asks); got > test.want || got < test.want-time.Minute || limited != (test.knows > 1) {
+			t.Errorf("a step that stands in line %s may stay for %s more (limited: %t), want %s", test.name, got, limited, test.want)
 		}
 	}
 }

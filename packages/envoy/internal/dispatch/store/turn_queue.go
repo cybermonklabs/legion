@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -58,13 +59,13 @@ func turnLimitsOf(connections int32) TurnLimits {
 }
 
 type turnQueue struct {
-	mu      sync.Mutex
-	limits  TurnLimits
-	last    uint64
-	places  int
-	byLock  map[turnLock][]*turn
-	loads   map[turnLock]bool
-	yielded map[*turn]bool
+	mu     sync.Mutex
+	limits TurnLimits
+	last   uint64
+	places int
+	byLock map[turnLock][]*turn
+	loads  map[turnLock]bool
+	turns  []*turn
 
 	holdsEnded map[[2]string]holdEnds
 	metrics    *turnMetrics
@@ -88,14 +89,16 @@ type turn struct {
 	outside bool
 	placed  bool
 	step    bool
-	busy    map[turnLock]bool
-	letsGo  uint64
+	found   map[turnLock]bool
+
+	gaveBack    uint64
+	waitedRound bool
 }
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
 	return &turnQueue{
 		limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]bool{},
-		yielded: map[*turn]bool{}, holdsEnded: map[[2]string]holdEnds{},
+		holdsEnded: map[[2]string]holdEnds{},
 	}
 }
 
@@ -110,7 +113,7 @@ func (q *turnQueue) join(request *turnRequest, load *TurnLoad) *turn {
 		claims:  map[turnLock]turnMode{},
 		asks:    map[turnLock]turnAsk{},
 		waits:   map[turnLock]bool{},
-		busy:    map[turnLock]bool{},
+		found:   map[turnLock]bool{},
 		wake:    make(chan struct{}, 1),
 	}
 	if load != nil {
@@ -119,113 +122,30 @@ func (q *turnQueue) join(request *turnRequest, load *TurnLoad) *turn {
 	return t
 }
 
-func (q *turnQueue) blocks(t *turn, lock turnLock, mode turnMode) bool {
-	return q.blocksBut(nil, t, lock, mode)
-}
-
-func (q *turnQueue) blocksBut(left, t *turn, lock turnLock, mode turnMode) bool {
-	for _, other := range q.byLock[lock] {
-		if other == t || other == left {
-			continue
-		}
-		claimed := other.claims[lock]
-		if claimed.conflicts(mode) || claimed != 0 && other.state == turnInLine && other.busy[lock] {
-			return true
-		}
-		if other.state != turnWorking && other.known[lock].conflicts(mode) && q.isBefore(other, t) && !q.standsAside(other, lock) {
-			return true
-		}
-	}
-	return false
-}
-
-func (q *turnQueue) isBefore(t, other *turn) bool {
-	switch {
-	case other.passes(t):
-		return false
-	case t.passes(other) && q.mayGoBut(other, t):
-		return true
-	}
-	return t.number < other.number
-}
-
-func (t *turn) passes(step *turn) bool {
-	if t.step || t.number > step.letsGo {
-		return false
-	}
-	for lock := range step.busy {
-		if mode := t.known[lock]; mode == turnExclusive || mode == turnShared && t.busy[lock] {
-			return false
-		}
-	}
-	return true
-}
-
-func (q *turnQueue) mayGo(t *turn) bool { return q.mayGoBut(nil, t) }
-
-func (q *turnQueue) mayGoBut(left, t *turn) bool {
-	if t.load != (turnLock{}) && q.blocksBut(left, t, t.load, turnExclusive) {
-		return false
-	}
-	for lock, mode := range t.known {
-		if q.blocksBut(left, t, lock, mode) {
-			return false
-		}
-	}
-	return true
-}
-
-func (q *turnQueue) yield(t *turn) {
+func (q *turnQueue) noteFound(t *turn, busy ...turnLock) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	t.letsGo = q.last
-	q.yielded[t] = true
-	q.wakeOn(t.order)
-}
-
-func (q *turnQueue) waitsInMemory(t *turn) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	clear(t.busy)
-	for lock, mode := range t.known {
-		if q.takenBefore(t, lock, mode) {
-			t.busy[lock] = true
-		}
-	}
-	return len(t.busy) > 0
-}
-
-func (q *turnQueue) takenBefore(t *turn, lock turnLock, mode turnMode) bool {
-	return slices.ContainsFunc(q.byLock[lock], func(other *turn) bool {
-		before := other.claims[lock]
-		if before == 0 && other.state != turnWorking && other.number < t.number {
-			before = other.known[lock]
-		}
-		return other != t && before.conflicts(mode)
-	})
-}
-
-func (q *turnQueue) noteBusy(t *turn, locks []turnLock) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	clear(t.busy)
-	for _, lock := range locks {
-		t.busy[lock] = true
+	clear(t.found)
+	for _, lock := range busy {
+		t.found[lock] = true
 	}
 }
 
-func (q *turnQueue) noteStood(t *turn, held []turnLock, busy turnLock) {
+// noteGot says that t has each lock that it knows. It looks at a busy row only later.
+func (q *turnQueue) noteGot(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, lock := range held {
-		delete(t.busy, lock)
-	}
-	if busy != (turnLock{}) {
-		t.busy[busy] = true
+	found := len(t.found)
+	maps.DeleteFunc(t.found, func(lock turnLock, _ bool) bool { return !lock.rows })
+	if len(t.found) < found {
+		q.wakeAll()
 	}
 }
 
 func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
+	if len(t.order) == 0 {
+		q.turns = append(q.turns, t)
+	}
 	if t.known[lock] == 0 {
 		t.order = append(t.order, lock)
 		t.asks[lock] = ask
@@ -234,25 +154,25 @@ func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
 	t.known[lock] = max(t.known[lock], mode)
 }
 
-func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int) bool {
+func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool, reached int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
+	ask := turnAsk{rank: reached + 1, listed: listed}
 	if locks[0].ofOwner() {
-		ask = turnAsk{rank: turnRanks[locks[0].owner.Kind], several: true}
+		ask.rank = turnRanks[locks[0].owner.Kind]
 		for _, lock := range locks[1:] {
 			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
 		}
 	}
-	clear(t.busy)
 	for _, lock := range locks {
 		q.learn(t, lock, mode, ask)
-		if t.claims[lock] < t.known[lock] && q.blocks(t, lock, t.known[lock]) {
-			t.busy[lock] = true
-		}
 	}
-	if len(t.busy) > 0 {
-		return false
+	if slices.ContainsFunc(locks, func(lock turnLock) bool { return len(q.byLock[lock]) > 1 }) {
+		order := q.order()
+		if slices.ContainsFunc(locks, func(lock turnLock) bool { return t.claims[lock] < t.known[lock] && order.stopsAt(t, lock) }) {
+			clear(t.found)
+			return false
+		}
 	}
 	for _, lock := range locks {
 		t.claims[lock] = t.known[lock]
@@ -263,7 +183,7 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int)
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.mayGo(t) || inLine && !t.outside && q.places >= q.limits.Places {
+	if !q.order().mayGo(t) || inLine && !t.outside && q.places >= q.limits.Places {
 		return false
 	}
 	t.state = turnTrying
@@ -277,16 +197,34 @@ func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	for lock, mode := range t.known {
 		t.claims[lock] = mode
 	}
+	if inLine {
+		q.wakeAll()
+	}
 	return true
 }
 
-func (q *turnQueue) giveBack(t *turn) {
+func (q *turnQueue) giveBack(t *turn) (gave bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.leavePlace(t)
+	if t.step && t.state != turnWaiting {
+		q.last++
+		t.gaveBack = q.last
+	}
+	if gave = t.step && len(t.claims) > 0; gave {
+		t.waitedRound = false
+	}
 	t.state = turnWaiting
 	clear(t.claims)
-	q.wakeOn(t.order)
+	q.wakeAll()
+	return gave
+}
+
+func (q *turnQueue) endRound(t *turn) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t.waitedRound = true
+	q.wakeAll()
 }
 
 func (q *turnQueue) leavePlace(t *turn) {
@@ -305,7 +243,7 @@ func (q *turnQueue) grant(t *turn) {
 	defer q.mu.Unlock()
 	q.leavePlace(t)
 	t.state, t.granted = turnWorking, time.Now()
-	q.wakeOn(t.order)
+	q.wakeAll()
 }
 
 func (q *turnQueue) waited(t *turn, outcome string, took time.Duration) {
@@ -344,10 +282,8 @@ func (q *turnQueue) leaveEnded(t *turn) {
 		t.granted = time.Time{}
 	}
 	t.state = turnWorking
-	delete(q.yielded, t)
-	order := t.order
-	t.order = nil
-	for _, lock := range order {
+	q.turns = slices.DeleteFunc(q.turns, func(other *turn) bool { return other == t })
+	for _, lock := range t.order {
 		left := slices.DeleteFunc(q.byLock[lock], func(other *turn) bool { return other == t })
 		if len(left) == 0 {
 			delete(q.byLock, lock)
@@ -355,25 +291,24 @@ func (q *turnQueue) leaveEnded(t *turn) {
 			q.byLock[lock] = left
 		}
 	}
-	q.wakeOn(order)
+	t.order = nil
+	q.wakeAll()
 }
 
-func (q *turnQueue) wakeOn(locks []turnLock) {
-	for _, lock := range locks {
-		for _, other := range q.byLock[lock] {
-			q.wakeFree(other)
+func (q *turnQueue) wakeAll() {
+	var order *turnOrder
+	for _, t := range q.turns {
+		if t.state != turnWaiting {
+			continue
 		}
-	}
-	for step := range q.yielded {
-		q.wakeFree(step)
-	}
-}
-
-func (q *turnQueue) wakeFree(t *turn) {
-	if t.state == turnWaiting && q.mayGo(t) {
-		select {
-		case t.wake <- struct{}{}:
-		default:
+		if order == nil {
+			order = q.order()
+		}
+		if order.mayGo(t) {
+			select {
+			case t.wake <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -407,7 +342,7 @@ func (q *turnQueue) requestsFor(lock turnLock) int {
 func (q *turnQueue) wait(ctx context.Context, t *turn, expired <-chan time.Time) error {
 	for {
 		q.mu.Lock()
-		free := q.mayGo(t)
+		free := q.order().mayGo(t)
 		q.mu.Unlock()
 		if free {
 			return nil
@@ -425,14 +360,13 @@ func (q *turnQueue) wait(ctx context.Context, t *turn, expired <-chan time.Time)
 func (q *turnQueue) busiest(t *turn) turnLock {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, lock := range t.order {
-		if q.blocks(t, lock, t.known[lock]) {
-			return lock
-		}
-	}
-	for _, lock := range t.order {
-		if t.busy[lock] {
-			return lock
+	order := q.order()
+	for _, busy := range []func(turnLock) bool{
+		func(lock turnLock) bool { return t.found[lock] },
+		func(lock turnLock) bool { return order.stopsAt(t, lock) },
+	} {
+		if at := slices.IndexFunc(t.order, busy); at >= 0 {
+			return t.order[at]
 		}
 	}
 	return turnLock{}
@@ -442,14 +376,24 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	wants := make([]turnWant, 0, len(t.order))
-	for _, lock := range t.order {
-		if lock != t.load {
-			wants = append(wants, turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]})
+	firsts, places := map[turnWant]int{}, map[turnLock]int{}
+	for place, lock := range t.order {
+		if lock == t.load {
+			continue
+		}
+		want := turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]}
+		wants = append(wants, want)
+		if places[lock] = place; want.listed {
+			kind := turnWant{turnAsk: want.turnAsk, lock: turnLock{advisory: AdvisoryLock{Key: lock.advisory.Key}}}
+			if _, asked := firsts[kind]; !asked {
+				firsts[kind] = place
+			}
+			places[lock] = firsts[kind]
 		}
 	}
 	slices.SortStableFunc(wants, func(a, b turnWant) int {
-		if a.rank != b.rank || !a.lock.ofOwner() {
-			return cmp.Compare(a.rank, b.rank)
+		if order := cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(places[a.lock], places[b.lock])); order != 0 || !a.lock.ofOwner() {
+			return order
 		}
 		return cmp.Compare(a.lock.name(), b.lock.name())
 	})
@@ -457,8 +401,8 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 }
 
 type turnAsk struct {
-	rank    int
-	several bool
+	rank   int
+	listed bool
 }
 
 type turnWant struct {
@@ -468,5 +412,5 @@ type turnWant struct {
 }
 
 func (w turnWant) inOneCallWith(other turnWant) bool {
-	return w.turnAsk == other.turnAsk && w.several && w.lock.advisory.Key == other.lock.advisory.Key
+	return w.turnAsk == other.turnAsk && w.listed && w.lock.advisory.Key == other.lock.advisory.Key
 }

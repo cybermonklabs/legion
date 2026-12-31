@@ -765,6 +765,7 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 		t.Errorf("the event counts %d tries, %v; want one: its batch was not recorded, since the end of its refused copy waited for the busy issue %s", tries, err, relayIssue)
 	}
 	release()
+	rig.outbox.deps.sendEndsTime = 0
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	rig.pass(t)
 	rig.requireEventTold(t, refusedCopy, notDelivered, "(`key_taken`)", written(refusedCopy), sendAgain)

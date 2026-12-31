@@ -380,9 +380,8 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		if tx != nil {
 			_ = tx.Rollback(ctx)
 		}
-		w.queue.giveBack(w.turn)
-		if w.step != nil && tx != nil {
-			w.queue.yield(w.turn)
+		if gave := w.queue.giveBack(w.turn); gave && w.step.most == 1 {
+			w.step.tries = time.Now()
 		}
 	}()
 	known := w.queue.knownInOrder(w.turn)
@@ -437,28 +436,27 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 			if err := tx.tryKnown(ctx, tx.Tx, known[start:end]); err != nil {
 				return err
 			}
-		} else if held, busy, err := w.standFor(ctx, tx.Tx, known[start:end]); err != nil {
-			if errors.Is(err, errTurnBusy) {
-				for _, want := range known[:start] {
-					held = append(held, want.lock)
-				}
-				tx.elsewhere = busy
-				w.queue.noteStood(w.turn, held, busy)
+		} else if busy, err := w.standFor(ctx, tx.Tx, known[start:end]); err != nil {
+			if tx.elsewhere = busy; busy != (turnLock{}) {
+				w.queue.noteFound(w.turn, busy)
+			} else if w.step != nil {
+				w.queue.noteFound(w.turn)
 			}
 			return err
 		}
 		start = end
 	}
+	w.queue.noteGot(w.turn)
 	return nil
 }
 
-func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (held []turnLock, busy turnLock, err error) {
+func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
 	left, limited := w.left()
 	if w.step != nil {
 		left, limited = w.partialLeft(len(wants))
 	}
 	if limited && left <= 0 {
-		return nil, turnLock{}, errTurnBusy
+		return turnLock{}, errTurnBusy
 	}
 	statement, args := turnStatement([]turnLock{wants[0].lock}, wants[0].mode)
 	if len(wants) > 1 {
@@ -490,33 +488,23 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	switch {
 	case err == nil:
 		w.noteHeld()
-		return nil, turnLock{}, nil
+		return turnLock{}, nil
 	case ctx.Err() != nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled):
-		return nil, turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), err)
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), err)
 	case len(wants) == 1:
-		return nil, wants[0].lock, errTurnBusy
+		return wants[0].lock, errTurnBusy
 	}
-	held, busy = stoodFor(wants, names)
-	return held, busy, errTurnBusy
+	return stoodAt(wants, names), errTurnBusy
 }
 
 // names are those of all the locks in the order in which lineStatement takes them, and after them
 // those that it got.
-func stoodFor(wants []turnWant, names []string) (held []turnLock, busy turnLock) {
-	if len(names) < len(wants) {
-		return nil, turnLock{}
+func stoodAt(wants []turnWant, names []string) turnLock {
+	got := len(names) - len(wants)
+	if got < 0 || got >= len(wants) {
+		return turnLock{}
 	}
-	named := func(name string) turnLock {
-		return wants[slices.IndexFunc(wants, func(want turnWant) bool { return want.lock.tryAnswer() == name })].lock
-	}
-	order, got := names[:len(wants)], names[len(wants):]
-	for _, name := range got {
-		held = append(held, named(name))
-	}
-	if len(got) < len(order) {
-		busy = named(order[len(got)])
-	}
-	return held, busy
+	return wants[slices.IndexFunc(wants, func(want turnWant) bool { return want.lock.tryAnswer() == names[got] })].lock
 }
 
 func byMode(wants []turnWant) (alone, shared []turnLock) {
@@ -607,19 +595,19 @@ func advisoryArgs(locks []turnLock) []any {
 // LockAdvisory takes lock for tx's transaction. It waits as ExecLockWait does, and only tries while
 // BeginInTurn opens the transaction.
 func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive)
+	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive, false)
 }
 
 // LockAdvisories takes the lock of each of args under one key, as LockAdvisory takes one. Those that
 // it waits for, it takes in the order of their keys.
 func LockAdvisories(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnExclusive)
+	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnExclusive, true)
 }
 
 // LockAdvisoriesShared takes the locks as LockAdvisories does, and stands beside each other write that
 // shares them.
 func LockAdvisoriesShared(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnShared)
+	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnShared, true)
 }
 
 func advisoriesOf(key string, args []string) []turnLock {
@@ -630,12 +618,12 @@ func advisoriesOf(key string, args []string) []turnLock {
 	return locks
 }
 
-func lockAdvisories(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnMode) error {
+func lockAdvisories(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnMode, listed bool) error {
 	if len(locks) == 0 {
 		return nil
 	}
 	if turn := openingTurn(tx); turn != nil {
-		return turn.take(ctx, tx, locks, mode, nil)
+		return turn.take(ctx, tx, locks, mode, listed, nil)
 	}
 	statement, args := turnStatement(locks, mode)
 	return ExecLockWait(ctx, tx, statement, args...)
@@ -683,6 +671,7 @@ func (t *turnTx) tryRows(try func() error) error {
 	err := try()
 	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.busy, t.elsewhere = true, turnLock{rows: true}
+		t.writer.queue.noteFound(t.writer.turn, t.elsewhere)
 		return errTurnBusy
 	}
 	if err == nil {
@@ -803,11 +792,11 @@ func HoldTurn(tx pgx.Tx) (release func()) {
 	return sync.OnceFunc(func() { turn.writer.queue.release(turn.writer.turn) })
 }
 
-func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, listed bool, read *guardedRead) error {
 	if t.busy {
 		return errTurnBusy
 	}
-	if !t.writer.queue.claim(t.writer.turn, locks, mode, t.reached) {
+	if !t.writer.queue.claim(t.writer.turn, locks, mode, listed, t.reached) {
 		t.busy = true
 		return errTurnBusy
 	}
@@ -851,7 +840,7 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 		return slices.Contains(held, lock.tryAnswer())
 	}); len(missing) > 0 {
 		t.busy, t.elsewhere = true, missing[0]
-		t.writer.queue.noteBusy(t.writer.turn, missing)
+		t.writer.queue.noteFound(t.writer.turn, missing...)
 		_ = results.Close()
 		return errTurnBusy
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,7 +165,11 @@ const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-b
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
 // locks takes this lock first, and before LockPullRequestHead's.
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
-	return store.LockAdvisoriesShared(ctx, tx, repositoryBranchLockKey, repositories)
+	names := make([]string, len(repositories))
+	for index, repository := range repositories {
+		names[index] = strings.ToLower(repository)
+	}
+	return store.LockAdvisoriesShared(ctx, tx, repositoryBranchLockKey, names)
 }
 
 const recordRepositoryBranchQuery = `
@@ -206,7 +211,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo}); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}); err != nil {
 		return err
 	}
 	var changed bool
