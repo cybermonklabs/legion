@@ -3615,17 +3615,18 @@ seconds of reading (`keptHandoverBound`), and the read of the next expiry notice
 A search that comes to a storage block which the server cannot open gets no answer, wherever it would have
 gone on. So the walk asks from further and further ahead until the server answers
 (`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and
-reads on behind it. Then the loop reads the kept messages from the stream's first on and has the stream count
-those of each lane (`countUnreadKept`). A lane that lacks none has nothing in the stretch, and its drain goes
-past it. A lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a lane; past that its
-drain stops at the block. The drains wait for the count, and what only looks at a lane does not: a send of
-Dispatch's, a daemon's hand-over and the scan for wakes read on behind the stretch.
+reads on behind it. Then the loop reads every kept message that it does not remember from an earlier pass, and
+has the stream count those of each lane (`countUnreadKept`). A lane that lacks none has nothing in the stretch,
+and its drain goes past it. A lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a
+lane; past that its drain stops at the block. The drains wait for the count, and what only looks at a lane does
+not: a send of Dispatch's, a daemon's hand-over and the scan for wakes read on behind the stretch.
 
-At its start a drain takes what a walk has listed inside the gaps, from a gap's start on and only as far as one
-walk read without a break (`nextKeptCopyInGap`). It neither searches nor waits for it. A gap ends once such a
-walk has read all of it and lists nothing more, or once the stream's first message lies behind it. Each pass of
-the sweep asks once from each noted stretch on. Where the server answers, the walks that went past it count no
-more, and the pass begins at the stream's start.
+At its start a drain takes a message past the cursor's `kept` that the cursor still claims, then what a walk has
+listed inside the gaps, from a gap's start on and only as far as one walk read without a break
+(`nextKeptCopyInGap`). It neither searches nor waits for it. A gap ends once such a walk has read all of it and
+lists nothing more, or once the stream's first message lies behind it. Each pass of the sweep asks once from
+each noted stretch on. Where the server answers, the walks that went past it count no more, and the pass begins
+at the stream's start.
 
 Where the cursor record of a lane lies in the stretch, a server that has let go of the block's list of subjects
 answers a write as for a lane with no record. So the drain writes a record that expects none

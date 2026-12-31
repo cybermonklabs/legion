@@ -33,6 +33,8 @@ const (
 	hubFirst, hubSecond    = "hub-first", "hub-second"
 	hubNone, hubAged       = "hub-none", "hub-aged"
 	hubServed, hubOutgoing = "hub-served", "ses_hub_sender"
+
+	hubStreamBytes, hubFillerBytes = 120_000, 10_000
 )
 
 type hubListener struct {
@@ -41,8 +43,6 @@ type hubListener struct {
 	sweep *keptRoleSweep
 }
 
-// spoiledHub is three NATS servers that each hold the notification stream, and listeners connected to
-// one of them. Another one loses a storage block, or a byte of a message, on its own disk alone.
 type spoiledHub struct {
 	cluster   *testnats.Cluster
 	met       *metrics.Registry
@@ -60,7 +60,7 @@ type spoiledHub struct {
 
 func startHub(t *testing.T) *spoiledHub {
 	t.Helper()
-	h := &spoiledHub{cluster: testnats.StartCluster(t, 3), met: metrics.New(), handed: map[string][]string{},
+	h := &spoiledHub{cluster: testnats.StartClusterPart(t, 3, 3), met: metrics.New(), handed: map[string][]string{},
 		keys: map[string]map[string]string{}, at: map[string]map[string]uint64{}}
 	h.counter = bus.RegisterUnreadableSubjects(h.met)
 	h.direct = h.connect(t, h.cluster.URLs()[hubWhole])
@@ -70,7 +70,7 @@ func startHub(t *testing.T) *spoiledHub {
 
 func (h *spoiledHub) connect(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(3), bus.WithStreamMaxBytes(hubStreamBytes)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect to the hub: %v", err)
 	}
@@ -127,12 +127,12 @@ func (h *spoiledHub) hold(t *testing.T, roles ...string) {
 
 func (h *spoiledHub) rollTo(t *testing.T, block string) {
 	t.Helper()
-	for range 40 {
+	for range 8 {
 		h.cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, streamLastSeq(t, h.direct))
 		if _, err := os.Stat(filepath.Join(h.msgs, block)); err == nil {
 			return
 		}
-		if _, err := h.direct.JS().Publish("notifications.team.filler", make([]byte, 900_000)); err != nil {
+		if _, err := h.direct.JS().Publish("notifications.team.filler", make([]byte, hubFillerBytes)); err != nil {
 			t.Fatalf("store a filler: %v", err)
 		}
 	}
