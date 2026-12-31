@@ -1219,9 +1219,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
-			if err := q.retryWaitingNotices(ctx, snapshot.Issue); err != nil {
-				return err
-			}
 			if err := settle(); err != nil {
 				return err
 			}
