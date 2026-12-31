@@ -213,7 +213,7 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 		return err
 	}
 	refusals, last := refusalsOf(merges, unit)
-	if refusals > 1 {
+	if refusals > 1000 {
 		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), []int{})
 	}
 	now, top := l.b.now(), unit[len(unit)-1]

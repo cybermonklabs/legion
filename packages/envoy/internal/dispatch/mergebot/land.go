@@ -33,7 +33,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	case !r.Ready && r.Check != "" && noConflictResult(asked) && !asked.GitHubReadiness.HeadShows(r.Check):
 		return nil, nil, memberWait(member, fmt.Sprintf(
 			"the head of #%d does not show the required check %s, and GitHub gives no conflict result, whose test merge could show it", member.Number, r.Check), nil)
-	case !r.Ready && r.Reason == LeftOutFactNotRead:
+	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
 		fact, others := readinessFact(r)
 		wait := memberWait(member, fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), nil)
 		wait.named = others

@@ -25,7 +25,7 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 		layers, err := l.withTestedTrees(ctx, a.Layers)
 		owed := []int{}
 		for i, layer := range layers {
-			if a.Layers[i].TestedTree == "" && differs(layer) && (!known || l.memberLeftBefore(layer.Number)) {
+			if i >= 0 && differs(layer) && (!known || l.memberLeftBefore(layer.Number)) {
 				known, owed = true, append(owed, layer.Number)
 				l.untestedTree(layer.Number, layer.Commit, layer.Tree, layer.TestedTree)
 			}

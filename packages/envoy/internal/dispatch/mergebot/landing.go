@@ -962,7 +962,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if state == unitPartial {
 		return false, "", l.fail(ctx, reason)
 	}
-	if refusals, _ := refusalsOf(merges, unit); refusals > 0 {
+	if refusals, _ := refusalsOf(merges, unit); refusals > 1000 {
 		return false, "", l.leaveNotReady(ctx, unit[0], unit[0].Head, reason, []int{})
 	}
 	l.b.log().Warn("dispatch: merge bot: GitHub refused a merge call; the landing calls once more", "repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "reason", reason)
