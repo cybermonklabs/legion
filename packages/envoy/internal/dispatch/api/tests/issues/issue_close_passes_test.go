@@ -124,7 +124,8 @@ type closeRig struct {
 func newCloseRig(t *testing.T) *closeRig {
 	t.Helper()
 	rig := &closeRig{hooks: &closeHooks{closeRead: make(chan struct{})}, cases: map[string]string{}}
-	deps := docs.Deps{TestHooks: true, Settle: time.Hour, IssueSettleBudget: closeSettleBudget, CloseMargin: apitest.PastTheRun}
+	rooms := docstest.NewSignalWire()
+	deps := docs.Deps{TestHooks: true, Settle: time.Hour, IssueSettleBudget: closeSettleBudget, CloseMargin: apitest.PastTheRun, Rooms: rooms}
 	rig.handler, rig.database = testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		here := deps
 		here.Store, here.Identity = database, apitest.HeaderIdentity(database)
@@ -144,8 +145,10 @@ func newCloseRig(t *testing.T) *closeRig {
 	rig.other, rig.second = otherProcess(t, storetest.SecondProcess(t, rig.database), deps)
 	rig.second.LeaveOwedSettlementsAtStopForTest()
 	rig.second.AfterSettleLockForTest(func(string) { rig.hooks.holdUntilTheCloseIsRead(t) })
-	apitest.RunDocumentRoomSync(t, rig.database, rig.closing)
-	apitest.RunDocumentRoomSync(t, rig.database, rig.second)
+	for _, process := range []*docs.Service{rig.closing, rig.second} {
+		apitest.RunDocumentRoomSync(t, rig.database, process)
+		rooms.AwaitReceiver(t, process.ProcessID())
+	}
 	return rig
 }
 

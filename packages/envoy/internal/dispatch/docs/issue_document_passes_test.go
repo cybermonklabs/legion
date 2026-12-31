@@ -99,10 +99,10 @@ func typeUnstored(t *testing.T, service *Service, artifactID, markdown string) {
 
 func holdEdit(t *testing.T, service *Service, artifactID, markdown string) (store func()) {
 	t.Helper()
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	release := func() { service.hooks.releaseFlushHold(artifactID) }
+	release := func() { service.hooks.releasePersistenceHold(artifactID) }
 	testcleanup.Add(t, release)
 	typeUnstored(t, service, artifactID, markdown)
 	return func() {
