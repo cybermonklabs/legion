@@ -3260,7 +3260,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(openPage()).toBeDefined();
     expect(opened).toEqual([]);
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -3414,7 +3414,7 @@ test("a document the editor is refused admission to leaves the column on the car
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
     expect(opened).toEqual([]);
   } finally {
