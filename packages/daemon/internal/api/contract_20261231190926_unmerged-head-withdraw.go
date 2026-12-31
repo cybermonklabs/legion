@@ -14,9 +14,11 @@ package api
 // `409 DEFECT_IN_MERGED_CHANGE` a reason whose commit a merge was proved to hold,
 // `502 DISPATCH_READ_FAILED` when it cannot read the issue's workflow or pull requests in Dispatch,
 // and `500 DISPATCH_UNAVAILABLE` where the daemon has no Dispatch client; each refusal changes
-// nothing. A `defect` that is no positive number is now checked as any other: an architect that does
-// not own the issue is refused `403 DEFECT_WITHDRAW_NOT_OWNER`, where before this entry every
-// architect was refused `404 DEFECT_NOT_FOUND`. For the owning architect, `404 DEFECT_NOT_FOUND`
+// nothing. It reads the defect and Dispatch only for the architect that owns the issue, so another
+// architect is refused `403 DEFECT_WITHDRAW_NOT_OWNER` whatever Dispatch answers. A `defect` that is
+// no positive number is now checked as any other: an architect that does not own the issue is
+// refused `403 DEFECT_WITHDRAW_NOT_OWNER`, where before this entry every architect was refused
+// `404 DEFECT_NOT_FOUND`. For the owning architect, `404 DEFECT_NOT_FOUND`
 // names the ID and kind of each open defect of the issue, with the task and commit of a live
 // `unmerged_head` reason. No route, request field or answer key moves, and each refusal has the
 // shape every refusal has; TestWithdrawDefectAnswersEachCase and

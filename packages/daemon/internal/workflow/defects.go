@@ -103,7 +103,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	owns, err := e.ownsBySignOff(ctx, tx, fact.By, issue)
+	owns, err := record.OwnsBySignOff(ctx, e.store, tx, fact.By, issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -356,7 +356,7 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	case claim.RoleMerger:
 		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
 	case claim.RoleArchitect:
-		return e.ownsBySignOff(ctx, tx, fact.By, issue)
+		return record.OwnsBySignOff(ctx, e.store, tx, fact.By, issue)
 	}
 	if fact.By == "" {
 		return false, nil
@@ -367,17 +367,6 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	return err == nil && record.TaskRetroHolds(issue, stored, *open), err
-}
-
-func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {
-	if architect == "" {
-		return false, nil
-	}
-	ofTree, err := record.ArchitectOfTree(ctx, e.store, tx, architect, issue)
-	if err != nil || !ofTree {
-		return false, err
-	}
-	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
 }
 
 func foldedDefectText(text string) string {

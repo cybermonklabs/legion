@@ -159,8 +159,16 @@ func (s *server) readUnmergedHeadWork(w http.ResponseWriter, r *http.Request, fa
 	if s.pool == nil || s.records == nil {
 		return true
 	}
-	unmerged, err := store.ReadOnly(r.Context(), s.pool, "read whether the defect to withdraw is an unmerged_head reason",
+	unmerged, err := store.ReadOnly(r.Context(), s.pool, "read whether the defect to withdraw is an unmerged_head reason of an issue the caller owns",
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			issue, err := s.records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return false, err
+			}
+			owns, err := record.OwnsBySignOff(ctx, s.records, tx, fact.By, *issue)
+			if err != nil || !owns {
+				return false, err
+			}
 			defect, err := s.records.Defect(ctx, tx, fact.Issue, fact.Defect)
 			return err == nil && defect != nil && defect.Kind == record.DefectKindUnmergedHead, err
 		})

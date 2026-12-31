@@ -13,7 +13,9 @@ body: >-
   when no record names one, or while another open or merged pull request of the issue may hold
   the commit, and the refusal says which. A reason whose commit a merge was proved to hold is
   refused `DEFECT_IN_MERGED_CHANGE`. When Dispatch cannot be read, the withdrawal answers
-  `502 DISPATCH_READ_FAILED` and changes nothing. For the owning architect, `DEFECT_NOT_FOUND`
+  `502 DISPATCH_READ_FAILED` and changes nothing. The daemon reads the defect and Dispatch only
+  for the architect that owns the issue: another architect is refused `DEFECT_WITHDRAW_NOT_OWNER`
+  whatever Dispatch answers. For the owning architect, `DEFECT_NOT_FOUND`
   now names the ID and kind of each open defect of the issue, with the task and commit of a live
   `unmerged_head` reason, instead of pointing to `closeWait` and close-wait.md, which the daemon
   no longer fills. A defect ID that is no positive number is checked for ownership as any other,
