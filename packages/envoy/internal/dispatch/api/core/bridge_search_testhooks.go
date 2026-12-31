@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -114,10 +116,6 @@ func NewSearchStepClockForTest(f SearchStepClockFieldsForTest) *searchStepClock 
 	return &searchStepClock{name: f.Name, started: f.Started}
 }
 
-func NewSearchTraceForTest(f SearchTraceFieldsForTest) *SearchTrace {
-	return &SearchTrace{id: f.Id}
-}
-
 var NewSearchTraceForTest2 = NewSearchTrace
 
 func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
@@ -191,6 +189,8 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
+var SearchAsOfIssueOfForTest = searchAsOfIssueOf
+
 var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
 
 var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
@@ -206,6 +206,8 @@ const SearchAsOfRankedPageForTest = searchAsOfRankedPage
 var SearchAsOfShownForTest = searchAsOfShown
 
 var SearchAsOfTextsForTest = searchAsOfTexts
+
+const SearchAsOfTextsOfProjectForTest = searchAsOfTextsOfProject
 
 var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
@@ -289,8 +291,6 @@ const SearchBM25ProjectSharesForTest = searchBM25ProjectShares
 
 func SearchBM25ReadBroadenedForTest(v *searchBM25Read) bool { return v.broadened }
 
-func SearchBM25ReadDeadlineForTest(v *searchBM25Read) *time.Time { return &v.deadline }
-
 func SearchBM25ReadEngineForTest(v *searchBM25Read) searchEngine { return v.engine }
 
 type SearchBM25ReadFieldsForTest struct {
@@ -363,8 +363,6 @@ var SearchFallbackReasonForTest = searchFallbackReason
 
 const SearchIssueAboveItsDocumentForTest = searchIssueAboveItsDocument
 
-var SearchKeyFormsForTest = searchKeyForms
-
 var SearchKeysInForTest = searchKeysIn
 
 const SearchKeywordBudgetAtACutForTest = searchKeywordBudgetAtACut
@@ -385,7 +383,11 @@ var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
 
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
+const SearchMessageKindForTest = searchMessageKind
+
 const SearchIssueKindForTest = searchIssueKind
+
+const SearchAskKindForTest = searchAskKind
 
 const SearchNoKindForTest = SearchNoKind
 
@@ -493,6 +495,8 @@ const SearchShapeMeaningJoinedForTest = searchShapeMeaningJoined
 
 const SearchShapeMeaningScopedForTest = searchShapeMeaningScoped
 
+const SearchShapeNoneForTest = searchShapeNone
+
 func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm25Count }
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
@@ -530,6 +534,8 @@ var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
+const SearchStepWordsReadForTest = searchStepWordsRead
+
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
 var SearchStepClockEndForTest = searchStepClock.end
@@ -539,7 +545,7 @@ type SearchStepClockFieldsForTest struct {
 	Started time.Time
 }
 
-var SearchStepClockFinishBM25ForTest = searchStepClock.finishBM25
+var SearchStepClockFinishReadForTest = searchStepClock.finishRead
 
 func SearchStepClockStartedForTest(v *searchStepClock) *time.Time { return &v.started }
 
@@ -577,10 +583,6 @@ var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
 
-type SearchTraceFieldsForTest struct {
-	Id string
-}
-
 func SearchTraceHttpStatusForTest(v *SearchTrace) **int { return &v.HttpStatus }
 
 var SearchTraceNoteShapeForTest = (*SearchTrace).noteShape
@@ -591,7 +593,7 @@ var SearchTraceRecordIDForTest = (*SearchTrace).RecordID
 
 var SearchTraceSettleForTest = (*SearchTrace).settle
 
-var SearchTraceStartBM25ForTest = (*SearchTrace).startBM25
+var SearchTraceStartReadForTest = (*SearchTrace).startRead
 
 var SearchTraceStartForTest = (*SearchTrace).start
 
@@ -629,8 +631,6 @@ const ServiceLoginPrefixForTest = ServiceLoginPrefix
 const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
-
-var WithSearchTraceForTest = WithSearchTrace
 
 const (
 	DropUnheldTermsForTest             = dropUnheldTerms
@@ -813,6 +813,15 @@ func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.h
 var MeaningQueueItemArgumentsForTest = (*meaningQueue).itemArguments
 
 var MeaningQueueJoinForTest = (*meaningQueue).join
+
+// MeaningQueueMarkMovedForTest runs the look of a search over projects that lost its first reader,
+// on the search's transaction tx, and returns the causes it marks the page with.
+func MeaningQueueMarkMovedForTest(ctx context.Context, s *Server, tx pgx.Tx, projects []string, deadline time.Time) []string {
+	q := s.newMeaningQueue(SearchParameters{}, nil, projects, deadline, "", nil)
+	q.reader, q.readerReleased = meaningFirstHelper, true
+	q.markMoved(ctx, tx)
+	return q.degraded()
+}
 
 var MeaningQueueMergeForTest = (*meaningQueue).merge
 

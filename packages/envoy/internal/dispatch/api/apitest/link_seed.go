@@ -177,10 +177,9 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	privateComment := scan("create the private comment", `
 		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'only alice sees this') returning id::text
 	`, host, author)
-	exec("store the private comment's node", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'author', 'live', now(), $2::jsonb, 0)
-	`, privateComment, author)
+	exec("reserve the private comment for its author", `
+		update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1
+	`, privateComment)
 	mention("comment", privateComment, "issue", issue)
 
 	message := scan("create the message", `

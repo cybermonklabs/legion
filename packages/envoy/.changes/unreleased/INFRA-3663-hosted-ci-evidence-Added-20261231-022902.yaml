@@ -5,7 +5,7 @@ body: |-
   `ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES` (sorted lower-case `owner/repo` names, joined by commas),
   the topology provisioner makes the pull consumer `dispatch-hosted-ci` on `ENVOY_CI_COPIES`, filtered
   exactly to each repository's `workflow_run` and `workflow_job` copies. Dispatch's NATS grant gains
-  only the consumer's info, pulls and acknowledgements, and login level 4 adds
+  only the consumer's info, pulls and acknowledgements, and login level 5 adds
   denies that keep the consumer for Dispatch and the provisioner. The worker job `hosted-ci-intake`
   copies the deliveries into six `hosted_ci_*` tables, acknowledges a batch only after its commit,
   and records a hole for what it cannot keep, including messages the stream dropped before it read

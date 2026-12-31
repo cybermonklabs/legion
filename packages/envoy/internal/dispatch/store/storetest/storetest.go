@@ -117,6 +117,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -306,14 +307,14 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), on production's lock
+// directory laid out as the embedded one (MigrateSet), on production's lock
 // discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
 // OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
-		return database.MigrateSet(ctx, set)
+		return MigrateSet(ctx, database, set)
 	})
 }
 
@@ -326,13 +327,20 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations and then each of templateSteps, in order
-// (runTemplateSteps).
+// migrateTemplate runs this tree's migrations, then each of templateSteps, in order
+// (runTemplateSteps), and loads facts.HandWrittenRows, which the templates of an older schema
+// cannot hold.
 func migrateTemplate(ctx context.Context, database *store.Store) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err
 	}
-	return runTemplateSteps(ctx, database)
+	if err := runTemplateSteps(ctx, database); err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+		return fmt.Errorf("load the facts of the rows that a test writes by hand: %w", err)
+	}
+	return nil
 }
 
 // runTemplateSteps runs each of templateSteps on database, in order.
@@ -410,7 +418,11 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
-		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
+		idle, err := idleConnections(ctx, opened.Pool)
+		if err != nil {
+			return err
+		}
+		for _, connection := range idle {
 			closed.record(connection.Conn())
 			connection.Release()
 		}
@@ -1056,6 +1068,14 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
 		return makeBuilt(built, end, bounded)
 	}, nil)
+}
+
+// OpenSnapshot clones a prepared template on the test server and drops the writable clone
+// after t ends. The caller selects the template that matches the test's inputs.
+func OpenSnapshot(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, template, nil)
 }
 
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a

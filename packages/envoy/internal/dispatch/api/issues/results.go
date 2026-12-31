@@ -118,6 +118,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
 	s.Publish(r.Context(), written.event)
+	if written.result.Verdict == "fail" && written.check.Attributes.When == core.CheckWhenAfterMerge {
+		s.SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
+	}
 	s.StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
@@ -557,6 +560,10 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
+	attemptID, err := checkResultAttempt(ctx, tx, check, input.RequestID)
+	if err != nil {
+		return recordedCheckResult{}, err
+	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -569,11 +576,13 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: core.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
+		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		RequestID: result.RequestID, AttemptID: result.AttemptID, Ran: result.Ran,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -593,6 +602,20 @@ func (s *Server) recordResultUnderOwnerLocks(
 		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
 		role:   role,
 	}, nil
+}
+
+func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, request string) (string, error) {
+	if request == "" {
+		return "", nil
+	}
+	var before int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from check_results
+		where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+	`, check.ArtifactID, check.BlockID, request).Scan(&before); err != nil {
+		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
+	}
+	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {

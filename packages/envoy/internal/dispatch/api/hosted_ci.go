@@ -60,15 +60,19 @@ func (s *server) decideHostedCIToken(handler http.HandlerFunc) http.HandlerFunc 
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		timed.Name(core.CredentialHostedCIToken, nil, r)
-		caller, err := admission.Admit(r.Context(), token)
+		// A write's held credential (trackWriteCredential) dates from before this admission, as a
+		// service token's dates from before its verification: a check inside CredentialCheck of it
+		// asks nothing again.
+		var caller hostedci.Caller
+		err := s.AskCredential(r, func() (err error) {
+			caller, err = admission.Admit(r.Context(), token)
+			return err
+		})
 		timed.Stop()
 		if err != nil {
 			s.WriteHandlerError(w, r, hostedCIAdmissionRefusal(err))
 			return
 		}
-		// A write's held credential (trackWriteCredential) dates from here, as a service token's
-		// dates from its verification: a check inside CredentialCheck of it asks nothing again.
-		s.CredentialResolved(r)
 		actor := core.HostedCIActor(caller)
 		core.HoldCaller(r.Context(), actor, false)
 		accesslog.Note(r.Context(), accesslog.KindService, core.HostedCIServicePrefix+caller.Identity())

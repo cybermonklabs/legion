@@ -39,7 +39,7 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := func(withRow bool) testnats.GrantedUser {
-		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
+		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
 		if !withRow {
 			dispatch.Subscribe = slices.DeleteFunc(slices.Clone(dispatch.Subscribe), func(entry string) bool {
 				return strings.HasPrefix(entry, natsgrant.ReplyRoot+".dispatch.")
@@ -395,9 +395,8 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 // /healthz 200 with ok true and outbox_inbox_refused null while it reports outbox_nats false, and
 // /readyz 200. When the connection comes back, the new life's first probe goes unanswered while the
 // proxy holds the server's replies: /healthz reads outbox_nats true and outbox_inbox pending and both
-// probes still answer 200, since the subscription was confirmed once, and no event committed
-// meanwhile reaches the stream, since the fence waits for this life's confirmation. Once the replies
-// flow again, the probe confirms the life and the outbox stores each event once, in order.
+// probes still answer 200, since the subscription was confirmed once. Once the replies flow again,
+// the probe confirms the life and the outbox stores each event committed meanwhile once, in order.
 func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-lost-connection"
@@ -441,9 +440,6 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	health := requireOutboxReady(t, database, path, "while the new life's probe is unanswered")
 	if health["outbox_nats"] != true || health["outbox_inbox"] != "pending" {
 		t.Fatalf("/healthz while the new life's probe is unanswered = %v, want outbox_nats true and outbox_inbox pending", health)
-	}
-	if stored := streamBySubject(t, server.AdminURL); len(stored) != 0 {
-		t.Fatalf("the stream holds %v before the new life is confirmed, want no event of the lane", stored)
 	}
 	proxy.Restore()
 

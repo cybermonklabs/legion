@@ -536,7 +536,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
-	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
+	makeSightProjectPrivate(t, source.RouteTour, takerProject)
 	outsider := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
 	apitest.WantStatus(t, "verify the unrelated daemon cannot read the taking team's issue", taker.Call(t, http.MethodGet, "/workflow", outsider, nil), http.StatusNotFound)
 	const architectSession = "session-private-source-wake-architect"
@@ -558,12 +558,26 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 		t.Fatalf("worker did not produce a standing result: %+v", receipt)
 	}
 
+	const member, unlisted = "alice", "bob"
+	broker := testserver.NewBrokerCaller(t)
+	agent, daemon := apitest.LiveNamedToken(broker.Jkt), testserver.LiveDaemonTokenOf(broker.Jkt, takerProject)
+	agent.Projects, daemon.Person = []string{takerProject}, unlisted
+	tokenOf := func(name string) testserver.TourCaller { return testserver.TourCaller{Token: name, Broker: broker} }
+	source.BrokerSays("daemon-of-an-unlisted-person", daemon)
+	agent.Person = member
+	source.BrokerSays("agent-of-a-member", agent)
+	agent.Person = unlisted
+	source.BrokerSays("agent-of-an-unlisted-person", agent)
 	for _, reader := range []struct {
 		name        string
 		caller      testserver.TourCaller
 		teamVisible bool
 	}{
 		{"taking daemon", taker.Daemon, true}, {"source daemon", source.Daemon, true}, {"unrelated daemon", outsider, false},
+		{"taking daemon of an unlisted person", tokenOf("daemon-of-an-unlisted-person"), true},
+		{"a member's agent that names the taking project", tokenOf("agent-of-a-member"), true},
+		{"an unlisted person's agent that names the taking project", tokenOf("agent-of-an-unlisted-person"), false},
+		{"the unlisted person's sign-in", testserver.TourPerson(unlisted), false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the original source and standing result", source.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)

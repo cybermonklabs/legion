@@ -133,6 +133,7 @@ go_library(
         "room_sync.go",
         "room_unstored.go",
         "roomcursor.go",
+        "roomlimit.go",
         "roomstate.go",
         "schema_admission.go",
         "schema_pin.go",
@@ -263,6 +264,16 @@ _RENDER_STORMS = [
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
 ]
+
+# keep
+_LIMIT_HEAP = [
+    "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeCoversPastesThatArriveInOneRelay",
+    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
+]
+
+# keep
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
 
 # keep
 _EDIT_REBUILD = [
@@ -441,6 +452,8 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "batch_cost_hooks_test.go",
+        "batch_generated_test.go",
         "batch_table_read_back_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
@@ -456,6 +469,7 @@ go_test(
         "block_index_replaced_read_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
+        "block_index_unchanged_document_test.go",
         "block_index_writers_hooks_test.go",
         "block_index_writers_test.go",
         "block_path_visits_test.go",
@@ -785,6 +799,11 @@ go_test(
         "room_head_notification_hooks_test.go",
         "room_head_test.go",
         "room_keeps_marks_test.go",
+        "room_limit_heap_test.go",
+        "room_limit_hooks_test.go",
+        "room_limit_release_hooks_test.go",
+        "room_limit_release_test.go",
+        "room_limit_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_lock_wait_test.go",
@@ -908,6 +927,7 @@ go_test(
         "suppress_slot_hooks_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
+        "table_batch_runs_hooks_test.go",
         "table_row_insert_test.go",
         "task_count_tree_hooks_test.go",
         "task_count_tree_test.go",
@@ -932,6 +952,7 @@ go_test(
         "tokens_test.go",
         "touched_blocks_test.go",
         "transaction_schema_test.go",
+        "two_process_measure_test.go",
         "typed_block_anchor_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
@@ -982,6 +1003,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:testdata/block-id-corpus.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/loadtest:open-docs-2026-11-30.json",  # keep
     ],  # keep
     deadline = 300,  # keep
     embed = [":docs"],
@@ -1031,6 +1053,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/startup",
@@ -1040,8 +1063,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -1326,6 +1351,36 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FIFTY_REWRITES_WITH_PAGES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_limit_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LIMIT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_fold_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FOLD_HEAP),
         "-test.v",
     ],
     deadline = 60,
