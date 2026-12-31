@@ -200,10 +200,12 @@ _OTHER_FILES = glob(
         "**/*.mjs",
         "**/*.cts",
         "**/*.mts",
-        "**/*.html",
-        "**/*.json",
-        "**/*.toml",
         "perf/**",
+        # Already in the data as sources or config files.
+        "web/index.html",
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
     ] + [pattern for pattern in _SOURCES if pattern.endswith("/**")],
 )
 
