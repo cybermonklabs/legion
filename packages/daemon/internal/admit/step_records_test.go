@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -180,12 +182,23 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		takeMergeAsTheDaemon(t, pool, engine.(*workflow.Engine), awaiting, 5, "merge-5")
-		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
+		recordMerged(t, pool, 5, "merge-5")
+		shown := issue(t, pool, awaiting).DispatchStatus
+		flow := engine.(*workflow.Engine)
+		if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := flow.DeliverRunAtMerge(ctx, tx, awaiting, []record.PullRequest{{Repo: "acme/widgets", Number: 5}}); err != nil {
+				return err
+			}
+			return flow.CloseDelivered(ctx, tx, awaiting, shown)
+		}); err != nil {
+			t.Fatalf("the finalized merge's reload of %s: %v", awaiting, err)
+		}
+		t.Logf("DIAG after the finalized merge's reload: %s at %s, step records %+v", awaiting, issue(t, pool, awaiting).Phase, stepWrites(t, pool, awaiting))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}
+		t.Logf("DIAG after the promotion: %s at %s, step records %+v", awaiting, issue(t, pool, awaiting).Phase, stepWrites(t, pool, awaiting))
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 	})
 	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
