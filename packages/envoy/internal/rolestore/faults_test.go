@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -129,8 +130,8 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s in a block that does not open: %v", name, err)
 		}
 	}
-	if named, err := stores.Projects.Named(testwait.Context(t)); err == nil && !slices.Contains(named, "ACME") {
-		t.Errorf("the private projects are read as %v, without the one in a block that does not open", named)
+	if private, err := stores.Projects.Private(testwait.Context(t)); err == nil && !slices.Contains(private, "ACME") {
+		t.Errorf("the private projects are read as %v, without the one in a block that does not open", private)
 	}
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
@@ -162,12 +163,15 @@ func askedByAnybody(t *testing.T, url string) *nats.Conn {
 }
 
 // The member had a write error, and answers the first asking of each question until its server is restarted.
-// Where it answers each one, a read ends after the second for which the leader is asked, and not after five.
+// Where it answers each one, a read ends after the second for which the leader is asked, and not after five. So it
+// does where each answer comes late, as from a server that knows no leader of JetStream itself. A read has time for
+// one question and two more there, and the two reads of a presence share the time for asking again. The leases have
+// a watch, which asks at times of its own, so the questions are counted at the links and not at the leases.
 func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	r := start(t)
 	url := r.cluster.Servers[0].URL()
 	var members []*testnats.LeaderlessMember
-	for _, stream := range []string{leasesStream, presenceStream} {
+	for _, stream := range []string{leasesStream, presenceStream, linksStream} {
 		member := testnats.StartLeaderlessMember(t, url, stream)
 		members, url = append(members, member), member.URL()
 	}
@@ -217,6 +221,50 @@ func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 			t.Errorf("read %s where a member without a leader answers each question: %v after %s", name, err, time.Since(started))
 		}
 	}
+
+	for _, member := range members {
+		member.Answers(testnats.AnswersLate, testnats.AnswersLate)
+	}
+	for name, read := range map[string]func(ctx context.Context) error{
+		"a link":       func(ctx context.Context) error { _, err := stores.Links.Read(ctx, "ses_1"); return err },
+		"the links":    func(ctx context.Context) error { _, err := stores.Links.Keys(ctx, ">"); return err },
+		"the copy":     reads["the copy"],
+		"the presence": reads["the presence"],
+	} {
+		err := read(testwait.Context(t))
+		if code, _ := bus.ClusterStateAnswer(err); code != int(nats.JSErrCodeJetStreamNotAvailable) {
+			t.Errorf("read %s where each answer says after %s that JetStream has no leader: %v", name, testnats.LateAnswer, err)
+		}
+	}
+	if asked := members[1].Asked(); asked > 4 {
+		t.Errorf("the presence was read with %d questions, want at most 3 for its first read and 1 for the next", asked)
+	}
+	if asked := members[2].Asked(); asked > 6 {
+		t.Errorf("a link and the links were read with %d questions, want at most 3 for each", asked)
+	}
+}
+
+// A server says that JetStream has no leader only half a second after it was asked. A try that ends before the
+// second of asking again is over hides that, and the read goes on until its whole time is up.
+func TestAReadWithoutALeaderOfJetStreamEndsWithThatCause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unavailable := &nats.APIError{Code: http.StatusServiceUnavailable, ErrorCode: nats.JSErrCodeJetStreamNotAvailable}
+		started, asked := time.Now(), 0
+		_, err := rolestore.AtLeader(t.Context(), func(ctx context.Context) (string, error) {
+			return bus.AskLeader(ctx, func(ctx context.Context) (string, error) {
+				asked++
+				select {
+				case <-time.After(testnats.LateAnswer):
+					return "", unavailable
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			})
+		})
+		if took, want := time.Since(started), testnats.LateAnswer+bus.LeaderAskLimit; !errors.Is(err, unavailable) || took != want || asked != 3 {
+			t.Errorf("the read ends after %s and %d questions with %v, want %v after %s and 3", took, asked, err, unavailable, want)
+		}
+	})
 }
 
 // A member that has no Raft node yet names itself as the leader and holds nothing.
@@ -296,7 +344,7 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		if _, fails := calls[got.what]; fails && got.err == nil {
 			t.Errorf("%s: it worked without a leader", got.what)
 		}
-		// A call without an answer returns just after its five seconds, and one more try would end just after six.
+		// A call without an answer returns just after its five seconds, and one more try would end well after six.
 		if got.took > 6*time.Second {
 			t.Errorf("%s: without a leader it took %s", got.what, got.took)
 		}
@@ -383,7 +431,7 @@ func TestAStreamThatStandsStill(t *testing.T) {
 // A request compares the clock with its deadline too, and gives its error a moment before the context has
 // one. A read that waited for the context's error took that one for an answer, and ended with time left.
 func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
-	const try, tries = 1250 * time.Millisecond, 4
+	const try, tries = 1750 * time.Millisecond, 3
 	for name, timeIsUp := range map[string]error{
 		"with the context's error":  fmt.Errorf("the window elapsed: %w", context.DeadlineExceeded),
 		"with an error of its own":  errors.New("the window elapsed"),
