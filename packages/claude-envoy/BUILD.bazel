@@ -398,7 +398,15 @@ _CODEX_RECORD_TESTS = [
 
 _WRITER_ORDER_TESTS = ["tests/mod-writer-orders.test.ts"]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + [
+_PROGRAM_TESTS = [
+    "tests/fallback-server.test.ts",
+    "tests/legion-pane-mcp.test.ts",
+    "tests/legion-phase-hook.test.ts",
+    "tests/session-title.test.ts",
+    "tests/stop-open-asks-hook.test.ts",
+]
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -440,6 +448,22 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "tmux",
+        "zsh",
+    ],
+)
+
+bun_test(
+    name = "bun_test_programs",
+    size = "small",
+    srcs = _PROGRAM_TESTS,
     data = _TEST_MAIN_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
