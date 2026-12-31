@@ -610,7 +610,6 @@ export function ComposeDialog({
       backdrop={50}
       className="space-y-3"
       data-testid="compose-dialog"
-      initialFocusRef={recipientsRef}
       label="New message"
       onClose={closeOrAsk}
       {...ARM_ON_PRESS}
