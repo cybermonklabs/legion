@@ -18,6 +18,10 @@ func gap(age time.Duration) func(*rolelease.Lease) {
 	return func(l *rolelease.Lease) { l.GapAt = ago(age) }
 }
 
+func restored(age time.Duration) func(*rolelease.Facts) {
+	return func(f *rolelease.Facts) { f.RestoredAt = ago(age) }
+}
+
 func unplaced(u rolelease.Unread) rolelease.Unread {
 	u.Placed = false
 	return u
@@ -93,6 +97,10 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"a gap was just noted, and no mail is left", facts(heldBy(gap(5*minute-1)), seen(0)), nil, private, rolelease.NudgePush, ""},
 		{"a gap was just noted, and the live holder does not see the rest", facts(heldBy(gap(minute)), seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgePush, ""},
 		{"a gap was noted 5 minutes ago", facts(heldBy(gap(5*minute)), seen(0)), nil, private, 0, ""},
+		{"the store was just restored, and no mail is left", facts(heldBy(), seen(0), restored(5*minute-1)), nil, private, rolelease.NudgePush, ""},
+		{"the store was just restored, after an older gap", facts(heldBy(gap(10*minute)), seen(0), restored(minute)), nil, private, rolelease.NudgePush, ""},
+		{"the store was restored 5 minutes ago", facts(heldBy(), seen(0), restored(5*minute)), nil, private, 0, ""},
+		{"the store was just restored, and the holder is gone", facts(heldBy(), restored(minute)), nil, private, 0, ""},
 		{"a gap was just noted, and the holder is gone", facts(heldBy(gap(minute))), nil, private, 0, ""},
 		{"a gap was just noted, and nobody holds the role", facts(onlyGap()), nil, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},

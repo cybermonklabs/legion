@@ -62,7 +62,7 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role) (ro
 	if err != nil {
 		return rolelease.Facts{}, 0, err
 	}
-	f := rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt}
+	f := rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
 	if holder := lease.Holder; holder != nil {
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}

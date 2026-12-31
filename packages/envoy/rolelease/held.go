@@ -40,6 +40,7 @@ type Facts struct {
 	Lease        Lease
 	Presence     Presence
 	LeasesLostAt time.Time
+	RestoredAt   time.Time
 	Now          time.Time
 }
 
