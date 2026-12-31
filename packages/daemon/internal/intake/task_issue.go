@@ -486,6 +486,12 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
+		if issue.ExplicitStop {
+			change.Parked, change.Actor = true, record.StopActorDispatch
+			if controller := payload.StatusRole == "controller"; controller || personOf(actor) != "" {
+				change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
+			}
+		}
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"
