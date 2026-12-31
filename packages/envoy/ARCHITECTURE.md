@@ -750,6 +750,14 @@ The four share one module, which pins their dependency versions, and one image; 
   Such an owner stays listed with its reason, as does a document that ordinary indexing refuses, and completion does not wait for it.
   Everything from outside the document, such as a lock, a database error or a pending settlement, is tried again and holds completion back.
 
+- A block can get its ID, or another one, while its document's text stays the same, and then no new version has the windows written again.
+  So each write of a document that ends without a new version marks the document's windows as owed, in the function that also refreshes its anchors (`refreshAnchorsOf` in `internal/dispatch/docs/anchor_refresh.go`): a settlement, the backfill of block IDs, and a rebuild from a text that the latest version holds.
+  A full document, whose settlement is refused and comes again every ten minutes (`fullDocumentResumeWait`), is marked by each of them.
+  A window pass whose document was replaced between its read and its lock writes nothing and leaves the document owed, because it would clear the mark of a write that it did not read.
+  A pass whose read is ahead of the latest version is the exception: it writes the windows of that version and clears the mark, because typing would otherwise hold them back for as long as it goes on.
+  The settlement after the typing puts them right, because it writes a new version or marks the document again.
+  In a full document whose text is ahead, no version can be written, so its windows keep the block IDs of the latest version until it has room.
+
 - An issue that a PATCH names and its first read does not find stays missing for the whole request, also when a deadlock makes the write run again.
   Every attempt then gives the same refusal, whoever creates that issue in between.
   Only its locks can differ: a later attempt also locks the tree of an issue that was created in between.
@@ -1399,6 +1407,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.
   A refused read of accounts gives no accounts, but still what each server said of itself, so that a server on another file is known while another one is silent.
+  It reads the accounts from the servers' monitoring ports too, for a caller that may sign in to no server; both ways give `natsproof` the same reading.
 
 - `natsproof` compares the accounts that every server of a hub runs with those of the hub's file, and writes the proof of a full match.
   It loads the file with nats-server's own code, in a server of its process that nothing can reach, so the entries that a server adds, its default values and its sums of weights are on both sides and stand in no list here.
@@ -2210,6 +2219,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A proof of a hub's accounts stands only where the last comparison of every server with the hub's file passed.
   A server can lag behind the file, and nats-server drops an error that it meets while it takes accounts in at a reload, so neither the file nor a server's word for it is enough.
   `natsproof` removes the proof before it reads anything, because an old file can come back after one that a server never took, and its hash with it.
+  A deploy removes it before it changes what a server starts with, and with it the proof that no client is left in the global account.
   The same write puts a random value of the run beside the proof: Kubernetes keeps an object's version where a write changes nothing, and an older run could else write its proof after a newer one had failed.
   Equal answers prove equal accounts only for a file that nats-server reads in one way and shows whole.
   So `natsproof` takes only the forms that the hub component renders, and mappings, and refuses every other file by the name of what it does not take.
@@ -2308,6 +2318,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener's durable, whose filter is every subject, acknowledges a copy stored on a private subject with no fan-out.
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
   It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
+  It builds a role's topic there too (`subjectnames.RoleTopic`), under the role's own project or `_` and never under the project of the issue that the message is about, because the listener refuses a Legion role under another project and takes any other role there for a different one.
+  A copy's publication id and order key stay in the old form, because two builds that write different forms of one topic can run at once, and a second form there would send a copy twice or let a later message to the role overtake an earlier one.
+  A role's kept lane stays in the old form too.
   It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
   A session's answers bind an exact list: the session's old form, and its agent subject and Dispatch's own form, each under `_` and under each project Dispatch holds, because an index on the recorded names matches no wildcard.
 
