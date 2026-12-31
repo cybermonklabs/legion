@@ -1,0 +1,3245 @@
+//go:build cgo
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"maps"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	pgquery "github.com/pganalyze/pg_query_go/v6"
+)
+
+// sinkMethods are the methods that send SQL to PostgreSQL: Exec, Query, QueryRow, Queue, Prepare
+// and CopyFrom of pgx's Conn, Pool, Tx and Batch, ExecParams of pgconn's PgConn, and the Context
+// forms of database/sql.
+var sinkMethods = map[string]bool{
+	"Exec": true, "Query": true, "QueryRow": true, "Queue": true, "Prepare": true, "CopyFrom": true,
+	"ExecParams": true, "ExecContext": true, "QueryContext": true, "QueryRowContext": true, "PrepareContext": true,
+}
+
+// nonPostgresDrivers are the database/sql driver names that are not PostgreSQL's. A handle sql.Open
+// gives for one of them by a constant name sends no SQL to PostgreSQL.
+var nonPostgresDrivers = map[string]bool{
+	"clickhouse": true, "chhttp": true, "mysql": true, "sqlite": true, "sqlite3": true, "sqlserver": true,
+	"mssql": true, "azuresql": true, "godror": true, "oracle": true, "snowflake": true, "duckdb": true,
+}
+
+// handleMethods give a database/sql handle that runs SQL on the connection of the handle they are
+// called on.
+var handleMethods = map[string]bool{"Begin": true, "BeginTx": true, "Conn": true}
+
+// sqlClients are the programs that send SQL to PostgreSQL. The check reads the commands of a psql
+// run; a run of any other one sends SQL it does not read.
+var sqlClients = map[string]bool{
+	"psql": true, "pg_restore": true, "createdb": true, "dropdb": true, "createuser": true, "dropuser": true,
+	"vacuumdb": true, "reindexdb": true, "clusterdb": true, "pgbench": true,
+}
+
+// commandWrappers are the programs that run a command their arguments give. A run of one sends SQL
+// when a word of its arguments names one of sqlClients, or when an argument does not resolve.
+var commandWrappers = map[string]bool{
+	"sh": true, "bash": true, "dash": true, "zsh": true, "env": true, "sudo": true, "timeout": true, "nice": true,
+	"xargs": true, "docker": true, "kubectl": true, "ssh": true, "gcloud": true,
+}
+
+// shells are the commandWrappers that run a script: the argument of -c, or a file.
+var shells = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true}
+
+// readOnlyPackages are standard library packages whose functions give no value an argument reaches
+// that the source does not already hold: at most they reorder or copy a slice's elements. Fmt's
+// scanning functions and errors.As, which write through their arguments, are not among them.
+var readOnlyPackages = map[string]bool{
+	"bytes": true, "cmp": true, "errors": true, "fmt": true, "log": true, "log/slog": true, "maps": true, "math": true,
+	"path": true, "path/filepath": true, "slices": true, "sort": true, "strconv": true, "strings": true, "time": true,
+	"unicode": true, "unicode/utf8": true,
+}
+
+func readOnlyCall(importPath, name string) bool {
+	switch {
+	case !readOnlyPackages[importPath]:
+		return false
+	case importPath == "fmt" && strings.Contains(name, "Scan"):
+		return false
+	case importPath == "errors" && name == "As":
+		return false
+	}
+	return true
+}
+
+// modeledPgx are the versions of pgx whose Identifier.Sanitize sanitizeIdentifier computes: the
+// check read each one's source, which quotes each part, doubles its double quotes, drops its NUL
+// bytes and joins the parts with dots.
+var modeledPgx = map[string]bool{"v5.13.0": true, "v5.14.1": true}
+
+const pgxModule = "github.com/jackc/pgx/v5"
+
+// quotedPlaceholder is the string literal the check judges for a value a function of quoteText's
+// shape quotes; numberPlaceholders are the integers it judges for strconv's formatted integers.
+const quotedPlaceholder = "'x'"
+
+var numberPlaceholders = []string{"0", "-1"}
+
+// maxStrings bounds the strings one concatenation, Sprintf call or join gives; past it the check
+// refuses. MaxText bounds the length of one string the check builds.
+const (
+	maxStrings = 4096
+	maxText    = 1 << 16
+)
+
+// maxRounds bounds the rounds of the fixed point before the check stops following the values that
+// still grow, which only a string built through a recursive function does.
+const maxRounds = 30
+
+// maxBound bounds the calls whose results the check reads with each call's own arguments, one inside
+// another; past it a result is the union over every call. MaxExpansions bounds the call sites
+// an os/exec call's program is followed through.
+const (
+	maxBound      = 4
+	maxExecDepth  = 8
+	maxExpansions = 1024
+)
+
+// goProgram is the previous release's Go source, each package type-checked with the packages of
+// the release's modules it imports. A package outside them, such as pgx or the standard library,
+// does not resolve, so a name it declares has no type.
+type goProgram struct {
+	fileset  *token.FileSet
+	packages []*goSourcePackage
+	ofFile   map[*token.File]*goSourcePackage
+}
+
+type goSourcePackage struct {
+	files []*ast.File
+	info  *types.Info
+}
+
+// loadGoProgram parses and type-checks the non-test Go files of sources.
+func loadGoProgram(sources map[string]string, modules goModules) (*goProgram, error) {
+	program := &goProgram{fileset: token.NewFileSet(), ofFile: map[*token.File]*goSourcePackage{}}
+	type goSource struct {
+		name  string
+		files []*ast.File
+	}
+	packages := map[string]*goSource{}
+	byDir := map[string][]string{}
+	for _, filename := range slices.Sorted(maps.Keys(sources)) {
+		if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(program.fileset, filename, sources[filename], parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("parse previous daemon source: %w", err)
+		}
+		dir := path.Dir(filename)
+		key := path.Join(dir, file.Name.Name)
+		if packages[key] == nil {
+			packages[key] = &goSource{name: file.Name.Name}
+			byDir[dir] = append(byDir[dir], key)
+		}
+		packages[key].files = append(packages[key].files, file)
+	}
+	checked := map[string]*types.Package{}
+	built := map[string]*goSourcePackage{}
+	var check func(key string) *types.Package
+	importer := importerFunc(func(importPath string) (*types.Package, error) {
+		dir, ok := modules.dirOf(importPath)
+		if !ok {
+			return nil, fmt.Errorf("%s is in no module of the previous release's source", importPath)
+		}
+		for _, key := range byDir[dir] {
+			if packages[key].name == "main" {
+				continue
+			}
+			if pkg := check(key); pkg != nil {
+				return pkg, nil
+			}
+		}
+		return nil, fmt.Errorf("the previous release's source has no package %s", importPath)
+	})
+	check = func(key string) *types.Package {
+		if pkg, done := checked[key]; done {
+			return pkg
+		}
+		checked[key] = nil // an import cycle finds no package
+		info := &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		}
+		config := types.Config{Importer: importer, Error: func(error) {}}
+		pkg, _ := config.Check(key, program.fileset, packages[key].files, info)
+		checked[key] = pkg
+		built[key] = &goSourcePackage{files: packages[key].files, info: info}
+		return pkg
+	}
+	for _, key := range slices.Sorted(maps.Keys(packages)) {
+		check(key)
+		program.packages = append(program.packages, built[key])
+		for _, file := range built[key].files {
+			program.ofFile[program.fileset.File(file.Pos())] = built[key]
+		}
+	}
+	return program, nil
+}
+
+func (program *goProgram) infoAt(pos token.Pos) *types.Info {
+	return program.ofFile[program.fileset.File(pos)].info
+}
+
+func (program *goProgram) position(pos token.Pos) string {
+	return program.fileset.Position(pos).String()
+}
+
+// originKind is what a value an expression can have is.
+type originKind uint8
+
+const (
+	textOrigin     originKind = iota // a string, in text
+	numberOrigin                     // an integer constant, in decimal in text
+	functionOrigin                   // a function: node is its *ast.FuncDecl or *ast.FuncLit
+	listOrigin                       // a composite literal's elements, or a call's arguments, from offset; loose when append built it
+	openOrigin                       // a database/sql handle sql.Open gives for the driver in text, "" when the check cannot name it
+	fsOrigin                         // a file system a //go:embed directive gives: text is its key in goFlow.embedFS
+	globOrigin                       // the names fs.Glob gives: text is the file system's key, a NUL and the pattern
+	fileOrigin                       // the text of the embedded file whose path is text
+	baseOrigin                       // a path whose last element is text and whose directory the check cannot resolve
+	programOrigin                    // the path of the running program, which os.Executable gives
+	unknownOrigin                    // a value the check cannot resolve, for the reason in text
+)
+
+// origin is one value an expression can have, with the place that gives it.
+type origin struct {
+	kind   originKind
+	text   string
+	pos    token.Pos
+	node   ast.Node
+	offset int
+	loose  bool
+}
+
+type originSet map[origin]struct{}
+
+func one(o origin) originSet { return originSet{o: {}} }
+
+func unknownAt(why string, pos token.Pos) originSet {
+	return one(origin{kind: unknownOrigin, text: why, pos: pos})
+}
+
+func textAt(text string, pos token.Pos) origin {
+	return origin{kind: textOrigin, text: text, pos: pos}
+}
+
+func (set originSet) add(more originSet) {
+	for o := range more {
+		set[o] = struct{}{}
+	}
+}
+
+func union(sets ...originSet) originSet {
+	all := originSet{}
+	for _, set := range sets {
+		all.add(set)
+	}
+	return all
+}
+
+func (set originSet) sorted() []origin {
+	sorted := slices.Collect(maps.Keys(set))
+	slices.SortFunc(sorted, func(a, b origin) int {
+		if a.pos != b.pos {
+			return int(a.pos) - int(b.pos)
+		}
+		if a.kind != b.kind {
+			return int(a.kind) - int(b.kind)
+		}
+		if a.offset != b.offset {
+			return a.offset - b.offset
+		}
+		if a.loose != b.loose {
+			if a.loose {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.text, b.text)
+	})
+	return sorted
+}
+
+// flowEnv binds variables to the values a caller gives them: the parameters of a function whose
+// result the check reads for one call, with that function's local variables as the check reads
+// them under the binding. A local variable bound to nil is one the check is reading.
+type flowEnv = map[*types.Var]originSet
+
+// boundScope keys the function a flowEnv binds the parameters of, as a functionOrigin.
+var boundScope = types.NewVar(token.NoPos, nil, "", nil)
+
+func withVar(env flowEnv, v *types.Var, values originSet) flowEnv {
+	bound := maps.Clone(env)
+	if bound == nil {
+		bound = flowEnv{}
+	}
+	bound[v] = values
+	return bound
+}
+
+// assignKind is how an assignment gives a variable or field its value.
+type assignKind uint8
+
+const (
+	assignValue   assignKind = iota // expr is the value
+	assignResult                    // the value is result index of the call expr
+	assignElement                   // the value is an element of expr, which a range reads
+	assignKey                       // the value is a key of expr, which a range reads
+	assignZero                      // the value is the empty string, a string variable's zero value
+	assignUnknown                   // the check cannot resolve the value, for the reason why
+)
+
+type flowAssignment struct {
+	how   assignKind
+	expr  ast.Expr
+	index int
+	pos   token.Pos
+	why   string
+}
+
+// flowStep is one assignment to a builder: a local string variable that an assignment gives a value
+// built from its own. Add marks x += expr; self marks a value that reads the variable. Path is the
+// nodes that hold the statement, outermost first, ending with it.
+type flowStep struct {
+	a    flowAssignment
+	add  bool
+	self bool
+	node ast.Node
+	path []ast.Node
+}
+
+// flowParam is a parameter: the function that declares it and its index, -1 for a receiver.
+type flowParam struct {
+	fn       ast.Node
+	index    int
+	variadic bool
+}
+
+// argItem is an argument of an os/exec run; spread marks a list whose elements from offset from
+// are the arguments.
+type argItem struct {
+	expr   ast.Expr
+	spread bool
+	from   int
+}
+
+// sinkCall is a call that sends SQL to PostgreSQL: its SQL arguments, the table identifier of a
+// CopyFrom, and the handle it is called on. An exec sink is a command os/exec runs, by a call of
+// Command or CommandContext or by an exec.Cmd literal: items are its program and arguments, and fn
+// the function that holds it. Values and exempt are what the check finds: the SQL the call can send,
+// and why it sends none to PostgreSQL. Psql says whether the command can run an SQL client.
+type sinkCall struct {
+	call   *ast.CallExpr
+	node   ast.Node
+	pos    token.Pos
+	kind   string
+	sql    []ast.Expr
+	table  ast.Expr
+	handle ast.Expr
+	exec   bool
+	items  []argItem
+	fn     ast.Node
+
+	values originSet
+	exempt string
+	psql   bool
+}
+
+type flowNode struct {
+	what  uint8
+	key   any
+	index int
+	pos   token.Pos
+}
+
+const (
+	nodeVariable uint8 = iota
+	nodeParam
+	nodeResult
+	nodeResults
+	nodeUse
+)
+
+// goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
+// by its path, and the first file of the source that names standard_conforming_strings, which can
+// turn it off and change how PostgreSQL reads a quoted string.
+type goScope struct {
+	data       map[string]string
+	conforming string
+}
+
+// goFlow follows the values that reach each call that sends SQL to PostgreSQL in the previous
+// release's Go source, back through variables, fields, parameters and results to the constants
+// that give them. A parameter's values are the arguments of every call of its function in the
+// source, so a function that hands its parameter to such a call, or to another function that
+// does, is a wrapper the check derives, to a fixed point, and never lists. A call's result is read
+// with that call's own arguments. Each value it cannot follow is an unknown origin with its place
+// and reason.
+type goFlow struct {
+	program *goProgram
+	modules goModules
+	scope   goScope
+
+	assigns    map[*types.Var][]flowAssignment
+	params     map[*types.Var]flowParam
+	decls      map[*types.Func]*ast.FuncDecl
+	declared   map[*ast.FuncDecl]*types.Func
+	signature  map[ast.Node]*types.Signature
+	callers    map[*types.Func][]*ast.CallExpr
+	byName     map[string][]*ast.CallExpr
+	asValue    map[*types.Func]token.Pos
+	called     map[*ast.Ident]bool
+	litCalls   map[*ast.FuncLit][]*ast.CallExpr
+	litVars    map[*ast.FuncLit]*types.Var
+	varCalls   map[*types.Var][]*ast.CallExpr
+	escapes    map[*types.Var]bool
+	returns    map[ast.Node][]*ast.ReturnStmt
+	enclosing  map[*ast.CallExpr]ast.Node
+	consts     map[*types.Const]token.Pos
+	constExprs map[*types.Const]ast.Expr
+	typeExprs  map[*types.Var]ast.Expr
+	owners     map[*types.Var]*types.TypeName
+	outside    map[*types.TypeName]token.Pos
+	opens      bool
+
+	builders map[*types.Var]bool
+	steps    map[*types.Var][]*flowStep
+	points   map[ast.Node][]ast.Node
+	declPath map[*types.Var][]ast.Node
+	misused  map[*types.Var]bool
+
+	fsVars     map[*types.Var]string
+	fileVars   map[*types.Var]string
+	embedFS    map[string]map[string]bool
+	fsDir      map[string]string
+	resultVars map[ast.Node]*types.Var
+	cmdChanged map[*types.Var]token.Pos
+
+	sinks []*sinkCall
+
+	memo     map[flowNode]originSet
+	round    map[flowNode]bool
+	growing  map[flowNode]bool
+	frozen   map[flowNode]bool
+	grew     bool
+	depth    int
+	wrappers map[ast.Node]bool
+	// bound holds the results of calls read with their parameters bound, this round, by boundKey.
+	bound map[string]originSet
+}
+
+// scanGoSQL finds each call in the Go source that sends SQL to PostgreSQL and follows the values
+// of its SQL to a fixed point.
+func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*goFlow, error) {
+	program, err := loadGoProgram(sources, modules)
+	if err != nil {
+		return nil, err
+	}
+	flow := &goFlow{
+		program:    program,
+		modules:    modules,
+		scope:      scope,
+		assigns:    map[*types.Var][]flowAssignment{},
+		params:     map[*types.Var]flowParam{},
+		decls:      map[*types.Func]*ast.FuncDecl{},
+		declared:   map[*ast.FuncDecl]*types.Func{},
+		signature:  map[ast.Node]*types.Signature{},
+		callers:    map[*types.Func][]*ast.CallExpr{},
+		byName:     map[string][]*ast.CallExpr{},
+		asValue:    map[*types.Func]token.Pos{},
+		called:     map[*ast.Ident]bool{},
+		litCalls:   map[*ast.FuncLit][]*ast.CallExpr{},
+		litVars:    map[*ast.FuncLit]*types.Var{},
+		varCalls:   map[*types.Var][]*ast.CallExpr{},
+		escapes:    map[*types.Var]bool{},
+		returns:    map[ast.Node][]*ast.ReturnStmt{},
+		enclosing:  map[*ast.CallExpr]ast.Node{},
+		consts:     map[*types.Const]token.Pos{},
+		constExprs: map[*types.Const]ast.Expr{},
+		typeExprs:  map[*types.Var]ast.Expr{},
+		owners:     map[*types.Var]*types.TypeName{},
+		outside:    map[*types.TypeName]token.Pos{},
+		builders:   map[*types.Var]bool{},
+		steps:      map[*types.Var][]*flowStep{},
+		points:     map[ast.Node][]ast.Node{},
+		declPath:   map[*types.Var][]ast.Node{},
+		misused:    map[*types.Var]bool{},
+		fsVars:     map[*types.Var]string{},
+		fileVars:   map[*types.Var]string{},
+		embedFS:    map[string]map[string]bool{},
+		fsDir:      map[string]string{},
+		resultVars: map[ast.Node]*types.Var{},
+		cmdChanged: map[*types.Var]token.Pos{},
+		memo:       map[flowNode]originSet{},
+		frozen:     map[flowNode]bool{},
+		wrappers:   map[ast.Node]bool{},
+	}
+	flow.walk(flow.index)
+	if len(flow.builders) > 0 {
+		flow.walk(flow.indexBuilder)
+	}
+	flow.closeOutside()
+	flow.settle()
+	return flow, nil
+}
+
+// walk visits each node of the source with the nodes that hold it, outermost first, ending with it.
+func (flow *goFlow) walk(visit func(info *types.Info, node ast.Node, stack []ast.Node)) {
+	for _, pkg := range flow.program.packages {
+		for _, file := range pkg.files {
+			var stack []ast.Node
+			ast.Inspect(file, func(node ast.Node) bool {
+				if node == nil {
+					stack = stack[:len(stack)-1]
+					return true
+				}
+				stack = append(stack, node)
+				visit(pkg.info, node, stack)
+				return true
+			})
+		}
+	}
+}
+
+// read reads the SQL each call can send, strictly: a string that does not parse whole is split
+// at each semicolon, and a piece that does not parse is a statement the check cannot parse. An
+// embedded file a call sends is read at its path, as the migration it is, if it is one. A value
+// the check cannot resolve is a write the check cannot read, at its place.
+func (flow *goFlow) read(reader *sqlReader) error {
+	found := false
+	for _, sink := range flow.sinks {
+		found = found || !sink.exec || sink.psql
+	}
+	if !found {
+		return errors.New("found no call that sends SQL to PostgreSQL in the previous release's Go source")
+	}
+	seen := map[origin]bool{}
+	parsed := map[string][]*pgquery.Node{}
+	statementsOf := func(text string) []*pgquery.Node {
+		statements, done := parsed[text]
+		if !done {
+			statements = goStatements(text)
+			parsed[text] = statements
+		}
+		return statements
+	}
+	for _, sink := range flow.sinks {
+		if sink.exempt != "" {
+			continue
+		}
+		for _, o := range sink.values.sorted() {
+			if seen[o] {
+				continue
+			}
+			seen[o] = true
+			at := flow.program.position(o.pos)
+			switch o.kind {
+			case textOrigin:
+				for _, statement := range statementsOf(o.text) {
+					reader.read(statement, at)
+				}
+			case fileOrigin:
+				reader.migration = migrationOf(flow.modules.root, o.text)
+				for _, statement := range statementsOf(flow.scope.data[o.text]) {
+					reader.read(statement, o.text)
+				}
+				reader.migration = migrationFile{}
+			case unknownOrigin:
+				reader.unknown(o.text, at)
+			default:
+				reader.unknown("a value that is no string", at)
+			}
+		}
+	}
+	return nil
+}
+
+// goStatements splits a string a Go call sends to PostgreSQL into its statements, nil for one the
+// check cannot parse. A string that does not parse whole is split at each semicolon and each piece
+// parsed alone. Unlike an embedded file's text, no piece is prose and no line is a psql
+// meta-command: PostgreSQL parses each piece the call sends.
+func goStatements(text string) []*pgquery.Node {
+	if parsed, err := pgquery.Parse(text); err == nil {
+		return parsedStatements(parsed)
+	}
+	var statements []*pgquery.Node
+	for _, piece := range splitStatements(text) {
+		if parsed, err := pgquery.Parse(piece); err == nil {
+			statements = append(statements, parsedStatements(parsed)...)
+		} else {
+			statements = append(statements, nil)
+		}
+	}
+	return statements
+}
+
+func enclosingFunc(stack []ast.Node) ast.Node {
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch stack[i].(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+			return stack[i]
+		}
+	}
+	return nil
+}
+
+func packageName(info *types.Info, expr ast.Expr) *types.PkgName {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	name, _ := info.Uses[ident].(*types.PkgName)
+	return name
+}
+
+func isInterfaceMethod(fn *types.Func) bool {
+	signature, ok := fn.Type().(*types.Signature)
+	return ok && signature.Recv() != nil && types.IsInterface(signature.Recv().Type())
+}
+
+func isString(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsString != 0
+}
+
+func isStringTyped(info *types.Info, expr ast.Expr) bool {
+	typed, ok := info.Types[expr]
+	return ok && typed.Type != nil && isString(typed.Type)
+}
+
+// index records what one node of the source tells the flow.
+func (flow *goFlow) index(info *types.Info, node ast.Node, stack []ast.Node) {
+	switch n := node.(type) {
+	case *ast.FuncDecl:
+		if fn, ok := info.Defs[n.Name].(*types.Func); ok {
+			flow.decls[fn] = n
+			flow.declared[n] = fn
+			flow.signature[n], _ = fn.Type().(*types.Signature)
+		}
+		flow.addParams(info, n, n.Recv, -1)
+		flow.addParams(info, n, n.Type.Params, 0)
+		flow.addTypes(info, n.Type.Results)
+	case *ast.FuncLit:
+		flow.signature[n], _ = info.Types[n].Type.(*types.Signature)
+		flow.addParams(info, n, n.Type.Params, 0)
+		flow.addTypes(info, n.Type.Results)
+	case *ast.ReturnStmt:
+		if fn := enclosingFunc(stack); fn != nil {
+			flow.returns[fn] = append(flow.returns[fn], n)
+		}
+	case *ast.AssignStmt:
+		flow.assign(info, n)
+	case *ast.ValueSpec:
+		flow.valueSpec(info, n)
+	case *ast.RangeStmt:
+		if n.Key != nil {
+			flow.store(info, n.Key, flowAssignment{how: assignKey, expr: n.X, pos: n.X.Pos()})
+		}
+		if n.Value != nil {
+			flow.store(info, n.Value, flowAssignment{how: assignElement, expr: n.X, pos: n.X.Pos()})
+		}
+	case *ast.UnaryExpr:
+		if n.Op == token.AND {
+			flow.addressOf(info, n.X, n.Pos())
+		}
+	case *ast.CompositeLit:
+		flow.structStores(info, n)
+		flow.commandLiteral(info, n, stack)
+	case *ast.GenDecl:
+		if len(stack) >= 2 {
+			if _, top := stack[len(stack)-2].(*ast.File); top && n.Tok == token.VAR {
+				flow.embeds(info, n)
+			}
+		}
+	case *ast.TypeSpec:
+		if name, ok := info.Defs[n.Name].(*types.TypeName); ok {
+			if fields, ok := name.Type().Underlying().(*types.Struct); ok {
+				for field := range fields.Fields() {
+					flow.owners[field.Origin()] = name
+				}
+			}
+		}
+		if fields, ok := n.Type.(*ast.StructType); ok {
+			flow.addTypes(info, fields.Fields)
+		}
+	case *ast.CallExpr:
+		flow.call(info, n, stack)
+	case *ast.Ident:
+		if v, ok := info.Uses[n].(*types.Var); ok && packageLevel(v) && !readOnlyUse(n, stack) {
+			flow.misused[v.Origin()] = true
+		}
+		if flow.called[n] {
+			return
+		}
+		switch obj := info.Uses[n].(type) {
+		case *types.Func:
+			fn := obj.Origin()
+			if _, seen := flow.asValue[fn]; !seen {
+				flow.asValue[fn] = n.Pos()
+			}
+		case *types.Var:
+			if _, ok := obj.Type().Underlying().(*types.Signature); ok {
+				flow.escapes[obj.Origin()] = true
+			}
+		}
+	}
+}
+
+func packageLevel(v *types.Var) bool {
+	return v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+}
+
+// localString gives the local string variable expr names, nil for any other expression.
+func localString(info *types.Info, expr ast.Expr) *types.Var {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok || ident.Name == "_" {
+		return nil
+	}
+	obj := info.Defs[ident]
+	if obj == nil {
+		obj = info.Uses[ident]
+	}
+	v, ok := obj.(*types.Var)
+	if !ok || v.IsField() || v.Parent() == nil || packageLevel(v) || !isString(v.Type()) {
+		return nil
+	}
+	return v.Origin()
+}
+
+// reads says whether expr reads the variable v.
+func reads(info *types.Info, expr ast.Node, v *types.Var) bool {
+	found := false
+	ast.Inspect(expr, func(node ast.Node) bool {
+		if ident, ok := node.(*ast.Ident); ok {
+			if used, ok := info.Uses[ident].(*types.Var); ok && used.Origin() == v {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// readOnlyUse says whether the use of a package-level variable, the last of stack, only reads it:
+// as the list a range reads, or as a list one element of which is read.
+func readOnlyUse(ident *ast.Ident, stack []ast.Node) bool {
+	var expr ast.Node = ident
+	i := len(stack) - 2
+	if i >= 0 {
+		if selector, ok := stack[i].(*ast.SelectorExpr); ok && selector.Sel == ident {
+			expr = selector
+			i--
+		}
+	}
+	if i < 0 {
+		return false
+	}
+	switch parent := stack[i].(type) {
+	case *ast.RangeStmt:
+		return parent.X == expr
+	case *ast.IndexExpr:
+		if parent.X != expr || i == 0 {
+			return false
+		}
+		switch holder := stack[i-1].(type) {
+		case *ast.AssignStmt:
+			return !slices.Contains(holder.Lhs, ast.Expr(parent))
+		case *ast.IncDecStmt:
+			return false
+		case *ast.UnaryExpr:
+			return holder.Op != token.AND
+		case *ast.RangeStmt:
+			return holder.Key != ast.Expr(parent) && holder.Value != ast.Expr(parent)
+		}
+		return true
+	}
+	return false
+}
+
+// embeds records the variables a //go:embed directive gives: a string or byte slice the text of
+// its one file, and a file system the files its patterns match.
+func (flow *goFlow) embeds(info *types.Info, decl *ast.GenDecl) {
+	for _, spec := range decl.Specs {
+		value, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		doc := value.Doc
+		if doc == nil && len(decl.Specs) == 1 && !decl.Lparen.IsValid() {
+			doc = decl.Doc
+		}
+		if doc == nil {
+			continue
+		}
+		var patterns []string
+		for _, comment := range doc.List {
+			if found := goEmbed.FindStringSubmatch(comment.Text); found != nil {
+				patterns = append(patterns, embedPatterns(found[1])...)
+			}
+		}
+		if len(patterns) == 0 {
+			continue
+		}
+		dir := path.Dir(flow.program.fileset.Position(decl.Pos()).Filename)
+		files := map[string]bool{}
+		for _, pattern := range patterns {
+			for _, name := range embeddedBy(flow.scope.data, dir, pattern) {
+				files[name] = true
+			}
+		}
+		for _, name := range value.Names {
+			v, ok := info.Defs[name].(*types.Var)
+			if !ok {
+				continue
+			}
+			slice, bytes := v.Type().Underlying().(*types.Slice)
+			if isString(v.Type()) || (bytes && types.Identical(slice.Elem(), types.Typ[types.Byte])) {
+				if len(files) == 1 {
+					for file := range files {
+						flow.fileVars[v.Origin()] = file
+					}
+				}
+				continue
+			}
+			key := flow.program.position(name.Pos())
+			flow.fsVars[v.Origin()], flow.embedFS[key], flow.fsDir[key] = key, files, dir
+		}
+	}
+}
+
+// commandLiteral records an exec.Cmd literal as a command os/exec runs: its Path field is the
+// program, and its Args field the arguments after the first, which names the program.
+func (flow *goFlow) commandLiteral(info *types.Info, lit *ast.CompositeLit, stack []ast.Node) {
+	selector, ok := lit.Type.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Cmd" {
+		return
+	}
+	if pkg := packageName(info, selector.X); pkg == nil || pkg.Imported().Path() != "os/exec" {
+		return
+	}
+	sink := &sinkCall{node: lit, pos: lit.Pos(), kind: "an exec.Cmd literal", exec: true, fn: enclosingFunc(stack)}
+	var program, args ast.Expr
+	for _, element := range lit.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if key, ok := pair.Key.(*ast.Ident); ok {
+			switch key.Name {
+			case "Path":
+				program = pair.Value
+			case "Args":
+				args = pair.Value
+			}
+		}
+	}
+	if program == nil {
+		program = lit
+	}
+	sink.items = []argItem{{expr: program}}
+	if args != nil {
+		sink.items = append(sink.items, argItem{expr: args, spread: true, from: 1})
+	}
+	flow.sinks = append(flow.sinks, sink)
+}
+
+func (flow *goFlow) addParams(info *types.Info, fn ast.Node, fields *ast.FieldList, start int) {
+	if fields == nil {
+		return
+	}
+	index := start
+	for _, field := range fields.List {
+		_, variadic := field.Type.(*ast.Ellipsis)
+		if len(field.Names) == 0 {
+			index++
+			continue
+		}
+		for _, name := range field.Names {
+			if v, ok := info.Defs[name].(*types.Var); ok {
+				flow.params[v] = flowParam{fn: fn, index: index, variadic: variadic}
+				flow.typeExprs[v] = field.Type
+			}
+			if start >= 0 {
+				index++
+			}
+		}
+	}
+}
+
+func (flow *goFlow) addTypes(info *types.Info, fields *ast.FieldList) {
+	if fields == nil {
+		return
+	}
+	for _, field := range fields.List {
+		for _, name := range field.Names {
+			if v, ok := info.Defs[name].(*types.Var); ok {
+				flow.typeExprs[v] = field.Type
+			}
+		}
+	}
+}
+
+func (flow *goFlow) assign(info *types.Info, n *ast.AssignStmt) {
+	switch n.Tok {
+	case token.DEFINE, token.ASSIGN:
+		if len(n.Lhs) == len(n.Rhs) {
+			for i, lhs := range n.Lhs {
+				flow.store(info, lhs, flowAssignment{how: assignValue, expr: n.Rhs[i], pos: n.Rhs[i].Pos()})
+				if v := localString(info, lhs); v != nil && reads(info, n.Rhs[i], v) {
+					flow.builders[v] = true
+				}
+				flow.resultVar(info, lhs, n.Rhs[i])
+				if lit, ok := ast.Unparen(n.Rhs[i]).(*ast.FuncLit); ok {
+					if ident, ok := ast.Unparen(lhs).(*ast.Ident); ok && n.Tok == token.DEFINE {
+						if v, ok := info.Defs[ident].(*types.Var); ok {
+							flow.litVars[lit] = v.Origin()
+						}
+					}
+				}
+			}
+			return
+		}
+		if len(n.Rhs) != 1 {
+			return
+		}
+		rhs := ast.Unparen(n.Rhs[0])
+		for i, lhs := range n.Lhs {
+			if v := localString(info, lhs); v != nil && reads(info, rhs, v) {
+				flow.builders[v] = true
+			}
+			if call, ok := rhs.(*ast.CallExpr); ok {
+				flow.store(info, lhs, flowAssignment{how: assignResult, expr: call, index: i, pos: call.Pos()})
+				if i == 0 {
+					flow.resultVar(info, lhs, call)
+				}
+			} else if i == 0 {
+				flow.store(info, lhs, flowAssignment{how: assignValue, expr: rhs, pos: rhs.Pos()})
+			}
+		}
+	case token.ADD_ASSIGN:
+		if v := localString(info, n.Lhs[0]); v != nil && len(n.Lhs) == 1 {
+			flow.builders[v] = true
+			return
+		}
+		flow.store(info, n.Lhs[0], flowAssignment{how: assignUnknown, why: "a string appended in place", pos: n.Pos()})
+	default:
+		for _, lhs := range n.Lhs {
+			flow.store(info, lhs, flowAssignment{how: assignUnknown, why: "a value changed in place", pos: n.Pos()})
+		}
+	}
+}
+
+// resultVar records the variable a call's result, or a composite literal, is assigned to.
+func (flow *goFlow) resultVar(info *types.Info, lhs, rhs ast.Expr) {
+	ident, ok := ast.Unparen(lhs).(*ast.Ident)
+	if !ok {
+		return
+	}
+	obj := info.Defs[ident]
+	if obj == nil {
+		obj = info.Uses[ident]
+	}
+	v, ok := obj.(*types.Var)
+	if !ok {
+		return
+	}
+	rhs = ast.Unparen(rhs)
+	if unary, ok := rhs.(*ast.UnaryExpr); ok && unary.Op == token.AND {
+		rhs = ast.Unparen(unary.X)
+	}
+	switch rhs.(type) {
+	case *ast.CallExpr, *ast.CompositeLit:
+		flow.resultVars[rhs] = v.Origin()
+	}
+}
+
+func (flow *goFlow) valueSpec(info *types.Info, n *ast.ValueSpec) {
+	for i, name := range n.Names {
+		switch obj := info.Defs[name].(type) {
+		case *types.Const:
+			pos := name.Pos()
+			if i < len(n.Values) {
+				pos = n.Values[i].Pos()
+				flow.constExprs[obj] = n.Values[i]
+			}
+			flow.consts[obj] = pos
+		case *types.Var:
+			v := obj.Origin()
+			if n.Type != nil {
+				flow.typeExprs[v] = n.Type
+			}
+			switch {
+			case len(n.Values) == len(n.Names):
+				flow.assigns[v] = append(flow.assigns[v], flowAssignment{how: assignValue, expr: n.Values[i], pos: n.Values[i].Pos()})
+				flow.resultVar(info, name, n.Values[i])
+				if lit, ok := ast.Unparen(n.Values[i]).(*ast.FuncLit); ok {
+					flow.litVars[lit] = v
+				}
+			case len(n.Values) == 1:
+				if call, ok := ast.Unparen(n.Values[0]).(*ast.CallExpr); ok {
+					flow.assigns[v] = append(flow.assigns[v], flowAssignment{how: assignResult, expr: call, index: i, pos: call.Pos()})
+				} else if i == 0 {
+					flow.assigns[v] = append(flow.assigns[v], flowAssignment{how: assignValue, expr: n.Values[0], pos: n.Values[0].Pos()})
+				}
+			}
+		}
+	}
+}
+
+// store records an assignment to a variable or field. A store to an element of a list makes the
+// variable that holds it unknown, since the check reads a list's elements from its literal.
+func (flow *goFlow) store(info *types.Info, lhs ast.Expr, a flowAssignment) {
+	switch l := ast.Unparen(lhs).(type) {
+	case *ast.Ident:
+		if l.Name == "_" {
+			return
+		}
+		obj := info.Defs[l]
+		if obj == nil {
+			obj = info.Uses[l]
+		}
+		if v, ok := obj.(*types.Var); ok {
+			flow.assigns[v.Origin()] = append(flow.assigns[v.Origin()], a)
+		}
+	case *ast.SelectorExpr:
+		if selection := info.Selections[l]; selection != nil {
+			if field, ok := selection.Obj().(*types.Var); ok {
+				flow.assigns[field.Origin()] = append(flow.assigns[field.Origin()], a)
+			}
+		} else if v, ok := info.Uses[l.Sel].(*types.Var); ok {
+			flow.assigns[v.Origin()] = append(flow.assigns[v.Origin()], a)
+		} else if holder, ok := ast.Unparen(l.X).(*ast.Ident); ok && (l.Sel.Name == "Path" || l.Sel.Name == "Args") {
+			if v, ok := info.Uses[holder].(*types.Var); ok {
+				flow.cmdChanged[v.Origin()] = l.Pos()
+			}
+		}
+	case *ast.IndexExpr:
+		flow.elementStore(info, l.X, l.Pos())
+	case *ast.IndexListExpr:
+		flow.elementStore(info, l.X, l.Pos())
+	}
+}
+
+func (flow *goFlow) elementStore(info *types.Info, base ast.Expr, pos token.Pos) {
+	flow.store(info, base, flowAssignment{how: assignUnknown, why: "a list or map whose element is set at runtime", pos: pos})
+}
+
+func (flow *goFlow) addressOf(info *types.Info, x ast.Expr, pos token.Pos) {
+	switch e := ast.Unparen(x).(type) {
+	case *ast.Ident, *ast.SelectorExpr:
+		flow.store(info, e, flowAssignment{how: assignUnknown, why: "a variable or field whose address is taken", pos: pos})
+	case *ast.IndexExpr:
+		flow.elementStore(info, e.X, pos)
+	}
+}
+
+// structStores records the fields a struct literal gives.
+func (flow *goFlow) structStores(info *types.Info, lit *ast.CompositeLit) {
+	typed, ok := info.Types[lit]
+	if !ok || typed.Type == nil {
+		return
+	}
+	t := typed.Type.Underlying()
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem().Underlying()
+	}
+	fields, ok := t.(*types.Struct)
+	if !ok {
+		return
+	}
+	for i, element := range lit.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			if key, ok := pair.Key.(*ast.Ident); ok {
+				if field, ok := info.Uses[key].(*types.Var); ok {
+					flow.assigns[field.Origin()] = append(flow.assigns[field.Origin()], flowAssignment{how: assignValue, expr: pair.Value, pos: pair.Value.Pos()})
+				}
+			}
+			continue
+		}
+		if i < fields.NumFields() {
+			field := fields.Field(i).Origin()
+			flow.assigns[field] = append(flow.assigns[field], flowAssignment{how: assignValue, expr: element, pos: element.Pos()})
+		}
+	}
+}
+
+// call records a call: the function it calls, and whether it sends SQL.
+func (flow *goFlow) call(info *types.Info, call *ast.CallExpr, stack []ast.Node) {
+	flow.enclosing[call] = enclosingFunc(stack)
+	fun := flow.callee(info, call.Fun)
+	var followed *types.Signature
+	readOnly := false
+	switch f := fun.(type) {
+	case *ast.Ident:
+		flow.called[f] = true
+		switch obj := info.Uses[f].(type) {
+		case *types.Func:
+			flow.callers[obj.Origin()] = append(flow.callers[obj.Origin()], call)
+			followed, _ = obj.Type().(*types.Signature)
+		case *types.Var:
+			flow.varCalls[obj.Origin()] = append(flow.varCalls[obj.Origin()], call)
+		}
+	case *ast.SelectorExpr:
+		flow.called[f.Sel] = true
+		if selection := info.Selections[f]; selection != nil {
+			switch selection.Kind() {
+			case types.MethodVal:
+				fn := selection.Obj().(*types.Func)
+				if isInterfaceMethod(fn) {
+					flow.byName[fn.Name()] = append(flow.byName[fn.Name()], call)
+				} else {
+					flow.callers[fn.Origin()] = append(flow.callers[fn.Origin()], call)
+					followed, _ = fn.Type().(*types.Signature)
+				}
+			case types.FieldVal:
+				field := selection.Obj().(*types.Var)
+				flow.varCalls[field.Origin()] = append(flow.varCalls[field.Origin()], call)
+			case types.MethodExpr:
+				delete(flow.called, f.Sel) // the method is a value: its receiver is an argument
+			}
+		} else if name := packageName(info, f.X); name != nil {
+			if fn, ok := info.Uses[f.Sel].(*types.Func); ok {
+				flow.callers[fn.Origin()] = append(flow.callers[fn.Origin()], call)
+				followed, _ = fn.Type().(*types.Signature)
+			} else if name.Imported().Path() == "database/sql" && f.Sel.Name == "Open" {
+				flow.opens = true
+			} else {
+				readOnly = readOnlyCall(name.Imported().Path(), f.Sel.Name)
+			}
+		} else {
+			flow.byName[f.Sel.Name] = append(flow.byName[f.Sel.Name], call)
+		}
+	case *ast.FuncLit:
+		flow.litCalls[f] = append(flow.litCalls[f], call)
+		followed, _ = info.Types[f].Type.(*types.Signature)
+	}
+	if typed := info.Types[fun]; !typed.IsType() && !typed.IsBuiltin() && !readOnly {
+		flow.passedOutside(info, call, followed)
+	}
+	flow.sink(info, call, fun, stack)
+}
+
+// callee is the function expression of a call, without parentheses or type arguments.
+func (flow *goFlow) callee(info *types.Info, fun ast.Expr) ast.Expr {
+	fun = ast.Unparen(fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		if _, ok := info.Types[f.Index]; ok && info.Types[f.Index].IsType() {
+			return ast.Unparen(f.X)
+		}
+	case *ast.IndexListExpr:
+		return ast.Unparen(f.X)
+	}
+	return fun
+}
+
+// passedOutside records each struct type whose fields a call can change where the check cannot
+// see: one a pointer, slice or map of reaches as an argument of a call the check does not follow,
+// or as an argument of an interface parameter.
+func (flow *goFlow) passedOutside(info *types.Info, call *ast.CallExpr, followed *types.Signature) {
+	for i, arg := range call.Args {
+		if followed != nil {
+			params := followed.Params()
+			var param types.Type
+			switch {
+			case followed.Variadic() && i >= params.Len()-1 && params.Len() > 0:
+				if variadic, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
+					param = variadic.Elem()
+				}
+			case i < params.Len():
+				param = params.At(i).Type()
+			}
+			if param != nil && !types.IsInterface(param) {
+				continue
+			}
+		}
+		if typed, ok := info.Types[arg]; ok && typed.Type != nil {
+			flow.reachOutside(typed.Type, false, arg.Pos(), map[types.Type]bool{})
+		}
+	}
+}
+
+func (flow *goFlow) reachOutside(t types.Type, reference bool, pos token.Pos, seen map[types.Type]bool) {
+	if seen[t] {
+		return
+	}
+	seen[t] = true
+	switch typed := types.Unalias(t).(type) {
+	case *types.Named:
+		if fields, ok := typed.Underlying().(*types.Struct); ok {
+			if reference {
+				name := typed.Origin().Obj()
+				if _, marked := flow.outside[name]; !marked {
+					flow.outside[name] = pos
+				}
+				return
+			}
+			for field := range fields.Fields() {
+				flow.reachOutside(field.Type(), false, pos, seen)
+			}
+			return
+		}
+		flow.reachOutside(typed.Underlying(), reference, pos, seen)
+	case *types.Pointer:
+		flow.reachOutside(typed.Elem(), true, pos, seen)
+	case *types.Slice:
+		flow.reachOutside(typed.Elem(), true, pos, seen)
+	case *types.Map:
+		flow.reachOutside(typed.Key(), true, pos, seen)
+		flow.reachOutside(typed.Elem(), true, pos, seen)
+	case *types.Chan:
+		flow.reachOutside(typed.Elem(), true, pos, seen)
+	case *types.Array:
+		flow.reachOutside(typed.Elem(), reference, pos, seen)
+	case *types.Struct:
+		for field := range typed.Fields() {
+			flow.reachOutside(field.Type(), reference, pos, seen)
+		}
+	}
+}
+
+// closeOutside marks each struct type a marked one holds, whose fields the same call can change.
+func (flow *goFlow) closeOutside() {
+	for changed := true; changed; {
+		changed = false
+		names := slices.Collect(maps.Keys(flow.outside))
+		slices.SortFunc(names, func(a, b *types.TypeName) int { return int(a.Pos()) - int(b.Pos()) })
+		for _, name := range names {
+			fields, ok := name.Type().Underlying().(*types.Struct)
+			if !ok {
+				continue
+			}
+			before := len(flow.outside)
+			for field := range fields.Fields() {
+				flow.reachOutside(field.Type(), true, flow.outside[name], map[types.Type]bool{})
+			}
+			changed = changed || len(flow.outside) > before
+		}
+	}
+}
+
+// sink records a call that sends SQL to PostgreSQL: a call of one of sinkMethods on a value whose
+// type the check cannot resolve, as each of pgx's and database/sql's is, or of a method of an
+// interface of the source with a string parameter, which such a value can implement; and a call
+// of os/exec's Command or CommandContext, which sends SQL when it runs an SQL client.
+func (flow *goFlow) sink(info *types.Info, call *ast.CallExpr, fun ast.Expr, stack []ast.Node) {
+	selector, ok := fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	name := selector.Sel.Name
+	if selection := info.Selections[selector]; selection != nil {
+		if selection.Kind() != types.MethodVal || !sinkMethods[name] {
+			return
+		}
+		fn := selection.Obj().(*types.Func)
+		if !isInterfaceMethod(fn) {
+			return
+		}
+		params := fn.Type().(*types.Signature).Params()
+		for i := range params.Len() {
+			if isString(params.At(i).Type()) && i < len(call.Args) {
+				recv := fn.Type().(*types.Signature).Recv().Type()
+				flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: fmt.Sprintf("%s of the interface %s", name, types.TypeString(recv, types.RelativeTo(nil))), sql: []ast.Expr{call.Args[i]}})
+				return
+			}
+		}
+		return
+	}
+	if pkg := packageName(info, selector.X); pkg != nil {
+		if pkg.Imported().Path() == "os/exec" && (name == "Command" || name == "CommandContext") {
+			nameIndex := 0
+			if name == "CommandContext" {
+				nameIndex = 1
+			}
+			if len(call.Args) <= nameIndex {
+				return
+			}
+			sink := &sinkCall{call: call, node: call, pos: call.Pos(), kind: "os/exec." + name, exec: true, fn: enclosingFunc(stack)}
+			for i := nameIndex; i < len(call.Args); i++ {
+				sink.items = append(sink.items, argItem{expr: call.Args[i], spread: call.Ellipsis.IsValid() && i == len(call.Args)-1})
+			}
+			flow.sinks = append(flow.sinks, sink)
+		}
+		return
+	}
+	if !sinkMethods[name] {
+		return
+	}
+	sql, table := flow.sqlArguments(info, name, call.Args)
+	if len(sql) == 0 && table == nil {
+		return
+	}
+	flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: name + " on a value whose type the check cannot resolve", sql: sql, table: table, handle: selector.X})
+}
+
+// sqlArguments names the arguments of a call of a sink method that hold SQL, and the table
+// identifier of a CopyFrom. A first argument that is a string is SQL, as database/sql's is; one
+// that is a context is followed by the SQL, as pgx's is. A first argument the check cannot tell is
+// judged with the next.
+func (flow *goFlow) sqlArguments(info *types.Info, name string, args []ast.Expr) ([]ast.Expr, ast.Expr) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	first := 0
+	if !isStringTyped(info, args[0]) && flow.isContext(info, args[0], 0) {
+		first = 1
+	}
+	switch name {
+	case "Queue":
+		return args[:1], nil
+	case "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext":
+		if len(args) > 1 {
+			return args[1:2], nil
+		}
+		return nil, nil
+	case "Prepare":
+		rest := args[first:]
+		switch len(rest) {
+		case 0:
+			return nil, nil
+		case 1:
+			return rest[:1], nil
+		}
+		return rest[1:2], nil
+	case "CopyFrom":
+		if len(args) >= 3 && isStringTyped(info, args[2]) {
+			return args[2:3], nil
+		}
+		if len(args) >= 2 {
+			return nil, args[1]
+		}
+		return nil, nil
+	}
+	switch {
+	case isStringTyped(info, args[0]):
+		return args[:1], nil
+	case first == 1:
+		if len(args) > 1 {
+			return args[1:2], nil
+		}
+		return nil, nil
+	case len(args) == 1:
+		return args[:1], nil
+	}
+	return args[:2], nil
+}
+
+// isContext says whether expr is a context.Context: a call of package context, a Context method
+// call, or a variable, parameter or field declared as one or given one by package context.
+func (flow *goFlow) isContext(info *types.Info, expr ast.Expr, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	var v *types.Var
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CallExpr:
+		if selector, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr); ok {
+			if pkg := packageName(info, selector.X); pkg != nil {
+				return pkg.Imported().Path() == "context"
+			}
+			return selector.Sel.Name == "Context" && len(e.Args) == 0
+		}
+		return false
+	case *ast.Ident:
+		v, _ = info.Uses[e].(*types.Var)
+	case *ast.SelectorExpr:
+		if selection := info.Selections[e]; selection != nil {
+			v, _ = selection.Obj().(*types.Var)
+		}
+	}
+	if v == nil {
+		return false
+	}
+	v = v.Origin()
+	if typeExpr := flow.typeExprs[v]; typeExpr != nil {
+		selector, ok := typeExpr.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		pkg := packageName(flow.program.infoAt(typeExpr.Pos()), selector.X)
+		return pkg != nil && pkg.Imported().Path() == "context" && selector.Sel.Name == "Context"
+	}
+	for _, a := range flow.assigns[v] {
+		switch a.how {
+		case assignValue, assignResult:
+			if flow.isContext(flow.program.infoAt(a.expr.Pos()), a.expr, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// settle follows the values of every sink to a fixed point: each round reads every node anew from
+// the values the last round found, until a round finds no new value.
+func (flow *goFlow) settle() {
+	for round := 0; ; round++ {
+		flow.round, flow.growing, flow.grew, flow.bound = map[flowNode]bool{}, map[flowNode]bool{}, false, map[string]originSet{}
+		for _, sink := range flow.sinks {
+			if sink.exec {
+				sink.values, sink.psql = flow.execValues(sink)
+				continue
+			}
+			values := originSet{}
+			for _, arg := range sink.sql {
+				values.add(flow.eval(arg, nil))
+			}
+			if sink.table != nil {
+				values.add(flow.copyTables(sink.table))
+			}
+			sink.values = values
+			sink.exempt = flow.exemption(sink)
+		}
+		if !flow.grew {
+			return
+		}
+		if round >= maxRounds {
+			for key := range flow.growing {
+				flow.frozen[key] = true
+				flow.memo[key][origin{kind: unknownOrigin, text: "a value built through a recursive call the check cannot bound", pos: key.pos}] = struct{}{}
+			}
+		}
+	}
+}
+
+// node gives the values of one variable, parameter or result, computing them once a round. A node
+// read again while it is computed gives the values the last round found.
+func (flow *goFlow) node(key flowNode, compute func() originSet) originSet {
+	if flow.round[key] || flow.frozen[key] {
+		return flow.memo[key]
+	}
+	flow.round[key] = true
+	got := compute()
+	have := flow.memo[key]
+	if have == nil {
+		have = originSet{}
+		flow.memo[key] = have
+	}
+	for o := range got {
+		if _, ok := have[o]; !ok {
+			have[o] = struct{}{}
+			flow.grew = true
+			flow.growing[key] = true
+		}
+	}
+	return have
+}
+
+// eval gives the values expr can have. Env gives the values of variables a caller binds.
+func (flow *goFlow) eval(expr ast.Expr, env flowEnv) originSet {
+	info := flow.program.infoAt(expr.Pos())
+	if typed, ok := info.Types[expr]; ok && typed.Value != nil && typed.Value.Kind() != constant.Unknown {
+		return flow.constant(info, expr, typed.Value)
+	}
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return flow.eval(e.X, env)
+	case *ast.Ident:
+		obj := info.Uses[e]
+		if obj == nil {
+			obj = info.Defs[e]
+		}
+		if v, ok := obj.(*types.Var); ok {
+			v = v.Origin()
+			if set, ok := env[v]; ok && set != nil {
+				return set
+			}
+			if flow.builders[v] && flow.points[e] != nil {
+				return flow.builderAt(v, e, env)
+			}
+			if flow.boundLocal(env, v) {
+				return flow.localIn(v, env)
+			}
+		}
+		return flow.object(obj, e.Pos())
+	case *ast.SelectorExpr:
+		if selection := info.Selections[e]; selection != nil {
+			switch obj := selection.Obj().(type) {
+			case *types.Var:
+				return flow.variable(obj.Origin())
+			case *types.Func:
+				return flow.function(obj, e.Pos())
+			}
+		}
+		if packageName(info, e.X) != nil {
+			return flow.object(info.Uses[e.Sel], e.Pos())
+		}
+		return unknownAt("a field of a value whose type the check cannot resolve", e.Pos())
+	case *ast.CallExpr:
+		if env != nil {
+			return flow.callIn(e, 0, env)
+		}
+		return flow.result(e, 0)
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return unknownAt("an operator the check does not fold", e.Pos())
+		}
+		return flow.concat(flow.eval(e.X, env), flow.eval(e.Y, env), e.Pos())
+	case *ast.FuncLit:
+		return one(origin{kind: functionOrigin, node: e, pos: e.Pos()})
+	case *ast.CompositeLit:
+		return one(origin{kind: listOrigin, node: e, pos: e.Pos()})
+	case *ast.IndexExpr:
+		if fun := flow.callee(info, e); fun != e {
+			return flow.eval(fun, env)
+		}
+		return flow.element(info, flow.eval(e.X, env), e.Index, e.Pos())
+	case *ast.SliceExpr:
+		return flow.slice(info, flow.eval(e.X, env), e)
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			return flow.eval(e.X, env)
+		}
+		if e.Op == token.ARROW {
+			return unknownAt("a value received from a channel", e.Pos())
+		}
+	case *ast.StarExpr:
+		return unknownAt("a value read through a pointer", e.Pos())
+	case *ast.TypeAssertExpr:
+		return unknownAt("a type assertion", e.Pos())
+	case *ast.KeyValueExpr:
+		return flow.eval(e.Value, env)
+	}
+	return unknownAt("an expression the check cannot resolve", expr.Pos())
+}
+
+func (flow *goFlow) constant(info *types.Info, expr ast.Expr, value constant.Value) originSet {
+	switch value.Kind() {
+	case constant.String:
+		pos := expr.Pos()
+		var name *ast.Ident
+		switch e := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			name = e
+		case *ast.SelectorExpr:
+			name = e.Sel
+		}
+		if name != nil {
+			if c, ok := info.Uses[name].(*types.Const); ok {
+				if declared, ok := flow.consts[c]; ok {
+					pos = declared
+				}
+			}
+		}
+		return one(origin{kind: textOrigin, text: constant.StringVal(value), pos: pos})
+	case constant.Int:
+		return one(origin{kind: numberOrigin, text: value.ExactString(), pos: expr.Pos()})
+	}
+	return unknownAt("a constant the check does not format", expr.Pos())
+}
+
+func (flow *goFlow) object(obj types.Object, pos token.Pos) originSet {
+	switch o := obj.(type) {
+	case nil:
+		return unknownAt("a name the check cannot resolve", pos)
+	case *types.Const:
+		if o.Val().Kind() == constant.Unknown {
+			if declared := flow.constExprs[o]; declared != nil {
+				return flow.node(flowNode{what: nodeVariable, key: o, pos: declared.Pos()}, func() originSet { return flow.eval(declared, nil) })
+			}
+			return unknownAt("a name the check cannot resolve", pos)
+		}
+		declared, ok := flow.consts[o]
+		if !ok {
+			declared = pos
+		}
+		if o.Val().Kind() == constant.String {
+			return one(origin{kind: textOrigin, text: constant.StringVal(o.Val()), pos: declared})
+		}
+		if o.Val().Kind() == constant.Int {
+			return one(origin{kind: numberOrigin, text: o.Val().ExactString(), pos: declared})
+		}
+		return unknownAt("a constant the check does not format", pos)
+	case *types.Var:
+		return flow.variable(o.Origin())
+	case *types.Func:
+		return flow.function(o, pos)
+	case *types.Nil:
+		return nil
+	}
+	return unknownAt("a name the check cannot resolve", pos)
+}
+
+// variable gives the values of a variable, field or parameter: each value an assignment gives it,
+// or, for a parameter, each argument a call gives it. A builder's are every value it can have.
+func (flow *goFlow) variable(v *types.Var) originSet {
+	if flow.builders[v] {
+		return flow.node(flowNode{what: nodeVariable, key: v, pos: v.Pos()}, func() originSet { return flow.fold(v, token.NoPos, nil, nil) })
+	}
+	if _, ok := flow.params[v]; ok {
+		return flow.paramValues(v)
+	}
+	return flow.node(flowNode{what: nodeVariable, key: v, pos: v.Pos()}, func() originSet {
+		values := originSet{}
+		for _, a := range flow.assigns[v] {
+			values.add(flow.assignedIn(a, nil))
+		}
+		if key, ok := flow.fsVars[v]; ok {
+			values[origin{kind: fsOrigin, text: key, pos: v.Pos()}] = struct{}{}
+		}
+		if file, ok := flow.fileVars[v]; ok {
+			values[origin{kind: fileOrigin, text: file, pos: v.Pos()}] = struct{}{}
+		}
+		if owner := flow.owners[v]; owner != nil {
+			if pos, ok := flow.outside[owner]; ok {
+				values.add(unknownAt(fmt.Sprintf("a field of %s, which a call the check cannot follow can change", owner.Name()), pos))
+			}
+		}
+		return values
+	})
+}
+
+func (flow *goFlow) paramValues(v *types.Var) originSet {
+	site := flow.params[v]
+	return flow.node(flowNode{what: nodeParam, key: v, pos: v.Pos()}, func() originSet { return flow.param(v, site) })
+}
+
+func (flow *goFlow) assignedIn(a flowAssignment, env flowEnv) originSet {
+	switch a.how {
+	case assignValue:
+		return flow.eval(a.expr, env)
+	case assignResult:
+		call := a.expr.(*ast.CallExpr)
+		if env != nil {
+			return flow.callIn(call, a.index, env)
+		}
+		return flow.result(call, a.index)
+	case assignElement:
+		return flow.elements(flow.eval(a.expr, env), a.pos, false)
+	case assignKey:
+		return flow.elements(flow.eval(a.expr, env), a.pos, true)
+	case assignZero:
+		return one(textAt("", a.pos))
+	}
+	return unknownAt(a.why, a.pos)
+}
+
+// boundLocal says whether v is a local variable, not a builder or parameter, of the function whose
+// parameters env binds.
+func (flow *goFlow) boundLocal(env flowEnv, v *types.Var) bool {
+	scope, ok := env[boundScope]
+	if !ok || v.IsField() || packageLevel(v) || flow.builders[v] {
+		return false
+	}
+	if _, param := flow.params[v]; param {
+		return false
+	}
+	for o := range scope {
+		return within(v.Pos(), o.node)
+	}
+	return false
+}
+
+// localIn gives the values of a local variable under env's binding, once for the binding. One
+// whose own value gives it is read unbound.
+func (flow *goFlow) localIn(v *types.Var, env flowEnv) originSet {
+	if set, ok := env[v]; ok {
+		if set == nil {
+			return flow.variable(v)
+		}
+		return set
+	}
+	env[v] = nil
+	values := originSet{}
+	for _, a := range flow.assigns[v] {
+		values.add(flow.assignedIn(a, env))
+	}
+	env[v] = values
+	return values
+}
+
+func within(pos token.Pos, node ast.Node) bool {
+	return node != nil && node.Pos() <= pos && pos < node.End()
+}
+
+// indexBuilder records each assignment to a builder, with the nodes that hold it, each read of
+// one, and each bare return of a function whose named result is one.
+func (flow *goFlow) indexBuilder(info *types.Info, node ast.Node, stack []ast.Node) {
+	builder := func(expr ast.Expr) *types.Var {
+		if expr == nil {
+			return nil
+		}
+		if v := localString(info, expr); v != nil && flow.builders[v] {
+			return v
+		}
+		return nil
+	}
+	record := func(v *types.Var, at ast.Node, step *flowStep) {
+		step.node, step.path = at, slices.Clone(stack)
+		if step.a.expr != nil {
+			step.self = step.self || reads(info, step.a.expr, v)
+		}
+		flow.steps[v] = append(flow.steps[v], step)
+	}
+	switch n := node.(type) {
+	case *ast.AssignStmt:
+		for i, lhs := range n.Lhs {
+			v := builder(lhs)
+			switch {
+			case v == nil:
+			case n.Tok == token.ADD_ASSIGN:
+				record(v, n, &flowStep{a: flowAssignment{how: assignValue, expr: n.Rhs[0], pos: n.Rhs[0].Pos()}, add: true, self: true})
+			case n.Tok != token.DEFINE && n.Tok != token.ASSIGN:
+				record(v, n, &flowStep{a: flowAssignment{how: assignUnknown, why: "a value changed in place", pos: n.Pos()}})
+			case len(n.Lhs) == len(n.Rhs):
+				record(v, n, &flowStep{a: flowAssignment{how: assignValue, expr: n.Rhs[i], pos: n.Rhs[i].Pos()}})
+			case len(n.Rhs) == 1:
+				record(v, n, &flowStep{a: multiple(n.Rhs[0], i)})
+			}
+		}
+	case *ast.ValueSpec:
+		for i, name := range n.Names {
+			v, ok := info.Defs[name].(*types.Var)
+			if !ok || !flow.builders[v.Origin()] {
+				continue
+			}
+			a := flowAssignment{how: assignZero, pos: name.Pos()}
+			switch {
+			case len(n.Values) == len(n.Names):
+				a = flowAssignment{how: assignValue, expr: n.Values[i], pos: n.Values[i].Pos()}
+			case len(n.Values) == 1:
+				a = multiple(n.Values[0], i)
+			}
+			record(v.Origin(), n, &flowStep{a: a})
+		}
+	case *ast.RangeStmt:
+		if v := builder(n.Key); v != nil {
+			record(v, n.Key, &flowStep{a: flowAssignment{how: assignKey, expr: n.X, pos: n.X.Pos()}})
+		}
+		if v := builder(n.Value); v != nil {
+			record(v, n.Value, &flowStep{a: flowAssignment{how: assignElement, expr: n.X, pos: n.X.Pos()}})
+		}
+	case *ast.Ident:
+		if v, ok := info.Uses[n].(*types.Var); ok && flow.builders[v.Origin()] {
+			flow.points[n] = slices.Clone(stack)
+		}
+		if v, ok := info.Defs[n].(*types.Var); ok && flow.builders[v.Origin()] {
+			flow.declPath[v.Origin()] = slices.Clone(stack)
+		}
+	case *ast.ReturnStmt:
+		if len(n.Results) > 0 {
+			return
+		}
+		if signature := flow.signature[enclosingFunc(stack)]; signature != nil {
+			for result := range signature.Results().Variables() {
+				if flow.builders[result.Origin()] {
+					flow.points[n] = slices.Clone(stack)
+					return
+				}
+			}
+		}
+	}
+}
+
+// multiple is the value index of a multiple assignment from one expression: a result of a call,
+// the value of a map lookup, type assertion or receive, or the boolean that follows it.
+func multiple(rhs ast.Expr, index int) flowAssignment {
+	rhs = ast.Unparen(rhs)
+	if call, ok := rhs.(*ast.CallExpr); ok {
+		return flowAssignment{how: assignResult, expr: call, index: index, pos: call.Pos()}
+	}
+	if index == 0 {
+		return flowAssignment{how: assignValue, expr: rhs, pos: rhs.Pos()}
+	}
+	return flowAssignment{how: assignUnknown, why: "the second value of a lookup", pos: rhs.Pos()}
+}
+
+// builderAt gives the values a builder has where the node at reads it.
+func (flow *goFlow) builderAt(v *types.Var, at ast.Node, env flowEnv) originSet {
+	if env != nil {
+		return flow.fold(v, at.Pos(), flow.points[at], env)
+	}
+	return flow.node(flowNode{what: nodeUse, key: at, pos: at.Pos()}, func() originSet { return flow.fold(v, at.Pos(), flow.points[at], nil) })
+}
+
+// fold gives the values a builder can have at a place, from its first value through each of its
+// assignments in source order: one that always runs before the place replaces the values, and any
+// other adds to them. A loop that builds the variable from its own value is unrolled when it
+// ranges over a list literal, or over a package-level list the source only reads; any other
+// refuses. A read in a function literal, which can run at any time, and a read without a place,
+// see every value.
+func (flow *goFlow) fold(v *types.Var, at token.Pos, path []ast.Node, env flowEnv) originSet {
+	declFn := enclosingFunc(flow.declPath[v])
+	all := path == nil || enclosingFunc(path) != declFn
+	values := flow.initial(v, env)
+	steps := flow.steps[v]
+	for i := 0; i < len(steps); i++ {
+		step := steps[i]
+		if enclosingFunc(step.path) != declFn {
+			values = flow.literalStep(v, step, values, env)
+			continue
+		}
+		loop := buildLoop(v, step.path)
+		builds := loop != nil && flow.loopBuilds(v, loop, declFn)
+		if !all && step.node.End() > at {
+			if within(at, loop) {
+				if builds {
+					values.add(unknownAt("a string a loop builds from its own value, read inside the loop", at))
+				} else {
+					values = union(values, flow.stepValue(v, step, values, env))
+				}
+			}
+			continue
+		}
+		if builds {
+			end := i
+			for end+1 < len(steps) && within(steps[end+1].node.Pos(), loop) {
+				end++
+			}
+			if !all && within(at, loop) {
+				values.add(unknownAt("a string a loop builds from its own value, read inside the loop", at))
+			} else {
+				values = flow.unroll(v, loop, steps[i:end+1], values, env, declFn)
+			}
+			i = end
+			continue
+		}
+		value := flow.stepValue(v, step, values, env)
+		if !all && definite(step.path, at) {
+			values = union(value)
+		} else {
+			values = union(values, value)
+		}
+	}
+	for _, a := range flow.assigns[v] {
+		if a.how == assignUnknown {
+			values.add(unknownAt(a.why, a.pos))
+		}
+	}
+	return values
+}
+
+// initial is a builder's value before its first assignment: a parameter's arguments, the empty
+// string of a named result, and nothing for a variable its declaration assigns.
+func (flow *goFlow) initial(v *types.Var, env flowEnv) originSet {
+	if set, ok := env[v]; ok && set != nil {
+		return union(set)
+	}
+	if _, ok := flow.params[v]; ok {
+		return union(flow.paramValues(v))
+	}
+	if declPath := flow.declPath[v]; len(declPath) >= 2 {
+		switch declPath[len(declPath)-2].(type) {
+		case *ast.AssignStmt, *ast.ValueSpec, *ast.RangeStmt:
+			return originSet{}
+		}
+	}
+	return one(textAt("", v.Pos()))
+}
+
+// literalStep adds the value of an assignment in a function literal, which can run at any time.
+func (flow *goFlow) literalStep(v *types.Var, step *flowStep, values originSet, env flowEnv) originSet {
+	if step.self {
+		return union(values, unknownAt("a string a function literal builds from its own value", step.node.Pos()))
+	}
+	return union(values, flow.stepValue(v, step, values, env))
+}
+
+func (flow *goFlow) stepValue(v *types.Var, step *flowStep, values originSet, env flowEnv) originSet {
+	if step.add {
+		return flow.concat(values, flow.eval(step.a.expr, env), step.node.Pos())
+	}
+	if step.self {
+		env = withVar(env, v, values)
+	}
+	return flow.assignedIn(step.a, env)
+}
+
+// buildLoop is the outermost loop that holds the last node of path but not the variable's
+// declaration.
+func buildLoop(v *types.Var, path []ast.Node) ast.Node {
+	for _, node := range path[:len(path)-1] {
+		switch node.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			if !within(v.Pos(), node) {
+				return node
+			}
+		}
+	}
+	return nil
+}
+
+func (flow *goFlow) loopBuilds(v *types.Var, loop, declFn ast.Node) bool {
+	for _, step := range flow.steps[v] {
+		if step.self && within(step.node.Pos(), loop) && enclosingFunc(step.path) == declFn {
+			return true
+		}
+	}
+	return false
+}
+
+// definite says whether the statement that ends path always runs before at: the list of
+// statements that holds it holds at too.
+func definite(path []ast.Node, at token.Pos) bool {
+	for i := len(path) - 2; i >= 0; i-- {
+		switch path[i].(type) {
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+			return within(at, path[i])
+		}
+	}
+	return false
+}
+
+// unroll folds the steps of a loop into values, once for each element of the list it ranges over,
+// in order, with the range variables bound to each element and its index.
+func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, values originSet, env flowEnv, declFn ast.Node) originSet {
+	refuse := func(why string) originSet { return union(values, unknownAt(why, loop.Pos())) }
+	rangeStmt, ok := loop.(*ast.RangeStmt)
+	if !ok {
+		return refuse("a string a loop builds from its own value, which the check unrolls only over a list literal")
+	}
+	for _, step := range steps {
+		for _, node := range step.path[:len(step.path)-1] {
+			switch node.(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				if node != loop && within(node.Pos(), loop) {
+					return refuse("a string a loop inside a loop builds from its own value")
+				}
+			}
+		}
+	}
+	items, ok := flow.unrollItems(rangeStmt)
+	if !ok {
+		return refuse("a string a loop builds from its own value over a list that is no literal the source only reads")
+	}
+	info := flow.program.infoAt(loop.Pos())
+	rangeVar := func(expr ast.Expr) *types.Var {
+		ident, ok := expr.(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		obj := info.Defs[ident]
+		if obj == nil {
+			obj = info.Uses[ident]
+		}
+		if v, ok := obj.(*types.Var); ok {
+			return v.Origin()
+		}
+		return nil
+	}
+	key, value := rangeVar(rangeStmt.Key), rangeVar(rangeStmt.Value)
+	for index, item := range items {
+		iteration := maps.Clone(env)
+		if iteration == nil {
+			iteration = flowEnv{}
+		}
+		if key != nil {
+			iteration[key] = one(origin{kind: numberOrigin, text: strconv.Itoa(index), pos: item.Pos()})
+		}
+		if value != nil {
+			iteration[value] = union(flow.eval(item, env))
+		}
+		for _, step := range steps {
+			if enclosingFunc(step.path) != declFn {
+				values = flow.literalStep(v, step, values, iteration)
+				continue
+			}
+			next := flow.stepValue(v, step, values, iteration)
+			if definite(step.path, rangeStmt.Body.Rbrace) {
+				values = union(next)
+			} else {
+				values = union(values, next)
+			}
+		}
+	}
+	return values
+}
+
+// unrollItems gives the elements a range reads, in order: those of a slice or array literal, or of
+// the literal a package-level variable holds when the source only ranges over it or reads its
+// elements.
+func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt) ([]ast.Expr, bool) {
+	var lit *ast.CompositeLit
+	info := flow.program.infoAt(rangeStmt.Pos())
+	switch x := ast.Unparen(rangeStmt.X).(type) {
+	case *ast.CompositeLit:
+		lit = x
+	case *ast.Ident, *ast.SelectorExpr:
+		ident, ok := x.(*ast.Ident)
+		if selector, isSelector := x.(*ast.SelectorExpr); isSelector {
+			ident, ok = selector.Sel, packageName(info, selector.X) != nil
+		}
+		if !ok {
+			return nil, false
+		}
+		w, ok := info.Uses[ident].(*types.Var)
+		if !ok || !packageLevel(w) || flow.misused[w.Origin()] {
+			return nil, false
+		}
+		assigns := flow.assigns[w.Origin()]
+		if len(assigns) != 1 || assigns[0].how != assignValue {
+			return nil, false
+		}
+		lit, _ = ast.Unparen(assigns[0].expr).(*ast.CompositeLit)
+	}
+	if lit == nil {
+		return nil, false
+	}
+	typed := flow.program.infoAt(lit.Pos()).Types[lit]
+	if typed.Type == nil {
+		return nil, false
+	}
+	switch typed.Type.Underlying().(type) {
+	case *types.Slice, *types.Array:
+	default:
+		return nil, false
+	}
+	for _, element := range lit.Elts {
+		if _, ok := element.(*ast.KeyValueExpr); ok {
+			return nil, false
+		}
+	}
+	return lit.Elts, true
+}
+
+// param gives the arguments each call of the parameter's function gives it.
+func (flow *goFlow) param(v *types.Var, site flowParam) originSet {
+	calls, why := flow.callSites(site.fn)
+	if why != "" {
+		return unknownAt(why, v.Pos())
+	}
+	flow.wrappers[site.fn] = true
+	values := originSet{}
+	for _, call := range calls {
+		values.add(flow.argumentIn(call, site, nil))
+	}
+	return values
+}
+
+// callSites lists the calls of a function: a function literal's direct calls and those of the
+// variable it is assigned to, and a declared function's calls by name; a method's also include
+// each call of a method of its name on an interface or on a value whose type the check cannot
+// resolve, which can be one of its type, whose arguments can be given to its parameters.
+func (flow *goFlow) callSites(fnNode ast.Node) ([]*ast.CallExpr, string) {
+	switch fn := fnNode.(type) {
+	case *ast.FuncLit:
+		calls := slices.Clone(flow.litCalls[fn])
+		if v := flow.litVars[fn]; v != nil {
+			if flow.escapes[v] {
+				return nil, "a parameter of a function literal used as a value"
+			}
+			calls = append(calls, flow.varCalls[v]...)
+		} else if len(calls) == 0 {
+			return nil, "a parameter of a function literal the check cannot follow to its calls"
+		}
+		return calls, ""
+	case *ast.FuncDecl:
+		obj := flow.declared[fn]
+		if obj == nil {
+			return nil, "a parameter of a function the check cannot resolve"
+		}
+		if pos, ok := flow.asValue[obj]; ok {
+			return nil, fmt.Sprintf("a parameter of %s, which %s uses as a value", obj.Name(), flow.program.position(pos))
+		}
+		calls := slices.Clone(flow.callers[obj])
+		if fn.Recv != nil {
+			signature := flow.signature[fn]
+			for _, call := range flow.byName[obj.Name()] {
+				if signature == nil || (arityMatches(signature, call) && flow.argumentsFit(signature, call)) {
+					calls = append(calls, call)
+				}
+			}
+			if len(calls) == 0 {
+				return nil, fmt.Sprintf("a parameter of the method %s, which no call in the source reaches", obj.Name())
+			}
+		}
+		return calls, ""
+	}
+	return nil, "a parameter of a function the check cannot resolve"
+}
+
+func arityMatches(signature *types.Signature, call *ast.CallExpr) bool {
+	n := signature.Params().Len()
+	if signature.Variadic() {
+		return len(call.Args) >= n-1
+	}
+	return len(call.Args) == n || (len(call.Args) == 1 && n > 1)
+}
+
+// argumentsFit says whether each argument of a call whose type the check knows can be given to its
+// parameter of the signature. An argument or parameter whose type does not resolve can.
+func (flow *goFlow) argumentsFit(signature *types.Signature, call *ast.CallExpr) bool {
+	params := signature.Params()
+	if len(call.Args) == 1 && params.Len() > 1 {
+		return true
+	}
+	info := flow.program.infoAt(call.Pos())
+	for i, arg := range call.Args {
+		var param types.Type
+		switch {
+		case signature.Variadic() && i >= params.Len()-1:
+			param = params.At(params.Len() - 1).Type()
+			if slice, ok := param.(*types.Slice); ok && !call.Ellipsis.IsValid() {
+				param = slice.Elem()
+			}
+		case i < params.Len():
+			param = params.At(i).Type()
+		}
+		typed, ok := info.Types[arg]
+		if param == nil || !ok || typed.Type == nil || !knownType(typed.Type) || !knownType(param) {
+			continue
+		}
+		if !types.AssignableTo(typed.Type, param) {
+			return false
+		}
+	}
+	return true
+}
+
+// knownType says whether every part of t resolves, so that assignability to it can be judged.
+func knownType(t types.Type) bool {
+	switch typed := types.Unalias(t).(type) {
+	case *types.Basic:
+		return typed.Kind() != types.Invalid
+	case *types.Named:
+		return true
+	case *types.Pointer:
+		return knownType(typed.Elem())
+	case *types.Slice:
+		return knownType(typed.Elem())
+	case *types.Array:
+		return knownType(typed.Elem())
+	case *types.Map:
+		return knownType(typed.Key()) && knownType(typed.Elem())
+	case *types.Chan:
+		return knownType(typed.Elem())
+	}
+	return false
+}
+
+// argumentIn gives the values a call gives the parameter under env: its argument, the elements of
+// a variadic parameter, or the receiver.
+func (flow *goFlow) argumentIn(call *ast.CallExpr, site flowParam, env flowEnv) originSet {
+	if site.index < 0 {
+		if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			return flow.eval(selector.X, env)
+		}
+		return unknownAt("a receiver the check cannot resolve", call.Pos())
+	}
+	signature := flow.signature[site.fn]
+	if signature != nil && len(call.Args) == 1 && signature.Params().Len() > 1 {
+		if inner, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok {
+			if env != nil {
+				return flow.callIn(inner, site.index, env)
+			}
+			return flow.result(inner, site.index)
+		}
+	}
+	if site.variadic {
+		if call.Ellipsis.IsValid() {
+			if site.index < len(call.Args) {
+				return flow.eval(call.Args[site.index], env)
+			}
+			return nil
+		}
+		return one(origin{kind: listOrigin, node: call, offset: site.index, pos: call.Pos()})
+	}
+	if site.index < len(call.Args) {
+		return flow.eval(call.Args[site.index], env)
+	}
+	return nil
+}
+
+func (flow *goFlow) function(fn *types.Func, pos token.Pos) originSet {
+	if decl := flow.decls[fn.Origin()]; decl != nil {
+		return one(origin{kind: functionOrigin, node: decl, pos: decl.Pos()})
+	}
+	return unknownAt("a function outside the source", pos)
+}
+
+// result gives the values of one result of a call.
+func (flow *goFlow) result(call *ast.CallExpr, index int) originSet {
+	return flow.node(flowNode{what: nodeResult, key: call, index: index, pos: call.Pos()}, func() originSet {
+		return flow.callIn(call, index, nil)
+	})
+}
+
+// callIn gives the values of one result of a call whose arguments env binds the variables of.
+func (flow *goFlow) callIn(call *ast.CallExpr, index int, env flowEnv) originSet {
+	info := flow.program.infoAt(call.Pos())
+	fun := ast.Unparen(call.Fun)
+	if typed := info.Types[fun]; typed.IsType() {
+		if index == 0 && len(call.Args) == 1 {
+			return flow.eval(call.Args[0], env)
+		}
+		return unknownAt("a conversion the check cannot resolve", call.Pos())
+	} else if typed.IsBuiltin() {
+		return flow.builtin(call, fun, index, env)
+	}
+	fun = flow.callee(info, fun)
+	switch f := fun.(type) {
+	case *ast.Ident:
+		switch obj := info.Uses[f].(type) {
+		case *types.Func:
+			return flow.callFunc(obj, call, index, env)
+		case *types.Var:
+			return flow.callValues(flow.eval(f, env), index, call.Pos())
+		}
+		return unknownAt("the result of a function the check cannot resolve", call.Pos())
+	case *ast.SelectorExpr:
+		if selection := info.Selections[f]; selection != nil {
+			switch obj := selection.Obj().(type) {
+			case *types.Func:
+				if isInterfaceMethod(obj) {
+					return unknownAt("the result of the interface method "+obj.Name(), call.Pos())
+				}
+				return flow.callFunc(obj, call, index, env)
+			case *types.Var:
+				return flow.callValues(flow.variable(obj.Origin()), index, call.Pos())
+			}
+		}
+		if pkg := packageName(info, f.X); pkg != nil {
+			if fn, ok := info.Uses[f.Sel].(*types.Func); ok {
+				return flow.callFunc(fn, call, index, env)
+			}
+			return flow.outsideResult(pkg.Imported().Path(), f.Sel.Name, call, index, env)
+		}
+		switch {
+		case handleMethods[f.Sel.Name]:
+			return flow.eval(f.X, env)
+		case f.Sel.Name == "Sanitize" && len(call.Args) == 0 && index == 0:
+			return flow.sanitize(flow.eval(f.X, env), call.Pos())
+		case f.Sel.Name == "ReadFile" && len(call.Args) == 1 && index == 0:
+			return flow.readFile(flow.eval(f.X, env), flow.eval(call.Args[0], env), call.Pos())
+		}
+		return unknownAt(fmt.Sprintf("the result of %s on a value whose type the check cannot resolve", f.Sel.Name), call.Pos())
+	case *ast.FuncLit:
+		return flow.results(f, index, call.Pos())
+	}
+	return flow.callValues(flow.eval(fun, env), index, call.Pos())
+}
+
+// builtin gives the result of append, the lists it can append to and a list of what it appends,
+// each loose, since its elements are no longer in the order a literal gives; and of make, an
+// empty list.
+func (flow *goFlow) builtin(call *ast.CallExpr, fun ast.Expr, index int, env flowEnv) originSet {
+	name := ""
+	if ident, ok := fun.(*ast.Ident); ok {
+		name = ident.Name
+	}
+	switch {
+	case name == "append" && index == 0 && len(call.Args) > 0:
+		lists := originSet{}
+		loosen := func(values originSet) {
+			for o := range values {
+				if o.kind == listOrigin {
+					o.loose = true
+				}
+				lists[o] = struct{}{}
+			}
+		}
+		loosen(flow.eval(call.Args[0], env))
+		switch {
+		case call.Ellipsis.IsValid() && len(call.Args) == 2:
+			loosen(flow.eval(call.Args[1], env))
+		case len(call.Args) > 1:
+			lists[origin{kind: listOrigin, node: call, offset: 1, pos: call.Pos(), loose: true}] = struct{}{}
+		}
+		return lists
+	case name == "make" && index == 0:
+		return one(origin{kind: listOrigin, node: call, offset: len(call.Args), pos: call.Pos()})
+	}
+	return unknownAt("the result of a builtin function", call.Pos())
+}
+
+// callFunc gives a result of a call of a function of the source: the string-literal placeholder
+// for a function of quoteText's shape, and otherwise what its returns give with its parameters
+// bound to this call's arguments.
+func (flow *goFlow) callFunc(fn *types.Func, call *ast.CallExpr, index int, env flowEnv) originSet {
+	decl := flow.decls[fn.Origin()]
+	if decl == nil {
+		return unknownAt("the result of "+fn.Name()+", which is outside the source", call.Pos())
+	}
+	if index == 0 && flow.quoteText(decl) {
+		if flow.scope.conforming != "" {
+			return unknownAt("a string "+fn.Name()+" quotes, which the check does not read, since "+flow.scope.conforming, call.Pos())
+		}
+		return one(textAt(quotedPlaceholder, call.Pos()))
+	}
+	return flow.boundResults(decl, call, index, env)
+}
+
+// quoteText says whether a function has exactly the shape
+//
+//	func f(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+//
+// whose result is a string literal whatever s is, while standard_conforming_strings is on.
+func (flow *goFlow) quoteText(decl *ast.FuncDecl) bool {
+	if decl.Recv != nil || decl.Body == nil || len(decl.Body.List) != 1 {
+		return false
+	}
+	signature := flow.signature[decl]
+	if signature == nil || signature.Params().Len() != 1 || signature.Results().Len() != 1 ||
+		!isString(signature.Params().At(0).Type()) || !isString(signature.Results().At(0).Type()) {
+		return false
+	}
+	ret, ok := decl.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	info := flow.program.infoAt(decl.Pos())
+	text := func(expr ast.Expr, want string) bool {
+		lit, ok := ast.Unparen(expr).(*ast.BasicLit)
+		if !ok {
+			return false
+		}
+		typed := info.Types[lit]
+		return typed.Value != nil && typed.Value.Kind() == constant.String && constant.StringVal(typed.Value) == want
+	}
+	outer, ok := ast.Unparen(ret.Results[0]).(*ast.BinaryExpr)
+	if !ok || outer.Op != token.ADD || !text(outer.Y, "'") {
+		return false
+	}
+	inner, ok := ast.Unparen(outer.X).(*ast.BinaryExpr)
+	if !ok || inner.Op != token.ADD || !text(inner.X, "'") {
+		return false
+	}
+	call, ok := ast.Unparen(inner.Y).(*ast.CallExpr)
+	if !ok || len(call.Args) != 3 || call.Ellipsis.IsValid() {
+		return false
+	}
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "ReplaceAll" {
+		return false
+	}
+	if pkg := packageName(info, selector.X); pkg == nil || pkg.Imported().Path() != "strings" {
+		return false
+	}
+	param, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+	return ok && info.Uses[param] == signature.Params().At(0) && text(call.Args[1], "'") && text(call.Args[2], "''")
+}
+
+// boundResults gives what a function returns at index for one call, with its parameters bound to
+// the call's arguments, to a depth of maxBound calls; past it, or for a call it cannot bind, what
+// the function returns for every call.
+func (flow *goFlow) boundResults(decl *ast.FuncDecl, call *ast.CallExpr, index int, env flowEnv) originSet {
+	signature := flow.signature[decl]
+	if flow.depth >= maxBound || decl.Body == nil || signature == nil || (len(call.Args) == 1 && signature.Params().Len() > 1) {
+		return flow.results(decl, index, call.Pos())
+	}
+	bound := flowEnv{boundScope: one(origin{kind: functionOrigin, node: decl, pos: decl.Pos()})}
+	info := flow.program.infoAt(decl.Pos())
+	var params []*types.Var
+	for _, field := range decl.Type.Params.List {
+		for _, name := range field.Names {
+			v, ok := info.Defs[name].(*types.Var)
+			if !ok {
+				continue
+			}
+			params = append(params, v.Origin())
+			bound[v.Origin()] = union(flow.argumentIn(call, flow.params[v.Origin()], env))
+		}
+	}
+	// A function read for the same values of its parameters gives the same values; one read past
+	// maxBound gives a superset, which is also sound for this call.
+	key := boundKey(decl, index, bound, params)
+	if values, ok := flow.bound[key]; ok {
+		return values
+	}
+	flow.depth++
+	defer func() { flow.depth-- }()
+	values := flow.returnsIn(decl, index, bound)
+	flow.bound[key] = values
+	return values
+}
+
+// boundKey identifies a read of decl's result at index by the values its binding gives each of its
+// parameters.
+func boundKey(decl ast.Node, index int, bound flowEnv, params []*types.Var) string {
+	var key strings.Builder
+	fmt.Fprintf(&key, "%p/%d", decl, index)
+	for _, v := range params {
+		parts := make([]string, 0, len(bound[v]))
+		for o := range bound[v] {
+			parts = append(parts, fmt.Sprintf("%d\x00%q\x00%d\x00%p\x00%d\x00%t", o.kind, o.text, o.pos, o.node, o.offset, o.loose))
+		}
+		slices.Sort(parts)
+		key.WriteString("|" + strings.Join(parts, ","))
+	}
+	return key.String()
+}
+
+// results gives the values a function returns at index, for every call.
+func (flow *goFlow) results(fnNode ast.Node, index int, pos token.Pos) originSet {
+	return flow.node(flowNode{what: nodeResults, key: fnNode, index: index, pos: fnNode.Pos()}, func() originSet {
+		if decl, ok := fnNode.(*ast.FuncDecl); ok && decl.Body == nil {
+			return unknownAt("the result of a function without a body", pos)
+		}
+		return flow.returnsIn(fnNode, index, nil)
+	})
+}
+
+// returnsIn gives the values the returns of a function give at index under env.
+func (flow *goFlow) returnsIn(fnNode ast.Node, index int, env flowEnv) originSet {
+	signature := flow.signature[fnNode]
+	values := originSet{}
+	for _, ret := range flow.returns[fnNode] {
+		switch {
+		case len(ret.Results) == 0:
+			if signature == nil || index >= signature.Results().Len() {
+				continue
+			}
+			result := signature.Results().At(index).Origin()
+			switch {
+			case flow.builders[result] && flow.points[ret] != nil:
+				values.add(flow.builderAt(result, ret, env))
+			case flow.boundLocal(env, result):
+				values.add(flow.localIn(result, env))
+			default:
+				values.add(flow.variable(result))
+			}
+		case len(ret.Results) == 1 && signature != nil && signature.Results().Len() > 1:
+			if call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr); ok {
+				if env != nil {
+					values.add(flow.callIn(call, index, env))
+				} else {
+					values.add(flow.result(call, index))
+				}
+			}
+		case index < len(ret.Results):
+			values.add(flow.eval(ret.Results[index], env))
+		}
+	}
+	return values
+}
+
+func (flow *goFlow) callValues(fns originSet, index int, pos token.Pos) originSet {
+	values := originSet{}
+	for o := range fns {
+		switch o.kind {
+		case functionOrigin:
+			values.add(flow.results(o.node, index, pos))
+		case unknownOrigin:
+			values[o] = struct{}{}
+		default:
+			values.add(unknownAt("a call of a value that is no function", pos))
+		}
+	}
+	return values
+}
+
+// outsideResult gives the result of a function of a package outside the source: fmt.Sprintf of a
+// format and arguments the check resolves; strings.Join of a list it resolves; strconv's formatted
+// integers, as numberPlaceholders; the file and names an embedded file system gives; the program
+// paths os/exec.LookPath, path/filepath.Join and os.Executable give; and the handle of
+// database/sql's Open.
+func (flow *goFlow) outsideResult(importPath, name string, call *ast.CallExpr, index int, env flowEnv) originSet {
+	arg := func(i int) originSet {
+		if i < len(call.Args) {
+			return flow.eval(call.Args[i], env)
+		}
+		return unknownAt("an argument the call does not give", call.Pos())
+	}
+	switch {
+	case index != 0:
+	case importPath == "fmt" && name == "Sprintf":
+		return flow.sprintf(call, env)
+	case importPath == "strings" && name == "Join" && len(call.Args) == 2:
+		return flow.join(arg(0), arg(1), call.Pos())
+	case importPath == "strconv" && (name == "Itoa" || name == "FormatInt" || name == "FormatUint"):
+		numbers := originSet{}
+		for _, number := range numberPlaceholders {
+			numbers[textAt(number, call.Pos())] = struct{}{}
+		}
+		return numbers
+	case importPath == "io/fs" && name == "ReadFile" && len(call.Args) == 2:
+		return flow.readFile(arg(0), arg(1), call.Pos())
+	case importPath == "io/fs" && name == "Glob" && len(call.Args) == 2:
+		return flow.glob(arg(0), arg(1), call.Pos())
+	case importPath == "os/exec" && name == "LookPath" && len(call.Args) == 1:
+		return arg(0)
+	case (importPath == "path/filepath" || importPath == "path") && name == "Join":
+		return flow.joinPath(call, env)
+	case importPath == "os" && name == "Executable":
+		return one(origin{kind: programOrigin, pos: call.Pos()})
+	case importPath == "database/sql" && name == "Open":
+		handles := originSet{}
+		if len(call.Args) == 0 {
+			return one(origin{kind: openOrigin, pos: call.Pos()})
+		}
+		for o := range arg(0) {
+			driver := ""
+			if o.kind == textOrigin {
+				driver = o.text
+			}
+			handles[origin{kind: openOrigin, text: driver, pos: call.Pos()}] = struct{}{}
+		}
+		if len(handles) == 0 {
+			handles[origin{kind: openOrigin, pos: call.Pos()}] = struct{}{}
+		}
+		return handles
+	}
+	return unknownAt(fmt.Sprintf("the result of %s.%s", importPath, name), call.Pos())
+}
+
+// textsOf splits values into the distinct strings among them, an embedded file's text among them,
+// and the rest, each of which a string cannot be built from.
+func (flow *goFlow) textsOf(values originSet, pos token.Pos, numbers bool) ([]any, originSet) {
+	var texts []any
+	seen := map[string]bool{}
+	rest := originSet{}
+	for _, o := range values.sorted() {
+		switch {
+		case o.kind == textOrigin || o.kind == fileOrigin:
+			text := o.text
+			if o.kind == fileOrigin {
+				text = flow.scope.data[o.text]
+			}
+			if !seen["s"+text] {
+				seen["s"+text] = true
+				texts = append(texts, text)
+			}
+		case o.kind == numberOrigin && numbers:
+			if seen["n"+o.text] {
+				continue
+			}
+			seen["n"+o.text] = true
+			if n, err := strconv.ParseInt(o.text, 10, 64); err == nil {
+				texts = append(texts, n)
+			} else if n, err := strconv.ParseUint(o.text, 10, 64); err == nil {
+				texts = append(texts, n)
+			} else {
+				rest.add(unknownAt("an integer the check does not format", pos))
+			}
+		case o.kind == unknownOrigin:
+			rest[o] = struct{}{}
+		case o.kind == baseOrigin:
+			rest.add(unknownAt("a path whose directory the check cannot resolve", o.pos))
+		case o.kind == programOrigin:
+			rest.add(unknownAt("the path of the running program", o.pos))
+		default:
+			rest.add(unknownAt("a value that is no string", pos))
+		}
+	}
+	return texts, rest
+}
+
+func (flow *goFlow) concat(x, y originSet, pos token.Pos) originSet {
+	left, values := flow.textsOf(x, pos, false)
+	right, more := flow.textsOf(y, pos, false)
+	values.add(more)
+	if len(left)*len(right) > maxStrings {
+		values.add(unknownAt(fmt.Sprintf("a concatenation of more than %d strings", maxStrings), pos))
+		return values
+	}
+	for _, l := range left {
+		for _, r := range right {
+			text := l.(string) + r.(string)
+			if len(text) > maxText {
+				values.add(unknownAt(fmt.Sprintf("a string longer than %d bytes", maxText), pos))
+				continue
+			}
+			values[textAt(text, pos)] = struct{}{}
+		}
+	}
+	return values
+}
+
+func (flow *goFlow) sprintf(call *ast.CallExpr, env flowEnv) originSet {
+	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
+		return unknownAt("a Sprintf call whose arguments the check cannot resolve", call.Pos())
+	}
+	formats, values := flow.textsOf(flow.eval(call.Args[0], env), call.Pos(), false)
+	args := make([][]any, len(call.Args)-1)
+	total := len(formats)
+	for i, arg := range call.Args[1:] {
+		var rest originSet
+		args[i], rest = flow.textsOf(flow.eval(arg, env), arg.Pos(), true)
+		values.add(rest)
+		total *= len(args[i])
+	}
+	if total > maxStrings {
+		values.add(unknownAt(fmt.Sprintf("a Sprintf call of more than %d strings", maxStrings), call.Pos()))
+		return values
+	}
+	combination := make([]any, len(args))
+	var fill func(i int)
+	fill = func(i int) {
+		if i == len(args) {
+			for _, format := range formats {
+				values[textAt(fmt.Sprintf(format.(string), combination...), call.Pos())] = struct{}{}
+			}
+			return
+		}
+		for _, value := range args[i] {
+			combination[i] = value
+			fill(i + 1)
+		}
+	}
+	if total > 0 {
+		fill(0)
+	}
+	return values
+}
+
+// products gives each sequence of strings items can give, one string for each item in order, or
+// false past maxStrings sequences, adding each value that is no string to rest.
+func (flow *goFlow) products(items []ast.Expr, rest originSet) ([][]string, bool) {
+	sequences := [][]string{{}}
+	for _, item := range items {
+		texts, more := flow.textsOf(flow.eval(item, nil), item.Pos(), false)
+		rest.add(more)
+		if len(sequences)*len(texts) > maxStrings {
+			return nil, false
+		}
+		var next [][]string
+		for _, prefix := range sequences {
+			for _, text := range texts {
+				next = append(next, append(slices.Clone(prefix), text.(string)))
+			}
+		}
+		sequences = next
+	}
+	return sequences, true
+}
+
+// join gives the strings strings.Join gives for each list in order, with each separator. A list
+// append built or a map, whose elements and order the check cannot tell, refuses.
+func (flow *goFlow) join(lists, separators originSet, pos token.Pos) originSet {
+	seps, values := flow.textsOf(separators, pos, false)
+	for o := range lists {
+		switch {
+		case o.kind == unknownOrigin:
+			values[o] = struct{}{}
+			continue
+		case o.kind != listOrigin || o.loose || keyed(o):
+			values.add(unknownAt("a join of a list the check cannot read in order", pos))
+			continue
+		}
+		sequences, ok := flow.products(flow.listItems(o, false), values)
+		if !ok {
+			values.add(unknownAt(fmt.Sprintf("a join of more than %d lists of strings", maxStrings), pos))
+			continue
+		}
+		for _, sequence := range sequences {
+			for _, sep := range seps {
+				values[textAt(strings.Join(sequence, sep.(string)), pos)] = struct{}{}
+			}
+		}
+	}
+	return values
+}
+
+// sanitizeIdentifier computes pgx's Identifier.Sanitize for each version in modeledPgx.
+func sanitizeIdentifier(parts []string) string {
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		quoted[i] = `"` + strings.ReplaceAll(strings.ReplaceAll(part, "\x00", ""), `"`, `""`) + `"`
+	}
+	return strings.Join(quoted, ".")
+}
+
+// sanitize gives what pgx.Identifier{...}.Sanitize() gives for each literal whose parts the check
+// resolves, when the release pins a pgx whose Sanitize sanitizeIdentifier computes.
+func (flow *goFlow) sanitize(identifiers originSet, pos token.Pos) originSet {
+	if version := flow.modules.requires[pgxModule]; !modeledPgx[version] {
+		return unknownAt(fmt.Sprintf("a pgx.Identifier Sanitize of pgx %q, whose Sanitize the check does not model", version), pos)
+	}
+	values := originSet{}
+	for o := range identifiers {
+		lit, ok := o.node.(*ast.CompositeLit)
+		switch {
+		case o.kind == unknownOrigin:
+			values[o] = struct{}{}
+			continue
+		case o.kind != listOrigin || !ok || o.loose || o.offset != 0 || keyed(o) || !flow.pgxIdentifier(lit):
+			values.add(unknownAt("a Sanitize of a value that is no pgx.Identifier literal", pos))
+			continue
+		}
+		sequences, ok := flow.products(lit.Elts, values)
+		if !ok {
+			values.add(unknownAt(fmt.Sprintf("a Sanitize of more than %d identifiers", maxStrings), pos))
+			continue
+		}
+		for _, sequence := range sequences {
+			values[textAt(sanitizeIdentifier(sequence), pos)] = struct{}{}
+		}
+	}
+	return values
+}
+
+func (flow *goFlow) pgxIdentifier(lit *ast.CompositeLit) bool {
+	selector, ok := lit.Type.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Identifier" {
+		return false
+	}
+	pkg := packageName(flow.program.infoAt(lit.Pos()), selector.X)
+	return pkg != nil && pkg.Imported().Path() == pgxModule
+}
+
+// readFile gives the embedded file fs.ReadFile, or an embed.FS's ReadFile, reads for each name of
+// each embedded file system.
+func (flow *goFlow) readFile(systems, names originSet, pos token.Pos) originSet {
+	values := originSet{}
+	for system := range systems {
+		switch system.kind {
+		case fsOrigin:
+		case unknownOrigin:
+			values[system] = struct{}{}
+			continue
+		default:
+			values.add(unknownAt("a ReadFile from a file system the check cannot resolve", pos))
+			continue
+		}
+		for name := range names {
+			file := path.Join(flow.fsDir[system.text], name.text)
+			switch {
+			case name.kind != textOrigin:
+				values.add(unknownAt("a ReadFile whose name the check cannot resolve", pos))
+			case flow.embedFS[system.text][file]:
+				values[origin{kind: fileOrigin, text: file, pos: pos}] = struct{}{}
+			default:
+				values.add(unknownAt(fmt.Sprintf("a ReadFile of %q, which the embedded files do not hold", name.text), pos))
+			}
+		}
+	}
+	return values
+}
+
+// glob gives the names fs.Glob gives for each pattern in each embedded file system.
+func (flow *goFlow) glob(systems, patterns originSet, pos token.Pos) originSet {
+	values := originSet{}
+	for system := range systems {
+		if system.kind != fsOrigin {
+			values.add(unknownAt("a Glob of a file system the check cannot resolve", pos))
+			continue
+		}
+		for pattern := range patterns {
+			if pattern.kind != textOrigin {
+				values.add(unknownAt("a Glob whose pattern the check cannot resolve", pos))
+				continue
+			}
+			values[origin{kind: globOrigin, text: system.text + "\x00" + pattern.text, pos: pos}] = struct{}{}
+		}
+	}
+	return values
+}
+
+// globNames lists the names a globOrigin matches, in order.
+func (flow *goFlow) globNames(o origin) []string {
+	key, pattern, _ := strings.Cut(o.text, "\x00")
+	var names []string
+	for _, file := range slices.Sorted(maps.Keys(flow.embedFS[key])) {
+		name := strings.TrimPrefix(file, flow.fsDir[key]+"/")
+		if matched, err := path.Match(pattern, name); err == nil && matched {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// joinPath gives the paths path/filepath.Join gives: each when every part resolves, and otherwise
+// one whose last element is each the last part can be, which names a program.
+func (flow *goFlow) joinPath(call *ast.CallExpr, env flowEnv) originSet {
+	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
+		return unknownAt("a path join whose parts the check cannot resolve", call.Pos())
+	}
+	joined, whole := []string{""}, true
+	for _, arg := range call.Args {
+		texts, rest := flow.textsOf(flow.eval(arg, env), arg.Pos(), false)
+		if len(rest) > 0 || len(joined)*len(texts) > maxStrings {
+			whole = false
+			break
+		}
+		var next []string
+		for _, prefix := range joined {
+			for _, text := range texts {
+				next = append(next, path.Join(prefix, text.(string)))
+			}
+		}
+		joined = next
+	}
+	values := originSet{}
+	if whole {
+		for _, text := range joined {
+			values[textAt(text, call.Pos())] = struct{}{}
+		}
+		return values
+	}
+	last := call.Args[len(call.Args)-1]
+	texts, rest := flow.textsOf(flow.eval(last, env), last.Pos(), false)
+	values.add(rest)
+	for _, text := range texts {
+		values[origin{kind: baseOrigin, text: path.Base(text.(string)), pos: call.Pos()}] = struct{}{}
+	}
+	return values
+}
+
+// listItems is the elements of a list origin: those of its composite literal, the values of a
+// map's, or the arguments of its call, from its offset.
+func (flow *goFlow) listItems(o origin, keys bool) []ast.Expr {
+	var items []ast.Expr
+	switch node := o.node.(type) {
+	case *ast.CompositeLit:
+		for _, element := range node.Elts {
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				if keys {
+					items = append(items, pair.Key)
+				} else {
+					items = append(items, pair.Value)
+				}
+				continue
+			}
+			items = append(items, element)
+		}
+	case *ast.CallExpr:
+		items = node.Args
+	}
+	if o.offset >= len(items) {
+		return nil
+	}
+	return items[o.offset:]
+}
+
+func keyed(o origin) bool {
+	lit, ok := o.node.(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	for _, element := range lit.Elts {
+		if _, ok := element.(*ast.KeyValueExpr); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// elements gives the values a range over values reads: the elements, or with keys the keys, of
+// each list, and the names of a Glob.
+func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originSet {
+	found := originSet{}
+	for o := range values {
+		switch o.kind {
+		case listOrigin:
+			if keys && o.loose {
+				found.add(unknownAt("an index of a list append built", pos))
+				continue
+			}
+			if keys && !keyed(o) {
+				for i := range flow.listItems(o, false) {
+					found[origin{kind: numberOrigin, text: strconv.Itoa(i), pos: pos}] = struct{}{}
+				}
+				continue
+			}
+			for _, item := range flow.listItems(o, keys) {
+				found.add(flow.eval(item, nil))
+			}
+		case globOrigin:
+			if keys {
+				found.add(unknownAt("an index of the names a Glob gives", pos))
+				continue
+			}
+			for _, name := range flow.globNames(o) {
+				found[textAt(name, o.pos)] = struct{}{}
+			}
+		case unknownOrigin:
+			found[o] = struct{}{}
+		default:
+			found.add(unknownAt("a range over a value that is no list", pos))
+		}
+	}
+	return found
+}
+
+func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, pos token.Pos) originSet {
+	at := -1
+	if typed := info.Types[index]; typed.Value != nil && typed.Value.Kind() == constant.Int {
+		if n, ok := constant.Int64Val(typed.Value); ok {
+			at = int(n)
+		}
+	}
+	found := originSet{}
+	for o := range values {
+		switch o.kind {
+		case listOrigin:
+			items := flow.listItems(o, false)
+			if at < 0 || keyed(o) || o.loose {
+				for _, item := range items {
+					found.add(flow.eval(item, nil))
+				}
+			} else if at < len(items) {
+				found.add(flow.eval(items[at], nil))
+			}
+		case globOrigin:
+			for _, name := range flow.globNames(o) {
+				found[textAt(name, o.pos)] = struct{}{}
+			}
+		case unknownOrigin:
+			found[o] = struct{}{}
+		default:
+			found.add(unknownAt("an element of a value that is no list", pos))
+		}
+	}
+	return found
+}
+
+func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) originSet {
+	low := 0
+	if e.Low != nil {
+		if typed := info.Types[e.Low]; typed.Value != nil && typed.Value.Kind() == constant.Int {
+			if n, ok := constant.Int64Val(typed.Value); ok {
+				low = int(n)
+			}
+		}
+	}
+	found := originSet{}
+	for o := range values {
+		switch o.kind {
+		case listOrigin:
+			if !o.loose {
+				o.offset += low
+			}
+			found[o] = struct{}{}
+		case unknownOrigin, globOrigin:
+			found[o] = struct{}{}
+		default:
+			found.add(unknownAt("a slice of a value that is no list", e.Pos()))
+		}
+	}
+	return found
+}
+
+// copyTables gives the statement a CopyFrom runs for each table identifier it can copy into.
+func (flow *goFlow) copyTables(table ast.Expr) originSet {
+	found := originSet{}
+	for o := range flow.eval(table, nil) {
+		switch {
+		case o.kind == listOrigin && !o.loose && !keyed(o):
+			sequences, ok := flow.products(flow.listItems(o, false), found)
+			if !ok {
+				found.add(unknownAt(fmt.Sprintf("a COPY into more than %d tables", maxStrings), o.pos))
+				continue
+			}
+			for _, sequence := range sequences {
+				if len(sequence) > 0 {
+					found[textAt("copy "+sanitizeIdentifier(sequence)+" from stdin", o.pos)] = struct{}{}
+				}
+			}
+		case o.kind == unknownOrigin:
+			found[o] = struct{}{}
+		default:
+			found.add(unknownAt("a COPY into a table the check cannot resolve", o.pos))
+		}
+	}
+	return found
+}
+
+// exemption says why a call sends no SQL to PostgreSQL: its handle is one sql.Open gives for a
+// driver that is not PostgreSQL's, by a constant name, wherever the handle comes from.
+func (flow *goFlow) exemption(sink *sinkCall) string {
+	if !flow.opens || sink.handle == nil {
+		return ""
+	}
+	handles := flow.eval(sink.handle, nil)
+	var drivers []string
+	for o := range handles {
+		if o.kind != openOrigin || !nonPostgresDrivers[o.text] {
+			return ""
+		}
+		if !slices.Contains(drivers, o.text) {
+			drivers = append(drivers, o.text)
+		}
+	}
+	if len(drivers) == 0 {
+		return ""
+	}
+	slices.Sort(drivers)
+	return "a database/sql handle sql.Open gives for the driver " + strings.Join(drivers, ", ")
+}
+
+// execValues gives the SQL a command os/exec runs can send, and whether it can run an SQL client.
+// When the program is a parameter of the function that holds the command, the command is read once
+// for each call of that function, through each wrapper in turn; and once for each list a range
+// variable holds when the program and its arguments both come from it. A program the check cannot
+// resolve can be any client.
+func (flow *goFlow) execValues(sink *sinkCall) (originSet, bool) {
+	if v := flow.resultVars[sink.node]; v != nil {
+		if pos, changed := flow.cmdChanged[v]; changed {
+			return unknownAt(fmt.Sprintf("an os/exec command whose Path or Args %s changes", flow.program.position(pos)), sink.pos), true
+		}
+	}
+	type expansion struct {
+		items []argItem
+		fn    ast.Node
+	}
+	values := originSet{}
+	sends := false
+	work := []expansion{{sink.items, sink.fn}}
+	var done []expansion
+	for depth := 0; len(work) > 0; depth++ {
+		var next []expansion
+		for _, e := range work {
+			if len(e.items) == 0 {
+				continue
+			}
+			if e.fn == nil || depth >= maxExecDepth || flow.paramOf(e.items[0].expr, e.fn) == nil {
+				done = append(done, e)
+				continue
+			}
+			calls, why := flow.callSites(e.fn)
+			if why != "" {
+				values.add(unknownAt("an os/exec program the check cannot resolve ("+why+"), which can be an SQL client", sink.pos))
+				sends = true
+				continue
+			}
+			flow.wrappers[e.fn] = true
+			for _, site := range calls {
+				next = append(next, expansion{flow.substitute(e.items, e.fn, site), flow.enclosing[site]})
+			}
+		}
+		if len(done)+len(next) > maxExpansions {
+			return union(values, unknownAt(fmt.Sprintf("an os/exec program reached through more than %d calls", maxExpansions), sink.pos)), true
+		}
+		work = next
+	}
+	for _, e := range done {
+		for _, env := range flow.correlations(e.items) {
+			for _, program := range flow.eval(e.items[0].expr, env).sorted() {
+				var name string
+				switch program.kind {
+				case textOrigin, baseOrigin:
+					name = path.Base(program.text)
+				case programOrigin:
+					continue
+				default:
+					why := "a value that is no string"
+					if program.kind == unknownOrigin {
+						why = program.text
+					}
+					values.add(unknownAt("an os/exec program the check cannot resolve ("+why+"), which can be an SQL client", sink.pos))
+					sends = true
+					continue
+				}
+				if !sqlClients[name] && !commandWrappers[name] {
+					continue
+				}
+				for _, arguments := range flow.sequences(e.items[1:], env) {
+					sql, sent := runSQL(name, arguments, sink.pos)
+					values.add(sql)
+					sends = sends || sent
+				}
+			}
+		}
+	}
+	return values, sends
+}
+
+// runSQL gives the SQL a run of an SQL client or a command wrapper sends with the arguments, and
+// whether it sends any: psql's commands; for another client, SQL the check does not read; and for
+// a wrapper, the SQL of a client a word of its arguments names, which the check does not read, an
+// argument the check cannot resolve, or a script file a shell runs without -c.
+func runSQL(name string, arguments []originSet, at token.Pos) (originSet, bool) {
+	switch {
+	case name == "psql":
+		return psqlSQL(arguments, at), true
+	case sqlClients[name]:
+		return unknownAt("a run of "+name+", whose SQL the check does not read", at), true
+	}
+	values := originSet{}
+	command := !shells[name]
+	for _, argument := range arguments {
+		for _, o := range argument.sorted() {
+			if o.kind != textOrigin {
+				values.add(unknownAt("an argument of "+name+" the check cannot resolve, which can run an SQL client", at))
+				continue
+			}
+			if shells[name] && strings.HasPrefix(o.text, "-") && !strings.HasPrefix(o.text, "--") && strings.Contains(o.text, "c") {
+				command = true
+			}
+			for _, word := range shellWords(o.text) {
+				if client := path.Base(word); sqlClients[client] {
+					values.add(unknownAt(fmt.Sprintf("a %s command that runs %s, whose SQL the check does not read", name, client), at))
+				}
+			}
+		}
+	}
+	if !command {
+		values.add(unknownAt("a "+name+" run of a script the check cannot read", at))
+	}
+	return values, len(values) > 0
+}
+
+// shellWords splits a shell command into its words, at spaces and at the characters that quote
+// or join commands, so that each program it can run is one word.
+func shellWords(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool {
+		return strings.ContainsRune(" \t\n\r\v\f;|&()<>'\"`$=", r)
+	})
+}
+
+func (flow *goFlow) paramOf(expr ast.Expr, fn ast.Node) *types.Var {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	v, ok := flow.program.infoAt(ident.Pos()).Uses[ident].(*types.Var)
+	if !ok {
+		return nil
+	}
+	if site, ok := flow.params[v.Origin()]; ok && site.fn == fn {
+		return v.Origin()
+	}
+	return nil
+}
+
+// substitute replaces each parameter of fn among items with the arguments the call gives it.
+func (flow *goFlow) substitute(items []argItem, fn ast.Node, call *ast.CallExpr) []argItem {
+	var substituted []argItem
+	for _, item := range items {
+		v := flow.paramOf(item.expr, fn)
+		if v == nil {
+			substituted = append(substituted, item)
+			continue
+		}
+		site := flow.params[v]
+		switch {
+		case site.index < 0:
+			if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+				substituted = append(substituted, argItem{expr: selector.X})
+			}
+		case site.variadic && item.spread:
+			for i := site.index + item.from; i < len(call.Args); i++ {
+				substituted = append(substituted, argItem{expr: call.Args[i], spread: call.Ellipsis.IsValid() && i == len(call.Args)-1})
+			}
+		case site.index < len(call.Args):
+			substituted = append(substituted, argItem{expr: call.Args[site.index], spread: item.spread, from: item.from})
+		}
+	}
+	return substituted
+}
+
+// correlations binds a range variable that both the program and an argument read to each list it
+// holds in turn, so a program and its arguments are read from the same list.
+func (flow *goFlow) correlations(items []argItem) []flowEnv {
+	inProgram := flow.rangeVars(items[0].expr)
+	for _, item := range items[1:] {
+		for _, v := range flow.rangeVars(item.expr) {
+			if !slices.Contains(inProgram, v) {
+				continue
+			}
+			var envs []flowEnv
+			for _, o := range flow.variable(v).sorted() {
+				envs = append(envs, flowEnv{v: one(o)})
+			}
+			return envs
+		}
+	}
+	return []flowEnv{nil}
+}
+
+func (flow *goFlow) rangeVars(expr ast.Expr) []*types.Var {
+	var found []*types.Var
+	ast.Inspect(expr, func(node ast.Node) bool {
+		ident, ok := node.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		v, ok := flow.program.infoAt(ident.Pos()).Uses[ident].(*types.Var)
+		if !ok {
+			return true
+		}
+		v = v.Origin()
+		assigns := flow.assigns[v]
+		if len(assigns) == 0 || slices.ContainsFunc(assigns, func(a flowAssignment) bool { return a.how != assignElement }) {
+			return true
+		}
+		if !slices.Contains(found, v) {
+			found = append(found, v)
+		}
+		return true
+	})
+	return found
+}
+
+// sequences lists each argument list items can be, each argument as the values it can have. A
+// spread list append built, whose order the check cannot tell, is arguments it cannot resolve.
+func (flow *goFlow) sequences(items []argItem, env flowEnv) [][]originSet {
+	sequences := [][]originSet{{}}
+	for _, item := range items {
+		values := flow.eval(item.expr, env)
+		if !item.spread {
+			for i := range sequences {
+				sequences[i] = append(sequences[i], values)
+			}
+			continue
+		}
+		var next [][]originSet
+		for _, o := range values.sorted() {
+			var elements []originSet
+			if o.kind == listOrigin && !o.loose {
+				for _, element := range flow.listItems(o, false) {
+					elements = append(elements, flow.eval(element, nil))
+				}
+				elements = elements[min(item.from, len(elements)):]
+			} else {
+				elements = []originSet{unknownAt("arguments the check cannot resolve", item.expr.Pos())}
+			}
+			for _, sequence := range sequences {
+				next = append(next, append(slices.Clone(sequence), elements...))
+			}
+		}
+		if len(next) > maxExpansions {
+			return [][]originSet{{unknownAt(fmt.Sprintf("more than %d argument lists", maxExpansions), item.expr.Pos())}}
+		}
+		sequences = next
+	}
+	return sequences
+}
+
+// psqlSQL gives the SQL psql runs with the arguments: each -c or --command value. A script file,
+// standard input, and an argument the check cannot resolve are SQL it cannot read.
+func psqlSQL(arguments []originSet, at token.Pos) originSet {
+	values := originSet{}
+	command := false
+	for i, argument := range arguments {
+		for _, o := range argument.sorted() {
+			if o.kind != textOrigin {
+				values.add(unknownAt("a psql argument the check cannot resolve", at))
+				continue
+			}
+			switch text := o.text; {
+			case text == "-c" || text == "--command":
+				command = true
+				if i+1 < len(arguments) {
+					for _, sql := range arguments[i+1].sorted() {
+						if sql.kind == textOrigin {
+							values[sql] = struct{}{}
+						} else {
+							values.add(unknownAt("a psql command the check cannot resolve", at))
+						}
+					}
+				}
+			case strings.HasPrefix(text, "--command="):
+				command = true
+				values[origin{kind: textOrigin, text: strings.TrimPrefix(text, "--command="), pos: o.pos}] = struct{}{}
+			case strings.HasPrefix(text, "-c") && !strings.HasPrefix(text, "--"):
+				command = true
+				values[origin{kind: textOrigin, text: text[2:], pos: o.pos}] = struct{}{}
+			case text == "-f" || text == "--file" || strings.HasPrefix(text, "--file=") || (strings.HasPrefix(text, "-f") && !strings.HasPrefix(text, "--")):
+				values.add(unknownAt("a script file psql runs", at))
+			}
+		}
+	}
+	if !command {
+		values.add(unknownAt("SQL psql reads from its standard input", at))
+	}
+	return values
+}

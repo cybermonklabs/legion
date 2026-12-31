@@ -10,8 +10,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -113,7 +115,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			return err
 		}
 		if len(catalog.Triggers)+len(catalog.ForeignKeys) > 0 {
-			sources, err := daemonSources(previous)
+			sources, err := releaseSources(previous)
 			if err != nil {
 				return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
 			}
@@ -220,7 +222,40 @@ func checkReferences(previous string, loaded []migration, targets []columnChange
 }
 
 func daemonSources(ref string) (map[string]string, error) {
-	archive, err := git("archive", "--format=tar", ref, daemon)
+	return treeSources(ref, daemon)
+}
+
+// releaseSources is the previous release's daemon source with the directory of each module its
+// go.mod maps to a local directory outside it, which the daemon's programs build too. A directory
+// the release does not hold is left out, and the shipped closure refuses an import that needs it.
+func releaseSources(ref string) (map[string]string, error) {
+	sources, err := daemonSources(ref)
+	if err != nil {
+		return nil, err
+	}
+	modules, ok := readGoModules(sources)
+	if !ok {
+		return sources, nil
+	}
+	for _, dir := range slices.Sorted(maps.Values(modules.dirs)) {
+		if dir == daemon || strings.HasPrefix(dir, daemon+"/") || strings.HasPrefix(dir, "/") || dir == ".." || strings.HasPrefix(dir, "../") {
+			continue
+		}
+		if _, err := git("cat-file", "-e", ref+":"+dir); err != nil {
+			continue
+		}
+		more, err := treeSources(ref, dir)
+		if err != nil {
+			return nil, fmt.Errorf("read %s, which a replace directive of %s/go.mod names: %w", dir, daemon, err)
+		}
+		maps.Copy(sources, more)
+	}
+	return sources, nil
+}
+
+// treeSources reads the files below dir at ref, except Go test files.
+func treeSources(ref, dir string) (map[string]string, error) {
+	archive, err := git("archive", "--format=tar", ref, dir)
 	if err != nil {
 		return nil, err
 	}

@@ -214,10 +214,12 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayData
 	return err
 }
 
-// exemptMigrations lists the embedded migrations of the previous release that the replay leaves
-// out: each that its database's schema_version records as applied, with the same checksum where
-// that table keeps one. The store's is read in tx; harness is what the harness database records,
-// nil when the replay has none, which leaves none of its migrations out.
+// exemptMigrations lists the embedded migration files of the previous release that the replay
+// leaves out: each that its database's schema_version records as applied, with the same checksum
+// where that table keeps one. Without a checksum, a version two files of one database share
+// leaves neither out, since the record cannot say which one ran. The store's is read in tx;
+// harness is what the harness database records, nil when the replay has none, which leaves none
+// of its migrations out.
 func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersions, embedded []embeddedMigration) (map[migrationFile]bool, error) {
 	recorded := map[string]recordedVersions{}
 	if harness != nil {
@@ -230,11 +232,22 @@ func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersion
 		}
 		recorded[storeDatabase] = versions
 	}
+	type version struct {
+		database string
+		number   int64
+	}
+	files := map[version]int{}
+	for _, migration := range embedded {
+		files[version{migration.Database, migration.Version}]++
+	}
 	exempt := map[migrationFile]bool{}
 	for _, migration := range embedded {
 		versions := recorded[migration.Database]
 		sum, found := versions.sums[migration.Version]
-		if found && (!versions.checksum || sum == migration.SHA256) {
+		if !found {
+			continue
+		}
+		if versions.checksum && sum == migration.SHA256 || !versions.checksum && files[version{migration.Database, migration.Version}] == 1 {
 			exempt[migration.migrationFile] = true
 		}
 	}
@@ -248,13 +261,20 @@ type recordedVersions struct {
 	sums     map[int64]string
 }
 
+// readRecordedVersions reads the schema_version an unqualified name reaches. It reads one only
+// when that is a table, as the previous release's sessionlog requires in pg_tables: a view or
+// another relation of the name records nothing.
 func readRecordedVersions(ctx context.Context, tx pg.Tx) (recordedVersions, error) {
 	var table int64
 	var checksum, text bool
 	err := tx.QueryRow(ctx, pg.Read(`
 		select coalesce(t.oid::oid::bigint, 0),
 		       coalesce(bool_or(a.attname = 'checksum'), false), coalesce(bool_or(a.attname = 'sql'), false)
-		from (select pg_catalog.to_regclass('schema_version') as oid) t
+		from (
+			select c.oid
+			from (select pg_catalog.to_regclass('schema_version') as oid) r
+			left join pg_catalog.pg_class c on c.oid = r.oid and c.relkind in ('r', 'p')
+		) t
 		left join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
 		group by t.oid
 	`)).Scan(&table, &checksum, &text)
