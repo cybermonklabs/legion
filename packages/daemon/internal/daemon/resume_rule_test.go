@@ -656,7 +656,6 @@ func newReadmissionDaemon(t *testing.T, pool *store.Pool, records record.Store, 
 	d.worker.useTaskAdmission(board)
 	// The daemon observes each claim's durable state, as workflow_supervision_attach.go wires it: a task
 	// claim's ready process wakes the read of its task issue, which delivers the claim its task.
-	sup.OnDurableState(d.worker.claimDurableState)
 	return d
 }
 
