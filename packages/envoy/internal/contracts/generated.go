@@ -582,29 +582,6 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-	"artifact.version",
-	"ask.answered",
-	"ask.edited",
-	"ask.opened",
-	"comment.answered",
-	"comment.created",
-	"comment.deleted",
-	"comment.edited",
-	"issue.closed",
-	"issue.created",
-	"issue.updated",
-	"message.answered",
-	"message.created",
-	"message.deleted",
-	"message.edited",
-}
-
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -1403,6 +1380,25 @@ const (
 	AgentStreamHistoryCursorBytes = 256
 	AgentStreamHistoryMessages    = 200
 	AgentStreamHistoryBytes       = 524288
+)
+
+// The live stream's limits on one row and on the lists beside the rows. Characters are UTF-16 code units,
+// as the page counts them.
+const (
+	AgentStreamPartChars               = 16000
+	AgentStreamToolChars               = 8000
+	AgentStreamToolTitleChars          = 200
+	AgentStreamModelChars              = 200
+	AgentStreamCommands                = 500
+	AgentStreamCommandNameChars        = 100
+	AgentStreamCommandDescriptionChars = 200
+	AgentStreamImages                  = 16
+	AgentStreamImageTypeChars          = 100
+	AgentStreamSnapshotIntervalMS      = 100
+	AgentStreamPlanEntries             = 100
+	AgentStreamSubagents               = 64
+	AgentStreamWorkTextChars           = 500
+	AgentStreamTruncationSuffix        = "\n… truncated"
 )
 
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
