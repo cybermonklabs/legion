@@ -1095,7 +1095,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 // read again and comes back as readErr.
 func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
 	names := func(issue string, event, revision int64) bool {
-		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
+		return (issue == hint.Issue || event == hint.Event) && revision == hint.Revision
 	}
 	var notStored *DispatchEventNotStoredError
 	if errors.As(err, &notStored) && names(notStored.Issue, notStored.Event, notStored.Revision) {
