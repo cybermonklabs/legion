@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -68,7 +68,7 @@ func LegionProjectOf(key string) string {
 	return project
 }
 
-const LegionDaemonSessionPrefix = ciphertoken.LegionDaemonSessionPrefix
+const LegionDaemonSessionPrefix = cipheroauth.LegionDaemonSessionPrefix
 
 func LegionDaemonSessionOf(key string) string {
 	return LegionDaemonSessionPrefix + LegionProjectOf(key)
@@ -195,4 +195,8 @@ func ReadIssueRoleHolderSetRevised(ctx context.Context, q Queryer, issueKey stri
 
 func CompareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
 	return cmp.Or(legionclaim.CompareRoles(aRole, bRole), strings.Compare(aSession, bSession))
+}
+
+func LegionRoleTokenOf(key, role string) string {
+	return legionclaim.RoleToken(strings.ToLower(LegionProjectOf(key)), key, role)
 }

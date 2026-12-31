@@ -27,6 +27,7 @@ import (
 
 const (
 	v2AskRoute          = "/api/v2/asks/{id}"
+	v2AskThreadsRoute   = "/api/v2/issues/{key}/ask-threads"
 	artifactAsksRoute   = "/api/v1/artifacts/{id}/asks"
 	v2ArtifactAsksRoute = "/api/v2/artifacts/{id}/asks"
 	myThreadsRoute      = "/api/v2/me/threads"
@@ -83,6 +84,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.IssueAsksRoute, activityForm, true, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{"asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, apitest.V2IssueAsksRoute, "", true, []apitest.ReadStage{{"issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, apitest.AskDetailsStage}},
 	{http.MethodGet, apitest.V2IssueAsksRoute, "include=thread", true, []apitest.ReadStage{{"issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, v2AskThreadsRoute, "include=thread", true, []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, {"sightIssueStatement"}, {"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{"asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
 	{http.MethodGet, artifactAsksRoute, "", false, []apitest.ReadStage{readDocumentStage, {"asks.OfDocument"}, apitest.AskDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "", false, []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"asks.OfDocument count", "asks.OfDocument page"}), apitest.AskDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", false, []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"asks.OfDocument count", "asks.OfDocument page"}), slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
@@ -132,7 +134,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 	t.Parallel()
 	want := map[string][]string{
 		apitest.SingleAskRoute: {""}, v2AskRoute: {"", "include=thread"},
-		apitest.IssueAsksRoute: {"", "thread=1", activityForm}, apitest.V2IssueAsksRoute: {"", "include=thread"},
+		apitest.IssueAsksRoute: {"", "thread=1", activityForm}, apitest.V2IssueAsksRoute: {"", "include=thread"}, v2AskThreadsRoute: {"include=thread"},
 		apitest.MyRepliesRoute: {"", "limit=50", "kind=reply,agent&limit=50"}, myThreadsRoute: {"", "kind=reply,agent"},
 		openAsksRoute:       {"project=RINB", "author_session=session-0123456789abcdef"},
 		apitest.V2AsksRoute: {"project=RINB&state=open&include=thread", "project=RINB&state=open&include=thread&waiting_on=me"},
@@ -386,7 +388,7 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []apitest.R
 	for _, stage := range want {
 		opens := apitest.SameReadStage(stage, apitest.ReadStage{apitest.BeginSnapshot})
 		sent := []apitest.ReadStage{stage}
-		if snapshot < 0 && !opens {
+		if snapshot < 0 && !opens && !apitest.SameReadStage(stage, apitest.SeenAgentsStage) {
 			sent = []apitest.ReadStage{{apitest.BeginRead}, stage, {apitest.RollbackRead}}
 		}
 		end := at + len(sent)

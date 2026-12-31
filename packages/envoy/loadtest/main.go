@@ -276,15 +276,6 @@ func init() {
 			run: runCgroupMerge,
 		},
 		{
-			name:     "vm-sample",
-			synopsis: "-out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh ssh] [-interval 5s] [-until 0]",
-			description: "sample the VMs' containers and the VMs themselves over ssh (vm/sample.sh) into\n" +
-				"a cgroup.jsonl, the file cgroup-merge reads",
-			detail: "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,\n" +
-				"the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.",
-			run: runVMSample,
-		},
-		{
 			name:     "cloudsql-cpu",
 			synopsis: "-step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus 16]",
 			description: "a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes\n" +
@@ -315,17 +306,6 @@ func init() {
 			synopsis:    "-out <dir> [-series " + strings.ReplaceAll(curveSeriesNames(), " or ", "|") + "] <step dir>...",
 			description: "CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories",
 			run:         runCurves,
-		},
-		{
-			name:     "step-check",
-			synopsis: "<step dir>",
-			description: "one step directory judged against acceptance A3 of dispatch://INFRA-988: the\n" +
-				"step's own targets within 5% of the fixed rates of R5 (the loop's times the\n" +
-				"step's factor), every offered rate of R5 and the unit sessions within 5% of\n" +
-				"those targets, no proposal past 30 unit sessions at once, every measurement of\n" +
-				"R6 present and a pass for each criterion of R8 that applies to the load; exit 1\n" +
-				"on a failed clause or a step set aside",
-			run: runStepCheck,
 		},
 		{
 			name:     "server-latency",
@@ -396,7 +376,8 @@ func init() {
 			synopsis: "[flags]",
 			description: "hold a whole-number multiple of the reading file's documents open on a Dispatch,\n" +
 				"each of its row's size with its row's sockets, typing, for a warm-up and a\n" +
-				"measured time; writes open-docs.json",
+				"measured time; writes open-docs.json. With -markers it proves that each acknowledged\n" +
+				"edit is stored once, and -recount judges the files of such a run again",
 			detail: openDocsDriveHelp,
 			run:    openDocsDriveRun,
 		},

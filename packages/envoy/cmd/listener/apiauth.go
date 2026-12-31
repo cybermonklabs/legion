@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -38,6 +39,7 @@ const (
 	credentialOIDC            = "oidc"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
+	credentialRolePass        = "role_pass"
 )
 
 const (
@@ -52,7 +54,7 @@ const refusedWithoutBroker = "refused_without_broker_token"
 
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
-		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached")
+		"Requests /v1 admitted, and role sends the role service handed over, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker, or role_pass for a hand-over) and the route it reached")
 }
 
 type listenerAPIAuth struct {
@@ -655,19 +657,43 @@ func isStopRequest(r *http.Request) bool {
 	return false
 }
 
-func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
-	caller := r.Context()
-	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller), stopCallerKey{}, caller), stopRequestBound())
+func stopOutlivesItsCaller(r *http.Request, clk clock.Clock) (*http.Request, context.CancelFunc) {
+	caller := stopCaller{ctx: r.Context(), clock: clk, arrived: clk.Now()}
+	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller.ctx), stopCallerKey{}, caller), stopRequestBound())
 	return r.WithContext(ctx), release
 }
 
 type stopCallerKey struct{}
 
+type stopCaller struct {
+	ctx     context.Context
+	clock   clock.Clock
+	arrived time.Time
+}
+
 func callerContext(r *http.Request) context.Context {
-	if caller, ok := r.Context().Value(stopCallerKey{}).(context.Context); ok {
-		return caller
+	if caller, ok := r.Context().Value(stopCallerKey{}).(stopCaller); ok {
+		return caller.ctx
 	}
 	return r.Context()
+}
+
+func unsubscribeContext(r *http.Request, clk clock.Timeouts, topics []string) (context.Context, context.CancelFunc) {
+	caller, noted := r.Context().Value(stopCallerKey{}).(stopCaller)
+	ordinary := slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) })
+	if !noted || !ordinary {
+		return clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
+	}
+	spent := caller.clock.Now().Sub(caller.arrived)
+	ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget-spent)
+	forget := context.AfterFunc(caller.ctx, cancel)
+	if caller.ctx.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		forget()
+		cancel()
+	}
 }
 
 func stopRequestBound() time.Duration {

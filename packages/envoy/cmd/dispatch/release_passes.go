@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -28,9 +28,9 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 }
 
 type releasePassEnv struct {
-	Database             *store.Store
-	Build                string
-	HoldDecisionsStep    bool
+	Database *store.Store
+	Build    string
+	readiness.DecisionsStepHold
 	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
@@ -107,7 +107,7 @@ var releasePasses = [...]releasePass{
 	decisionsReleasePass: {
 		Name: readiness.PassDecisionsPhase1,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
+			if env.DecisionsStepHeld() {
 				return nil
 			}
 			if err := env.DecisionStep.Boot(ctx); err != nil {
@@ -122,7 +122,7 @@ var releasePasses = [...]releasePass{
 			if !env.ParentStatusDeps.ParentStatusRule.On() {
 				return nil
 			}
-			if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
+			if err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)

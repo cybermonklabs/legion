@@ -195,14 +195,18 @@ type pageParameters struct {
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
 
-func (m blockManifest) page(sendsCreatable bool) pageParameters {
-	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
-	creatable := 1
+func newPageParameters(version, creatable int, sendsCreatable bool) pageParameters {
+	query := url.Values{"schema_version": {strconv.Itoa(version)}}
 	if sendsCreatable {
-		creatable = m.creatable()
 		query.Set("schema_creatable", strconv.Itoa(creatable))
+	} else {
+		creatable = 1
 	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable, sendsCreatable: sendsCreatable}
+	return pageParameters{query: query, token: strconv.Itoa(version), version: version, creatable: creatable, sendsCreatable: sendsCreatable}
+}
+
+func (m blockManifest) page(sendsCreatable bool) pageParameters {
+	return newPageParameters(m.Version, m.creatable(), sendsCreatable)
 }
 
 func (m blockManifest) refusesAPageWithoutCreatable() bool {
@@ -571,15 +575,33 @@ func (m blockManifest) readsLinkedImages() bool {
 	})
 }
 
+func (m blockManifest) stagesLinkedImages() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
+		link, declared := node.AttributeVersions["link"]
+		return node.Name == "image" && declared && link.CreatableSince != nil && *link.CreatableSince > m.Version
+	})
+}
+
+func (p *dispatchProcess) createImageLinks(t *testing.T, on bool) {
+	t.Helper()
+	p.call(t, http.MethodPut, "/api/v1/artifacts/_test/create-staged", fmt.Sprintf(`{"on":%t,"image_links_only":true}`, on), http.StatusNoContent)
+}
+
 const linkedImagesCorpus = "linked-images.md"
 
-//nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
 func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
 	previous, current := sides[0], sides[1]
+	for _, side := range sides {
+		if side.manifest.stagesLinkedImages() {
+			side.process.createImageLinks(t, true)
+		}
+	}
 	keepsTheLink := previous.manifest.readsLinkedImages()
 	project := uniqueProjectKey(t, "LIM")
 	current.process.createProject(t, project, "Pictures across two builds")
