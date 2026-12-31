@@ -1,0 +1,49 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+)
+
+var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v1/settings/delivery": {Target: "/api/v1/settings/delivery", Statement: apitest.StatementOf(`\bfrom\s+delivery_settings\b`)},
+	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`)},
+	"GET /api/v2/merge-bot/shadow": {Target: "/api/v2/merge-bot/shadow?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`), Status: http.StatusBadGateway},
+	"GET /api/v2/merge-bot/staging": {Target: "/api/v2/merge-bot/staging?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_stagings\b`)},
+	"GET /api/v2/merge-bot/tree-checks": {Target: "/api/v2/merge-bot/tree-checks?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
+	"GET /api/v2/merge-bot/journal": {Target: "/api/v2/merge-bot/journal?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_merges\b`)},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
+		Target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
+		FromMemory: "the drive rig has no conflict worker configured, so the read answers read=false without touching Postgres",
+	},
+	"GET /api/v1/covered-repositories": {
+		Target:     "/api/v1/covered-repositories",
+		FromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		Status:     http.StatusForbidden,
+	},
+	"GET /api/v2/covered-repositories": {
+		Target:     "/api/v2/covered-repositories",
+		FromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		Status:     http.StatusForbidden,
+	},
+	"GET /api/v2/merge-window/decisions": {
+		Target:    "/api/v2/merge-window/decisions?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_window_events\b`),
+	},
+	"GET /api/v2/merge-window/labels": {
+		Target:    "/api/v2/merge-window/labels?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_window_label_writes\b`),
+	},
+})
+
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
+	"GET /api/v2/settings/delivery": {From: "GET /api/v1/settings/delivery"},
+})
